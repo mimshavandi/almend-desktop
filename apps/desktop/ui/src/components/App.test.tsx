@@ -1942,12 +1942,18 @@ describe("App", () => {
       return screen.findByRole("menu");
     }
 
+    /** Types into the picker's search: the models come up in one flat list. */
+    function searchPicker(_menu: HTMLElement, text: string) {
+      fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: text } });
+    }
+
     it("picks a new chat's model before its first message and keeps the Chat slot", async () => {
       const { api, modelCalls } = fakeApi();
       withModels(api);
       render(<App api={api} />);
       const menu = await openPicker();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      searchPicker(menu, "Other");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Other,/ }));
       expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
       const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
       fireEvent.change(box, { target: { value: "hi" } });
@@ -1964,12 +1970,16 @@ describe("App", () => {
       render(<App api={api} />);
       fireEvent.click(await screen.findByRole("button", { name: conv.title }));
       let menu = await openPicker();
-      expect(within(menu).getByRole("menuitem", { name: /gpt-5, not set up/ })).toBeTruthy();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      searchPicker(menu, "gpt-5");
+      expect(within(menu).getByRole("menuitem", { name: /^gpt-5, .*not set up/ })).toBeTruthy();
+      searchPicker(menu, "");
+      searchPicker(menu, "Other");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Other,/ }));
       await waitFor(() => expect(modelCalls).toEqual([[conv.id, "local:other"]]));
       expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
       menu = await openPicker();
-      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      searchPicker(menu, "gpt-5");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /^gpt-5,/ }));
       expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
       expect(modelCalls).toHaveLength(1);
     });
@@ -2003,7 +2013,8 @@ describe("App", () => {
       };
       render(<App api={api} />);
       const menu = await openPicker();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      searchPicker(menu, "Other");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Other,/ }));
       const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
       fireEvent.change(box, { target: { value: "hi" } });
       fireEvent.keyDown(box, { key: "Enter" });
@@ -2018,7 +2029,8 @@ describe("App", () => {
       withModels(api, true);
       render(<App api={api} />);
       const menu = await openPicker();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      searchPicker(menu, "gpt-5");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^gpt-5,/ }));
       chat.pick = [{ name: "orders.csv", size: 676 }];
       await attachFiles();
       expect(await screen.findByText("orders.csv")).toBeTruthy();
@@ -2047,7 +2059,8 @@ describe("App", () => {
       render(<App api={api} />);
       fireEvent.click(await screen.findByRole("button", { name: "Chat A" }));
       const menu = await openPicker();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      searchPicker(menu, "gpt-5");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^gpt-5,/ }));
       expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
       // Another chat opens while the question is up.
       const other = screen.getByRole("button", { name: "Chat B", hidden: true });

@@ -1,13 +1,15 @@
-// The chat's own model, in the chat header (#878, Design System "ChatModelPicker"). Each
+// The chat's own model, in the chat header (#878, Design System "ChatModelPicker"; the menu's layout is
+// "ModelPickerByMaker": a search field, then one row per model maker with its models in a submenu). Each
 // model shows what its provider does with prompts (#873). Picking one changes this chat
 // only; the New chats slot in Settings › Models stays the default for new chats, and "Use for
 // new chats" sets it to this chat's model.
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
-import { cachedName, describeModel, uploadLine } from "../models";
+import { OTHER_MAKER, describeModel, displayName, modelMaker, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { NotOnListBadge } from "./NotOnList";
@@ -70,13 +72,12 @@ export function pickerGroups(
     let source: string | null = null;
     const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
     const unlisted = local !== undefined && !local.on_list;
-    let label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
+    const label = displayName(m.model_ref, catalog);
     const found = catalog.local_models.find((r) => r.origin === "hf_cache" && !r.on_list && r.model_ref === m.model_ref);
     if (found !== undefined) {
       // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
       key = "found";
       name = "Found on this computer";
-      label = found.quant === "" ? cachedName(found.repo) : `${cachedName(found.repo)} · ${found.quant}`;
       source = uploadLine(found.repo);
     } else if (scheme === "byok") {
       key = `byok:${a}`;
@@ -104,6 +105,66 @@ export function pickerGroups(
   const all = [...groups.values()];
   const rest = all.filter((g) => g.key !== "local" && g.key !== "found");
   return [...all.filter((g) => g.key === "local"), ...all.filter((g) => g.key === "found"), ...rest];
+}
+
+/** One model in the picker: its group (where it runs), its option and who made it. */
+export interface PickerRow {
+  g: PickerGroup;
+  o: PickerOption;
+  maker: string;
+}
+
+/** Every model in `groups` with its maker. */
+export function pickerRows(groups: PickerGroup[], catalog: ModelCatalog): PickerRow[] {
+  return groups.flatMap((g) => g.options.map((o) => ({ g, o, maker: modelMaker(o.ref, catalog) })));
+}
+
+/** The makers in `rows`, A to Z, with "Other models" last. */
+export function makersOf(rows: PickerRow[]): string[] {
+  const all = [...new Set(rows.map((r) => r.maker))].sort((a, b) => a.localeCompare(b));
+  return [...all.filter((m) => m !== OTHER_MAKER), ...all.filter((m) => m === OTHER_MAKER)];
+}
+
+/** Where a model runs, as its row's second line says it. */
+export function whereItRuns(r: PickerRow): string {
+  if (r.g.key === "local") return "On this device";
+  if (r.g.key === "found") return r.o.source ?? "On this device";
+  if (r.g.key.startsWith("byok:")) return `${r.g.name}'s API`;
+  return r.g.name;
+}
+
+/**
+ * The models matching `query` across every model, flat: names that start with it, then names that contain it, then
+ * matches on the maker or where it runs only. Case is ignored.
+ */
+export function searchModels(rows: PickerRow[], query: string): PickerRow[] {
+  const q = query.trim().toLowerCase();
+  if (q === "") return [];
+  const rank = (r: PickerRow): number => {
+    const name = r.o.label.toLowerCase();
+    if (name.startsWith(q)) return 0;
+    if (name.includes(q)) return 1;
+    const rest = `${r.maker} ${r.g.name} ${whereItRuns(r)}`.toLowerCase();
+    return rest.includes(q) ? 2 : -1;
+  };
+  return rows
+    .map((r) => ({ r, k: rank(r) }))
+    .filter((x) => x.k >= 0)
+    .sort((a, b) => a.k - b.k)
+    .map((x) => x.r);
+}
+
+/** Below this width there's no room for a submenu beside the menu: a maker's models replace the list instead. */
+export const NARROW = 480;
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
+  useEffect(() => {
+    const on = () => setNarrow(window.innerWidth < NARROW);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  return narrow;
 }
 
 export function ChatModelPicker({
@@ -136,11 +197,76 @@ export function ChatModelPicker({
   onSetDefault: (ref: string, label: string) => void;
   onSetUp: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [openMaker, setOpenMaker] = useState<string | null>(null);
+  const narrow = useNarrow();
+  const search = useRef<HTMLInputElement>(null);
+  const listId = useId();
   const info = describeModel(model, catalog);
   const groups = catalog === null ? [] : pickerGroups(catalog, presets, model);
-  const current = groups.flatMap((g) => g.options.map((o) => ({ g, o }))).find((x) => x.o.ref === model);
+  const rows = catalog === null ? [] : pickerRows(groups, catalog);
+  const makers = makersOf(rows);
+  const current = rows.find((r) => r.o.ref === model);
   const use = current?.o.use ?? current?.g.use ?? null;
   const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
+  const matches = searchModels(rows, query);
+  const searching = query.trim() !== "";
+  // A maker that's no longer there (its last model removed) shows the makers again, not an empty list.
+  const shownMaker = openMaker !== null && makers.includes(openMaker) ? openMaker : null;
+  // However the menu closes (its own Esc, or the parent), it opens fresh next time.
+  useEffect(() => {
+    if (open) return;
+    setQuery("");
+    setOpenMaker(null);
+  }, [open]);
+  // The menu opens with focus in the search field, after the menu has focused itself.
+  useEffect(() => {
+    if (!open) return;
+    const t = window.setTimeout(() => search.current?.focus(), 0);
+    return () => window.clearTimeout(t);
+  }, [open]);
+
+  /** While the person types in the search field, a pointer resting over a row doesn't take focus from it. */
+  const keepTyping = (e: React.PointerEvent) => {
+    if (searching && document.activeElement === search.current) e.preventDefault();
+  };
+
+  /** Keys on a row: Up on the first row goes back to the search field; Home and End go to the first and last row;
+   * letters, digits and Backspace go to the field and filter, instead of the menu's type-ahead. Space and Enter
+   * still pick. */
+  const rowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const field = search.current;
+    if (field === null || e.target === field || !(e.target instanceof HTMLElement)) return;
+    // Submenus render in a portal but their events bubble here: each menu's keys stay within its own rows.
+    const list = e.target.closest<HTMLElement>('[role="menu"]');
+    if (list === null) return;
+    const inSubmenu = list !== e.currentTarget;
+    const rows = [...list.querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter(
+      (r) => r.closest('[role="menu"]') === list,
+    );
+    if (e.key === "ArrowUp" && !inSubmenu && rows[0] === e.target) {
+      e.preventDefault();
+      e.stopPropagation();
+      field.focus();
+      return;
+    }
+    if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      (e.key === "Home" ? rows[0] : rows.at(-1))?.focus();
+      return;
+    }
+    const printable = e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (printable || e.key === "Backspace") {
+      e.preventDefault();
+      e.stopPropagation();
+      setQuery((q) => (printable ? q + e.key : q.slice(0, -1)));
+      field.focus();
+      // From a submenu, the search closes it; its closing must not take focus back to its maker row.
+      if (inSubmenu) window.setTimeout(() => field.focus(), 0);
+    }
+  };
+
   const trigger = (
     <button
       type="button"
@@ -167,91 +293,287 @@ export function ChatModelPicker({
       </RTooltip.Root>
     );
   }
+
+  /** One model row: a check column on every row, so names line up; a second line saying where it runs. */
+  const option = (r: PickerRow, withMaker: boolean) => {
+    const { o } = r;
+    const reset = limited[o.ref];
+    const where = withMaker ? `${r.maker} · ${whereItRuns(r)}` : whereItRuns(r);
+    const groupUse = withMaker ? r.g.use : null;
+    const shownUse = o.use ?? groupUse;
+    // A provider's model that its list no longer has: it says why, and can't be picked or "set up".
+    if (!o.available && o.offNote !== null) {
+      return (
+        <RMenu.Item
+          key={o.ref}
+          className="dn-menu-item model-picker-item"
+          aria-label={`${o.label}, ${o.offNote}. Can't be picked.`}
+          disabled
+        >
+          <span className="dn-menu-check-slot" aria-hidden="true" />
+          <span className="model-picker-off model-picker-label">
+            {o.label}
+            <span className="dn-help model-picker-source">{o.offNote}</span>
+          </span>
+        </RMenu.Item>
+      );
+    }
+    if (!o.available) {
+      return (
+        <RMenu.Item
+          key={o.ref}
+          className="dn-menu-item model-picker-item"
+          aria-label={`${o.label}, ${where}, not set up. Set up opens Settings › Models.`}
+          onSelect={onSetUp}
+          onPointerMove={keepTyping}
+        >
+          <span className="dn-menu-check-slot" aria-hidden="true" />
+          <span className="model-picker-off model-picker-label">
+            {o.label}
+            <span className="dn-help model-picker-source">{where}</span>
+            {o.unlisted && <NotOnListBadge short />}
+          </span>
+          <span className="dn-menu-hint">Set up</span>
+        </RMenu.Item>
+      );
+    }
+    const spoken = [o.label, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
+      .filter((x) => x !== undefined)
+      .join(", ");
+    return (
+      <RMenu.RadioItem
+        key={o.ref}
+        value={o.ref}
+        className="dn-menu-item model-picker-item"
+        aria-label={spoken}
+        onPointerMove={keepTyping}
+      >
+        <span className="dn-menu-check-slot" aria-hidden="true">
+          <RMenu.ItemIndicator className="dn-menu-check">
+            <Check {...ICON} />
+          </RMenu.ItemIndicator>
+        </span>
+        <span className="model-picker-label">
+          {o.label}
+          {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
+          <span className="dn-help model-picker-source">{where}</span>
+          {o.unlisted && <NotOnListBadge short />}
+          {shownUse !== null && (
+            <span className="model-picker-use">
+              <DataUseBadge use={shownUse} />
+              {o.note !== null && <span className="dn-help">{o.note}</span>}
+            </span>
+          )}
+          {reset !== undefined && <span className="dn-menu-hint">Limit reached · resets {reset}</span>}
+        </span>
+      </RMenu.RadioItem>
+    );
+  };
+
+  /** A maker's models, grouped by where they run, each group with its data-use words. */
+  const makerModels = (maker: string) =>
+    groups
+      .map((g) => ({ g, mine: rows.filter((r) => r.g === g && r.maker === maker) }))
+      .filter((x) => x.mine.length > 0)
+      .map(({ g, mine }, i) => (
+        <RMenu.Group key={g.key}>
+          {i > 0 && <RMenu.Separator className="dn-menu-sep" />}
+          <RMenu.Label className="model-picker-group">
+            <span className="model-picker-name">{g.name}</span>
+            {g.use !== null && (
+              <span className="model-picker-use">
+                <DataUseBadge use={g.use} />
+                <span className="dn-help">{g.use.detail}</span>
+              </span>
+            )}
+          </RMenu.Label>
+          {mine.map((r) => option(r, false))}
+        </RMenu.Group>
+      ));
+
+  const count = (maker: string) => rows.filter((r) => r.maker === maker).length;
+  const holdsCurrent = (maker: string) => current?.maker === maker;
+  const makerLabel = (maker: string) => {
+    const n = count(maker);
+    return `${maker}, ${n === 1 ? "1 model" : `${n} models`}${holdsCurrent(maker) ? ", has this chat's model" : ""}`;
+  };
+  const makerText = (maker: string) => (
+    <span className="model-picker-label">
+      {maker} <span className="dn-menu-hint">· {count(maker)}</span>
+      {holdsCurrent(maker) && current !== undefined && (
+        <span className="dn-help model-picker-source">This chat: {current.o.label}</span>
+      )}
+    </span>
+  );
+
+  let body;
+  if (searching) {
+    body =
+      matches.length === 0 ? (
+        <p className="model-picker-empty">No models match ‘{query.trim()}’.</p>
+      ) : (
+        matches.map((r) => option(r, true))
+      );
+  } else if (makers.length <= 1) {
+    body = makers.map((m) => makerModels(m));
+  } else if (narrow) {
+    body =
+      shownMaker === null ? (
+        makers.map((m) => (
+          <RMenu.Item
+            key={m}
+            className="dn-menu-item model-picker-item"
+            aria-label={makerLabel(m)}
+            onSelect={(e) => {
+              e.preventDefault();
+              setOpenMaker(m);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setOpenMaker(m);
+              }
+            }}
+          >
+            <span className="dn-menu-check-slot" aria-hidden="true" />
+            {makerText(m)}
+            <ChevronRight {...ICON} className="dn-menu-chevron" aria-hidden="true" />
+          </RMenu.Item>
+        ))
+      ) : (
+        <>
+          <RMenu.Item
+            className="dn-menu-item model-picker-item"
+            aria-label="Back to makers"
+            onSelect={(e) => {
+              e.preventDefault();
+              setOpenMaker(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setOpenMaker(null);
+              }
+            }}
+          >
+            <span className="dn-menu-check-slot" aria-hidden="true">
+              <ChevronLeft {...ICON} />
+            </span>
+            <span className="model-picker-label">Makers</span>
+          </RMenu.Item>
+          <RMenu.Separator className="dn-menu-sep" />
+          {makerModels(shownMaker)}
+        </>
+      );
+  } else {
+    body = makers.map((m) => (
+      <RMenu.Sub key={m}>
+        <RMenu.SubTrigger className="dn-menu-item model-picker-item" aria-label={makerLabel(m)}>
+          <span className="dn-menu-check-slot" aria-hidden="true" />
+          {makerText(m)}
+          <ChevronRight {...ICON} className="dn-menu-chevron" aria-hidden="true" />
+        </RMenu.SubTrigger>
+        <RMenu.Portal>
+          <RMenu.SubContent className="dn-menu model-picker-menu" sideOffset={4} alignOffset={-4}>
+            <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
+              {makerModels(m)}
+            </RMenu.RadioGroup>
+          </RMenu.SubContent>
+        </RMenu.Portal>
+      </RMenu.Sub>
+    ));
+  }
+
   return (
     <RMenu.Root open={open} onOpenChange={onOpenChange}>
       <RMenu.Trigger asChild>{trigger}</RMenu.Trigger>
       <RMenu.Portal>
-        <RMenu.Content className="dn-menu model-picker-menu" align="end" sideOffset={4}>
-          <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
-            {groups.map((g, i) => (
-              <RMenu.Group key={g.key}>
-                {i > 0 && <RMenu.Separator className="dn-menu-sep" />}
-                <RMenu.Label className="model-picker-group">
-                  <span className="model-picker-name">{g.name}</span>
-                  {g.use !== null && (
-                    <span className="model-picker-use">
-                      <DataUseBadge use={g.use} />
-                      <span className="dn-help">{g.use.detail}</span>
-                    </span>
-                  )}
-                </RMenu.Label>
-                {g.options.map((o) => {
-                  const reset = limited[o.ref];
-                  return o.available ? (
-                    <RMenu.RadioItem key={o.ref} value={o.ref} className="dn-menu-item model-picker-item">
-                      <span className="dn-menu-check-slot">
-                        <RMenu.ItemIndicator className="dn-menu-check">
-                        <Check {...ICON} aria-hidden="true" />
-                        </RMenu.ItemIndicator>
-                      </span>
-                      <span className="model-picker-label">
-                        {o.label}
-                        {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
-                        {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
-                        {o.unlisted && <NotOnListBadge short />}
-                        {o.use !== null && (
-                          <span className="model-picker-use">
-                            <DataUseBadge use={o.use} />
-                            {o.note !== null && <span className="dn-help">{o.note}</span>}
-                          </span>
-                        )}
-                        {reset !== undefined && <span className="dn-menu-hint">Limit reached · resets {reset}</span>}
-                      </span>
-                    </RMenu.RadioItem>
-                  ) : o.offNote !== null ? (
-                    <RMenu.Item
-                      key={o.ref}
-                      className="dn-menu-item model-picker-item"
-                      aria-label={`${o.label}, ${o.offNote}. Can't be picked.`}
-                      disabled
-                    >
-                      <span className="model-picker-off model-picker-label">
-                        {o.label}
-                        <span className="dn-help model-picker-source">{o.offNote}</span>
-                      </span>
-                    </RMenu.Item>
-                  ) : (
-                    <RMenu.Item
-                      key={o.ref}
-                      className="dn-menu-item model-picker-item"
-                      aria-label={`${o.label}, not set up. Set up opens Settings › Models.`}
-                      onSelect={onSetUp}
-                    >
-                      <span className="model-picker-off model-picker-label">
-                        {o.label}
-                        {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
-                        {o.unlisted && <NotOnListBadge short />}
-                      </span>
-                      <span className="dn-menu-hint">Set up</span>
-                    </RMenu.Item>
-                  );
-                })}
-              </RMenu.Group>
-            ))}
-          </RMenu.RadioGroup>
-          <RMenu.Separator className="dn-menu-sep" />
-          {model !== null && model !== defaultModel && current?.o.available === true && (
-            <RMenu.Item
-              className="dn-menu-item"
-              aria-label={`Use ${current.o.label} for new chats`}
-              onSelect={() => onSetDefault(model, current.o.label)}
-            >
-              Use for new chats
-            </RMenu.Item>
+        <RMenu.Content
+          className="dn-menu model-picker-menu"
+          align="end"
+          sideOffset={4}
+          // The popup holds the search field, a status line and the menu: the field and the status sit outside
+          // the menu, so screen readers reach them as a field and a live region, not as menu items.
+          role="dialog"
+          aria-label="Choose a model for this chat"
+          onEscapeKeyDown={(e) => {
+            // The menu hears Esc before the field does: with text in the search, Esc clears it and the menu stays.
+            if (query !== "") {
+              e.preventDefault();
+              setQuery("");
+              search.current?.focus();
+            }
+          }}
+        >
+          {rows.length > 1 && (
+            <div className="model-picker-search">
+              <Search {...ICON} aria-hidden="true" />
+              <input
+                ref={search}
+                type="text"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-label="Search models"
+                placeholder="Search models"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && query !== "") {
+                    // Esc clears the search first; the next one closes the menu.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setQuery("");
+                    return;
+                  }
+                  if (e.key === "ArrowDown") {
+                    // Into the rows below; Up on the first row comes back here.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    document.getElementById(listId)?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
+                    return;
+                  }
+                  // Letters go to the field, not to the menu's type-ahead.
+                  if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation();
+                }}
+              />
+              {query !== "" && (
+                <button
+                  type="button"
+                  className="model-picker-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery("");
+                    search.current?.focus();
+                  }}
+                >
+                  <X {...ICON} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
-          <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
-            Manage models…
-          </RMenu.Item>
+          <span className="sr-only" role="status">
+            {searching ? (matches.length === 1 ? "1 model" : `${matches.length} models`) : ""}
+          </span>
+          <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>
+            <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
+              {body}
+            </RMenu.RadioGroup>
+            <RMenu.Separator className="dn-menu-sep" />
+            {model !== null && model !== defaultModel && current?.o.available === true && !(searching && matches.length === 0) && (
+              <RMenu.Item
+                className="dn-menu-item"
+                aria-label={`Use ${current.o.label} for new chats`}
+                onSelect={() => onSetDefault(model, current.o.label)}
+              >
+                Use for new chats
+              </RMenu.Item>
+            )}
+            <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
+              Manage models…
+            </RMenu.Item>
+          </div>
         </RMenu.Content>
       </RMenu.Portal>
     </RMenu.Root>

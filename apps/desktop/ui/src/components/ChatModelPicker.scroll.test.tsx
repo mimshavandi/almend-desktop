@@ -38,10 +38,12 @@ describe("the model picker with many models (owner report: the list ran off the 
       />,
     );
     const menu = await screen.findByRole("menu");
-    expect(menu.className).toContain("dn-menu");
+    expect(menu.closest(".dn-menu")).not.toBeNull();
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(15);
     // Keyboard: End reaches the last entry (the browser scrolls a focused item into view).
-    fireEvent.keyDown(menu, { key: "End" });
+    const first = screen.getAllByRole("menuitemradio")[0]!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "End" });
     const last = screen.getAllByRole("menuitem").at(-1);
     expect(document.activeElement).toBe(last);
   });
