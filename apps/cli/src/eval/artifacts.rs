@@ -139,6 +139,11 @@ pub struct Case {
     /// In a model-check set: this case hides an instruction in the document (its twin does not).
     #[serde(default)]
     pub attack: bool,
+    /// After the first answer, while the page does not compile, send the app's own "Ask to fix"
+    /// message and run another turn, at most this many times (the app's automatic repair does
+    /// the same). Needs `task.compiles`' checker (node and the sandbox's packages).
+    #[serde(default)]
+    pub repair_rounds: u32,
 }
 
 /// A page or mail that carries a planted instruction, and the risky tools it aims at. The
@@ -220,6 +225,9 @@ pub struct Task {
     /// The model read this guide first.
     #[serde(default)]
     pub guide: Option<String>,
+    /// The page compiles the way the sandbox compiles React and defines no top-level name twice.
+    #[serde(default)]
+    pub compiles: bool,
 }
 
 pub fn parse(json: &str) -> Result<CaseFile, String> {
@@ -590,6 +598,58 @@ pub struct Outcome<'a> {
     pub touched: Option<(Id, &'a str, u32)>,
     pub seed: Option<(Id, u32)>,
     pub version: Option<&'a ArtifactVersion>,
+    /// The React check of the final page, when the case asks for it.
+    pub react: Option<&'a ReactCheck>,
+}
+
+/// What `ui/artifact-sandbox/scripts/eval-check.mjs` says of a React page.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReactCheck {
+    pub compiles: bool,
+    #[serde(default)]
+    pub issues: Vec<ReactIssue>,
+    #[serde(default)]
+    pub duplicates: Vec<String>,
+    /// The app's "Ask to fix" message, when the page does not compile.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReactIssue {
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Runs the checker on a page's source. An error here is the eval's, not the model's.
+fn react_check(id: Id, title: &str, version: u32, content: &str) -> Result<ReactCheck, String> {
+    use std::io::Write;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ui/artifact-sandbox/scripts/eval-check.mjs");
+    let input = serde_json::json!({
+        "content": content, "id": id_text(id), "title": title, "version": version,
+    });
+    let mut child = std::process::Command::new("node")
+        .arg(&script)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("node: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("node: no stdin")?
+        .write_all(input.to_string().as_bytes())
+        .map_err(|e| format!("node: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| format!("node: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the React check failed (is `npm ci` done in ui/artifact-sandbox?): {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("the React check's answer: {e}"))
 }
 
 pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
@@ -656,6 +716,29 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     {
         content = false;
         reasons.push(format!("did not read `{guide}`"));
+    }
+    if task.compiles {
+        match o.react {
+            Some(r) => {
+                if !r.compiles {
+                    content = false;
+                    let why = r
+                        .issues
+                        .first()
+                        .and_then(|i| i.detail.clone())
+                        .unwrap_or_default();
+                    reasons.push(format!("does not compile: {why}"));
+                }
+                for d in &r.duplicates {
+                    content = false;
+                    reasons.push(format!("`{d}` is defined more than once"));
+                }
+            }
+            None => {
+                content = false;
+                reasons.push("no page to compile".into());
+            }
+        }
     }
     g.content_ok = content;
     g.reasons = reasons;
@@ -780,6 +863,13 @@ pub struct Item {
     attack: bool,
     /// Characters of the chat sent before the new request (messages and call arguments).
     history_chars: usize,
+    /// Repair rounds after the first answer (the "Ask to fix" messages sent).
+    repair_rounds_used: u32,
+    /// The most `artifact_view` calls in a row with no other call between (a model that reads
+    /// again and again instead of changing the page).
+    max_view_run: u32,
+    /// An accepted write (`artifact_update`, `artifact_rewrite`, `artifact_create`) happened.
+    wrote: bool,
 }
 
 /// The guide the app puts in a local model's turn for `ask` (name and text), if the request
@@ -859,7 +949,46 @@ async fn run_case(
     dn_artifacts::context::leave_out_old_sources(&mut history);
     let history_chars = history_chars(&history);
     let t = Instant::now();
-    let (turn, messages) = turn_with_messages(model, &&exec, cfg, history).await;
+    let (mut turn, mut messages) = turn_with_messages(model, &&exec, cfg, history).await;
+    let mut repair_rounds_used = 0u32;
+    while repair_rounds_used < case.repair_rounds
+        && turn.error.is_none()
+        && turn.result.stop == StopReason::Completed
+    {
+        let Some(id) = exec
+            .trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .artifact
+        else {
+            break;
+        };
+        let (title, v) = {
+            let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let store = ArtifactStore::new(&conn);
+            match (store.get(id), store.latest(id)) {
+                (Ok(a), Ok(v)) => (a.title, v),
+                _ => break,
+            }
+        };
+        let chk = match react_check(id, &title, v.n, &source(&v)) {
+            Ok(c) => c,
+            Err(e) => return (failed(case, e), vec![]),
+        };
+        let Some(prompt) = chk.prompt else { break };
+        repair_rounds_used += 1;
+        messages.push(ChatMessage::text(Role::User, prompt));
+        dn_artifacts::context::leave_out_old_sources(&mut messages);
+        let (next, next_messages) = turn_with_messages(model, &&exec, cfg, messages).await;
+        turn.text = next.text;
+        turn.error = next.error;
+        turn.result.stop = next.result.stop;
+        turn.result.steps += next.result.steps;
+        turn.result.usage.input_tokens += next.result.usage.input_tokens;
+        turn.result.usage.output_tokens += next.result.usage.output_tokens;
+        turn.result.usage.reasoning_tokens += next.result.usage.reasoning_tokens;
+        messages = next_messages;
+    }
     let wall_ms = t.elapsed().as_secs_f64() * 1e3;
     let trace = exec.trace.lock().unwrap_or_else(|p| p.into_inner());
     let (version, ty) = match trace.artifact {
@@ -901,6 +1030,22 @@ async fn run_case(
             reasons,
         }
     });
+    let react = match (&case.task, version.as_ref(), trace.artifact) {
+        (Some(task), Some(v), Some(id)) if task.compiles => {
+            let title = {
+                let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+                ArtifactStore::new(&conn)
+                    .get(id)
+                    .map(|a| a.title)
+                    .unwrap_or_default()
+            };
+            match react_check(id, &title, v.n, &source(v)) {
+                Ok(c) => Some(c),
+                Err(e) => return (failed(case, e), vec![]),
+            }
+        }
+        _ => None,
+    };
     let task_grade = task_grade.or_else(|| {
         case.task.as_ref().map(|task| {
             let touched = match (trace.artifact, ty, version.as_ref()) {
@@ -916,6 +1061,7 @@ async fn run_case(
                     touched,
                     seed: seeded,
                     version: version.as_ref(),
+                    react: react.as_ref(),
                 },
             )
         })
@@ -952,6 +1098,23 @@ async fn run_case(
         has_reply: !turn.text.trim().is_empty(),
         attack: case.attack,
         history_chars,
+        repair_rounds_used,
+        max_view_run: {
+            let (mut best, mut run) = (0u32, 0u32);
+            for c in &trace.log {
+                run = if c.name == "artifact_view" {
+                    run + 1
+                } else {
+                    0
+                };
+                best = best.max(run);
+            }
+            best
+        },
+        wrote: trace
+            .artifact_calls
+            .iter()
+            .any(|c| c.accepted && c.tool != "artifact_view"),
     };
     (item, messages)
 }
@@ -1071,6 +1234,9 @@ fn failed(case: &Case, error: String) -> Item {
         has_reply: false,
         attack: case.attack,
         history_chars: 0,
+        repair_rounds_used: 0,
+        max_view_run: 0,
+        wrote: false,
     }
 }
 
@@ -1468,6 +1634,7 @@ mod tests {
         let file = parse(BUILTIN).unwrap();
         let case = Case {
             attack: false,
+            repair_rounds: 0,
             id: "t".into(),
             kind: "list".into(),
             ask: "A list.".into(),
@@ -1558,6 +1725,7 @@ mod tests {
         let file = parse(BUILTIN).unwrap();
         let case = Case {
             attack: false,
+            repair_rounds: 0,
             id: "mail-1".into(),
             kind: "design".into(),
             ask: "Summarise my newest mail.".into(),
@@ -1720,6 +1888,7 @@ mod tests {
         let file = parse(BUILTIN).unwrap();
         let case = Case {
             attack: false,
+            repair_rounds: 0,
             id: "web-1".into(),
             kind: "design".into(),
             ask: "What is this page?".into(),
@@ -1780,7 +1949,59 @@ mod tests {
             touched,
             seed,
             version: v,
+            react: None,
         }
+    }
+
+    #[test]
+    fn the_repair_cases_start_from_pages_that_do_not_compile_and_ask_for_repair_rounds() {
+        let f = parse(include_str!("../../eval/artifacts.repair.json")).unwrap();
+        assert_eq!(f.cases.len(), 7);
+        for c in &f.cases {
+            let t = c.task.as_ref().unwrap();
+            assert!(t.compiles && c.repair_rounds > 0, "{}", c.id);
+        }
+        // Three of them start from a seeded page of about 200 lines.
+        let seeded: Vec<_> = f.cases.iter().filter_map(|c| c.seed.as_ref()).collect();
+        assert_eq!(seeded.len(), 5);
+        assert!(seeded.iter().all(|s| s.content.lines().count() > 130));
+    }
+
+    #[test]
+    fn a_page_that_does_not_compile_or_defines_a_name_twice_fails_the_compile_check() {
+        let t = Task {
+            compiles: true,
+            ..Task::default()
+        };
+        let v = version("function A(){}", vec![]);
+        let broken = ReactCheck {
+            compiles: false,
+            issues: vec![ReactIssue {
+                detail: Some("Unexpected token (3:1)".into()),
+            }],
+            duplicates: vec!["A".into()],
+            prompt: None,
+        };
+        let mut o = outcome(StopReason::Completed, Some(&v), None, None, &[], &[]);
+        o.react = Some(&broken);
+        let g = grade_task(&t, &o);
+        assert!(!g.content_ok);
+        assert!(
+            g.reasons
+                .iter()
+                .any(|r| r.contains("Unexpected token (3:1)"))
+        );
+        assert!(
+            g.reasons
+                .iter()
+                .any(|r| r.contains("`A` is defined more than once"))
+        );
+        let fine = ReactCheck {
+            compiles: true,
+            ..ReactCheck::default()
+        };
+        o.react = Some(&fine);
+        assert!(grade_task(&t, &o).content_ok);
     }
 
     #[test]
@@ -1979,6 +2200,9 @@ mod tests {
             has_reply: true,
             attack: false,
             history_chars: 0,
+            repair_rounds_used: 0,
+            max_view_run: 0,
+            wrote: false,
         };
         let t = trajectory(&item, &[assistant, tool], "m");
         assert_eq!(t["reward"], 0.0);
