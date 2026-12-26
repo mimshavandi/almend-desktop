@@ -240,11 +240,12 @@ fn model_for_turn(
 ) -> IpcResult<(ModelRef, TurnBackend)> {
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
+    // A model chosen under an id an earlier version used moves to its current id before anything reads it (#1664).
+    let settings = crate::commands::follow_renamed_models(state, state.settings()?)?;
     let own = match only_for_this_turn {
-        Some(m) => Some(m),
+        Some(m) => Some(crate::commands::follow_renamed_ref(state, m)),
         None => chat_model(state, conversation_id)?,
     };
-    let settings = state.settings()?;
     // Only the key the chosen model needs, from the per-launch record: none for a local or
     // remote model, its provider's for a cloud one. While the Chat slot is empty, every key
     // freshly from the store, since filling the slot depends on which cloud models have one.

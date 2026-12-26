@@ -420,6 +420,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// Ids an earlier version listed a found file under, and the catalogue id it has now that the file is
     /// adopted as that model (#1641): old id → current id (see [`Self::renamed_ids`]).
     renamed: Mutex<HashMap<String, String>>,
+    /// The first scan for found files (started with the app) hasn't finished.
+    scanning: AtomicBool,
     /// The user's Hugging Face cache, read for models to reuse; `None` = don't look (tests).
     hf_cache: Option<PathBuf>,
     /// Kind and tool support read from files on disk (T-INF-26), by model id.
@@ -891,6 +893,7 @@ impl LocalModels {
             crate::data_dir().map(|d| d.join("tool-probes.json")),
         ));
         lm.hf_cache = dn_models::cache::hf_cache_dir();
+        *lm.scanning.get_mut() = true;
         let lm = Arc::new(lm);
         let bg = Arc::clone(&lm);
         tauri::async_runtime::spawn_blocking(move || {
@@ -900,6 +903,7 @@ impl LocalModels {
             bg.set_compute(machine, compute);
             bg.refresh_exact_fits();
             bg.refresh_externals();
+            bg.scanning.store(false, Ordering::Release);
         });
         lm
     }
@@ -951,6 +955,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             embedding: tokio::sync::Mutex::new(None),
             externals: Mutex::new(Vec::new()),
             renamed: Mutex::new(HashMap::new()),
+            scanning: AtomicBool::new(false),
             hf_cache: None,
             traits: Mutex::new(HashMap::new()),
             probes: Mutex::new(crate::tool_probe::Store::default()),
@@ -1099,6 +1104,15 @@ impl<B: InferenceBackend> LocalModels<B> {
             .collect();
         *lock(&self.renamed) = renamed;
         self.set_externals(list);
+    }
+
+    /// Waits for the scan that starts with the app to finish, up to `limit` (it reads each found file's header;
+    /// a moment). Until then [`Self::renamed_ids`] is empty. Returns at once when no scan is running.
+    pub async fn first_scan(&self, limit: std::time::Duration) {
+        let end = Instant::now() + limit;
+        while self.scanning.load(Ordering::Acquire) && Instant::now() < end {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     /// Found files that are now the catalogue model they match, as (id they were listed under before, catalogue
@@ -4451,6 +4465,24 @@ mod tests {
                 "every refresh, so a chat or the Chat slot kept under the old id can follow it"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_lists_wait_for_a_running_scan_but_never_for_one_that_isnt() {
+        let (_d, _rec, mut lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        let long = std::time::Duration::from_secs(5);
+        let t = Instant::now();
+        lm.first_scan(long).await;
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "no scan: no wait"
+        );
+        // A scan that never finishes is waited for only as long as the limit.
+        *lm.scanning.get_mut() = true;
+        let t = Instant::now();
+        lm.first_scan(std::time::Duration::from_millis(100)).await;
+        assert!(t.elapsed() >= std::time::Duration::from_millis(100));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

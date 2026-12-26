@@ -717,7 +717,7 @@ function SlotRow({
   if (current !== "" && !usable.some((m) => m.model_ref === current)) {
     groups.unshift({
       label: "Saved choice",
-      options: [{ value: current, label: "Model not found", disabled: true, hint: current }],
+      options: [{ value: current, label: "Model not found", disabled: true }],
     });
   }
   const id = `slot-${slot.slot_id}`;

@@ -250,7 +250,23 @@ pub async fn delete_all_local_data(
 
 #[tauri::command]
 pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Conversation>> {
-    blocking(&state, |s| Ok(store::list_conversations(&*s.db()?)?)).await
+    after_first_scan(&state).await;
+    blocking(&state, |s| {
+        // A chat kept under an id that has changed is on its current id before it is listed (#1664).
+        follow_renamed_models(s, s.settings()?)?;
+        Ok(store::list_conversations(&*s.db()?)?)
+    })
+    .await
+}
+
+/// How long the lists wait for the scan for found files that starts with the app (see
+/// [`follow_renamed_models`]); a scan that is slower is picked up by the next listing.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn after_first_scan(s: &AppState) {
+    if let Some(local) = &s.models.local {
+        local.first_scan(SCAN_WAIT).await;
+    }
 }
 
 #[tauri::command]
@@ -817,10 +833,34 @@ pub(crate) fn follow_renamed_models(s: &AppState, mut settings: Settings) -> Ipc
     if renamed.is_empty() {
         return Ok(settings);
     }
-    if apply_renamed_models(&*s.db()?, &mut settings, &renamed)? {
-        s.save_settings(&settings)?;
+    // The saved settings are read again, so a change made since `settings` was read isn't saved over.
+    let mut saved = s.settings()?;
+    if apply_renamed_models(&*s.db()?, &mut saved, &renamed)? {
+        s.save_settings(&saved)?;
     }
+    apply_renamed_models(&*s.db()?, &mut settings, &renamed)?;
     Ok(settings)
+}
+
+/// `model` under its current id: a local model an earlier version listed under another id (see
+/// [`follow_renamed_models`]) is the model that id became.
+pub(crate) fn follow_renamed_ref(
+    s: &AppState,
+    model: dn_core::model::ModelRef,
+) -> dn_core::model::ModelRef {
+    use dn_core::model::ModelRef;
+    let ModelRef::Local { model_id } = &model else {
+        return model;
+    };
+    let current = s.models.local.as_ref().and_then(|l| {
+        l.renamed_ids()
+            .into_iter()
+            .find_map(|(old, new)| (old == *model_id).then_some(new))
+    });
+    match current {
+        Some(model_id) => ModelRef::Local { model_id },
+        None => model,
+    }
 }
 
 /// Moves the slots in `settings` and the chats from each old model id to its new one (ids without `local:`).
@@ -874,6 +914,7 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Err(_) => Arc::new(KeyCheck::checking()),
     };
     first_listings(state.inner(), &check).await;
+    after_first_scan(state.inner()).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
