@@ -122,10 +122,20 @@ pub struct Library {
 
 impl Library {
     pub fn set_pending_import(&self, p: Option<PathBuf>) {
-        *self
-            .pending_import
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = p;
+        let old = std::mem::replace(
+            &mut *self
+                .pending_import
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            p.clone(),
+        );
+        // A zip that was unpacked for a pick that is now over is not left behind.
+        if let Some(old) = old
+            && Some(&old) != p.as_ref()
+            && let Some(user) = self.user_dir()
+        {
+            crate::skill_import::discard_extracted(&old, user);
+        }
     }
 
     pub fn take_pending_import(&self) -> Option<PathBuf> {
@@ -271,6 +281,16 @@ impl Library {
 
     fn current(&self) -> Arc<Loaded> {
         Arc::clone(&self.loaded.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Whether a built-in skill, or a built-in guide, already has this name.
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        name == dn_artifacts::protocol::GUIDE_DOC
+            || self
+                .current()
+                .skills
+                .iter()
+                .any(|k| k.source == SkillSource::Builtin && k.skill.name == name)
     }
 
     pub fn list(&self) -> Vec<SkillInfo> {

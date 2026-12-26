@@ -3755,8 +3755,14 @@ mod busy_retry_tests {
     fn rows_beyond_the_queue_are_counted_not_waited_for() {
         let (exec, _other, dir) = setup_with_writer();
         let go = stall_writer(&exec);
+        // Rows that write nothing: the test counts queued rows, not how fast a disk is.
         for n in 0..300 {
-            exec.write_activity_for_test(activity_entry(&format!("r{n}")));
+            exec.activity.queue(
+                &format!("r{n}"),
+                None,
+                exec.activity.epoch(),
+                Box::new(|_, _| Ok(false)),
+            );
         }
         // 256 fit behind the stalled one; the rest are counted at once.
         assert_eq!(exec.activity_unrecorded(), 300 - 256);
