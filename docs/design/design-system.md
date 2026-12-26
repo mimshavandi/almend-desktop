@@ -178,6 +178,63 @@ Destructive actions (delete chat, delete model, remove server): act immediately,
 
 Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add key", never "OK"/"Submit"); user words not system words ("Model", not "inference backend"; "On this device", not "local runtime"); errors say what happened, why if known, and what to do ("Couldn't reach Anthropic. Check your connection, then retry."). Never blame the user. Numbers with units ("4.7 GB", "38 tokens/s").
 
+### Devices page (Settings › Devices; approved by the project owner on 2026-12-19)
+
+The Settings tab **Node** becomes **Devices**. It regroups what the Node page shows today into four cards, in this order, each answering one question. The owner approved the page, including the three changes listed below and hiding the link on the phone path. The QR code stays "needs building" until the encoder dependency is approved. The Node's behaviour does not change: every control, message and state of `NodeSettings.tsx` keeps its wording and its conditions. What moves, what is new and what needs an approval is listed below, nothing else. The section id stays `node`, so a saved last page, the tour step and every link keep working. Preview: `docs/design/preview.html` (Devices page; use the theme buttons), and as images: ![The Devices page in light](devices-light.png) ![The Devices page in dark](devices-dark.png)
+
+| # | Card | Answers | Content |
+|---|---|---|---|
+| 1 | **This computer** | What is this computer in my setup? | Its name, a role line and this computer's sync line. Role line, in the words of ADR-0025 §10: "This computer is paired with ‹Node name›", "This computer is not paired with a Node", or, when it holds the role, "This computer is your Node". Sync line: today's `thisDeviceSyncText` (Syncing now, Up to date · synced …, Trying again soon, Sync stopped, Not synced yet), moved from this computer's row in the device list. **New, later:** the "also acts as your Node" controls of ADR-0025 §10 (screens A to D: **Move the Node here**, **Move the Node**, the laptop warning, **Keep running when Almend is closed**, shown only on the computer that holds the role). Built when ADR-0025's role switch is. |
+| 2 | **Your Node** | Is my Node working, and how do I reach it? | Today's Node card: its name with the **Online**, **Offline**, **Licence ended** or **Licence can't be used** badge, then the facts (version, licence with its trial and See Pro text, **Reached through**, **Who can connect** with the **Reachable from outside your network** badge, **Secrets kept in** with **Unprotected**, **Relay**, **Phone wake-ups**) and today's messages (not answering, sync retrying or stopped with **Sync now**, licence stopped with **See Pro**, the Node's own problem text). Two buttons, with today's conditions: **Unpair this device**, when the Node answered (today it is in this computer's row, which exists only then), and **Forget this Node**, when the Node is offline or has a problem. With no Node: the empty state "No Node paired" with its full text (including that the Node keeps chats, keys and memory unencrypted) and **Pair a Node**. When this computer is the Node, card 2 is not shown: card 1 says it. |
+| 3 | **Paired devices** | Which other devices can reach my data? | One row per device that is not this computer and not the Node: icon, name, kind (Desktop, Phone), today's line ("Last synced 2 min ago", "Last synced 26 Nov, 03:12", "Not synced yet"), and a **More for ‹name›** menu with **Remove device**. Empty and the Node answering: "No other devices paired yet. Choose Pair a device to add a phone or another computer." Node not answering: "The device list shows when your Node answers." (today's sentence; the app keeps no copy of the list). |
+| 4 | **Pair a new device** | How do I add a phone or another computer? | One sentence and a **Pair a device** button that opens the dialog below. Today the page only says to run `dn node pair` on the Node and open its link; that sentence stays as the dialog's second choice. |
+
+Cards 3 and 4 show only when this computer is paired with a Node or holds the role, as the device list does today.
+
+**What changes against today (approved)**
+
+1. **The device list loses two rows.** This computer and the Node are cards 1 and 2, not rows. This changes ADR-0025 §10 Screen 1, which lists them in "Devices" with a **Pair a device** button in the list header and visible **Remove device** buttons. The proposal moves the button to card 4 and keeps **Remove device** in the row menu as today. The list can now be empty while the Node is online, hence the new empty text.
+2. **Unpair this device** moves from this computer's row menu to card 2, same label, same confirm dialog.
+3. **The Node's row line** ("Last synced …" on the Node's own row) goes away; card 2's badge and facts say whether it answers.
+4. **This computer's name** is not in the overview when the Node is offline, unreadable or nothing is paired (the list is empty then). Card 1 needs it from the shell: one new field in the overview (`device_name()` exists in `node.rs`). A change of data, not of Node behaviour.
+5. **Section titles** "Settings › Node" in the two approved wording sections below and in ADR-0025 become "Settings › Devices"; their text is unchanged.
+
+**Pair a device (the dialog; all new).** Opens from card 4. Closing it, or `Esc`, cancels the offer, as `JoinNodeDialog` cancels a join. Focus: on open, the Phone/Computer radio group; on a new step, its heading; never on **They match**.
+
+1. **Choose a device** (radio group; **Phone** default, **Computer**).
+   - **Phone:** a QR code and "Open Almend on your phone, choose Pair a Node, and scan this code." The phone app owns that screen (ADR-0019). "The code works once and expires in 10 minutes", with the time left. Under it **Can't scan? Show the link**, which reveals the link as text only when chosen; the code is a live one-time secret, so it is not shown by default and has no Copy button.
+   - **Computer:** the link as text with **Copy link** (a link is the only way to reach a computer; copying is the person's act), "On the other computer, open Settings › Devices, choose Pair a Node and paste it.", and the command `dn node pair` as a second line for a Node with no app.
+   - States: **Making a code** (loading), **Couldn't make a code. ‹reason›** with **Try again**, **Your Node is busy with another pairing. Wait a moment, then try again.**, **This code expired.** with **Show a new code**, **Too many wrong attempts. This code stopped working.** with **Show a new code**, and **Waiting for your device to connect…** once something has scanned or opened it.
+2. **Check the numbers:** 12 digits in three groups of four, large, "Check that your phone shows the same numbers." and **They match** and **They don't match**. When the app started the pairing, the person confirms here (ADR-0014 §2: the device that started the pairing confirms); when `dn node pair` started it, the Node asks, as today. A mismatch ends with "Pairing stopped. Nothing was shared. Start again with a new code." and adds nothing.
+
+The QR holds the Node's address, its public key and a one-time 128-bit secret (ADR-0014 §2), always dark on white with a quiet zone so it scans in dark mode. **New work**, not wording: the app cannot start pairing today (`PairingOffer::new` is called only by `dn node pair`), so a "start pairing" message in `dn-node`, a command in the shell, and a QR encoder dependency (ADR-0014 lists one as a candidate; it is not in `docs/dependencies.md` and needs the lead's approval).
+
+**States** (each card covers loading, empty, ready, error, and warning where there is risk):
+
+| State | Page |
+|---|---|
+| Loading | Skeleton card shapes; no spinner over an area. |
+| Load error | Today's single call failed: the whole page shows the error with **Retry**, as now. |
+| No Node | Card 1 "This computer is not paired with a Node"; card 2 the empty state (and, once, the keys-may-remain warning of "Forget and Unpair" below); cards 3 and 4 absent. |
+| Ready | The four cards. |
+| Node offline | Card 2's badge is **Offline**, with today's warning "Your Node isn't answering. Last reached ‹time›. Changes made here are kept and sync when it's back." and **Retry**; **Forget this Node** shows. Card 3 says "The device list shows when your Node answers." Card 4's button is disabled, with "Pairing needs your Node to answer." beside it. |
+| Node problem | The problem text from the Node (refused this computer, wrong key, version mismatch, an answer the app doesn't understand) with **Retry**, at the top of card 2, as today. Card 4 disabled as for offline. |
+| Record can't be read | Card 2 is named "Your Node", shows "This computer's record of its Node can't be read. Choose Forget this Node to clear it." and **Forget this Node**; cards 3 and 4 are absent. |
+| Licence ended, or can't be used | Card 2 as today (badge, stopped-licence text, **See Pro**, the `dn node licence add` line). Card 4's button is disabled with "Pairing is off while the Node's licence can't be used." |
+| Sync retrying or stopped | Card 1's sync line, and card 2's message with **Sync now** when stopped, as today. |
+| Remove, Unpair, Forget | The existing confirm dialogs, toasts and in-dialog errors, unchanged. |
+
+**Rules**
+
+- Verb plus noun on buttons, sentence case, no full stops on labels. Wording already on screen is kept as is; the new wording above goes to the owner with this card.
+- **Unpair this device**, **Forget this Node** and **Remove device** are not primary buttons; each confirms.
+- Page heading `h1` "Devices"; each card an `h2`. (The preview nests the cards under its own page headings, so its levels are one lower.)
+- The dialog follows the Dialog component (focus trap, `Esc`, focus returns to **Pair a device**). Row menus follow DropdownMenu. The QR has `role="img"` and the name "Pairing code for your phone; the link is available under Can't scan?". The countdown is announced politely at 1 minute left and at expiry, not every second.
+- Narrow window: the cards stack as they do now; the QR stays 200 px; the dialog goes full screen as other medium dialogs do.
+- Right to left (ADR-0036, when built): the cards mirror; the QR and the check digits stay left to right.
+
+**When the code follows:** the nav label and icon (`SettingsView.tsx`; the icon is `Server` today), `App.test.tsx` (names and the heading "Node"), `NodeSettings.test.tsx` (the group name, and the tests that find **Unpair this device** in the row menu), the tour's "Show Node settings" text in all seven languages, `docs/user/node.md` and `docs/user/dn-cli.md` (every "Settings → Node" and "Your row in Devices"), and the two wording sections below. CHANGELOG entries and accepted ADRs stay as history; ADR-0025 gets a note.
+
 ### Node pairing and activation wording (approved by the project owner on 2026-12-14)
 
 Settings › Devices. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
