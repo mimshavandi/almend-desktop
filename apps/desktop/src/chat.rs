@@ -2355,8 +2355,12 @@ mod tests {
     /// Waits until the run is fully over: its row stored (not "streaming") *and* the chat's
     /// busy flag released. The flag is cleared just after the row is written, so waiting on
     /// the row alone let the next send hit "busy" (flaky on CI).
+    /// How many 5 ms polls a wait gets: 20 s, so a busy machine doesn't fail a test that a
+    /// quiet one passes in a few milliseconds.
+    const POLLS: u32 = 4000;
+
     async fn wait_idle(state: &AppState, conv: Id) {
-        for _ in 0..600 {
+        for _ in 0..POLLS {
             let streaming = state.is_generating(conv) || {
                 let db = state.db().unwrap();
                 store::list_messages(&db, conv)
@@ -3493,7 +3497,7 @@ mod tests {
         let (_e, s2) = sink();
         let second = send(&st, conv.id, "two".into(), s2).unwrap();
         // Let the stopped run finish and release; it must not free the new run's slot.
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             let m = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
             if m.iter()
                 .any(|m| m.id == first.assistant_message.id && m.status == MessageStatus::Cancelled)
@@ -3517,7 +3521,14 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let started = send(&st, conv.id, "hello".into(), s1).unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Wait for the first text rather than a fixed time: a busy machine is slow to start.
+        for _ in 0..POLLS {
+            let msgs = st.list_messages(conv.id).unwrap();
+            if msgs.get(1).is_some_and(|m| !m.text().is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let msgs = st.list_messages(conv.id).unwrap();
         let live = &msgs[1];
         assert_eq!(live.id, started.assistant_message.id);
@@ -4005,7 +4016,7 @@ mod tests {
         let (events, s1) = sink();
         let started = send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -4074,7 +4085,7 @@ mod tests {
         send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let mut tool = None;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             tool = store::list_messages(&st.db().unwrap(), conv.id)
                 .unwrap()
                 .into_iter()
@@ -4175,7 +4186,7 @@ mod tests {
         let (events, s1) = sink();
         send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -4240,7 +4251,7 @@ mod tests {
     async fn turn(st: &Arc<AppState>, conv: Id, text: &str) -> (TurnStarted, Vec<ChatEvent>) {
         let (events, s) = sink();
         let started = send(st, conv, text.into(), s).unwrap();
-        for _ in 0..400 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -6669,7 +6680,7 @@ mod tests {
         let (events, s) = sink();
         let r = send_block(st, conv, holder, "b1", &action, s);
         if r.is_ok() {
-            for _ in 0..400 {
+            for _ in 0..POLLS {
                 if events
                     .lock()
                     .unwrap()
