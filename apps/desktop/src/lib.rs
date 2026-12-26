@@ -32,6 +32,7 @@ pub mod definitions;
 pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
+pub mod docs_reader;
 pub mod error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]

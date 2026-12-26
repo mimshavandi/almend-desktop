@@ -249,6 +249,8 @@ pub struct AppState {
     data_dir: Option<std::path::PathBuf>,
     /// The sandbox launcher to use; the one next to this program unless a test sets another.
     sandbox_launcher: Option<std::path::PathBuf>,
+    /// Reads the documents attached to chats, in a helper process (#1190).
+    pub docs: dn_docs::Client,
     /// The sandbox for local tool servers (ADR-0021 Amendment A), checked on first use.
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
@@ -489,6 +491,7 @@ impl AppState {
             local_servers: crate::mcp::local_servers_allowed(),
             data_dir: None,
             sandbox_launcher: crate::sandbox::launcher_path(),
+            docs: crate::docs_reader::client(),
             sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
             node: Default::default(),
