@@ -58,6 +58,7 @@ dn-agent = { path = "crates/dn-agent", version = "0.1.0" }
 dn-blocks = { path = "crates/dn-blocks", version = "0.1.0" }
 dn-modelcheck = { path = "crates/dn-modelcheck", version = "0.1.0" }
 dn-data = { path = "crates/dn-data", version = "0.1.0" }
+dn-docs = { path = "crates/dn-docs", version = "0.1.0" }
 dn-secrets = { path = "crates/dn-secrets", version = "0.1.0" }
 dn-licence = { path = "crates/dn-licence", version = "0.1.0" }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "job-object"] }
@@ -91,6 +92,10 @@ hpke = { version = "0.15.2", default-features = false, features = ["alloc", "x25
 # (RFC 7250). Both are already in the tree through reqwest; same versions, aws-lc-rs provider.
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+
+# Never set `panic = "abort"` in any profile: dn-docs relies on catching the PDF reader's panics
+# (it panics on some damaged files) and on a read thread that can fail alone; with abort, a
+# crafted document would close the app.
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

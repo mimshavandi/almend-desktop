@@ -391,7 +391,13 @@ export function ApprovalCard({
           <ul className="dn-help">
             {read.map((r) => (
               <li key={`${r.kind}/${r.name}`}>
-                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search"
+                  ? "Web search"
+                  : r.kind === "addon"
+                    ? "Add-on"
+                    : r.kind === "document"
+                      ? "Attached document"
+                      : "Tool server"}
                 {r.kind === "web_search" ? "" : ` · ${r.name}`}
               </li>
             ))}

@@ -2,9 +2,9 @@
 //!
 //! - **Anthropic:** `GET models/{id}`, `max_input_tokens`; the table below where the API
 //!   doesn't give it.
-//! - **OpenAI:** its models API doesn't report it, so a small table of
-//!   published sizes ([`PUBLISHED`]), each with its source and the date it was checked. It's
-//!   kept current by hand; a release check flags entries older than [`MAX_AGE_DAYS`] (#352).
+//! - **OpenAI:** its models API doesn't report it, so each chat model's `max_input_tokens`
+//!   from LiteLLM's table at a pinned commit ([`openai_context`]), regenerated at release by
+//!   `scripts/models/openai_context.py`. Nothing is downloaded at build or run time.
 //! - **Gemini:** `GET models/{id}`, input plus output limit.
 //! - **OpenAI-compatible servers:** the context the server has the model loaded with:
 //!   - llama.cpp `llama-server`: `GET /props`;
@@ -82,34 +82,6 @@ pub const PUBLISHED: &[Published] = &[
         checked: "2026-11-28",
     },
     Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-6.2-astra",
-        tokens: 1_050_000,
-        source: "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
-        checked: "2026-11-28",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-6.2-sol",
-        tokens: 1_050_000,
-        source: "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
-        checked: "2026-11-28",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-6.1-terra",
-        tokens: 1_050_000,
-        source: "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-        checked: "2026-11-28",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-6-luna",
-        tokens: 1_050_000,
-        source: "https://developers.openai.com/api/docs/models/gpt-6-luna",
-        checked: "2026-11-28",
-    },
-    Published {
         kind: ProviderKind::Anthropic,
         id: "claude-opus-4-1",
         tokens: 200_000,
@@ -165,62 +137,6 @@ pub const PUBLISHED: &[Published] = &[
         source: "https://docs.anthropic.com/en/docs/about-claude/models/overview",
         checked: "2026-11-27",
     },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-4.1",
-        tokens: 1_047_576,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-4.1-mini",
-        tokens: 1_047_576,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-4.1-nano",
-        tokens: 1_047_576,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-4o",
-        tokens: 128_000,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "gpt-4o-mini",
-        tokens: 128_000,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "o3",
-        tokens: 200_000,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "o3-mini",
-        tokens: 200_000,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
-    Published {
-        kind: ProviderKind::OpenAi,
-        id: "o4-mini",
-        tokens: 200_000,
-        source: "https://platform.openai.com/docs/models",
-        checked: "2026-11-27",
-    },
 ];
 
 /// Whether `rest` (what follows an entry's id) is a date or `-latest`.
@@ -242,6 +158,16 @@ pub fn published(kind: ProviderKind, model_id: &str) -> Option<u32> {
         .filter(|p| p.kind == kind && model_id.starts_with(p.id))
         .find(|p| version_suffix(&model_id[p.id.len()..]))
         .map(|p| p.tokens)
+}
+
+/// An OpenAI model's input limit from the generated LiteLLM table
+/// (`scripts/models/openai_context.py`): exact ids only, as it lists dated versions itself.
+/// A model that isn't there is unknown.
+pub fn openai_context(model_id: &str) -> Option<u32> {
+    let t = crate::openai_context::OPENAI_CONTEXT;
+    t.binary_search_by(|(id, _)| (*id).cmp(model_id))
+        .ok()
+        .map(|i| t[i].1)
 }
 
 /// What `inner` knows about `model`'s context, cached once known.
@@ -266,8 +192,9 @@ pub(crate) async fn resolve(inner: &Inner, model: &ModelRef) -> ModelLimits {
             None => published(inner.cfg.kind, model_id)
                 .map(|n| ModelLimits::known(n, LimitSource::Published)),
         },
-        ProviderKind::OpenAi => published(inner.cfg.kind, model_id)
-            .map(|n| ModelLimits::known(n, LimitSource::Published)),
+        ProviderKind::OpenAi => {
+            openai_context(model_id).map(|n| ModelLimits::known(n, LimitSource::Published))
+        }
         ProviderKind::Gemini => gemini(inner, model_id).await,
         ProviderKind::OpenAiCompatible => server(inner, model_id).await,
     };
@@ -475,25 +402,27 @@ mod tests {
         assert_eq!(published(a, "claude-sonnet-4-5-20250929"), Some(200_000));
         assert_eq!(published(a, "claude-3-5-sonnet-latest"), Some(200_000));
         assert_eq!(published(a, "claude-sonnet-4-20250514"), Some(200_000));
-        let o = ProviderKind::OpenAi;
-        assert_eq!(published(o, "gpt-4.1-2025-04-14"), Some(1_047_576));
-        assert_eq!(published(o, "gpt-4.1-mini"), Some(1_047_576));
-        assert_eq!(published(o, "gpt-4o-mini"), Some(128_000));
         assert_eq!(published(a, "claude-opus-5-5"), Some(1_000_000));
-        assert_eq!(published(o, "gpt-6.2-sol"), Some(1_050_000));
-        assert_eq!(published(o, "gpt-6-luna"), Some(1_050_000));
         // Not a version of an entry: unknown, never the nearest match.
-        for id in [
-            "gpt-4o-audio-preview",
-            "gpt-5-chat",
-            "claude-sonnet-4-5-x",
-            "o3-pro",
-            "gpt-4.1-mini-x",
-        ] {
-            assert_eq!(published(o, id).or(published(a, id)), None, "{id}");
+        for id in ["claude-sonnet-4-5-x", "claude-x"] {
+            assert_eq!(published(a, id), None, "{id}");
         }
         // Another provider's table doesn't apply.
-        assert_eq!(published(ProviderKind::OpenAiCompatible, "gpt-4o"), None);
+        assert_eq!(published(ProviderKind::OpenAi, "claude-opus-5-5"), None);
+    }
+
+    #[test]
+    fn openai_sizes_come_from_the_generated_table_exact_ids_only() {
+        assert_eq!(openai_context("gpt-5"), Some(272_000));
+        assert_eq!(openai_context("gpt-4.1"), Some(1_047_576));
+        assert_eq!(openai_context("o4-mini"), Some(200_000));
+        // Not in the table: unknown, never the nearest entry.
+        for id in ["gpt-5-x", "gpt-4.1-mini-x", "claude-opus-5-5", ""] {
+            assert_eq!(openai_context(id), None, "{id}");
+        }
+        // Sorted, so the lookup finds every entry.
+        let t = crate::openai_context::OPENAI_CONTEXT;
+        assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     /// Days since 1970-01-01 for a `YYYY-MM-DD` date (proleptic Gregorian), or `None`.

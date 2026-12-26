@@ -612,6 +612,10 @@ pub struct ModelOption {
     pub available: bool,
     /// Why it is not available, if it is not.
     pub note: Option<String>,
+    /// The thinking levels a chat can pick for this model, in menu order; empty: no control.
+    pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
+    /// Whether the model thinks at its lowest level too (it lists no `off`).
+    pub thinking_always_on: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -725,6 +729,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             available: true,
             note: None,
+            thinking_levels: vec![],
+            thinking_always_on: false,
         });
     }
     if let Some(local) = &registry.local {
@@ -737,6 +743,8 @@ pub fn catalog(
                 capabilities: e.capabilities.clone(),
                 available: fits,
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
         }
     }
@@ -760,6 +768,7 @@ pub fn catalog(
             continue;
         }
         for m in registry.listed_models(p.id) {
+            let levels = dn_providers::thinking_levels(p.kind, &m);
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
                 available: true,
@@ -767,6 +776,8 @@ pub fn catalog(
                 model_ref: format!("byok:{}:{m}", p.id),
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
+                thinking_always_on: dn_providers::thinking_always_on(&levels),
+                thinking_levels: levels,
             });
         }
     }
@@ -783,6 +794,7 @@ pub fn catalog(
         let (ModelRef::Byok { model_id, .. }, Some(def)) = (&chosen, provider_of(&chosen)) else {
             continue;
         };
+        let levels = dn_providers::thinking_levels(def.kind, model_id);
         models.push(ModelOption {
             label: format!("{} · {model_id}", def.name),
             available: false,
@@ -790,6 +802,8 @@ pub fn catalog(
             model_ref: r,
             source: ModelSource::Byok,
             capabilities: vec![Capability::Chat],
+            thinking_always_on: dn_providers::thinking_always_on(&levels),
+            thinking_levels: levels,
         });
     }
     let mut remote_servers = Vec::new();
@@ -807,6 +821,8 @@ pub fn catalog(
                 capabilities: vec![remote_capability(m)],
                 available: true,
                 note: None,
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),
@@ -1019,6 +1035,53 @@ mod tests {
         )]));
         let r = row(&reg);
         assert!(r.available && r.note.is_none());
+    }
+
+    #[test]
+    fn catalog_models_list_their_thinking_levels() {
+        use dn_core::chat::ThinkingLevel::*;
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        keys.set("gemini", &Secret::new("x")).unwrap();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "box",
+                "http://localhost:11434/v1",
+                vec![rm("qwen3:8b", Some(true), None)],
+            )],
+            ..Default::default()
+        };
+        let reg = ModelRegistry::default();
+        reg.set_remote_servers(&settings.remote_servers);
+        reg.set_provider_models(&BTreeMap::from([
+            (
+                "anthropic".to_string(),
+                vec!["claude-sonnet-5-5".to_string()],
+            ),
+            ("gemini".to_string(), vec!["gemini-2.5-flash".to_string()]),
+        ]));
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        let of = |r: &str| {
+            let m = c.models.iter().find(|m| m.model_ref == r).expect(r);
+            (m.thinking_levels.clone(), m.thinking_always_on)
+        };
+        assert_eq!(
+            of("byok:anthropic:claude-sonnet-5-5"),
+            (vec![Low, Medium, High, Max], true)
+        );
+        assert_eq!(
+            of("byok:gemini:gemini-2.5-flash"),
+            (vec![Off, Low, Medium, High], false)
+        );
+        let remote = c
+            .models
+            .iter()
+            .find(|m| m.source == ModelSource::Remote)
+            .unwrap();
+        assert!(remote.thinking_levels.is_empty() && !remote.thinking_always_on);
+        // Present on every model, also when empty.
+        let json = serde_json::to_value(remote).unwrap();
+        assert_eq!(json["thinking_levels"], serde_json::json!([]));
     }
 
     #[test]

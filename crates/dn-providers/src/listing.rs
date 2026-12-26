@@ -88,6 +88,7 @@ mod tests {
             tool_calls: None,
             embedding: None,
             runs_remotely: None,
+            thinking_levels: vec![],
         }
     }
 

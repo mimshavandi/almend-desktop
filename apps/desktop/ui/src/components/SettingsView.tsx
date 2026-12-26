@@ -1,4 +1,4 @@
-import { Activity, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Activity, BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -55,6 +55,7 @@ import { SandboxPermissionCard } from "./SandboxPermission";
 import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
+import { PlanSettings } from "./PlanSettings";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
@@ -68,7 +69,7 @@ import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
-export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons" | "about";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "plan" | "addons" | "about";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -95,6 +96,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
   { id: "node", label: "Devices", icon: MonitorSmartphone },
+  { id: "plan", label: "Plan", icon: BadgeCheck },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
   { id: "about", label: "About", icon: Info },
@@ -390,6 +392,7 @@ export function SettingsView({
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
+          {section === "plan" && <PlanSettings api={api} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}
               api={api}

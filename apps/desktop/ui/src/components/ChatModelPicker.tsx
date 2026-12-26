@@ -46,7 +46,7 @@ function missingProviderModel(catalog: ModelCatalog, ref: string): ModelCatalog[
   if (scheme !== "byok" || p === undefined || p.key !== "saved") return undefined;
   const modelId = rest.join(":");
   const note = p.models_error ?? (p.models_listing ? `Still listing ${p.name}'s models` : `No longer offered by ${p.name}`);
-  return { model_ref: ref, label: `${p.name} · ${modelId}`, source: "byok", capabilities: ["chat"], available: false, note };
+  return { model_ref: ref, label: `${p.name} · ${modelId}`, source: "byok", capabilities: ["chat"], available: false, note, thinking_levels: [], thinking_always_on: false };
 }
 
 /** The chat models set up, grouped by where they run: this device, then each provider or server. */

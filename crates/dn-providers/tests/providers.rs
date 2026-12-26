@@ -70,6 +70,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         tool_call_id: None,
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     });
     req.messages.push(ChatMessage {
         role: Role::Tool,
@@ -80,6 +81,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         tool_call_id: Some(call_id.into()),
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     });
     req
 }
@@ -557,6 +559,7 @@ async fn anthropic_streams_text_and_thinking() {
             Usage {
                 input_tokens: 21,
                 output_tokens: 18,
+                thinking: Some(dn_core::chat::ThinkingLevel::Medium),
                 ..Default::default()
             }
         )
@@ -679,14 +682,7 @@ async fn anthropic_temperature_only_where_the_model_takes_it() {
 /// effort instead of dropping to the lowest mid-turn.
 #[tokio::test]
 async fn anthropic_continuation_keeps_the_effort_of_a_model_that_always_thinks() {
-    for (model, thinking, effort) in [
-        ("claude-opus-4-7", json!({"type": "disabled"}), None),
-        (
-            "claude-opus-5-5",
-            json!({"type": "adaptive", "display": "summarized"}),
-            None,
-        ),
-    ] {
+    for (model, thinking, effort) in [("claude-opus-4-7", json!({"type": "disabled"}), None)] {
         let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
         let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
         let mut req = request(&format!("byok:anthropic:{model}"), "chat.reply");
@@ -697,6 +693,43 @@ async fn anthropic_continuation_keeps_the_effort_of_a_model_that_always_thinks()
         assert_eq!(b["thinking"], thinking, "{model}");
         assert_eq!(b["output_config"]["effort"].as_str(), effort, "{model}");
     }
+}
+
+/// A model that always thinks can't continue a tool turn whose thinking was lost (a
+/// restart): it fails before sending, with Retry; with its thinking it goes on thinking.
+#[tokio::test]
+async fn anthropic_always_thinking_model_without_its_thinking_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-5-5", "chat.reply");
+    req.reasoning = Reasoning::On;
+    let mut req = with_tool_history(req, "call_1");
+    let err = collect(&*p, req.clone()).await.unwrap_err();
+    let CoreError::ModelUnavailable {
+        user_message,
+        recovery,
+        ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert!(user_message.contains("restarted"), "{user_message}");
+    assert!(
+        recovery
+            .iter()
+            .any(|r| matches!(r, RecoveryAction::Retry { .. }))
+    );
+    assert!(srv.requests().is_empty(), "nothing sent");
+    let turn = req.messages.len() - 2;
+    req.messages[turn].provider_state = Some(dn_core::chat::ProviderState {
+        provider_id: "anthropic".into(),
+        model_id: "claude-opus-5-5".into(),
+        data: json!([{"type": "thinking", "thinking": "t", "signature": "s"}]),
+    });
+    collect(&*p, req).await.unwrap();
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(b["messages"][1]["content"][0]["type"], "thinking");
 }
 
 /// A refused thinking setting on an adaptive model fails clearly: never dropped and sent
@@ -737,6 +770,161 @@ async fn anthropic_refused_thinking_budget_is_not_retried_without_it() {
     assert_eq!(srv.requests().len(), 1, "not retried");
 }
 
+#[tokio::test]
+async fn gemini_refused_thinking_level_is_not_retried_without_it() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"error":{"code":400,"message":"Invalid JSON payload: Unknown name \"thinkingConfig\"","status":"INVALID_ARGUMENT"}}"#,
+    )])
+    .await;
+    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
+    let mut req = request("byok:gemini:gemini-2.5-flash", "chat.reply");
+    req.thinking = Some(dn_core::chat::ThinkingLevel::High);
+    assert!(collect(&*p, req).await.is_err());
+    assert_eq!(srv.requests().len(), 1, "not retried");
+}
+
+/// A chosen level holds on the tool-result continuation: the turn's signed thinking comes
+/// back with it, first in the assistant turn, and the ids sent are the provider's own.
+#[tokio::test]
+async fn anthropic_chosen_thinking_holds_on_a_tool_continuation() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/thinking_tool_call.sse"),
+        Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-4-7", "chat.reply");
+    req.tools = vec![weather_tool()];
+    req.thinking = Some(dn_core::chat::ThinkingLevel::High);
+    let evs = collect(&*p, req.clone()).await.unwrap();
+    let c = calls(&evs);
+    assert_eq!(c.len(), 1);
+    // The thinking comes back as in-memory state on the assistant turn, not in the ids.
+    assert_eq!(c[0].id, "toolu_REDACTED01");
+    let state = evs
+        .iter()
+        .find_map(|e| match e {
+            StreamEvent::ProviderState { state } => Some(state.clone()),
+            _ => None,
+        })
+        .expect("provider state");
+    let mut req2 = with_tool_history(req.clone(), &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state.clone());
+    let evs2 = collect(&*p, req2.clone()).await.unwrap();
+    assert_eq!(
+        done(&evs2).1.thinking,
+        Some(dn_core::chat::ThinkingLevel::High)
+    );
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(b["output_config"]["effort"], "high");
+    let t = &b["messages"][1];
+    assert_eq!(t["role"], "assistant");
+    assert_eq!(t["content"][0]["type"], "thinking");
+    assert_eq!(t["content"][0]["thinking"], "Need the weather.");
+    assert_eq!(t["content"][0]["signature"], "c2lnLVJFREFDVEVE");
+    assert_eq!(t["content"][1]["type"], "tool_use");
+    assert_eq!(t["content"][1]["id"], "toolu_REDACTED01");
+    assert_eq!(
+        b["messages"][2]["content"][0]["tool_use_id"],
+        "toolu_REDACTED01"
+    );
+    // It never serializes, so it can't reach storage or an export.
+    let json = serde_json::to_string(&req2.messages[turn]).unwrap();
+    assert!(!json.contains("Need the weather"), "{json}");
+    // Another model's state isn't read: without it the continuation can't think, and says so.
+    let mut other = state;
+    other.model_id = "claude-opus-4-6".into();
+    let mut req3 = with_tool_history(req, &c[0].id);
+    req3.messages[turn].provider_state = Some(other);
+    let evs3 = collect(&*p, req3).await.unwrap();
+    assert_eq!(
+        done(&evs3).1.thinking,
+        Some(dn_core::chat::ThinkingLevel::Off)
+    );
+    let b3 = &srv.requests()[2].body;
+    assert_eq!(b3["thinking"]["type"], "disabled");
+    assert_eq!(b3["messages"][1]["content"][0]["type"], "tool_use");
+}
+
+fn provider_state_of(evs: &[StreamEvent]) -> Option<dn_core::chat::ProviderState> {
+    evs.iter().find_map(|e| match e {
+        StreamEvent::ProviderState { state } => Some(state.clone()),
+        _ => None,
+    })
+}
+
+/// A model that always thinks may make a tool turn without a thinking block: its state
+/// (with no blocks) still comes back, so the live continuation goes on and doesn't fail
+/// as if Almend had restarted.
+#[tokio::test]
+async fn an_always_thinking_tool_turn_without_thinking_goes_on() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/tool_call.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-5-5", "chat.reply");
+    req.tools = vec![weather_tool()];
+    let evs = collect(&*p, req.clone()).await.unwrap();
+    let state = provider_state_of(&evs).expect("state, with no blocks");
+    assert_eq!(state.data, json!([]));
+    let c = calls(&evs);
+    let mut req2 = with_tool_history(req, &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state);
+    collect(&*p, req2).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(b["messages"][1]["content"][0]["type"], "tool_use");
+}
+
+/// Redacted thinking goes back as it came, and a block without a signature is sent as it
+/// is (the provider decides).
+#[tokio::test]
+async fn redacted_thinking_round_trips() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/redacted_tool_call.sse"),
+        Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-4-7", "chat.reply");
+    req.tools = vec![weather_tool()];
+    req.thinking = Some(dn_core::chat::ThinkingLevel::High);
+    let evs = collect(&*p, req.clone()).await.unwrap();
+    let mut state = provider_state_of(&evs).expect("state");
+    assert_eq!(
+        state.data,
+        json!([{"type": "redacted_thinking", "data": "RU5DUllQVEVE"}])
+    );
+    let c = calls(&evs);
+    let mut req2 = with_tool_history(req, &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state.clone());
+    collect(&*p, req2.clone()).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(
+        b["messages"][1]["content"][0],
+        json!({"type": "redacted_thinking", "data": "RU5DUllQVEVE"})
+    );
+    // A thinking block without a signature.
+    state.data = json!([{"type": "thinking", "thinking": "t"}]);
+    req2.messages[turn].provider_state = Some(state);
+    collect(&*p, req2).await.unwrap();
+    assert_eq!(
+        srv.requests()[2].body["messages"][1]["content"][0],
+        json!({"type": "thinking", "thinking": "t"})
+    );
+}
+
 /// Structured output keeps its format next to the effort of a model that always thinks.
 #[tokio::test]
 async fn anthropic_structured_output_on_an_always_thinking_model() {
@@ -769,6 +957,7 @@ async fn anthropic_reports_cache_reads_and_writes() {
             output_tokens: 18,
             cached_input_tokens: 3400,
             cache_write_tokens: 1200,
+            thinking: Some(dn_core::chat::ThinkingLevel::Medium),
             ..Default::default()
         }
     );
@@ -861,6 +1050,7 @@ async fn anthropic_tool_call_round_trip() {
             Usage {
                 input_tokens: 402,
                 output_tokens: 54,
+                thinking: Some(dn_core::chat::ThinkingLevel::Off),
                 ..Default::default()
             }
         )
@@ -929,6 +1119,7 @@ async fn gemini_streams_text_and_thoughts() {
             Usage {
                 input_tokens: 8,
                 output_tokens: 24,
+                thinking: Some(dn_core::chat::ThinkingLevel::Medium),
                 ..Default::default()
             }
         )
@@ -1896,4 +2087,185 @@ async fn gemini_without_native_search_sends_no_search_tool() {
         .await
         .unwrap();
     assert!(srv.requests()[0].body.get("tools").is_none());
+}
+
+// ---------- Per-chat thinking level ----------
+
+/// A chosen level is sent as the vendor spells it, and beats the caller policy.
+#[tokio::test]
+async fn a_chosen_thinking_level_is_sent_as_it_is() {
+    use dn_core::chat::ThinkingLevel::*;
+    let cases = [
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Max,
+            "/thinking",
+            json!({"type": "adaptive", "display": "summarized"}),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Max,
+            "/output_config/effort",
+            json!("max"),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Off,
+            "/thinking",
+            json!({"type": "disabled"}),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-sonnet-4-5",
+            Low,
+            "/thinking/budget_tokens",
+            json!(1024),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-sonnet-4-5",
+            High,
+            "/thinking/budget_tokens",
+            json!(8192),
+        ),
+        (
+            ProviderKind::OpenAi,
+            "openai/text.sse",
+            "gpt-5.1",
+            Low,
+            "/reasoning/effort",
+            json!("low"),
+        ),
+        (
+            ProviderKind::OpenAi,
+            "openai/text.sse",
+            "o3",
+            High,
+            "/reasoning/effort",
+            json!("high"),
+        ),
+        (
+            ProviderKind::Gemini,
+            "gemini/text.sse",
+            "gemini-3-flash-preview",
+            Minimal,
+            "/generationConfig/thinkingConfig/thinkingLevel",
+            json!("minimal"),
+        ),
+        (
+            ProviderKind::Gemini,
+            "gemini/text.sse",
+            "gemini-2.5-flash",
+            High,
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            json!(24576),
+        ),
+    ];
+    for (kind, fixture, model, level, path, want) in cases {
+        let srv = serve(vec![Reply::sse(fixture)]).await;
+        let id = match kind {
+            ProviderKind::Anthropic => "anthropic",
+            ProviderKind::OpenAi => "openai",
+            _ => "gemini",
+        };
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        // A caller that would not think on its own.
+        let mut req = request(&format!("byok:{id}:{model}"), "chat.title");
+        req.thinking = Some(level);
+        let _ = collect(&*p, req).await;
+        let b = &srv.requests()[0].body;
+        assert_eq!(b.pointer(path), Some(&want), "{model} {level:?}");
+    }
+}
+
+/// A level the model doesn't take is refused before anything is sent.
+#[tokio::test]
+async fn a_thinking_level_the_model_does_not_take_is_refused() {
+    use dn_core::chat::ThinkingLevel::*;
+    for (kind, id, model, level) in [
+        (ProviderKind::Anthropic, "anthropic", "claude-opus-5-5", Off),
+        (ProviderKind::OpenAi, "openai", "o3", Off),
+        (
+            ProviderKind::Gemini,
+            "gemini",
+            "gemini-3-pro-preview",
+            Medium,
+        ),
+        (ProviderKind::OpenAi, "openai", "gpt-5-pro", Low),
+        (ProviderKind::OpenAi, "openai", "o1-mini", Low),
+        (ProviderKind::OpenAi, "openai", "gpt-5-chat-latest", Medium),
+    ]
+    .into_iter()
+    .chain(
+        // A compatible server has no thinking control: every level is refused, and no
+        // reasoning field (or anything else) is sent.
+        [Off, Minimal, Low, Medium, High, Max]
+            .map(|l| (ProviderKind::OpenAiCompatible, "local", "qwen3", l)),
+    ) {
+        let srv = serve(vec![]).await;
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        let mut req = request(&format!("byok:{id}:{model}"), "chat.reply");
+        req.thinking = Some(level);
+        let err = collect(&*p, req).await.unwrap_err();
+        let CoreError::ModelUnavailable { user_message, .. } = err else {
+            panic!("{model}: {err:?}");
+        };
+        let empty = dn_providers::thinking_levels(kind, model).is_empty();
+        if empty {
+            assert!(
+                user_message.contains("has no thinking control"),
+                "{user_message}"
+            );
+        } else {
+            assert!(user_message.contains("it takes "), "{user_message}");
+        }
+        assert!(srv.requests().is_empty(), "{model}: nothing sent");
+    }
+}
+
+/// The efforts OpenAI models take: none for the chat and older o1 models, only high for
+/// gpt-5-pro (also when the policy would ask for less), and what the level map reports.
+#[tokio::test]
+async fn openai_effort_only_where_the_model_takes_it() {
+    for (model, effort, level) in [
+        ("gpt-5-chat-latest", None, None),
+        ("o1-mini", None, None),
+        (
+            "gpt-5-pro",
+            Some("high"),
+            Some(dn_core::chat::ThinkingLevel::High),
+        ),
+        (
+            "gpt-5",
+            Some("low"),
+            Some(dn_core::chat::ThinkingLevel::Low),
+        ),
+    ] {
+        let srv = serve(vec![Reply::sse("openai/text.sse")]).await;
+        let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+        let evs = collect(&*p, request(&format!("byok:openai:{model}"), "chat.title"))
+            .await
+            .unwrap();
+        let b = &srv.requests()[0].body;
+        assert_eq!(b["reasoning"]["effort"].as_str(), effort, "{model}");
+        assert_eq!(done(&evs).1.thinking, level, "{model}");
+    } // The run cut off at the token limit reports its level too.
+    let srv = serve(vec![Reply::sse("openai/length_tool_call.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-5", "chat.reply");
+    req.thinking = Some(dn_core::chat::ThinkingLevel::High);
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(done(&evs).0, FinishReason::Length);
+    assert_eq!(
+        done(&evs).1.thinking,
+        Some(dn_core::chat::ThinkingLevel::High)
+    );
 }

@@ -1,4 +1,4 @@
-import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from "lucide-react";
+import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings, VenetianMask } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
@@ -35,6 +35,8 @@ interface Props {
   /** Settings is open (any page). */
   settingsOpen: boolean;
   onNew: () => void;
+  /** Starts an incognito chat (after the one-time note). */
+  onNewIncognito: () => void;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
   /** Moves a chat into a project, or out of one with `null` (with Undo). */
@@ -91,6 +93,11 @@ export function Sidebar(p: Props) {
         <MessageSquarePlus {...ICON} aria-hidden="true" />
         New chat
         <kbd>{mod}N</kbd>
+      </button>
+
+      <button type="button" className="nav" onClick={p.onNewIncognito} data-testid="new-incognito-chat">
+        <VenetianMask {...ICON} aria-hidden="true" />
+        Incognito chat
       </button>
 
       <button
@@ -385,6 +392,12 @@ function ChatRow({
         onClick={() => onOpen(c.id)}
         title={projectName === null ? c.title : `${c.title} · ${projectName}`}
       >
+        {c.incognito && (
+          <>
+            <VenetianMask {...ICON} aria-hidden="true" className="conv-incognito" />
+            <span className="dn-visually-hidden">Incognito chat: </span>
+          </>
+        )}
         <span className="conv-title">{c.title}</span>
         {projectName !== null && <span className="conv-tag">· {projectName}</span>}
       </button>
@@ -404,6 +417,7 @@ function ChatRow({
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
           onDelete: () => onDelete(c),
+          incognito: c.incognito,
           pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
