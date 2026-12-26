@@ -1119,12 +1119,13 @@ impl RunTools {
                 }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            let out = if let Ok(ap) = &result {
-                // The result may carry lines of the page (`changed`), so it carries the page's
-                // origins like `artifact_view` does: reading what came from outside taints the run.
-                let origins = if ap.changed.is_some() {
+            let out = match &result {
+                Ok(ap) if ap.changed.is_some() => {
+                    // The result carries lines of the page (`changed`), so it carries the page's
+                    // origins like `artifact_view` does: reading what came from outside taints
+                    // the run.
                     let (state, id) = (Arc::clone(&a.state), ap.artifact_id);
-                    tauri::async_runtime::spawn_blocking(move || {
+                    let origins = tauri::async_runtime::spawn_blocking(move || {
                         let db = state.db().map_err(|e| e.message)?;
                         ArtifactStore::new(&db)
                             .view_origins(id)
@@ -1132,26 +1133,28 @@ impl RunTools {
                     })
                     .await
                     .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-                } else {
-                    Ok(Default::default())
-                };
-                match origins {
-                    Ok(o) => ToolOutput::text(text).with_origins(o),
-                    Err(e) => {
-                        tracing::warn!("artifact origins failed: {e}");
-                        ToolOutput::error(
-                            "The artifact was saved, but its origins couldn't be read.",
-                        )
-                    }
+                    .and_then(|r| r);
+                    update_output(text, origins)
                 }
-            } else {
-                ToolOutput::error(text)
+                Ok(_) => ToolOutput::text(text),
+                Err(_) => ToolOutput::error(text),
             };
             // An artifact is made in this chat, from this chat: its kept copy goes with the
             // chat, like the artifact itself.
             Ok(capped(&a.state, call, ctx, out))
         })
+    }
+}
+
+/// The result of a saved update that carries lines of the page: with the page's origins, or an
+/// error when they cannot be read (the lines must not reach the model untagged).
+fn update_output(text: String, origins: Result<dn_core::origin::Origins, String>) -> ToolOutput {
+    match origins {
+        Ok(o) => ToolOutput::text(text).with_origins(o),
+        Err(e) => {
+            tracing::warn!("artifact origins failed: {e}");
+            ToolOutput::error("The artifact was saved, but its origins couldn't be read.")
+        }
     }
 }
 
@@ -1165,6 +1168,61 @@ fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_result_with_page_lines_carries_the_pages_origins() {
+        use dn_artifacts::{ArtifactStore, OpContext};
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let store = ArtifactStore::new(&conn);
+        let mail = OriginId::mcp("gmail").unwrap();
+        let tagged = OpContext::model(None).with_origins(Origins::one(
+            mail.clone(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 1_000,
+            },
+        ));
+        let conv = dn_core::Id::new();
+        let a = store
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "T",
+                "<p>one</p>\n",
+                &[],
+                &[],
+                &tagged,
+            )
+            .unwrap();
+        let done = store
+            .update(
+                conv,
+                a.artifact_id,
+                None,
+                "one",
+                "two",
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert!(done.changed.is_some());
+        let out = update_output(
+            "saved".into(),
+            store
+                .view_origins(done.artifact_id)
+                .map_err(|e| e.to_string()),
+        );
+        assert!(!out.is_error);
+        assert!(
+            out.origins.get(&mail).is_some(),
+            "the update result must be tagged"
+        );
+        let failed = update_output("saved".into(), Err("db".into()));
+        assert!(failed.is_error && failed.origins.get(&mail).is_none());
+    }
 
     #[test]
     fn the_guide_tool_serves_the_doc_guide_and_refuses_what_it_does_not_know() {
