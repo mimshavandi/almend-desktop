@@ -74,6 +74,7 @@ pub fn migrations() -> &'static [&'static str] {
         space::request::MIGRATION,
         space::removal::MIGRATION,
         space::marks::MIGRATION,
+        space::standby::MIGRATION,
     ]
 }
 
