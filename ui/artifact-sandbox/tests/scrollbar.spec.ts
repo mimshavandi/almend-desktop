@@ -8,36 +8,35 @@ import { frame, openDemo, show } from "./helpers";
 type Build = (type: unknown, content: string, rt: { bridge: string; renderer?: string }, opts: Record<string, unknown>) => string;
 const build = buildDocument as Build;
 const rt = { bridge: "/*bridge*/", renderer: "/*renderer*/" };
-const tokens = JSON.parse(readFileSync(new URL("../../design-tokens/tokens.json", import.meta.url), "utf8")) as { color: Record<"light" | "dark", { scrollbar: string }> };
+const tokens = JSON.parse(readFileSync(new URL("../../design-tokens/tokens.json", import.meta.url), "utf8")) as { color: { dark: { scrollbar: string } } };
 const kinds: unknown[] = [{ kind: "html" }, { kind: "react" }, { kind: "svg" }, { kind: "markdown" }, { kind: "mermaid" }, { kind: "code", language: "js" }];
 const rule = (html: string): string => /<style id="dn-scrollbar">([^<]*)<\/style>/.exec(html)?.[1] ?? "";
 
-test("every kind of document carries the scroll bar colour from the token, in both themes", () => {
-  const paper = (type: unknown): boolean => !["html", "react"].includes((type as { kind: string }).kind);
-  for (const type of kinds.filter((k) => !paper(k))) {
-    const sys = rule(build(type, "x", rt, { nonce: "n" }));
-    expect(sys, JSON.stringify(type)).toContain(`scrollbar-color:${tokens.color.light.scrollbar} transparent`);
-    expect(sys, JSON.stringify(type)).toContain(`@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${tokens.color.dark.scrollbar} transparent}}`);
-    expect(rule(build(type, "x", rt, { nonce: "n", theme: "dark" }))).toBe(`:where(:root){scrollbar-color:${tokens.color.dark.scrollbar} transparent}`);
-    expect(rule(build(type, "x", rt, { nonce: "n", theme: "light" }))).toBe(`:where(:root){scrollbar-color:${tokens.color.light.scrollbar} transparent}`);
+test("html and react documents carry the dark scroll bar colour from the token, in dark only", () => {
+  const dark = tokens.color.dark.scrollbar;
+  for (const type of kinds.filter((k) => ["html", "react"].includes((k as { kind: string }).kind))) {
+    expect(rule(build(type, "x", rt, { nonce: "n" })), JSON.stringify(type)).toBe(`@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${dark} transparent}}`);
+    expect(rule(build(type, "x", rt, { nonce: "n", theme: "dark" }))).toBe(`:where(:root){scrollbar-color:${dark} transparent}`);
+    expect(rule(build(type, "x", rt, { nonce: "n", theme: "light" }))).toBe("");
   }
 });
 
-test("a typed (paper) document keeps the light scroll bar in a dark app", () => {
+test("a typed (paper) document is always light: it leaves the platform bar alone", () => {
   for (const type of kinds.filter((k) => !["html", "react"].includes((k as { kind: string }).kind))) {
     for (const theme of [undefined, "dark", "light"]) {
-      expect(rule(build(type, "x", rt, { nonce: "n", ...(theme && { theme }) })), JSON.stringify(type)).toBe(`:where(:root){scrollbar-color:${tokens.color.light.scrollbar} transparent}`);
+      expect(rule(build(type, "x", rt, { nonce: "n", ...(theme && { theme }) })), JSON.stringify(type)).toBe("");
     }
   }
 });
 
-test("with no page CSS the root carries the token colour (engines that support it)", async ({ page }) => {
+test("in a dark system theme the root carries the token colour (engines that support it)", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   await openDemo(page);
   test.skip(!(await page.evaluate(() => CSS.supports("scrollbar-color", "red blue"))), "no scrollbar-color in this engine");
   await show(page, { kind: "html" }, `<p id="p">x</p>`);
   await expect(frame(page).locator("#p")).toBeAttached();
   const c = await frame(page).locator("html").evaluate((e) => getComputedStyle(e).scrollbarColor);
-  expect(c).toMatch(/^rgb\(\d+, \d+, \d+\) (rgba\(0, 0, 0, 0\)|transparent)$/);
+  expect(c).toMatch(/^rgb\(69, 69, 79\) (rgba\(0, 0, 0, 0\)|transparent)$/);
 });
 
 test("it exposes no new variable to the page (the exposed set is fixed)", () => {

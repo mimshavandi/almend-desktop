@@ -8,7 +8,7 @@ export const ARTIFACT_STYLE = {
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
 /** The scroll bar colour of every artifact document (token color.scrollbar), by theme. */
 export const SCROLLBAR_STYLE = {
-  "system": ":where(:root){scrollbar-color:#C2C2CD transparent}@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:#34343E transparent}}",
-  "light": ":where(:root){scrollbar-color:#C2C2CD transparent}",
-  "dark": ":where(:root){scrollbar-color:#34343E transparent}"
+  "system": "@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:#45454F transparent}}",
+  "light": "",
+  "dark": ":where(:root){scrollbar-color:#45454F transparent}"
 } as const;

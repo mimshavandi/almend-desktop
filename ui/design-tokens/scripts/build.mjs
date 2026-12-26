@@ -134,11 +134,11 @@ const artifactCss = `/* GENERATED from tokens.json and artifact-tokens.allowlist
 // The scroll bar's colour (token color.scrollbar) for every artifact document, as one plain rule on
 // :where(:root) (no specificity: any page rule wins) and not as an exposed variable (the exposed set is fixed by ADR-0010 Amendment A). The
 // artifact's own CSS comes later and may override it.
-const bar = (m) => `${t.color[m].scrollbar} transparent`;
+const bar = () => `${t.color.dark.scrollbar} transparent`;
 const scrollbar = {
-  system: `:where(:root){scrollbar-color:${bar("light")}}@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${bar("dark")}}}`,
-  light: `:where(:root){scrollbar-color:${bar("light")}}`,
-  dark: `:where(:root){scrollbar-color:${bar("dark")}}`,
+  system: `@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${bar()}}}`,
+  light: "",
+  dark: `:where(:root){scrollbar-color:${bar()}}`,
 };
 const artifactTs = `// GENERATED from tokens.json and artifact-tokens.allowlist by scripts/build.mjs — do not edit. ADR-0010 Amendment A.
 /** The style text an html or react artifact document gets, by the app's theme: following the system, or forced. */

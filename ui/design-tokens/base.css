@@ -2,8 +2,10 @@
    Import after tokens.css. Artifact *content* never gets this file unless it opts in. */
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
-/* One colour for every scroll bar in the app (token color.scrollbar), inherited by all scrolling areas. */
-:root { scrollbar-color: var(--dn-color-scrollbar) transparent; }
+/* One colour for every scroll bar in the app in dark mode (token color.scrollbar), inherited by all scrolling areas. */
+/* Dark themes only: in light the platform's own bar is left alone. Same selectors as tokens.css. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { scrollbar-color: var(--dn-color-scrollbar) transparent; } }
+:root[data-theme="dark"] { scrollbar-color: var(--dn-color-scrollbar) transparent; }
 body {
   margin: 0;
   background: var(--dn-color-bg);
