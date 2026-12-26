@@ -35,6 +35,6 @@ for (const m of input.content.matchAll(/^(?:export\s+)?(?:default\s+)?(?:async\s
 const duplicates = [...seen].filter(([, n]) => n > 1).map(([name]) => name);
 
 const prompt = issues.length > 0
-  ? buildFixPrompt(input.id, input.title, input.version, issues, { kind: "react", sources: [{ path: "the page", content: input.content }] })
+  ? buildFixPrompt(input.id, input.title, input.version, issues, { kind: "react", sources: process.env.EVAL_NO_PAGE_LINES ? undefined : [{ path: "the page", content: input.content }] })
   : null;
 process.stdout.write(JSON.stringify({ compiles: issues.length === 0, issues, duplicates, prompt }) + "\n");

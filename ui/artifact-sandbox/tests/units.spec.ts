@@ -2,6 +2,7 @@
 import { expect, test } from "@playwright/test";
 import { drawDoc } from "../src/doc-html";
 import { CONTEXT_MAX_CHARS, FIX_PROMPT_MAX_CHARS, buildFixPrompt, duplicatedNames } from "../src/fix";
+import { errorLine, pickRegion } from "../src/region";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
 import { base64DecodedLength, joinRelative, pathProblem, resolveImport, rewriteCssUrls } from "../src/runtime/files";
@@ -291,4 +292,57 @@ test("the fix message head is the one the chat parses", () => {
   expect(buildFixPrompt("a1", "T", 2, issues, { kind: "react" })).toBe(
     `Artifact a1 (version 2, an app) reported problems while running. ${tail}`,
   );
+});
+
+test.describe("repair mode picks the region of a build error", () => {
+  const unit = (name: string, body: string[]) => [`function ${name}() {`, ...body.map((b) => `  ${b}`), "}", ""];
+  const page = (...parts: string[][]) => parts.flat().join("\n");
+
+  test("the error line is read from the message", () => {
+    expect(errorLine("Error transforming a.tsx: Unexpected token (12:4)")).toBe(12);
+    expect(errorLine("no position")).toBeUndefined();
+  });
+
+  test("a line inside a unit gives that unit, a little padding, and no other", () => {
+    const src = page(unit("a", ["x();", "y();"]), unit("b", ["p();", "q();", "r();"]), unit("c", ["z();"]));
+    const r = pickRegion(src, 7);
+    // b is lines 6-11; two lines of padding, and neither a's first line nor c's last.
+    expect(r.from).toBe(4);
+    expect(r.to).toBe(13);
+  });
+
+  test("every copy of a duplicated name is in the region", () => {
+    const src = page(unit("keep", ["a();"]), unit("twice", ["b();"]), unit("gap", ["c();", "d();", "e();", "f();", "g();", "h();"]), unit("twice", ["b();"]));
+    const lines = src.split("\n");
+    const second = lines.lastIndexOf("function twice() {") + 1;
+    const r = pickRegion(src, second);
+    expect(r.from).toBeLessThanOrEqual(src.split("\n").indexOf("function twice() {") + 1);
+    expect(r.to).toBeGreaterThanOrEqual(second + 2);
+  });
+
+  test("an error at the end of the page points past the fault: the unit whose brackets do not balance is in", () => {
+    // `broken` loses its closing brace, so the error is reported at the end of the page.
+    const src = page(unit("first", ["a();"]), ["function broken() {", "  if (x) {", "    y();", "  ", "}", ""], unit("tail", ["z();"]), unit("last", ["w();"]));
+    const end = src.split("\n").length;
+    const r = pickRegion(src, end);
+    const at = src.split("\n").indexOf("function broken() {") + 1;
+    expect(r.from).toBeLessThanOrEqual(at);
+  });
+
+  test("a unit longer than the cap is cut around the error line", () => {
+    const body = Array.from({ length: 400 }, (_, i) => `line${i}();`);
+    const src = page(unit("big", body));
+    const r = pickRegion(src, 200);
+    expect(r.to - r.from + 1).toBeLessThanOrEqual(200);
+    expect(r.from).toBeLessThanOrEqual(200);
+    expect(r.to).toBeGreaterThanOrEqual(200);
+  });
+
+  test("widening adds the neighbouring units", () => {
+    const src = page(unit("a", ["x();"]), unit("b", ["y();"]), unit("c", ["z();"]));
+    const plain = pickRegion(src, 6);
+    const wide = pickRegion(src, 6, 1);
+    expect(wide.from).toBeLessThan(plain.from);
+    expect(wide.to).toBeGreaterThan(plain.to);
+  });
 });

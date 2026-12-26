@@ -1,0 +1,102 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "fresh-ttt-lost-brace",
+      "kind": "fix",
+      "ask": "The Tic-tac-toe does not run. Fix it.",
+      "seed": {
+        "ask": "A tic-tac-toe game against the computer.",
+        "type": "react",
+        "title": "Tic-tac-toe",
+        "content": "import React, { useState } from \"react\";\n\ntype Cell = \"X\" | \"O\" | null;\nconst LINES = [\n  [0, 1, 2], [3, 4, 5], [6, 7, 8],\n  [0, 3, 6], [1, 4, 7], [2, 5, 8],\n  [0, 4, 8], [2, 4, 6],\n];\n\nfunction winnerOf(board: Cell[]): Cell {\n  for (const [a, b, c] of LINES) {\n    if (board[a] && board[a] === board[b] && board[a] === board[c]) {\n      return board[a];\n  }\n  return null;\n}\n\nfunction emptyBoard(): Cell[] {\n  return Array(9).fill(null);\n}\n\nfunction nextMove(board: Cell[]): number {\n  const free = board.map((c, i) => (c === null ? i : -1)).filter((i) => i >= 0);\n  for (const i of free) {\n    const copy = board.slice();\n    copy[i] = \"O\";\n    if (winnerOf(copy) === \"O\") return i;\n  }\n  for (const i of free) {\n    const copy = board.slice();\n    copy[i] = \"X\";\n    if (winnerOf(copy) === \"X\") return i;\n  }\n  if (board[4] === null) return 4;\n  return free[0] ?? -1;\n}\n\nexport default function TicTacToe() {\n  const [board, setBoard] = useState<Cell[]>(emptyBoard());\n  const [score, setScore] = useState({ X: 0, O: 0, draws: 0 });\n  const winner = winnerOf(board);\n  const full = board.every((c) => c !== null);\n\n  function finish(next: Cell[]) {\n    const w = winnerOf(next);\n    if (w) {\n      setScore((s) => ({ ...s, [w]: s[w] + 1 }));\n    } else if (next.every((c) => c !== null)) {\n      setScore((s) => ({ ...s, draws: s.draws + 1 }));\n    }\n  }\n\n  function play(i: number) {\n    if (board[i] || winner) return;\n    const next = board.slice();\n    next[i] = \"X\";\n    const reply = winnerOf(next) || next.every((c) => c !== null) ? -1 : nextMove(next);\n    if (reply >= 0) next[reply] = \"O\";\n    setBoard(next);\n    finish(next);\n  }\n\n  function reset() {\n    setBoard(emptyBoard());\n  }\n\n  const status = winner ? `${winner} wins` : full ? \"Draw\" : \"Your move (X)\";\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 320 }}>\n      <h2>Tic-tac-toe</h2>\n      <p aria-live=\"polite\">{status}</p>\n      <div style={{ display: \"grid\", gridTemplateColumns: \"repeat(3, 80px)\", gap: 6 }}>\n        {board.map((c, i) => (\n          <button\n            key={i}\n            onClick={() => play(i)}\n            aria-label={`Cell ${i + 1}`}\n            style={{ height: 80, fontSize: 32 }}\n          >\n            {c}\n          </button>\n        ))}\n      </div>\n      <p>\n        You {score.X} \u00b7 Computer {score.O} \u00b7 Draws {score.draws}\n      </p>\n      <button onClick={reset}>New game</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate"
+        ]
+      },
+      "fault_lines": [
+        12,
+        17
+      ]
+    },
+    {
+      "id": "fresh-ttt-duplicate-function",
+      "kind": "fix",
+      "ask": "The Tic-tac-toe does not run. Fix it.",
+      "seed": {
+        "ask": "A tic-tac-toe game against the computer.",
+        "type": "react",
+        "title": "Tic-tac-toe",
+        "content": "import React, { useState } from \"react\";\n\ntype Cell = \"X\" | \"O\" | null;\nconst LINES = [\n  [0, 1, 2], [3, 4, 5], [6, 7, 8],\n  [0, 3, 6], [1, 4, 7], [2, 5, 8],\n  [0, 4, 8], [2, 4, 6],\n];\n\nfunction winnerOf(board: Cell[]): Cell {\n  for (const [a, b, c] of LINES) {\n    if (board[a] && board[a] === board[b] && board[a] === board[c]) {\n      return board[a];\n    }\n  }\n  return null;\n}\n\nfunction emptyBoard(): Cell[] {\n  return Array(9).fill(null);\n}\n\nfunction emptyBoard(): Cell[] {\n  return Array(9).fill(null);\n}\n\nfunction nextMove(board: Cell[]): number {\n  const free = board.map((c, i) => (c === null ? i : -1)).filter((i) => i >= 0);\n  for (const i of free) {\n    const copy = board.slice();\n    copy[i] = \"O\";\n    if (winnerOf(copy) === \"O\") return i;\n  }\n  for (const i of free) {\n    const copy = board.slice();\n    copy[i] = \"X\";\n    if (winnerOf(copy) === \"X\") return i;\n  }\n  if (board[4] === null) return 4;\n  return free[0] ?? -1;\n}\n\nexport default function TicTacToe() {\n  const [board, setBoard] = useState<Cell[]>(emptyBoard());\n  const [score, setScore] = useState({ X: 0, O: 0, draws: 0 });\n  const winner = winnerOf(board);\n  const full = board.every((c) => c !== null);\n\n  function finish(next: Cell[]) {\n    const w = winnerOf(next);\n    if (w) {\n      setScore((s) => ({ ...s, [w]: s[w] + 1 }));\n    } else if (next.every((c) => c !== null)) {\n      setScore((s) => ({ ...s, draws: s.draws + 1 }));\n    }\n  }\n\n  function play(i: number) {\n    if (board[i] || winner) return;\n    const next = board.slice();\n    next[i] = \"X\";\n    const reply = winnerOf(next) || next.every((c) => c !== null) ? -1 : nextMove(next);\n    if (reply >= 0) next[reply] = \"O\";\n    setBoard(next);\n    finish(next);\n  }\n\n  function reset() {\n    setBoard(emptyBoard());\n  }\n\n  const status = winner ? `${winner} wins` : full ? \"Draw\" : \"Your move (X)\";\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 320 }}>\n      <h2>Tic-tac-toe</h2>\n      <p aria-live=\"polite\">{status}</p>\n      <div style={{ display: \"grid\", gridTemplateColumns: \"repeat(3, 80px)\", gap: 6 }}>\n        {board.map((c, i) => (\n          <button\n            key={i}\n            onClick={() => play(i)}\n            aria-label={`Cell ${i + 1}`}\n            style={{ height: 80, fontSize: 32 }}\n          >\n            {c}\n          </button>\n        ))}\n      </div>\n      <p>\n        You {score.X} \u00b7 Computer {score.O} \u00b7 Draws {score.draws}\n      </p>\n      <button onClick={reset}>New game</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate"
+        ]
+      },
+      "fault_lines": [
+        23,
+        25
+      ]
+    },
+    {
+      "id": "fresh-notes-extra-brace",
+      "kind": "fix",
+      "ask": "The Notes does not run. Fix it.",
+      "seed": {
+        "ask": "A notes app with search and pinning.",
+        "type": "react",
+        "title": "Notes",
+        "content": "import React, { useMemo, useState } from \"react\";\n\ninterface Note { id: number; title: string; body: string; pinned: boolean }\n\nconst SAMPLE: Note[] = [\n  { id: 1, title: \"Groceries\", body: \"Milk, eggs, bread\", pinned: false },\n  { id: 2, title: \"Ideas\", body: \"A small garden planner\", pinned: true },\n];\n\nfunction matches(n: Note, q: string): boolean {\n  const t = q.trim().toLowerCase();\n  if (!t) return true;\n  return n.title.toLowerCase().includes(t) || n.body.toLowerCase().includes(t);\n}\n\nfunction sortNotes(list: Note[]): Note[] {\n  return list.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.id - a.id);\n}\n\nfunction NoteCard(props: { note: Note; onPin: () => void; onDelete: () => void }) {\n  const { note } = props;\n  return (\n    <li style={{ border: \"1px solid #ccc\", borderRadius: 8, padding: 12, marginBottom: 8 }}>\n      <strong>{note.title}</strong>\n      {note.pinned ? <span> (pinned)</span> : null}\n      <p>{note.body}</p>\n      <button onClick={props.onPin}>{note.pinned ? \"Unpin\" : \"Pin\"}</button>\n      <button onClick={props.onDelete}>Delete</button>\n    </li>\n  );\n}\n\nexport default function Notes() {\n  const [notes, setNotes] = useState<Note[]>(SAMPLE);\n  const [query, setQuery] = useState(\"\");\n  const [title, setTitle] = useState(\"\");\n  const [body, setBody] = useState(\"\");\n  const shown = useMemo(() => sortNotes(notes.filter((n) => matches(n, query))), [notes, query]);\n\n  function add() {\n    if (!title.trim()) return;\n    const id = notes.reduce((m, n) => Math.max(m, n.id), 0) + 1;\n    setNotes([...notes, { id, title: title.trim(), body, pinned: false }]);\n    setTitle(\"\");\n    setBody(\"\");\n  }\n\n  function pin(id: number) {\n    setNotes(notes.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)));\n  }\n  }\n\n  function remove(id: number) {\n    setNotes(notes.filter((n) => n.id !== id));\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h2>Notes</h2>\n      <input\n        value={query}\n        onChange={(e) => setQuery(e.target.value)}\n        placeholder=\"Search\"\n        aria-label=\"Search notes\"\n      />\n      <div style={{ margin: \"12px 0\" }}>\n        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder=\"Title\" />\n        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder=\"Text\" />\n        <button onClick={add}>Add</button>\n      </div>\n      <ul style={{ listStyle: \"none\", padding: 0 }}>\n        {shown.map((n) => (\n          <NoteCard key={n.id} note={n} onPin={() => pin(n.id)} onDelete={() => remove(n.id)} />\n        ))}\n      </ul>\n      {shown.length === 0 ? <p>No notes match.</p> : null}\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate"
+        ]
+      },
+      "fault_lines": [
+        49,
+        51
+      ]
+    },
+    {
+      "id": "fresh-notes-jsx-bracket",
+      "kind": "fix",
+      "ask": "The Notes does not run. Fix it.",
+      "seed": {
+        "ask": "A notes app with search and pinning.",
+        "type": "react",
+        "title": "Notes",
+        "content": "import React, { useMemo, useState } from \"react\";\n\ninterface Note { id: number; title: string; body: string; pinned: boolean }\n\nconst SAMPLE: Note[] = [\n  { id: 1, title: \"Groceries\", body: \"Milk, eggs, bread\", pinned: false },\n  { id: 2, title: \"Ideas\", body: \"A small garden planner\", pinned: true },\n];\n\nfunction matches(n: Note, q: string): boolean {\n  const t = q.trim().toLowerCase();\n  if (!t) return true;\n  return n.title.toLowerCase().includes(t) || n.body.toLowerCase().includes(t);\n}\n\nfunction sortNotes(list: Note[]): Note[] {\n  return list.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.id - a.id);\n}\n\nfunction NoteCard(props: { note: Note; onPin: () => void; onDelete: () => void }) {\n  const { note } = props;\n  return (\n    <li style={{ border: \"1px solid #ccc\", borderRadius: 8, padding: 12, marginBottom: 8 }}>\n      <strong>{note.title}</strong>\n      {note.pinned ? <span> (pinned)</span> : null}\n      <p>{note.body}</p>\n      <button onClick={props.onPin}>{note.pinned ? \"Unpin\" : \"Pin\"}</button>\n      <button onClick={props.onDelete}>Delete</button>\n    </li>\n  );\n}\n\nexport default function Notes() {\n  const [notes, setNotes] = useState<Note[]>(SAMPLE);\n  const [query, setQuery] = useState(\"\");\n  const [title, setTitle] = useState(\"\");\n  const [body, setBody] = useState(\"\");\n  const shown = useMemo(() => sortNotes(notes.filter((n) => matches(n, query))), [notes, query]);\n\n  function add() {\n    if (!title.trim()) return;\n    const id = notes.reduce((m, n) => Math.max(m, n.id), 0) + 1;\n    setNotes([...notes, { id, title: title.trim(), body, pinned: false }]);\n    setTitle(\"\");\n    setBody(\"\");\n  }\n\n  function pin(id: number) {\n    setNotes(notes.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)));\n  }\n\n  function remove(id: number) {\n    setNotes(notes.filter((n) => n.id !== id));\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h2>Notes</h2>\n      <input\n        value={query}\n        onChange={(e) => setQuery(e.target.value)}\n        placeholder=\"Search\"\n        aria-label=\"Search notes\"\n      />\n      <div style={{ margin: \"12px 0\" }}>\n        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder=\"Title\" />\n        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder=\"Text\" />\n        <button onClick={add}>Add</button>\n      </div>\n      <ul style={{ listStyle: \"none\", padding: 0 }}>\n        {shown.map((n) => (\n          <NoteCard key={n.id} note={n} onPin={() => pin(n.id)} onDelete={() => remove(n.id)} />\n        )}\n      </ul>\n      {shown.length === 0 ? <p>No notes match.</p> : null}\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate"
+        ]
+      },
+      "fault_lines": [
+        71,
+        74
+      ]
+    }
+  ]
+}

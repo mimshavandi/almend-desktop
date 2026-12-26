@@ -14,10 +14,25 @@ const DECL = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*|(?
 export const REGION_MAX_LINES = 200;
 const PAD = 2;
 
-interface Unit { from: number; to: number; name?: string }
+const OPEN = "([{";
+const CLOSE = ")]}";
+
+/** True when the unit has more opening than closing brackets, or the other way round. */
+function unbalanced(lines: string[], u: Unit): boolean {
+  let d = 0;
+  for (let n = u.from - 1; n < u.to; n++) {
+    for (const ch of lines[n]!) {
+      if (OPEN.includes(ch)) d++;
+      else if (CLOSE.includes(ch)) d--;
+    }
+  }
+  return d !== 0;
+}
+
+interface Unit { from: number; to: number; name?: string | undefined }
 
 function units(lines: string[]): Unit[] {
-  const starts: { at: number; name?: string }[] = [];
+  const starts: { at: number; name?: string | undefined }[] = [];
   lines.forEach((l, i) => {
     const m = DECL.exec(l);
     if (m) starts.push({ at: i + 1, name: m[1] });
@@ -40,7 +55,12 @@ export function pickRegion(content: string, line: number, widenBy = 0): Region {
   if (i < 0) i = us.length - 1;
   const pick = new Set<number>([i]);
   const u = us[i]!;
-  if ((at === u.from || at >= lines.length - 1) && i > 0) pick.add(i - 1);
+  if ((at === u.from || at >= lines.length - 1) && i > 0) {
+    pick.add(i - 1);
+    // A lost or extra bracket is reported where the next thing starts, or at the end of the page;
+    // the unit whose brackets do not balance is where it is.
+    us.forEach((o, k) => { if (k !== i && unbalanced(lines, o)) pick.add(k); });
+  }
   for (const p of [...pick]) {
     const name = us[p]!.name;
     if (!name) continue;
