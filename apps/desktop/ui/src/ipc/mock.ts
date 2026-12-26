@@ -31,6 +31,7 @@ import type {
   Conversation,
   SkillInfo,
   ModelCatalog,
+  ThinkingLevel,
   RemoteServerView,
   Settings,
   TourState,
@@ -329,6 +330,7 @@ export function createMockApi(): Api {
   };
   const msgs = new Map<string, StoredMessage[]>();
   const chatSkills = new Map<string, string>();
+  const chatThinking = new Map<string, ThinkingLevel>();
   const answerSkills: AnswerSkill[] = [];
   const skills: SkillInfo[] = [
     {
@@ -639,7 +641,7 @@ export function createMockApi(): Api {
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
-      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: ["off", "low", "medium", "high"], thinking_always_on: false },
       // Downloaded models are choosable, as in the app.
       ...localRows
         .filter((r) => r.state.state === "ready" && r.removing !== true)
@@ -1538,6 +1540,12 @@ export function createMockApi(): Api {
       if (skill === null) chatSkills.delete(cid);
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
+      return null;
+    },
+    getChatThinking: async (cid) => chatThinking.get(cid) ?? null,
+    setChatThinking: async (cid, level) => {
+      if (level === null) chatThinking.delete(cid);
+      else chatThinking.set(cid, level);
       return null;
     },
     setChatModel: async (cid, model) => {

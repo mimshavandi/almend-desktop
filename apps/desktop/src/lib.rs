@@ -22,6 +22,7 @@ pub mod chat_export;
 pub mod chat_files;
 pub mod chat_profile;
 pub mod chat_search;
+pub mod chat_thinking;
 pub mod citations;
 pub mod commands;
 pub mod connect;
@@ -32,6 +33,7 @@ pub mod definitions;
 pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
+pub mod docs_reader;
 pub mod error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
@@ -670,6 +672,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::import_picked_skill,
             commands::cancel_skill_import,
             commands::get_chat_skill,
+            commands::get_chat_thinking,
+            commands::set_chat_thinking,
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,

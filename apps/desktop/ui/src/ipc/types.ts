@@ -381,6 +381,8 @@ export interface ChatSummary {
 export interface ModelSwitched {
   /** "Allow for this chat" answers ended: the UI says so. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because the new model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
 }
 
 export interface TurnStarted {
@@ -391,6 +393,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because this turn's model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
   /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
   edit?: "version" | "replaced";
 }
@@ -496,7 +500,11 @@ export interface Settings {
   gemini_region?: Region;
   /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
   answer_token_limit?: number;
+  /** The thinking level a new chat starts with (#1548); missing = Auto. */
+  default_thinking?: ThinkingLevel;
 }
+
+export type { ThinkingLevel };
 
 /** The default of `Settings.answer_token_limit`. */
 export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;

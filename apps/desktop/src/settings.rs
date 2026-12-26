@@ -220,6 +220,11 @@ pub struct Settings {
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,
+    /// Settings › Models: the thinking level a new chat starts with (#1548). `None`: Auto, the
+    /// reasoning policy decides. The chat screen copies it into the chat when the chat is made,
+    /// and only if the chat's model has that level; later changes touch no chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<dn_core::chat::ThinkingLevel>,
     /// Settings › Plan: the end-of-trial reminders already shown (`crate::plan::reminder_key`),
     /// so each shows at most once (design PlanSettings: at most twice per trial).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

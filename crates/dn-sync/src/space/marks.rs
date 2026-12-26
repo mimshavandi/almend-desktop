@@ -226,7 +226,7 @@ CREATE TABLE sync_space_marks (
 ) WITHOUT ROWID;
 ";
 
-fn role_text(r: Role) -> &'static str {
+pub(crate) fn role_text(r: Role) -> &'static str {
     match r {
         Role::Viewer => "viewer",
         Role::Commenter => "commenter",
@@ -235,7 +235,7 @@ fn role_text(r: Role) -> &'static str {
     }
 }
 
-fn parse_role(t: &str) -> Result<Role> {
+pub(crate) fn parse_role(t: &str) -> Result<Role> {
     match t {
         "viewer" => Ok(Role::Viewer),
         "commenter" => Ok(Role::Commenter),
@@ -255,11 +255,14 @@ pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Resu
     let c = &opened.change;
     let author = c.change.author;
     let member = chain.device(author).ok_or(SyncError::UnknownDevice)?.member;
+    // Where `judge` judged it: a change made on a branch this device voided counts at the
+    // last entry the branches share.
+    let head_pos = chain.voided_base(&c.head).unwrap_or(c.head_pos);
     let mut n = 0;
     for op in &c.change.ops {
         let Some(mark) = read(op) else { continue };
         let mark = mark.map_err(SyncError::Protocol)?;
-        let needs = needs(chain, &mark, c.head_pos, author, member).map_err(SyncError::Protocol)?;
+        let needs = needs(chain, &mark, head_pos, author, member).map_err(SyncError::Protocol)?;
         let live = kept(conn, chain)?
             .into_iter()
             .any(|k| k.author == author && k.target == mark.target && !ended(chain, &k));
@@ -278,7 +281,7 @@ pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Resu
                 mark.request.hash().as_slice(),
                 author.0.as_slice(),
                 i64::try_from(c.change.seq).map_err(|_| SyncError::Protocol("bad seq"))?,
-                i64::try_from(c.head_pos).map_err(|_| SyncError::Protocol("bad head"))?,
+                i64::try_from(head_pos).map_err(|_| SyncError::Protocol("bad head"))?,
                 role_text(needs),
                 m,
                 d
