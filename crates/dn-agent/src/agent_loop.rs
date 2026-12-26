@@ -72,6 +72,12 @@ pub struct LoopConfig {
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
 /// The default for [`LoopConfig::max_near_identical_calls`].
 pub const MAX_NEAR_IDENTICAL_CALLS: u32 = 4;
+/// Calls to `artifact_view` in a row, with no other call between them, before the next one is
+/// answered with a steer instead of running: the model has read the artifact and is not
+/// changing it (a view of another range counts, which an identical-call check does not see).
+pub const MAX_VIEW_STREAK: u32 = 3;
+/// The streak at which the run stops, when the steers did not help.
+const STOP_VIEW_STREAK: u32 = 5;
 /// A text argument longer than this (characters) is the "content" of a call, not what names it.
 const LONG_TEXT_CHARS: usize = 200;
 /// Argument names that carry what a call writes, however short it is.
@@ -390,6 +396,8 @@ async fn run(
     let mut near_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Calls to artifact_view since the last call to anything else.
+    let mut view_streak = 0u32;
     // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
     // as it is added to the run. Not inferred from prompt growth, which a trimmed context
     // or reasoning left out of the next prompt would hide.
@@ -728,7 +736,14 @@ async fn run(
         let mut stop: Option<Stop> = None;
         // The calls that get a steer in place of a result; each is answered in its turn.
         let mut steered = vec![false; calls.len()];
+        // Of those, the ones that are a run of views with no change made.
+        let mut view_steered = vec![false; calls.len()];
         for (i, call) in calls.iter().enumerate() {
+            if call.name == "artifact_view" {
+                view_streak += 1;
+            } else {
+                view_streak = 0;
+            }
             let seen = call_counts
                 .entry((call.name.clone(), canonical(&call.arguments)))
                 .or_insert(0);
@@ -747,6 +762,19 @@ async fn run(
                     "Not run: the same call was already made in this request.",
                 ));
                 break;
+            }
+            if view_streak >= STOP_VIEW_STREAK {
+                stop = Some((
+                    i,
+                    StopNote::repeated_call(&call.name, view_streak),
+                    "Not run: the artifact was read again and again without a change.",
+                ));
+                break;
+            }
+            if view_streak >= MAX_VIEW_STREAK {
+                steered[i] = true;
+                view_steered[i] = true;
+                continue;
             }
             // The same call but for its long text: only when there is something left to name it.
             // Only for tools that make something new: an edit, a rewrite or a write to the same
@@ -787,7 +815,11 @@ async fn run(
                 let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
                 messages.push(tool_message(
                     &calls[i],
-                    &ToolOutput::text(repeat_steer(&calls[i].name, can_view)),
+                    &ToolOutput::text(if view_steered[i] {
+                        view_steer()
+                    } else {
+                        repeat_steer(&calls[i].name, can_view)
+                    }),
                 ));
                 i += 1;
                 continue;
@@ -1074,7 +1106,9 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
 /// unchanged): steers the model to something different. An artifact tool points at reading
 /// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
 fn repeat_steer(tool: &str, can_view: bool) -> String {
-    if tool.starts_with("artifact_") && can_view {
+    if tool == "artifact_view" {
+        view_steer()
+    } else if tool.starts_with("artifact_") && can_view {
         "Not run: an identical call was already made and its result is unchanged. Read the \
          artifact with artifact_view and make a smaller change."
             .into()
@@ -1083,6 +1117,14 @@ fn repeat_steer(tool: &str, can_view: bool) -> String {
          different call."
             .into()
     }
+}
+
+/// What a view gets back once the artifact was read several times without a change.
+fn view_steer() -> String {
+    "Not run: you have already read this artifact and have its text above. Make the change now \
+     with artifact_update (old_str copied from the lines above), or artifact_rewrite for a \
+     whole new page."
+        .into()
 }
 
 /// The arguments as text with every object's keys in order, so the same input compares equal
