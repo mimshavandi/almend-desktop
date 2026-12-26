@@ -157,7 +157,7 @@ async fn a_k3_tool_call_shows_its_reasoning_and_keeps_it_for_the_continuation() 
         })
         .unwrap();
     assert_eq!(finish, FinishReason::ToolCalls);
-    assert_eq!(usage.thinking, Some(ThinkingLevel::Max));
+    assert_eq!(usage.thinking, Some(ThinkingLevel::High));
 
     // Kimi refuses sampling settings other than its own, and takes the newer limit field.
     let r = &srv.requests()[0];
@@ -166,7 +166,9 @@ async fn a_k3_tool_call_shows_its_reasoning_and_keeps_it_for_the_continuation() 
     let b = &r.body;
     assert!(b.get("temperature").is_none() && b.get("max_tokens").is_none());
     assert_eq!(b["max_completion_tokens"], 256);
-    assert!(b.get("thinking").is_none() && b.get("reasoning_effort").is_none());
+    // No chosen level: the usual default, sent explicitly so Moonshot's own (max) never applies.
+    assert!(b.get("thinking").is_none());
+    assert_eq!(b["reasoning_effort"], "high");
     assert_eq!(b["tools"][0]["function"]["name"], "get_weather");
 }
 
@@ -194,9 +196,9 @@ async fn the_continuation_sends_the_turns_reasoning_back_with_its_tool_call() {
         let b = body_for(continued(request("kimi-k3"), s)).await;
         assert_eq!(b["messages"][1]["reasoning_content"], "");
     }
-    // A model that doesn't think gets no reasoning field.
-    let b = body_for(continued(request("moonshot-v1-8k"), None)).await;
-    assert!(b["messages"][1].get("reasoning_content").is_none());
+    // A model whose settings aren't known here still sends the field back.
+    let b = body_for(continued(request("kimi-k9-preview"), None)).await;
+    assert_eq!(b["messages"][1]["reasoning_content"], "");
 }
 
 #[tokio::test]
@@ -258,6 +260,112 @@ async fn a_refused_effort_is_not_retried_without_it() {
     .await;
     let mut req = request("kimi-k3");
     req.thinking = Some(ThinkingLevel::Low);
-    assert!(run(&srv.base, req).await.is_err());
+    let err = run(&srv.base, req).await.unwrap_err();
+    let dn_core::CoreError::ModelUnavailable {
+        user_message: message,
+        ..
+    } = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        message,
+        "kimi-k3 refused the thinking level `low`. Choose another level for this chat."
+    );
     assert_eq!(srv.requests().len(), 1);
+}
+
+/// Whether a turn has reasoning to send back comes from its stream, not the model's name.
+#[tokio::test]
+async fn the_state_follows_the_stream_not_the_models_name() {
+    // A model whose prefix isn't in the table, streaming reasoning: its state is kept.
+    let srv = serve(vec![Reply::sse("moonshot/tool_call.sse")]).await;
+    let evs = run(&srv.base, request("kimi-k2-thinking-turbo"))
+        .await
+        .unwrap();
+    let state = evs.iter().find_map(|e| match e {
+        StreamEvent::ProviderState { state } => Some(state.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        state.unwrap().data["reasoning_content"],
+        "The user wants the weather. I'll call get_weather."
+    );
+    assert!(srv.requests()[0].body.get("reasoning_effort").is_none());
+    // A tool call with no reasoning in its stream leaves no state, and no level is claimed.
+    let srv = serve(vec![Reply::sse("moonshot/tool_call_no_reasoning.sse")]).await;
+    let evs = run(&srv.base, request("kimi-k9-preview")).await.unwrap();
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, StreamEvent::ProviderState { .. }))
+    );
+    let usage = evs.iter().find_map(|e| match e {
+        StreamEvent::Done { usage, .. } => Some(*usage),
+        _ => None,
+    });
+    assert_eq!(usage.unwrap().thinking, None);
+}
+
+#[tokio::test]
+async fn k3_2_flash_takes_medium() {
+    let mut req = request("kimi-k3.2-flash");
+    req.thinking = Some(ThinkingLevel::Medium);
+    assert_eq!(body_for(req).await["reasoning_effort"], "medium");
+}
+
+/// K2.7 Code always thinks and takes no setting; its tool turns still carry the reasoning.
+#[tokio::test]
+async fn k2_7_code_tool_turns() {
+    let state = ProviderState {
+        provider_id: "moonshot".into(),
+        model_id: "kimi-k2.7-code".into(),
+        data: json!({"reasoning_content": "Look it up."}),
+    };
+    let b = body_for(continued(request("kimi-k2.7-code"), Some(state))).await;
+    assert!(b.get("thinking").is_none() && b.get("reasoning_effort").is_none());
+    assert!(b.get("temperature").is_none());
+    assert_eq!(b["messages"][1]["reasoning_content"], "Look it up.");
+}
+
+/// Only `stream_options` is dropped and retried for Moonshot; the effort and limit stay.
+#[tokio::test]
+async fn the_retry_drops_only_stream_options() {
+    let srv = serve(vec![
+        Reply::inline(
+            400,
+            "application/json",
+            r#"{"error":{"message":"unknown field stream_options","type":"invalid_request_error"}}"#,
+        ),
+        Reply::sse("moonshot/text.sse"),
+    ])
+    .await;
+    run(&srv.base, request("kimi-k3")).await.unwrap();
+    let r = srv.requests();
+    assert_eq!(r.len(), 2);
+    assert!(r[0].body.get("stream_options").is_some());
+    assert!(r[1].body.get("stream_options").is_none());
+    assert_eq!(r[1].body["reasoning_effort"], "high");
+    assert_eq!(r[1].body["max_completion_tokens"], 256);
+}
+
+#[tokio::test]
+async fn a_malformed_context_length_is_unknown_not_guessed() {
+    let srv = serve(vec![
+        Reply::json(200, "moonshot/models_bad_context.json"),
+        Reply::json(200, "moonshot/models_bad_context.json"),
+    ])
+    .await;
+    let p = build(cfg(&srv.base)).unwrap();
+    for m in ["byok:moonshot:kimi-k3", "byok:moonshot:kimi-k2.6"] {
+        let l = p.limits(&m.parse().unwrap()).await;
+        assert_eq!(l.context_tokens, None, "{m}");
+    }
+}
+
+#[test]
+fn the_default_base_url_is_moonshots_international_api() {
+    assert_eq!(
+        ProviderKind::Moonshot.default_base_url(),
+        Some("https://api.moonshot.ai/v1")
+    );
 }

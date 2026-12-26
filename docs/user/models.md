@@ -102,7 +102,7 @@ Using a provider's model costs whatever that provider charges your account.
 
 A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi models your account can use.
 
-- **Kimi K3** always thinks. Its thinking level sets how much: Low, High or Max (Moonshot's default, and its most expensive).
+- **Kimi K3** always thinks. Its thinking level sets how much: Low, High or Max (the most expensive). With the level on Auto, Almend asks for High. Where Almend would otherwise turn thinking off (for example, for a chat's title), K3 thinks at Low, its minimum.
 - **Kimi K2.6** thinks unless you set its thinking level to Off (its instant mode).
 - **Kimi K2.7 Code** always thinks, and has no thinking level.
 

@@ -1,13 +1,15 @@
 //! Moonshot's Kimi API (platform.kimi.ai): OpenAI Chat Completions (`openai.rs`) with
 //! Kimi's own request rules, from Moonshot's model overview and thinking guides:
-//! - The K3 series always thinks; `reasoning_effort` (`low`, `high`, `max`, default `max`)
-//!   sets how much. `kimi-k3.2-flash` also takes `medium`.
+//! - The K3 series always thinks; `reasoning_effort` (`low`, `high`, `max`) sets how much.
+//!   `kimi-k3.2-flash` also takes `medium`. Almend always sends one, so Moonshot's default
+//!   (`max`, its most expensive) never applies unasked.
 //! - K2.5 and K2.6 think by default and turn it off with `thinking: {"type": "disabled"}`
 //!   (their instant mode).
 //! - K2.7 Code always thinks and takes no setting.
 //! - Sampling settings are fixed per model and any other value is refused, so none is sent.
-//! - A thinking model needs its `reasoning_content` back on an assistant turn with tool
-//!   calls.
+//! - A model that thinks needs its `reasoning_content` back on an assistant turn with tool
+//!   calls. Whether a model thought is taken from what its stream returned, not its name
+//!   (the list is open); the name table is only for the effort settings.
 
 use crate::adapter::Inner;
 use crate::thinking::level_name;
@@ -15,6 +17,12 @@ use dn_core::chat::{ChatMessage, ChatRequest, ThinkingLevel};
 use serde_json::{Map, Value, json};
 
 use ThinkingLevel::*;
+
+/// The effort a K3 model is sent when the chat chose no level and the caller wants thinking.
+const K3_DEFAULT: ThinkingLevel = High;
+/// The effort a K3 model is sent when the caller wants little or no thinking: K3 can't turn
+/// thinking off, so the lowest effort is the minimum.
+const K3_MINIMUM: ThinkingLevel = Low;
 
 fn bare(model_id: &str) -> String {
     let m = model_id.to_ascii_lowercase();
@@ -30,14 +38,8 @@ fn switchable(m: &str) -> bool {
     m.starts_with("kimi-k2.5") || m.starts_with("kimi-k2.6")
 }
 
-/// Whether the model thinks (always, or by default), so its turns carry `reasoning_content`.
-pub(crate) fn thinks(model_id: &str) -> bool {
-    let m = bare(model_id);
-    k3(&m) || switchable(&m) || m.starts_with("kimi-k2.7-code")
-}
-
 /// The thinking levels Almend sends for a Kimi model, lowest first. K3 has no Off: it
-/// always thinks. K2.7 Code and the models that don't think take none.
+/// always thinks. K2.7 Code, and models whose settings aren't known here, take none.
 pub(crate) fn levels(model_id: &str) -> &'static [ThinkingLevel] {
     let m = bare(model_id);
     if m.starts_with("kimi-k3.2-flash") {
@@ -61,14 +63,14 @@ pub(crate) fn apply(inner: &Inner, model: &str, req: &ChatRequest, o: &mut Map<S
     let m = bare(model);
     let policy = &inner.cfg.reasoning;
     if k3(&m) {
-        // Without a chosen level, Moonshot's default (max) unless the caller wants little
-        // or no thinking; K3 can't turn it off, so that's the lowest effort.
         let level = req
             .thinking
-            .or_else(|| (!policy.thinking(req) || policy.low(req)).then_some(Low));
-        if let Some(l) = level {
-            o.insert("reasoning_effort".into(), json!(level_name(l)));
-        }
+            .unwrap_or(if !policy.thinking(req) || policy.low(req) {
+                K3_MINIMUM
+            } else {
+                K3_DEFAULT
+            });
+        o.insert("reasoning_effort".into(), json!(level_name(level)));
         return;
     }
     if switchable(&m) {
@@ -83,17 +85,17 @@ pub(crate) fn apply(inner: &Inner, model: &str, req: &ChatRequest, o: &mut Map<S
     }
 }
 
-/// The level a Kimi body was sent with (`Usage::thinking`): K3 without an effort runs at
-/// Moonshot's default, max.
-pub(crate) fn sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
-    let m = bare(model);
-    if k3(&m) {
-        return Some(match body["reasoning_effort"].as_str() {
-            Some("low") => Low,
-            Some("medium") => Medium,
-            Some("high") => High,
-            _ => Max,
-        });
+/// The level a Kimi body was sent with (`Usage::thinking`), read from the fields sent.
+/// `None` when the body doesn't say.
+pub(crate) fn sent(body: &Value) -> Option<ThinkingLevel> {
+    if let Some(e) = body["reasoning_effort"].as_str() {
+        return match e {
+            "low" => Some(Low),
+            "medium" => Some(Medium),
+            "high" => Some(High),
+            "max" => Some(Max),
+            _ => None,
+        };
     }
     match body["thinking"]["type"].as_str() {
         Some("enabled") => Some(High),
@@ -102,13 +104,15 @@ pub(crate) fn sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
     }
 }
 
-/// The `reasoning_content` to send back on an assistant message with tool calls. The
-/// turn's own reasoning when this provider and model left it ([`ChatMessage::provider_state`]).
-/// Otherwise an empty one: that state is kept in memory only, so tool calls from an earlier
-/// chat turn (or from before a restart) come back without it, and Moonshot refuses a
-/// thinking model's tool-call message that has no `reasoning_content` field at all.
+/// The `reasoning_content` to send back on an assistant message with tool calls: the turn's
+/// own reasoning when this provider and model left it ([`ChatMessage::provider_state`],
+/// made only when the stream returned reasoning). Otherwise an empty one: that state is
+/// kept in memory only, so tool calls from an earlier chat turn (or from before a restart)
+/// come back without it, and Moonshot refuses a thinking model's tool-call message that
+/// has no `reasoning_content` field at all. Whether the model thinks isn't known from its
+/// name for every listed model, so every tool-call message carries the field.
 pub(crate) fn reasoning_of(inner: &Inner, model: &str, m: &ChatMessage) -> Option<Value> {
-    if m.tool_calls.is_empty() || !thinks(model) {
+    if m.tool_calls.is_empty() {
         return None;
     }
     let text = m

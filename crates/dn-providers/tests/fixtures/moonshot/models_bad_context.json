@@ -1,0 +1,4 @@
+{"object":"list","data":[
+{"id":"kimi-k3","object":"model","created":1780000000,"owned_by":"moonshot","context_length":"1M","supports_reasoning":true},
+{"id":"kimi-k2.6","object":"model","created":1770000000,"owned_by":"moonshot","supports_reasoning":true}
+]}

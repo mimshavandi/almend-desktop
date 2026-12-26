@@ -176,7 +176,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let body = body(&inner, &model, &req);
         let moonshot = inner.cfg.kind == ProviderKind::Moonshot;
         let level = if moonshot {
-            crate::moonshot::sent(&model, &body)
+            crate::moonshot::sent(&body)
         } else {
             None
         };
@@ -287,7 +287,8 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             (false, Some(f)) => f,
             (false, None) => FinishReason::Stop,
         };
-        if moonshot && any_call && crate::moonshot::thinks(&model) {
+        // Only a turn that returned reasoning has any to send back.
+        if moonshot && any_call && !reasoning.is_empty() {
             let state = ProviderState {
                 provider_id: id.clone(),
                 model_id: model.clone(),
