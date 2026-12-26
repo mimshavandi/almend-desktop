@@ -1976,7 +1976,7 @@ describe("App", () => {
           ...c,
           models: [
             ...c.models,
-            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
           ],
         };
       };
