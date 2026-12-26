@@ -983,6 +983,45 @@ describe("App", () => {
     expect(shown.opts?.allowNetwork?.("art-1")).toBe(false);
   });
 
+  // An answer whose create call worked, then the artifact as the store reports it.
+  async function madeArtifact(version: Record<string, unknown>, getFails: boolean) {
+    const { api, emit, artifacts } = fakeApi();
+    if (getFails) api.getArtifact = async () => { throw { code: "corrupt", message: "Its stored text can't be read." }; };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const conv = "id-1";
+    const assistantId = "id-3";
+    artifacts.push({
+      id: "art-1",
+      conversation_id: conv,
+      artifact_type: { kind: "html" },
+      title: "Fake artifact",
+      versions: [
+        { n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: assistantId, created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake", ...version },
+      ],
+    } as never);
+    act(() => {
+      emit({ type: "tool_call_started", message_id: assistantId, call_id: "c1", name: "artifact_create", arguments: {} });
+      emit({ type: "tool_call_finished", message_id: assistantId, call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "art-1", title: "Fake artifact", version: 1 }), failure: null });
+      emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
+    });
+  }
+
+  it("shows the card of a created artifact whose version names no message (saved by an older build or after a restart)", async () => {
+    await madeArtifact({ message_id: null }, false);
+    const card = await screen.findByTestId("artifact-card");
+    expect(card.textContent).toContain("Fake artifact");
+  });
+
+  it("says so, next to the call, when the artifact cannot be loaded, instead of showing nothing", async () => {
+    await madeArtifact({}, true);
+    expect(await screen.findByText(/“Fake artifact” couldn't be loaded\. Its stored text can't be read\./)).toBeTruthy();
+    expect(screen.queryByTestId("artifact-card")).toBeNull();
+  });
+
   it("adds a tab for each artifact, keeps the others when one is opened again, and closes tabs with their ×", async () => {
     const { api, emit, artifacts } = fakeApi();
     render(<App api={api} />);
@@ -3549,6 +3588,40 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /write_file/ }));
     expect(await screen.findByText("Wrote 1 file.")).toBeTruthy();
     expect(screen.getByText("Saved.")).toBeTruthy();
+  });
+
+  it("shows the card of a stored answer's artifact while no model is connected, and the card opens it", async () => {
+    const f = fakeApi();
+    f.api.appInfo = async () => ({ version: "0.1.0", dev_fake_model: false, data_dir: null, models_dir: null, updates: "off" });
+    const c = await f.api.createConversation();
+    const base = {
+      conversation_id: c.id,
+      tool_call_id: null,
+      // A model id this build does not know.
+      model: "byok:anthropic:claude-haiku-5-5",
+      status: "complete" as const,
+      error: null,
+      created_at: 1,
+      updated_at: 1,
+    };
+    f.msgs.set(c.id, [
+      { ...base, id: "u", role: "user", content: [{ type: "text", text: "make a game" }], tool_calls: [], finish_reason: null },
+      { ...base, id: "a1", role: "assistant", content: [{ type: "text", text: "Made it." }], tool_calls: [{ id: "call_1", name: "artifact_create", arguments: {} }], finish_reason: "stop" },
+      { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: JSON.stringify({ ok: true, id: "art-1", title: "Gravity Flip", version: 1 }) }], tool_calls: [], finish_reason: null },
+    ]);
+    f.artifacts.push({
+      id: "art-1",
+      conversation_id: c.id,
+      artifact_type: { kind: "html" },
+      title: "Gravity Flip",
+      versions: [{ n: 1, content: "<h1>x</h1>", author: "model", parent_n: null, message_id: "a1", created_at: "2026-11-24T10:00:00Z", model: null }],
+    } as never);
+    render(<App api={f.api} />);
+    // The app believes no model is available, and the card is there all the same.
+    expect(await screen.findByText(/No model connected/)).toBeTruthy();
+    const card = await screen.findByTestId("artifact-card");
+    expect(card.textContent).toContain("Gravity Flip");
+    expect(screen.getByRole("button", { name: "Open Gravity Flip" })).toBeTruthy();
   });
 
   it("shows the token-limit note of a run that ended on tool results, with Change limit (#1252)", async () => {

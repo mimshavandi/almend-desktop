@@ -124,6 +124,10 @@ interface Props {
   onResolveUnknown: (key: string, happened: boolean) => Promise<void>;
   /** Artifacts each assistant message made (by message id), for the artifact cards. */
   artifactCards: Record<Id, ArtifactCardInfo[]>;
+  /** Every artifact of this chat (its latest version), for a call whose version names no message. */
+  chatArtifacts?: ArtifactCardInfo[];
+  /** Artifacts of this chat that could not be loaded, with the reason. */
+  artifactProblems?: Record<Id, string>;
   onOpenArtifact: (id: Id) => void;
   /** Opens Settings → Tools (a tool card's Reconnect). */
   onOpenToolSettings?: () => void;
@@ -213,6 +217,7 @@ export function groupTries<C extends { name: string; status: string; failure?: T
 function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
   const out: DidStep[] = [];
   for (const c of cards) {
+    if (c.kind === "problem") continue;
     if (c.kind === "artifact") out.push({ kind: "artifact", title: c.artifact.title, version: c.artifact.version });
     else if (c.call.status !== "running")
       out.push({
@@ -227,11 +232,19 @@ function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
   return out;
 }
 
-export type MessageCard<C> = { kind: "call"; call: C; tries: C[] } | { kind: "artifact"; artifact: ArtifactCardInfo };
+/** Calls whose result names the artifact they made or changed (a read or a list names others too). */
+const MAKES_ARTIFACT = new Set(["artifact_create", "artifact_update", "artifact_rewrite"]);
+
+export type MessageCard<C> =
+  | { kind: "call"; call: C; tries: C[] }
+  | { kind: "artifact"; artifact: ArtifactCardInfo }
+  | { kind: "problem"; id: Id; reason: string };
 
 export function orderCards<C extends { name: string; status: string; summary: string; failure?: ToolFailure | undefined }>(
   calls: C[],
   artifacts: ArtifactCardInfo[],
+  known: ArtifactCardInfo[] = [],
+  problems: Record<Id, string> = {},
 ): Array<MessageCard<C>> {
   const out: Array<MessageCard<C>> = [];
   const placed = new Set<Id>();
@@ -243,8 +256,17 @@ export function orderCards<C extends { name: string; status: string; summary: st
       } catch {
         id = undefined;
       }
-      const a = artifacts.find((x) => x.id === id);
-      if (a === undefined) {
+      // The version this message made names it; failing that (an artifact saved by an older build,
+      // or a version with no message) the chat's own list does: a call that worked has a card.
+      const problem = typeof id === "string" ? problems[id] : undefined;
+      const a = artifacts.find((x) => x.id === id) ?? (problem === undefined && MAKES_ARTIFACT.has(c.name) ? known.find((x) => x.id === id) : undefined);
+      if (a === undefined && problem !== undefined && typeof id === "string") {
+        out.push({ kind: "call", call: c, tries });
+        if (!placed.has(id)) {
+          placed.add(id);
+          out.push({ kind: "problem", id, reason: problem });
+        }
+      } else if (a === undefined) {
         // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
         // the artifact's card takes the same place when it arrives.
         out.push({ kind: "call", call: c, tries });
@@ -569,6 +591,8 @@ export function ChatView(p: Props) {
                   live={p.state.tools[m.id] ?? []}
                   results={results}
                   artifacts={p.artifactCards[m.id] ?? []}
+                  known={p.chatArtifacts}
+                  problems={p.artifactProblems}
                   chatArtifactIds={chatArtifactIds}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
@@ -933,6 +957,8 @@ export function Message({
   live,
   results,
   artifacts,
+  known,
+  problems,
   onOpenArtifact,
   chatArtifactIds,
   onOpenToolSettings,
@@ -985,6 +1011,8 @@ export function Message({
   live: LiveToolCall[];
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
+  known?: ArtifactCardInfo[] | undefined;
+  problems?: Record<Id, string> | undefined;
   onOpenArtifact: (id: Id) => void;
   /** Ids of this chat's artifacts: a repair row is shown only for one of them. */
   chatArtifactIds?: ReadonlySet<Id> | undefined;
@@ -1027,6 +1055,8 @@ export function Message({
   const cards = orderCards<LiveToolCall>(
     calls.filter((c) => !isBlock(c)),
     artifacts,
+    known,
+    problems,
   );
   const text = raw;
   const fix = m.role === "user" ? parseFixMessage(text) : null;
@@ -1087,7 +1117,11 @@ export function Message({
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
       )}
       {cards.map((c) =>
-        c.kind === "artifact" ? (
+        c.kind === "problem" ? (
+          <InlineMessage key={`p-${c.id}`} tone="warning">
+            {c.reason}
+          </InlineMessage>
+        ) : c.kind === "artifact" ? (
           <ArtifactCard
             key={`a-${c.artifact.id}`}
             title={c.artifact.title}

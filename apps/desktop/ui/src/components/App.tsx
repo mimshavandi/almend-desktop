@@ -330,6 +330,9 @@ function Shell({
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artifactDetails, setArtifactDetails] = useState<Record<Id, ArtifactDetail>>({});
+  // Artifacts of the open chat that could not be read, with why: the answer says so, not nothing.
+  const [artifactProblems, setArtifactProblems] = useState<Record<Id, string>>({});
+  const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
   // The artifact tabs that are open, per chat, in the order they were opened (this session only).
   const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
@@ -601,9 +604,11 @@ function Shell({
   // which version). `focus` opens that artifact and the pane (it was just created or changed).
   const refreshArtifacts = useCallback(
     async (id: Id | null, focus?: Id) => {
+      const run = ++artifactRefreshes.current;
       if (id === null) {
         setArtifacts([]);
         setArtifactDetails({});
+        setArtifactProblems({});
         setOpenArtifact(null);
         return;
       }
@@ -612,23 +617,51 @@ function Shell({
         // opens (the cards need them), and afterwards only for the one that changed.
         const list = await api.listArtifacts(id);
         const ids = focus !== undefined ? [focus] : list.map((a) => a.id);
-        const details = await Promise.all(ids.map((aid) => api.getArtifact(id, aid)));
+        // One artifact that cannot be read must not take the others' cards with it.
+        const settled = await Promise.allSettled(ids.map((aid) => api.getArtifact(id, aid)));
+        const details = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+        const problems: Record<Id, string> = {};
+        settled.forEach((r, i) => {
+          if (r.status === "rejected") {
+            const title = list.find((a) => a.id === ids[i])?.title ?? "An artifact";
+            problems[ids[i] as Id] = `“${title}” couldn't be loaded. ${errorMessage(r.reason)}`;
+          }
+        });
         if (openIdRef.current !== id) return;
-        const tabs = tabsAfterLoad(
-          tabsByChatRef.current[id],
-          list.map((a) => a.id),
-          focus,
-        );
-        setTabsByChat((m) => ({ ...m, [id]: tabs }));
-        setArtifacts(list);
+        // A read that a later one has overtaken only adds what it found: its list and its
+        // tabs are older than what is on screen, and an artifact only gains versions.
+        const latest = run === artifactRefreshes.current;
+        const opened = focus !== undefined && details.some((d) => d.id === focus);
+        if (latest) {
+          const tabs = tabsAfterLoad(
+            tabsByChatRef.current[id],
+            list.map((a) => a.id),
+            opened ? focus : undefined,
+          );
+          setTabsByChat((m) => ({ ...m, [id]: tabs }));
+          setArtifacts(list);
+          setOpenArtifact((cur) => (opened ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null)));
+        }
+        setArtifactProblems((all) => {
+          const next = latest && focus === undefined ? {} : { ...all };
+          for (const d of details) delete next[d.id];
+          return { ...next, ...problems };
+        });
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
-          return focus !== undefined ? { ...all, ...fresh } : fresh;
+          const merged: Record<Id, ArtifactDetail> = {};
+          for (const [aid, d] of Object.entries({ ...all, ...fresh })) {
+            const other = all[aid as Id];
+            const mine = fresh[aid as Id];
+            merged[aid as Id] = other !== undefined && mine !== undefined && other.versions.length > mine.versions.length ? other : d;
+          }
+          // The latest full read decides which artifacts the chat has.
+          if (latest && focus === undefined) {
+            return Object.fromEntries(Object.entries(merged).filter(([aid]) => list.some((a) => a.id === aid)));
+          }
+          return merged;
         });
-        setOpenArtifact((cur) =>
-          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
-        );
-        if (focus !== undefined) {
+        if (opened) {
           setArtifactsOpen(true);
           writePref("dn.artifacts", true);
         }
@@ -653,6 +686,13 @@ function Shell({
     }
     return cards;
   }, [artifactDetails]);
+
+  // Every artifact of the chat by its latest version, from the list, for a card whose version
+  // names no message of this chat.
+  const chatArtifactCards = useMemo<ArtifactCardInfo[]>(
+    () => artifacts.map((a) => ({ id: a.id, title: a.title, type: a.artifact_type, version: a.latest_n })),
+    [artifacts],
+  );
 
   const open = useCallback(
     // `keepView`: load the chat without switching to it (startup, where the user may already
@@ -2164,6 +2204,8 @@ function Shell({
             unknowns={unknowns}
             onResolveUnknown={resolveUnknown}
             artifactCards={artifactCards}
+            chatArtifacts={chatArtifactCards}
+            artifactProblems={artifactProblems}
             onOpenArtifact={openArtifactById}
             onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
             onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
