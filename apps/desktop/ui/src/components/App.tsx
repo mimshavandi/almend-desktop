@@ -349,6 +349,13 @@ function Shell({
   const devFake = info?.dev_fake_model ?? false;
   const ready = chatModelReady(catalog, devFake);
   const activeConversation = conversations.find((c) => c.id === chat.conversationId);
+  // The open chat answers with its own model (or the pick for a chat not made yet) whatever the Chat slot holds.
+  // Right after the first message the chat is open before the list has it: the pick still stands for it.
+  const chatReady = chatModelReady(
+    catalog,
+    devFake,
+    activeConversation === undefined ? pendingModel : activeConversation.model,
+  );
   const chatProjectId = chat.conversationId === null ? newChatProject : (activeConversation?.project_id ?? null);
   const chatProject = chatProjectId === null ? undefined : projects.find((p) => p.id === chatProjectId);
   // First-run AI notice (T-STORE-09): shown until dismissed; the dismissal is a setting, so
@@ -2155,7 +2162,7 @@ function Shell({
           <ChatView
             state={chat}
             loading={loadingMessages}
-            ready={ready}
+            ready={chatReady}
             catalog={catalog}
             title={activeConversation?.title ?? "New chat"}
             model={chatModelRef}
