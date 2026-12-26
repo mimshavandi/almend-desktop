@@ -1112,14 +1112,6 @@ impl RunTools {
                     }
                     // Any failed update counts (no match, two matches, no change, a
                     // too-long `new_str`, a missing file): a large artifact must not stay stuck.
-                    // A new_str that repeats the page is the model wanting to write the whole
-                    // page: the rewrite it should have called is open right away.
-                    Err(dn_artifacts::ArtifactError::RepeatsPage { .. })
-                        if call.name == dn_artifacts::protocol::TOOL_UPDATE =>
-                    {
-                        let n = counts.entry(id).or_insert(0);
-                        *n = (*n).max(dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES);
-                    }
                     Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
                         *counts.entry(id).or_insert(0) += 1;
                     }

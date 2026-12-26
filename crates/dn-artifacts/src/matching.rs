@@ -233,18 +233,61 @@ fn quotes(text: &str, old: &str, new: &str) -> Found {
 const NEAR_LINES: usize = 4;
 const NEAR_CHARS: usize = 200;
 
-/// An update whose `new_str` has at least this many distinct lines that are already in the text
-/// outside the replaced span, and at least half of its distinct lines, repeats the page.
+/// Several lines of `new_str` already in the page outside the replaced span: at least this many
+/// distinct ones, and at least half of its distinct lines.
 pub(crate) const REPEATS_MIN_LINES: usize = 8;
+/// `new_str` that is this share of the page, replacing a span that is at most [`SMALL_SPAN`] of
+/// it, and at least [`SIZE_JUMP_MIN_CHARS`] long, holds the page.
+const SIZE_JUMP_SHARE: f64 = 0.7;
+const SMALL_SPAN: f64 = 0.4;
+const SIZE_JUMP_MIN_CHARS: usize = 2_000;
 
-/// Of `new`'s distinct lines worth comparing (at least 16 characters, at least 6 letters or
-/// digits, so braces, `return;` and rules of dashes never count), how many are already a line of
-/// `before` or `after` (the text on each side of the replaced span), and how many there are.
-/// `Some((repeated, of))` when that is a repeat of the page: [`REPEATS_MIN_LINES`] or more, and
-/// half or more of them. Not tied to a language or an artifact.
-pub(crate) fn repeats_page(before: &str, after: &str, new: &str) -> Option<(usize, usize)> {
-    let worth =
-        |l: &str| l.chars().count() >= 16 && l.chars().filter(|c| c.is_alphanumeric()).count() >= 6;
+/// A line worth comparing: at least 16 characters and 6 letters or digits, so braces, `return;`
+/// and rules of dashes never count.
+fn worth(l: &str) -> bool {
+    l.chars().count() >= 16 && l.chars().filter(|c| c.is_alphanumeric()).count() >= 6
+}
+
+/// The name a line declares at the start of a line (no indent), if it looks like a declaration
+/// in a language that writes them there: `function X`, `class X`, `const X`, `def X`, `fn X`...
+fn declared_name(line: &str) -> Option<&str> {
+    const KEYWORDS: [&str; 12] = [
+        "function",
+        "class",
+        "const",
+        "let",
+        "var",
+        "def",
+        "fn",
+        "struct",
+        "enum",
+        "interface",
+        "type",
+        "trait",
+    ];
+    if line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut words = line
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|w| !w.is_empty());
+    let mut first = words.next()?;
+    // `export`, `default`, `async`, `pub` come before the keyword.
+    while matches!(first, "export" | "default" | "async" | "pub" | "public") {
+        first = words.next()?;
+    }
+    KEYWORDS.contains(&first).then(|| words.next()).flatten()
+}
+
+/// Why applying `new` in place of `text[start..end]` would put page text in twice, if it would:
+/// any of several signals, none tied to a language or an artifact.
+/// 1. At least [`REPEATS_MIN_LINES`] of its distinct real lines, and half or more of them, are
+///    lines the page has outside the replaced span.
+/// 2. It declares (at the start of a line) a name that the page declares outside the span.
+/// 3. It holds both the first and the last real lines of the page, which the span does not cover.
+/// 4. It is most of the page's size and replaces only a small part.
+pub(crate) fn repeats_page(text: &str, start: usize, end: usize, new: &str) -> Option<String> {
+    let (before, after) = (&text[..start], &text[end..]);
     let outside: std::collections::HashSet<&str> = before
         .lines()
         .chain(after.lines())
@@ -254,8 +297,50 @@ pub(crate) fn repeats_page(before: &str, after: &str, new: &str) -> Option<(usiz
     let distinct: std::collections::HashSet<&str> =
         new.lines().map(str::trim).filter(|l| worth(l)).collect();
     let repeated = distinct.iter().filter(|l| outside.contains(*l)).count();
-    (repeated >= REPEATS_MIN_LINES && repeated * 2 >= distinct.len())
-        .then_some((repeated, distinct.len()))
+    if repeated >= REPEATS_MIN_LINES && repeated * 2 >= distinct.len() {
+        return Some(format!(
+            "has {repeated} of its {} lines already in the page outside old_str",
+            distinct.len()
+        ));
+    }
+    let outside_decl: std::collections::HashSet<&str> = before
+        .lines()
+        .chain(after.lines())
+        .filter_map(declared_name)
+        .collect();
+    if let Some(name) = new
+        .lines()
+        .filter_map(declared_name)
+        .find(|n| outside_decl.contains(n))
+    {
+        return Some(format!(
+            "declares `{name}`, which the page already declares outside old_str"
+        ));
+    }
+    let real = |l: &&str| worth(l.trim());
+    let first = text.lines().find(real).map(str::trim);
+    let last = text.lines().rev().find(real).map(str::trim);
+    if let (Some(first), Some(last)) = (first, last)
+        && first != last
+        && !text[start..end]
+            .lines()
+            .any(|l| l.trim() == first || l.trim() == last)
+        && new.lines().any(|l| l.trim() == first)
+        && new.lines().any(|l| l.trim() == last)
+    {
+        return Some("holds the page's own first and last lines (it is the whole page)".into());
+    }
+    let page = text.chars().count().max(1);
+    let (n, span) = (new.chars().count(), text[start..end].chars().count());
+    if n >= SIZE_JUMP_MIN_CHARS
+        && n as f64 >= SIZE_JUMP_SHARE * page as f64
+        && span as f64 <= SMALL_SPAN * page as f64
+    {
+        return Some(format!(
+            "is {n} characters, most of the page ({page}), while old_str is only {span}"
+        ));
+    }
+    None
 }
 
 /// The real lines of `text` that look most like `old`, numbered, for an error message that says
@@ -460,28 +545,79 @@ mod tests {
         assert_eq!(nearest_lines("abc", "zzz"), "");
     }
 
+    fn page(n: usize) -> String {
+        (0..n)
+            .map(|i| format!("  const value{i} = compute({i}) + offset;\n"))
+            .collect()
+    }
+
     #[test]
-    fn a_new_str_is_a_repeat_only_when_most_of_its_real_lines_stay_in_the_page() {
-        let before = (0..20)
-            .map(|i| format!("  const value{i} = compute({i});"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let whole = format!("{before}\n  const extra = 1 + 1 + 1;");
-        assert_eq!(repeats_page(&before, "", &whole), Some((20, 21)));
-        // Short lines, braces and rules never count, however many there are.
-        let braces = "}\n".repeat(30) + &"-".repeat(40);
-        assert_eq!(repeats_page(&braces, "", &braces), None);
-        // Seven shared lines are under the minimum.
-        let some = before.lines().take(7).collect::<Vec<_>>().join("\n");
-        assert_eq!(repeats_page(&before, "", &some), None);
-        // Many shared lines among far more new ones are an edit.
-        let mixed = format!(
-            "{some}\n{}",
-            (0..30)
-                .map(|i| format!("  const fresh{i} = build({i}, other);"))
-                .collect::<Vec<_>>()
-                .join("\n")
+    fn each_signal_refuses_what_it_names_and_edits_pass() {
+        let text = format!(
+            "import x from \"x\";\n{}export default function App() {{\n  return null;\n}}\n",
+            page(30)
         );
-        assert_eq!(repeats_page(&before, "", &mixed), None);
+        let span = |t: &str| {
+            let s = text.find(t).unwrap();
+            (s, s + t.len())
+        };
+        // 1. Many lines the page already has.
+        let (s, e) = span("  const value3 = compute(3) + offset;\n");
+        assert!(
+            repeats_page(&text, s, e, &text)
+                .unwrap()
+                .contains("already in the page")
+        );
+        // 2. A second declaration of a name the page declares, with other lines.
+        assert!(
+            repeats_page(&text, s, e, "function App(props) {\n  return other();\n}\n")
+                .unwrap()
+                .contains("declares `App`")
+        );
+        // ...but replacing the declaration itself is an edit.
+        let (s2, e2) = span("export default function App() {\n  return null;\n}\n");
+        assert_eq!(
+            repeats_page(
+                &text,
+                s2,
+                e2,
+                "export default function App() {\n  return 1;\n}\n"
+            ),
+            None
+        );
+        // 3. The page's first and last real lines in a new_str that replaces the middle.
+        let both = "import x from \"x\";\nconst middle = changed(everything);\nexport default function App() {\n  return null;\n}\n";
+        let why = repeats_page(&text, s, e, both);
+        assert!(why.is_some(), "{why:?}");
+        // 4. A big new_str for a small span.
+        let big = (0..120)
+            .map(|i| format!("  const fresh{i} = build({i}, other);\n"))
+            .collect::<String>();
+        assert!(
+            repeats_page(&text, s, e, &big)
+                .unwrap()
+                .contains("most of the page")
+        );
+        // Edits: a new function sharing braces and a return, a small replacement, and a
+        // moderately larger one.
+        let (a, b) = span("  return null;\n");
+        assert_eq!(
+            repeats_page(&text, a, b, "  return value3 + value4;\n"),
+            None
+        );
+        assert_eq!(
+            repeats_page(
+                &text,
+                s,
+                e,
+                "  const value3 = compute(3) * offset;\n  const added = more();\n"
+            ),
+            None
+        );
+        let new_fn = "function helper(a) {\n  const total = sum(a, offset);\n  return null;\n}\n";
+        assert_eq!(repeats_page(&text, a, b, new_fn), None);
+        // Short lines, braces and rules never count.
+        let braces = "}\n".repeat(30) + &"-".repeat(40) + "\n";
+        assert_eq!(repeats_page(&braces, 0, 2, &braces), None);
     }
 }

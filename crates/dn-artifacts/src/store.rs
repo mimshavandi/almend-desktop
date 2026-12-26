@@ -869,10 +869,8 @@ impl<'c> ArtifactStore<'c> {
                 how,
             } => (start, end, new_str, how),
         };
-        if let Some((count, of)) =
-            crate::matching::repeats_page(&text[..start], &text[end..], &new_str)
-        {
-            return Err(ArtifactError::RepeatsPage { id, count, of });
+        if let Some(why) = crate::matching::repeats_page(text, start, end, &new_str) {
+            return Err(ArtifactError::RepeatsPage { id, why });
         }
         notes.extend(how.note().map(str::to_owned));
         let first_line = text[..start].matches('\n').count() + 1;
@@ -2871,18 +2869,8 @@ pub(crate) mod tests {
             &page,
         )
         .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ArtifactError::RepeatsPage {
-                    count: 39,
-                    of: 40,
-                    ..
-                }
-            ),
-            "{err:?}"
-        );
-        assert!(err.to_string().contains("artifact_rewrite"));
+        assert!(matches!(err, ArtifactError::RepeatsPage { .. }), "{err:?}");
+        assert!(err.to_string().contains("only its replacement"), "{err}");
         assert_eq!(store.get(id).unwrap().versions.len(), 1);
     }
 
