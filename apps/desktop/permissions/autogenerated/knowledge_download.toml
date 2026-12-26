@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-download"
+description = "Enables the knowledge_download command without any pre-configured scope."
+commands.allow = ["knowledge_download"]
+
+[[permission]]
+identifier = "deny-knowledge-download"
+description = "Denies the knowledge_download command without any pre-configured scope."
+commands.deny = ["knowledge_download"]

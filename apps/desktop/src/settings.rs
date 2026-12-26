@@ -118,18 +118,11 @@ pub const SLOTS: &[SlotInfo] = &[
         shown: true,
     },
     SlotInfo {
-        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
+        // The saved id stays `fast` (ModelTasks, #1667).
         slot_id: "fast",
-        label: "Background",
+        label: "Background jobs",
         description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
-        shown: true,
-    },
-    SlotInfo {
-        slot_id: "embed",
-        label: "Project search",
-        description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.",
-        capability: Capability::Embedding,
         shown: true,
     },
 ];
@@ -414,7 +407,14 @@ pub fn load(conn: &Connection) -> Result<Settings> {
         .optional()?;
     match raw {
         None => Ok(Settings::default()),
-        Some(s) => Ok(serde_json::from_str(&s)?),
+        Some(s) => {
+            let mut s: Settings = serde_json::from_str(&s)?;
+            // Project search has no slot any more (one built-in model, #1667): a saved value is
+            // never read, and must not fail the next save as an unknown slot.
+            s.slots.remove("embed");
+            s.slots_filled.remove("embed");
+            Ok(s)
+        }
     }
 }
 
@@ -562,11 +562,25 @@ mod tests {
         assert!(!s.slots.contains_key("chat"));
         // A slot the user set is recorded, so clearing it later also keeps it empty.
         let mut t = Settings::default();
-        t.slots.insert("embed".into(), "local:e".into());
-        assert!(t.fill_slot("embed", None));
-        t.slots.remove("embed");
-        assert!(!t.fill_slot("embed", Some("local:f".into())));
-        assert!(!t.slots.contains_key("embed"));
+        t.slots.insert("fast".into(), "local:e".into());
+        assert!(t.fill_slot("fast", None));
+        t.slots.remove("fast");
+        assert!(!t.fill_slot("fast", Some("local:f".into())));
+        assert!(!t.slots.contains_key("fast"));
+    }
+
+    #[test]
+    fn a_saved_project_search_slot_is_dropped_on_load_and_never_blocks_a_save() {
+        let c = db();
+        c.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('settings', ?1, 0)",
+            [r#"{"slots":{"chat":"local:a","embed":"local:old"},"slots_filled":["chat","embed"]}"#],
+        )
+        .unwrap();
+        let s = load(&c).unwrap();
+        assert_eq!(s.slots.keys().collect::<Vec<_>>(), ["chat"]);
+        assert!(!s.slots_filled.contains("embed"));
+        save(&c, &s).unwrap();
     }
 
     #[test]

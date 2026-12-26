@@ -26,7 +26,6 @@ import {
   type FreePlanPreset,
   type ProviderInfo,
   type Settings,
-  type SlotInfo,
   type ThinkingLevel,
   type UpdateCheck,
 } from "../ipc/types";
@@ -43,7 +42,6 @@ import {
   Tabs,
   TextField,
   tabPanelProps,
-  type SelectGroup,
   type TabItem,
 } from "./primitives";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -455,40 +453,15 @@ function ModelsPage({
   };
   return (
     <DefaultsContext.Provider value={defaults}>
-      <section className="card" aria-labelledby="slots-h">
-        <h2 id="slots-h">Model for each task</h2>
-        <p className="dn-help">A task without a model shows a message instead of quietly using another one.</p>
-        {catalog.slots.map((slot) => (
-          <SlotRow
-            key={slot.slot_id}
-            slot={slot}
-            catalog={catalog}
-            {...(slot.slot_id === "embed" && (s.slots["embed"] ?? "") === ""
-              ? { note: <p className="dn-help row-note">No model chosen: project files are searched by keywords.</p> }
-              : {})}
-            {...(slot.slot_id === "fast" ? { note: backgroundNote(catalog, s.slots["fast"] ?? "") } : {})}
-            onChange={(model) => {
-              const slots = { ...s.slots };
-              if (model === "") delete slots[slot.slot_id];
-              else slots[slot.slot_id] = model;
-              onSave(
-                { ...s, slots },
-                `${slot.label} model`,
-                slot.slot_id === "fast" && model !== "" ? `Now used for ${slot.label}` : undefined,
-              );
-            }}
-          />
-        ))}
-        <ThinkingDefaultRow
-          catalog={catalog}
-          onChange={(level) => {
-            const next = { ...s };
-            if (level === null) delete next.default_thinking;
-            else next.default_thinking = level;
-            onSave(next, "Thinking level for new chats");
-          }}
-        />
-      </section>
+      <ThinkingDefaultRow
+        catalog={catalog}
+        onChange={(level) => {
+          const next = { ...s };
+          if (level === null) delete next.default_thinking;
+          else next.default_thinking = level;
+          onSave(next, "Thinking level for new chats");
+        }}
+      />
 
       <Tabs label="Where models come from" idBase="models" items={MODEL_TABS} value={shown} onChange={onTab} />
       <div {...tabPanelProps("models", shown)}>
@@ -622,21 +595,6 @@ export function KeychainNotice({
   );
 }
 
-/** Under the Background row: nothing chosen (jobs wait), or the chosen model is gone. */
-function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
-  if (current === "") {
-    return <p className="dn-help row-note">No model chosen: background jobs that need one wait and say why.</p>;
-  }
-  const model = catalog.models.find((m) => m.model_ref === current);
-  if (model?.available) return null;
-  const name = model?.label ?? current.split(":").pop() ?? current;
-  return (
-    <InlineMessage tone="warning">
-      {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
-    </InlineMessage>
-  );
-}
-
 /**
  * The thinking level a new chat starts with (#1548). It lists the levels the New chats model has;
  * a model without any has no row. A chat on another model keeps Auto if that model lacks the level.
@@ -652,7 +610,9 @@ function ThinkingDefaultRow({
   if (levels.length === 0) return null;
   const current = effectiveLevel(catalog.settings.default_thinking ?? null, null, levels);
   return (
-    <div className="row">
+    <section className="card" aria-labelledby="slots-h">
+      <h2 id="slots-h">New chats</h2>
+      <div className="row">
       <div className="row-main">
         <label htmlFor="thinking-default" className="row-title">
           Thinking level for new chats
@@ -670,71 +630,8 @@ function ThinkingDefaultRow({
         aria-describedby="thinking-default-d"
         onValueChange={(v) => onChange(v === "" ? null : (v as ThinkingLevel))}
       />
-    </div>
-  );
-}
-
-function SlotRow({
-  slot,
-  catalog,
-  note,
-  onChange,
-}: {
-  slot: SlotInfo;
-  catalog: ModelCatalog;
-  /** Shown under the selector (the Project search model's offer and download). */
-  note?: ReactNode;
-  onChange: (model: string) => void;
-}) {
-  const current = catalog.settings.slots[slot.slot_id] ?? "";
-  const usable = catalog.models.filter((m) => m.capabilities.includes(slot.capability));
-  const groups: SelectGroup[] = [
-    {
-      label: "On this device",
-      options: usable
-        .filter((m) => m.source === "local" || m.source === "dev")
-        .map((m) => ({ value: m.model_ref, label: m.label })),
-    },
-    ...catalog.remote_servers.map((r) => ({
-      label: r.name,
-      options: usable
-        .filter((m) => m.model_ref.startsWith(`remote:${r.id}:`))
-        .map((m) => ({ value: m.model_ref, label: m.label.replace(`${r.name} · `, "") })),
-    })),
-    ...catalog.providers.map((p) => ({
-      label: p.name,
-      options: usable
-        .filter((m) => m.model_ref.startsWith(`byok:${p.id}:`))
-        .map((m) => ({
-          value: m.model_ref,
-          label: m.label.replace(`${p.name} · `, ""),
-          disabled: !m.available,
-          ...(m.available ? {} : { hint: "Not in this build yet" }),
-        })),
-    })),
-  ];
-  const id = `slot-${slot.slot_id}`;
-  return (
-    <div className="row">
-      <div className="row-main">
-        <label htmlFor={id} className="row-title">
-          {slot.label}
-        </label>
-        <span id={`${id}-d`} className="dn-help">
-          {slot.description}
-        </span>
       </div>
-      <Select
-        id={id}
-        value={current}
-        groups={groups}
-        placeholder="Not set"
-        emptyText="No models yet. Download one under On this device, or add a key under Providers."
-        aria-describedby={`${id}-d`}
-        onValueChange={onChange}
-      />
-      {note}
-    </div>
+    </section>
   );
 }
 

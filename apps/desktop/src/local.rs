@@ -2309,9 +2309,8 @@ impl<B: InferenceBackend> LocalModels<B> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
-            recovery: vec![RecoveryAction::ChooseModelForSlot {
-                agent_id: crate::agent::AGENT_ID.into(),
-                slot_id: "embed".into(),
+            recovery: vec![RecoveryAction::DownloadModel {
+                capability: Capability::Embedding,
             }],
         };
         let e = self.find(id).ok_or_else(|| {

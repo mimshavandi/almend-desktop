@@ -16,7 +16,7 @@ function catalog(
 ): ModelCatalog {
   return {
     models: [{ model_ref: "local:m", label: "M", source, capabilities: caps, available: true, note: null }],
-    slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat"), slot("embed", "Project search", "embedding")],
+    slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat")],
     settings: { slots },
     providers: [],
   } as unknown as ModelCatalog;
@@ -74,9 +74,9 @@ describe("SetDefault", () => {
     expect(chosen).toEqual(["fast local:m"]);
   });
 
-  it("an embedding model offers Project search only", () => {
+  it("an embedding model has no task to set: the search model is not chosen", () => {
     ui(catalog({}, ["embedding"]), []);
-    expect(screen.getByRole("button", { name: "Use for Project search (Qwen3 8B)" })).toBeTruthy();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 
   it("all tasks set: badges only, no buttons", () => {
@@ -148,11 +148,6 @@ describe("SetDefault", () => {
     fireEvent.keyDown(trigger, { key: "Enter" });
     expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Chat", "Background"]);
     expect(screen.queryByRole("menuitem", { name: "Project search" })).toBeNull();
-  });
-
-  it("Project search is for models on this device: an embedding model from a provider gets no control", () => {
-    ui(catalog({}, ["embedding"], "byok"), []);
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 });
 

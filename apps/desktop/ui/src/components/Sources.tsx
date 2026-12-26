@@ -2,8 +2,8 @@
 // knowledge.rs).
 // The sources come from the retrieval itself, recorded when the turn started, not from what
 // the model wrote, so a citation can't be invented. Shown under the answer: the file and line
-// range of each excerpt, and, when no embedding model is installed, that the search was
-// keyword-only and how to get better results (the reduced mode is labelled, never silent).
+// range of each excerpt, and, when the search model isn't downloaded, that the project's files
+// weren't searched and where to get it (no keyword stand-in, #1667).
 
 import { useCallback, useEffect, useState } from "react";
 import type { Id, KnowledgeStatus, MessageSources } from "../ipc/types";
@@ -22,8 +22,7 @@ export function configureSources(load: Loader, status?: StatusLoader): void {
   statusLoader = status ?? null;
 }
 
-export const KEYWORD_ONLY =
-  "Keyword search. Add the embedding model in Settings › Models for better results.";
+export const KEYWORD_ONLY = "The project's files weren't searched: project search needs its search model. Download it from the project's Files.";
 
 type State =
   | { kind: "loading" }
@@ -112,7 +111,7 @@ export function Sources({ messageId }: { messageId: Id }) {
               </InlineMessage>
             </div>
           )}
-          {citations.length === 0 && leftOut > 0 ? null : citations.length === 0 ? (
+          {citations.length === 0 && (leftOut > 0 || keyword) ? null : citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
               No passages in the files matched this question.
             </p>

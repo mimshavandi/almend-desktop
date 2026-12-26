@@ -1,39 +1,35 @@
-// The embedding-model offer (#171). The model isn't bundled: it is offered once, the first time
-// a project has files and no embedding model is installed ("Not now" is remembered and never
-// asked again). In Settings › Models the search model is picked like any other model
-// (Project search slot, Set as default). On "Download", the normal verified download runs, then the project's existing passages are embedded in the background, from the stored
-// chunks (no file is read again). Keyword search keeps answering meanwhile.
-//
-// #201 made nomic-embed-text v2 the search model. Someone who accepted the earlier model (v1.5)
-// is asked once more ("upgrade"), since the new one is a new download; its vectors can't be
-// mixed with the old ones, so search is keyword only until then, and the passages are then
-// re-embedded from the stored text.
+// The search model (#171, #1667). Project search has one built-in model, nomic-embed-text v2 MoE.
+// It isn't bundled: the Getting ready screen downloads it at first launch (GettingReady.tsx),
+// and a project's Files card offers it when that was skipped. There is no keyword search in
+// its place: until the model is there, a project's files aren't searched, and the sources
+// under an answer say so. After the download, the project's existing passages are embedded in
+// the background, from the stored chunks (no file is read again).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import type { KnowledgeStatus, OfferedModel } from "../ipc/types";
-import { formatBytes } from "./LocalModels";
+import type { DownloadState, KnowledgeStatus, SearchModel } from "../ipc/types";
+import { formatBytes, formatEta } from "./LocalModels";
 import { Button, InlineMessage } from "./primitives";
 
 /** How often the status is read again while something is in progress. */
 const POLL_MS = 1500;
 
-/** The offer's question, with the model's download size and licence. */
-export function offerText(m: Pick<OfferedModel, "size" | "license">): string {
-  return `Turn on better search? Downloads the ${formatBytes(m.size)} search model once. ${licenceText(m.license)}`;
-}
-
-/** The question for someone who turned on the earlier search model (offer "upgrade"). */
-export function upgradeText(m: Pick<OfferedModel, "size" | "license">): string {
-  return (
-    `A better search model is available: it also finds passages in other languages. Download it once ` +
-    `(${formatBytes(m.size)}), and your projects' passages are re-indexed with it from the text already stored; ` +
-    `no files are read again. Until then, search uses keywords only. ${licenceText(m.license)}`
-  );
-}
-
-export function licenceText(license: string): string {
-  return `Licence: ${license === "" ? "not stated" : license}.`;
+/** The line under a bar, and the bar's accessible value, for a download in progress; null otherwise. */
+export function downloadText(st: DownloadState): string | null {
+  switch (st.state) {
+    case "queued":
+      return "Starting…";
+    case "downloading": {
+      const eta = formatEta(st.total - st.done, st.bytes_per_sec);
+      return `Downloading ${formatBytes(st.done)} of ${formatBytes(st.total)}${eta === null ? "" : ` · ${eta}`}`;
+    }
+    case "paused":
+      return `Paused at ${formatBytes(st.done)} of ${formatBytes(st.total)}`;
+    case "verifying":
+      return "Checking the file…";
+    default:
+      return null;
+  }
 }
 
 /** What is going on, for a progress line: downloading, improving search, or nothing. */
@@ -73,50 +69,85 @@ export function useKnowledgeStatus(load: () => Promise<KnowledgeStatus>) {
   return { status, failed, refresh };
 }
 
-/** The one-time prompt in a project's Files card (only while the project has files). */
-export function BetterSearchOffer({ api, hasFiles }: { api: Api; hasFiles: boolean }) {
+/** The bar and its line for a download in progress (the same bar as a model's row). */
+export function SearchModelBar({ state, label }: { state: DownloadState; label?: string }) {
+  const text = downloadText(state);
+  if (text === null) return null;
+  const done = state.state === "downloading" || state.state === "paused" ? state.done : 0;
+  const total = state.state === "downloading" || state.state === "paused" || state.state === "verifying" ? state.total : 0;
+  return (
+    <div className="dl-progress">
+      <div
+        className="dl-bar"
+        role="progressbar"
+        aria-label={label ?? "Search model"}
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={state.state === "verifying" ? total : done}
+        aria-valuetext={text}
+      >
+        <span
+          style={{ width: `${total > 0 ? Math.min(100, ((state.state === "verifying" ? total : done) / total) * 100) : 0}%` }}
+        />
+      </div>
+      <span className="dn-help">{text}</span>
+    </div>
+  );
+}
+
+/** Why the model isn't there, in words, for a download that failed. */
+export function failureText(m: SearchModel): string | null {
+  return m.state.state === "failed" ? m.state.message : null;
+}
+
+/**
+ * The line in a project's Files card while the search model isn't there (only while the project
+ * has files): what search needs, with Download; then the bar, then "Improving search".
+ */
+export function SearchModelNeeded({ api, hasFiles }: { api: Api; hasFiles: boolean }) {
   const { status, refresh } = useKnowledgeStatus(api.knowledgeStatus);
   const [error, setError] = useState<string | null>(null);
-  const [answered, setAnswered] = useState(false);
-  const answer = async (accept: boolean) => {
+  const download = async () => {
     setError(null);
     try {
-      await api.knowledgeOffer(accept);
-      setAnswered(true);
+      await api.knowledgeDownload();
       await refresh();
     } catch (e) {
-      setError(accept ? "The search model couldn't be downloaded. Try again." : "Your choice couldn't be saved.");
-      console.error("knowledge offer", e);
+      setError("The search model couldn't be downloaded. Try again.");
+      console.error("knowledge download", e);
     }
   };
   if (!hasFiles || status?.model == null) return null;
-  const progress = progressText(status);
-  if (answered && progress !== null) {
+  const m = status.model;
+  const st = m.state.state;
+  if (st === "queued" || st === "downloading" || st === "paused" || st === "verifying") {
     return (
+      <div role="status" data-testid="better-search-progress">
+        <SearchModelBar state={m.state} />
+      </div>
+    );
+  }
+  if (st === "ready") {
+    return status.embedding === null ? null : (
       <p className="dn-help" role="status" data-testid="better-search-progress">
-        {progress}
+        {progressText(status)}
       </p>
     );
   }
-  const notInstalled = status.model.state.state === "not_downloaded" || status.model.state.state === "failed";
-  const asking = status.offer === "ask" || status.offer === "upgrade";
-  if (answered || !asking || !notInstalled) return null;
+  const reason = failureText(m);
   return (
     <div data-testid="better-search-offer">
       <InlineMessage
-        tone="info"
+        tone={reason === null ? "info" : "error"}
         action={
-          <span className="row-actions">
-            <Button size="sm" onClick={() => void answer(true)} data-testid="better-search-download">
-              Download
-            </Button>
-            <Button size="sm" onClick={() => void answer(false)} data-testid="better-search-not-now">
-              Not now
-            </Button>
-          </span>
+          <Button size="sm" onClick={() => void download()} data-testid="better-search-download">
+            {reason === null ? "Download" : "Retry"}
+          </Button>
         }
       >
-        {status.offer === "upgrade" ? upgradeText(status.model) : offerText(status.model)}
+        {reason === null
+          ? `Project search needs its search model (${formatBytes(m.size)}).`
+          : `The download stopped: ${reason}`}
       </InlineMessage>
       {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
     </div>

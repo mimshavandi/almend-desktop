@@ -27,6 +27,7 @@ function show(
   opts: {
     press?: (v: unknown) => Promise<VerbTarget>;
     render?: () => Promise<RenderedView>;
+    api?: Record<string, unknown>;
   } = {},
 ) {
   const api = {
@@ -35,6 +36,7 @@ function show(
     addonViewPress:
       opts.press ??
       (async () => ({ open: "link", url: "https://mail.example/t/t1" })),
+    ...opts.api,
   } as unknown as Api;
   const calls = { settings: vi.fn(), link: vi.fn(), view: vi.fn() };
   render(
@@ -145,7 +147,7 @@ describe("AddonView", () => {
     expect(press).toHaveBeenCalledOnce();
   });
 
-  it("sends Choose a model and an add-on's setting to Settings", async () => {
+  it("opens the model pop-up for Choose a model, and sends an add-on's setting to Settings", async () => {
     const press = vi
       .fn()
       .mockResolvedValueOnce({ open: "model_choice", slot: "chat" })
@@ -180,17 +182,32 @@ describe("AddonView", () => {
           ],
         },
       ],
-      { press },
+      {
+        press,
+        api: {
+          addonDetail: async () => ({ models_local_only: false }),
+          listModels: async () => ({
+            models: [],
+            providers: [],
+            remote_servers: [],
+            local_models: [],
+            settings: {},
+          }),
+        },
+      },
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "Choose a model" }),
     );
-    await waitFor(() =>
-      expect(calls.settings).toHaveBeenCalledWith({
-        section: "models",
-        tab: "device",
+    // The choice is made in a pop-up, not in Settings.
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Choose a model for new chats",
       }),
-    );
+    ).toBeTruthy();
+    expect(calls.settings).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(
       screen.getByRole("button", { name: "Raise budget for Brief" }),
     );

@@ -18,11 +18,12 @@ describe("Sources", () => {
     expect(screen.queryByTestId("sources-keyword-only")).toBeNull();
   });
 
-  it("labels keyword-only search and says when nothing matched", async () => {
+  it("says the project's files weren't searched, not that nothing matched, while the search model is missing", async () => {
     configureSources(async () => ({ mode: "keyword", citations: [] }));
     render(<Sources messageId="m2" />);
-    await waitFor(() => expect(screen.getByTestId("sources-empty")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("sources-keyword-only")).toBeTruthy());
     expect(screen.getByTestId("sources-keyword-only").textContent).toBe(KEYWORD_ONLY);
+    expect(screen.queryByTestId("sources-empty")).toBeNull();
   });
 
   it("advises the search model only when the project's files were searched", async () => {

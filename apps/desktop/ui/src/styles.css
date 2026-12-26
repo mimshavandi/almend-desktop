@@ -1457,3 +1457,17 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .compact-item .row-main { flex: 1; min-width: 0; }
 .compact-item .row-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .compact-icons { display: flex; gap: var(--dn-space-1); flex-shrink: 0; }
+
+/* ---------- Getting ready: the search model at first launch (design: ModelTasks, #1667) ---------- */
+.getting-ready { min-height: 100vh; display: grid; place-items: center; padding: var(--dn-space-6); background: var(--dn-color-surface-sunken); }
+.getting-ready-card { width: min(28rem, 100%); display: grid; gap: var(--dn-space-3); padding: var(--dn-space-6); background: var(--dn-color-surface); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-xl); }
+.getting-ready-title { margin: 0; font-size: var(--dn-text-lg); line-height: var(--dn-leading-lg); font-weight: var(--dn-weight-semibold); }
+.getting-ready-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+
+/* ---------- Choose a model pop-up (design: ModelTasks, #1667) ---------- */
+.choose-model-list { border: 0; margin: 0; padding: 0; display: grid; gap: var(--dn-space-3); }
+.choose-model-row { display: grid; grid-template-columns: auto 1fr; gap: var(--dn-space-2); align-items: baseline; padding: var(--dn-space-1) 0; }
+.choose-model-row[data-blocked] { opacity: 0.6; }
+.choose-model-note { grid-column: 2; }
+.choose-model-actions { display: flex; gap: var(--dn-space-2); justify-content: flex-end; margin-top: var(--dn-space-3); }
+.model-picker-note { margin: 0; padding: var(--dn-space-1) var(--dn-space-3); }

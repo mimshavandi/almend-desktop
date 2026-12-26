@@ -1737,18 +1737,23 @@ function Shell({
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
-  const setNewChatsModel = async (ref: string, name: string) => {
+  const setTaskModel = async (slot: "chat" | "fast", ref: string, done: string, failed: string) => {
     try {
       // Start from the stored settings, not this render's copy (another screen may have saved).
       const current = await api.getSettings();
-      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      await api.updateSettings({ ...current, slots: { ...current.slots, [slot]: ref } });
       // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
       setCatalog(await api.listModels());
-      toast({ tone: "success", title: `New chats will use ${name}` });
+      toast({ tone: "success", title: done });
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
+      toast({ tone: "error", title: `${failed} ${errorMessage(e)}` });
     }
   };
+  const setNewChatsModel = (ref: string) =>
+    setTaskModel("chat", ref, "Now used for new chats", "Couldn't change the model for new chats.");
+  // "Use for background jobs" in the chat's model picker (ModelTasks, #1667).
+  const setBackgroundModel = (ref: string) =>
+    setTaskModel("fast", ref, "Now used for background jobs", "Couldn't change the model for background jobs.");
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
   // open when the dialog last rendered).
   pickModelRef.current = pickModel;
@@ -1886,12 +1891,14 @@ function Shell({
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
+                backgroundModel={catalog?.settings.slots["fast"] || null}
                 streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
-                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
+                onSetDefault={(ref) => void setNewChatsModel(ref)}
+                onSetBackground={(ref) => void setBackgroundModel(ref)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}

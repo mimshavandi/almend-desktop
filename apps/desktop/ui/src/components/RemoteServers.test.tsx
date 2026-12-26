@@ -402,7 +402,7 @@ describe("RemoteServersCard", () => {
     });
     const catalog = {
       ...base,
-      slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat"), slot("embed", "Project search", "embedding")],
+      slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat")],
       models: ollama.models.map(model),
     } as unknown as ModelCatalog;
     render(
