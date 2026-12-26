@@ -17,7 +17,7 @@ const opt = (ref: string, label: string, available = true) => ({
   available,
   note: null,
 });
-const hf = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo, quant });
+const hf = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", on_list: false, model_ref: `local:${id}`, repo, quant });
 
 function catalog(): ModelCatalog {
   return {
@@ -32,7 +32,7 @@ function catalog(): ModelCatalog {
       opt("remote:or:mystery-7b", "OpenRouter · mystery-7b"),
     ],
     local_models: [
-      { id: "qwen3-8b", origin: "catalog", model_ref: "local:qwen3-8b", repo: "Qwen/Qwen3-8B-GGUF", quant: "Q4_K_M" },
+      { id: "qwen3-8b", origin: "catalog", on_list: true, model_ref: "local:qwen3-8b", repo: "Qwen/Qwen3-8B-GGUF", quant: "Q4_K_M" },
       hf("hf/bart", "bartowski/Qwen_Qwen3-30B-A3B-GGUF", "IQ4_XS"),
       hf("hf/gemma", "unsloth/gemma-3-4b-it-GGUF", "Q8_0"),
     ],

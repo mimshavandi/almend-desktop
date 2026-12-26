@@ -69,4 +69,29 @@ describe("a chat's provider model missing from the provider's list", () => {
     expect(onSetUp).not.toHaveBeenCalled();
     expect(onPick).not.toHaveBeenCalled();
   });
+
+  it("is listed with the provider's models without a search, and offers no Use for new chats", async () => {
+    render(
+      <TooltipProvider>
+        <ChatModelPicker
+          catalog={catalog({ models_error: null, models_listing: false })}
+          presets={null}
+          model="byok:openai:gpt-5"
+          defaultModel="byok:openai:gpt-5.2"
+          streaming={false}
+          limited={{}}
+          open
+          onOpenChange={() => {}}
+          onPick={() => {}}
+          onSetDefault={() => {}}
+          onSetUp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const menu = await screen.findByRole("menu");
+    // One maker: its models are listed directly, the missing one beside the listed one.
+    expect(within(menu).getByRole("menuitem", { name: "gpt-5, No longer offered by OpenAI. Can't be picked." })).toBeTruthy();
+    expect(within(menu).getByRole("menuitemradio", { name: "gpt-5.2, OpenAI's API" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: /for new chats/ })).toBeNull();
+  });
 });
