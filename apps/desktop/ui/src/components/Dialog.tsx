@@ -20,6 +20,7 @@ export function Dialog({
   children,
   size = "large",
   returnFocusTo,
+  leaveFocus,
   focusFirst,
   testId,
 }: {
@@ -32,6 +33,8 @@ export function Dialog({
   size?: "large" | "medium";
   /** Where focus goes on close when it isn't the element that opened it. */
   returnFocusTo?: RefObject<HTMLElement | null>;
+  /** While `true` at close, focus is not given back to anything: the caller moves it itself. */
+  leaveFocus?: RefObject<boolean>;
   /** The field to focus when it opens, instead of the first control (the close button). */
   focusFirst?: RefObject<HTMLElement | null>;
   testId?: string;
@@ -60,8 +63,14 @@ export function Dialog({
             (first ?? content).focus();
           }}
           onCloseAutoFocus={(e) => {
+            // Closed by choosing something that moves focus elsewhere: nothing is given back.
+            if (leaveFocus?.current === true) {
+              e.preventDefault();
+              return;
+            }
+            // An element that left the page (a collapsed sidebar's row) can't take focus back.
             const el = returnFocusTo?.current;
-            if (el) {
+            if (el?.isConnected) {
               e.preventDefault();
               el.focus();
             }

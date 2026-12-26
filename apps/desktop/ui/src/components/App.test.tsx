@@ -28,6 +28,7 @@ import type {
   UpdateMode,
 } from "../ipc/types";
 import { App } from "./App";
+import { frameKeyEvents } from "./ArtifactPane";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
 import { KEYCHAIN_SLOW_MS, KeychainNotice } from "./SettingsView";
 import { ToastProvider } from "./toast";
@@ -3468,6 +3469,57 @@ describe("Search (#1496)", () => {
     await waitFor(() => expect(document.activeElement).toBe(box));
     chord("k");
     expect(((await screen.findByTestId("search-input")) as HTMLInputElement).value).toBe("");
+  });
+
+  it("a ⌘K reported by an artifact frame opens Search but never closes it", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    const fromFrame = () => {
+      const e = new KeyboardEvent("keydown", { key: "k", metaKey: true, ctrlKey: true, bubbles: true, cancelable: true });
+      frameKeyEvents.add(e);
+      window.dispatchEvent(e);
+    };
+    fromFrame();
+    const input = (await screen.findByTestId("search-input")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "inv" } });
+    fromFrame();
+    expect(screen.getByTestId("search-input")).toBeTruthy();
+    expect(input.value).toBe("inv");
+    // The person's own ⌘K still closes it.
+    chord("k");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a chosen result takes the focus itself: the dialog gives none back to the Search row", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    render(<App api={api} />);
+    const row = await screen.findByTestId("open-search");
+    row.focus();
+    fireEvent.click(row);
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "invoice" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Invoice follow-ups/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Message")));
+    expect(document.activeElement).not.toBe(row);
+  });
+
+  it("closing with Esc gives focus to the message field when the element that had it has left the page", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    render(<App api={api} />);
+    const row = await screen.findByTestId("open-search");
+    row.focus();
+    fireEvent.click(row);
+    const input = await screen.findByTestId("search-input");
+    // The sidebar collapses while Search is open; its Search row is gone.
+    chord("\\");
+    await waitFor(() => expect(row.isConnected).toBe(false));
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Message")));
   });
 
   it("opens a project's page from a result", async () => {

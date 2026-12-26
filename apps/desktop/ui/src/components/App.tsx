@@ -42,7 +42,7 @@ import { chatModel, chatModelReady, describeModel, modelName, providerName } fro
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
-import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
@@ -1513,6 +1513,13 @@ function Shell({
     setSearchOpen(true);
   }, []);
 
+  // Closes Search. If what had focus before has left the page meanwhile (the sidebar was
+  // collapsed), focus goes to the message field instead of being lost.
+  const closeSearch = useCallback(() => {
+    if (searchReturn.current?.isConnected === false) searchReturn.current = composerRef.current;
+    setSearchOpen(false);
+  }, []);
+
   // Global shortcuts (design-system §7).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1528,8 +1535,9 @@ function Shell({
       } else if (k === "k" && !e.shiftKey) {
         e.preventDefault();
         if (e.repeat) return;
-        if (searchOpenRef.current) setSearchOpen(false);
-        else openSearch();
+        if (!searchOpenRef.current) openSearch();
+        // A key reported by an artifact frame only opens Search; it can't close it under the person.
+        else if (!frameKeyEvents.has(e)) closeSearch();
       } else if (k === ",") {
         e.preventDefault();
         setView({ kind: "settings", route: lastSettingsRoute() });
@@ -1546,7 +1554,7 @@ function Shell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [copyLastAnswer, newChat, openSearch, stop, toggleSidebar]);
+  }, [copyLastAnswer, newChat, openSearch, closeSearch, stop, toggleSidebar]);
 
   // Opens a Settings page; with no route, the one the user had open last (#174).
   const goSettings = (route: SettingsRoute = lastSettingsRoute()) => setView({ kind: "settings", route });
@@ -1783,19 +1791,13 @@ function Shell({
       )}
       <SearchDialog
         open={searchOpen}
-        onOpenChange={setSearchOpen}
+        onOpenChange={(o) => (o ? setSearchOpen(true) : closeSearch())}
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
-        // A chosen result moves to a new view, which takes the focus itself.
-        onOpenChat={(id) => {
-          searchReturn.current = null;
-          void open(id);
-        }}
-        onOpenProject={(id) => {
-          searchReturn.current = null;
-          setView({ kind: "project", id });
-        }}
+        // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
+        onOpenChat={(id) => void open(id)}
+        onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
         {startNotice?.kind === "not_encrypted" && noticeOpen && (
