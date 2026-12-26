@@ -25,10 +25,14 @@ export function hostTriple(rustcVV) {
   return m[1];
 }
 
-/** Where the built launcher sits: `target/[<triple>/]release/dn-sandbox-launch[.exe]`. */
-export function builtPath(triple, explicitTarget) {
+/**
+ * Where the built launcher sits: `<target dir>/[<triple>/]release/dn-sandbox-launch[.exe]`. The
+ * target dir is `CARGO_TARGET_DIR` when set (a shared build folder), else `target`.
+ */
+export function builtPath(triple, explicitTarget, targetDir = process.env.CARGO_TARGET_DIR) {
   const exe = triple.includes("windows") ? ".exe" : "";
-  return join(root, "target", ...(explicitTarget ? [triple] : []), "release", `dn-sandbox-launch${exe}`);
+  const dir = targetDir ? resolve(root, targetDir) : join(root, "target");
+  return join(dir, ...(explicitTarget ? [triple] : []), "release", `dn-sandbox-launch${exe}`);
 }
 
 /** The name Tauri's `externalBin` wants: the base name, a dash and the target triple. */
