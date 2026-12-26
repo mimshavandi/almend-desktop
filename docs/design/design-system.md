@@ -154,6 +154,87 @@ A limit on the tokens one answer may use, counting everything the answer sends t
 
 **New work, not wording:** one command in the shell that cancels answers, pauses jobs (and the Node's) and drains the inference queue; the menu item and the toolbar button; a per-answer token count enforced in the agent loop; a setting for the limit. Tests for each.
 
+### Encrypted data (approved by the project owner on 2026-12-20; ADR-0038, #1309)
+
+Almend encrypts its main database (chats, projects, settings, memory, tool history) with a key kept in the system's password store. These are the screens for it. It is built step by step. The key design behind it (ADR-0038): a random data key encrypts the database and is stored wrapped twice, once under the password store's key and once under a key from the recovery key, so a new recovery key never re-encrypts the data.
+
+**What the words promise.** One sentence, used everywhere the state is explained, and nothing stronger (no "military grade", no "fully encrypted", no "secure"): *"Almend encrypts its database on this computer. That protects a copy of your data folder, and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked."*
+
+**1. Where it lives: a card in Settings › About, "Stored on this computer"** (above Delete local data). Three rows, each a label, a Badge with text and icon, one line of help, and its action.
+
+| Row | Badge | Help line | Action |
+|---|---|---|---|
+| **Your chats and settings** | **Encrypted** (lock, success) / **Not encrypted** (lock-open, warning) / **Checking…** (skeleton while the state loads) | Encrypted: the sentence above. Not encrypted: the reason, one of "Almend couldn't use your system's password store to keep a key." / "Encrypting your data didn't finish. Nothing was lost." | Not encrypted: **Try again** (re-runs the check or the encryption). |
+| **Recovery key** | **Saved** is never shown, because Almend can't know. Shows **Not made** (warning) until a key is made, then no badge | "A recovery key opens your data again if this computer's password store loses Almend's key, for example after a reinstall or a new user account. Almend doesn't keep it." After one is made: "Made on 20 Dec 2026. Making a new one stops the old one working. Backups made before then still open with the old key." (the last sentence approved by the owner, 2026-12-20) | **Make a recovery key** / **Make a new recovery key** (opens the dialog in 2; no confirmation, since nothing is lost: the old key stops working only after the new one is made) |
+| **Your computer's disk** | **Encrypted** (FileVault, BitLocker, LUKS named) / **Not encrypted** (warning) / **Can't tell** (neutral) | Not encrypted: "A stolen computer's disk can be read. Turning on disk encryption protects everything on it, not only Almend." Can't tell: "Almend can't see this on your system." | **How to turn on disk encryption** (opens the help page, after the usual "asks before it opens a page" rule) |
+
+States: loading (Skeleton rows), ready, error (InlineMessage "Couldn't check how your data is stored." with **Retry**), warning (a row's Not encrypted / Not made / disk Not encrypted). The card never blocks anything and has no confirmation.
+
+**2. The recovery key dialog** (opens by itself once after the first encrypted start or after the migration, and from **Make a recovery key**)
+
+```
+  Save your recovery key
+  If this computer loses Almend's key, this opens your data again.
+  Almend doesn't keep it and can't show it again.
+
+  ┌──────────────────────────────────────────────────────┐
+  │ K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ                   │
+  │ 4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF                   │
+  └──────────────────────────────────────────────────────┘
+  [Copy]  [Save as a file…]  [Print…]
+
+  Keep it somewhere safe and away from this computer, such as
+  a password manager or a sheet of paper.
+
+                              [Not now]   [I saved it]
+```
+
+- 14 groups of four letters and digits (no look-alike characters), the last group a check so a typo is caught. Shown as text a person can select; a screen reader reads it group by group ("K 7 Q M, 2 X D 9, …") from an `aria-label` with the groups spaced. Never an image.
+- **Copy** changes to "Copied" for 3 s and says so in a polite live region. **Save as a file…** uses the system's save dialog (never a folder Almend chooses); **Print…** the system's print dialog. If one fails, an InlineMessage says what failed ("Couldn't save the file. Try Copy instead.") and the key stays on screen.
+- **I saved it** (primary) closes the dialog and the key is gone from memory. **Not now** closes it too and leaves the card's Recovery key row on **Not made** with **Make a recovery key**, because a new key can always be made. Closing with `Esc` is **Not now**. The key is never logged, never written to disk by Almend and not in the clipboard history it can control.
+- Making a new key (card action): the dialog is the same; the old key keeps working until **I saved it** is chosen, then stops.
+- **I saved it** does not ask the person to type groups back (decided by the owner, 2026-12-20): it would be slower, and the card lets them make another key at any time.
+
+**3. When the key is missing: "Almend can't open your data"** (a full window, in place of the app, when the database is encrypted and the password store has no key for it)
+
+```
+  Almend can't open your data
+  Your data is encrypted, and this computer's password store doesn't
+  have the key. This happens after a reinstall, a new user account or
+  a restored backup.
+
+  Recovery key
+  [ XXXX-XXXX-XXXX-…                         ]
+  [Open my data]
+
+  Your data is also on your paired Node, if you have one.
+  [Restore from a paired Node]      [Start with an empty Almend]
+```
+
+- **Open my data** (primary) takes the recovery key; paste is expected and spaces, dashes and case don't matter. Errors replace the help under the field: "That isn't a recovery key. It has 14 groups of four letters and digits." (wrong shape or check) and "That recovery key doesn't open this data. Check it for a typo." (right shape, wrong key). After success the key goes back in the password store and Almend opens as usual; the person is offered a new recovery key (dialog 2) because this one has now been typed.
+- **Restore from a paired Node** opens the "Lost or broken computer?" help (the Node route back). It is a link, not a promise that a Node exists.
+- **Start with an empty Almend** (secondary) moves the encrypted file aside as-is, does not delete it, and starts a new database. No "Are you sure": nothing is lost, and the line under it says so ("Your encrypted data stays in the data folder until you delete it."). **Delete local data** removes it.
+- **Start with an empty Almend** can fail in two ways that are said whole, with the file's full path, and nothing is put in front of them (approved by the owner, 2026-12-21). A file is in the way (it may be an earlier copy of the data, so the message never says to delete it): "Couldn't move your data aside: a file named ‹path› is already in the data folder. Move it somewhere else, then open Almend again." The move was undone but its leftover file can't be removed: "Couldn't move your data aside. Your data is back where it was, but a leftover file (‹path›) would move it aside the next time Almend opens. Close Almend and delete that file first."
+- When a move of the old data was cut short and couldn't be put back, **Open my data** answers "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again." (approved by the owner, 2026-12-21).
+- The app never creates an empty database on its own in this state, and never opens the encrypted file without the key.
+- States: ready, checking the key (button shows its loading state), error (the two messages above), and a data folder that can't be read at all ("Almend can't read its data folder. Check that the disk is connected and you may open it." with **Try again**).
+
+**4. The first encryption of data that is already there** (a window at the start after an update, only if the database is plain)
+
+- Running: title "Encrypting your data", the line "This takes a moment and doesn't change anything you see.", an indeterminate bar that becomes determinate once the measurement (#1311) says how long it takes, and no Cancel (the work is a copy, not a change). A screen reader hears "Encrypting your data" once.
+- Done: the window closes into the app, then the recovery key dialog opens (2). A Toast says "Your data is encrypted." No other text.
+- Failed: the app opens with the plain database, and the card says **Not encrypted** with the reason. A warning InlineMessage at the top of the window for the first start after the failure: "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost." with **Try again** and **Copy details**.
+- The old plain file is kept until a recovery key is saved or 7 days pass, whichever comes first, and only after the encrypted database has been opened successfully on a later start; then it is deleted (approved by the owner, 2026-12-20). This is said in the card's help line while it exists: "A copy from before encryption is still in your data folder. Almend deletes it once you've saved a recovery key, or after 7 days." Deleting never claims the old bytes are gone from an SSD.
+- A start that can't finish opens the window anyway and says why (approved by the owner, 2026-12-21). When the data couldn't be opened: title "Almend can't open your data", line "Your data is still in its folder." When the data opened but a later step failed: title "Almend couldn't finish starting", line "Almend opened your data but couldn't finish starting." Both offer **Try again** and **Copy details**.
+
+**5. Delete local data** keeps its screen, with two additions that show only when the database is encrypted (approved by the owner, 2026-12-21). The keychain item reads "Keys in your system keychain, including the key that opens your data", followed by the entries and the warning as before. After "This can't be undone." comes "Almend restarts to finish deleting." Almend then restarts, so the dialog stays busy until it does, with no toast. The encrypted data and its key are removed together. A database that isn't encrypted sees neither addition. If Delete all local data cannot take back what it began, it says: "Almend couldn't undo the deletion it started. Close Almend now; the next time it opens, it finishes deleting your data." (approved by the owner, 2026-12-21).
+
+**6. No usable password store** (a computer with no keychain or a locked one): the card shows **Not encrypted** with the first reason in 1, once at the first start the InlineMessage in 4 says the same, and no recovery key is offered because there is no key to protect. If the store becomes usable later, **Try again** encrypts the data (the migration in 4).
+
+**Behaves covered:** loading (card skeleton, "Checking…"), empty (not applicable: the card always has its three rows), ready (all green), error (card Retry, folder unreadable), warning (Not encrypted, Not made, disk Not encrypted, key missing). Keyboard: every control reachable in order; the dialog traps focus, `Esc` is **Not now**, focus returns to the button that opened it, and in the key-missing window focus starts in the key field. Contrast and states come from the existing tokens; the Badge is text plus icon, never colour alone.
+
+**New work, not wording:** the card and its three rows, the recovery dialog, the key-missing window, the migration window and message, the disk-encryption check (#1310), and the commands behind them. Tests for each state.
+
 ## 5. Behaves (states every container must cover)
 
 Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
@@ -171,6 +252,8 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 | MCP servers | Skeleton | EmptyState + Add server | rows with status | Reconnect | risky permissions notice |
 | Settings forms | – | – | form | field errors + summary at top on save | unsaved changes guard on leave |
 | Settings › Add-ons (only with add-ons; AddonsSettings, AddonConsent) | Skeleton rows | – (no page without add-ons) | rows; an add-on's page with permissions and background jobs | InlineMessage + Retry; why an add-on isn't running | Waiting for you (held calls, "Run it now?"); a new version asks for more |
+| Settings › About › Stored on this computer | Skeleton rows, "Checking…" | – (always three rows) | Encrypted / Saved state per row | InlineMessage + Retry | Not encrypted (with the reason and Try again), recovery key Not made, disk Not encrypted |
+| Key missing window | button loading while the key is checked | – | – | "That isn't a recovery key…" / "That recovery key doesn't open this data…" / folder unreadable + Try again | the window itself: data is encrypted and the key is missing |
 
 Destructive actions (delete chat, delete model, remove server): act immediately, show a toast with **Undo** (soft delete for 10 s / trash). A confirmation dialog only when undo is impossible (e.g. deleting a downloaded model file > 1 GB), and it names the object and size.
 
