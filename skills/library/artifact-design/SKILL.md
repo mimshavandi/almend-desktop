@@ -42,6 +42,13 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 - Stored values, file contents and model answers can hold anything. Show them as text in React (`{value}`). Never `dangerouslySetInnerHTML`, never `innerHTML`, never build HTML by joining strings.
 - Parse stored JSON defensively: if it is missing or the wrong shape, start empty instead of crashing.
 
-**What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` do not work in the sandbox, and a page that names one is refused: use `window.almend.storage`. There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
+**What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB; every call returns a promise, so `await` it), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` do not work in the sandbox, and a page that names one is refused: use `window.almend.storage`. There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
 
-**Before you finish, check the page against this list:** it works without a mouse; it has an empty, a loading and an error state; its changes are saved; it looks right in dark; no text is cut off at 320 px; nothing from storage is shown as HTML.
+**Before you finish, check the page against this list:**
+- It works without a mouse; its changes are saved; it looks right in dark; nothing from storage is shown as HTML.
+- Text contrast at least 4.5:1; use the tokens, never raw hex.
+- Every icon-only button has an `aria-label`; the focus ring stays visible.
+- Body text 16 px with line height about 1.5; no sideways scrolling at 320 px.
+- Animation stops under `prefers-reduced-motion`.
+- A chart has labels or patterns and a legend, not colour alone.
+- Anything that loads has a loading, an empty and an error state.

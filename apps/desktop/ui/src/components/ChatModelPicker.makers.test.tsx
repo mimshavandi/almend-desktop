@@ -182,7 +182,7 @@ describe("the picker by maker", () => {
       "meta-llama/llama-3.3-70b-instruct:free, OpenRouter",
     ]);
     // Every row has the check's column, checked or not.
-    expect(rows.every((r) => r.querySelector(".model-picker-check") !== null)).toBe(true);
+    expect(rows.every((r) => r.querySelector(".dn-menu-check-slot") !== null)).toBe(true);
     fireEvent.click(rows[0]!);
     expect(onPick).toHaveBeenCalledWith("remote:groq:llama-3.3-70b-versatile");
   });

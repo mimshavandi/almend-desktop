@@ -4,6 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFilter,
+  ChatExportResult,
   ActivityView,
   NodeActivityStatus,
   FreePlanPreset,
@@ -17,6 +18,7 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PlanView,
   PairOffer,
   PairProgress,
   ConnectView,
@@ -33,7 +35,11 @@ import type {
   ArtifactDetail,
   ArtifactGrant,
   ArtifactPermissionsView,
+  ArtifactSite,
   ArtifactSummary,
+  ExportResult,
+  LibraryPage,
+  LibraryQuery,
   LocalModelEvent,
   CheckEvent,
   CheckResult,
@@ -78,6 +84,7 @@ import type {
   MemoryWhy,
   ProjectSummary,
   ModelCatalog,
+  ThinkingLevel,
   ModelContext,
   RemoteServerStatus,
   ServerAddress,
@@ -225,7 +232,7 @@ interface Commands {
   set_hf_token: { args: { token: string }; ret: boolean };
   delete_hf_token: { args: Record<string, never>; ret: boolean };
   list_conversations: { args: Record<string, never>; ret: Conversation[] };
-  create_conversation: { args: { projectId: Id | null; model: string | null }; ret: Conversation };
+  create_conversation: { args: { projectId: Id | null; model: string | null; incognito: boolean }; ret: Conversation };
   list_projects: { args: Record<string, never>; ret: ProjectSummary[] };
   create_project: { args: { name: string }; ret: Project };
   update_project: { args: { projectId: Id; name: string; instructions: string }; ret: Project };
@@ -289,6 +296,8 @@ interface Commands {
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
+  export_chat: { args: { conversationId: Id }; ret: ChatExportResult };
+  discard_incognito_chat: { args: { conversationId: Id }; ret: null };
   list_skills: { args: Record<string, never>; ret: SkillInfo[] };
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
@@ -299,6 +308,8 @@ interface Commands {
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
+  get_chat_thinking: { args: { conversationId: Id }; ret: ThinkingLevel | null };
+  set_chat_thinking: { args: { conversationId: Id; level: ThinkingLevel | null }; ret: null };
   set_chat_model: { args: { conversationId: Id; model: string }; ret: ModelSwitched };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
   get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
@@ -306,7 +317,7 @@ interface Commands {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
   };
-  regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
   chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
@@ -332,6 +343,17 @@ interface Commands {
   node_remove_device: { args: { id: string }; ret: NodeOverview };
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
+  plan_view: { args: Record<string, never>; ret: PlanView };
+  plan_send_code: { args: { email: string; restore: boolean }; ret: null };
+  plan_start_trial: { args: { email: string; code: string }; ret: PlanView };
+  plan_buy: { args: Record<string, never>; ret: string };
+  plan_check_payment: { args: Record<string, never>; ret: boolean };
+  plan_cancel_payment: { args: Record<string, never>; ret: null };
+  plan_enter_licence: { args: { licence: string }; ret: PlanView };
+  plan_restore: { args: { email: string; code: string }; ret: PlanView };
+  plan_refresh: { args: Record<string, never>; ret: PlanView };
+  plan_subscription_page: { args: Record<string, never>; ret: string };
+  plan_reminder_shown: { args: { key: string }; ret: null };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   node_pair_start: { args: Record<string, never>; ret: PairOffer };
   node_pair_progress: { args: Record<string, never>; ret: PairProgress };
@@ -347,6 +369,7 @@ interface Commands {
   add_free_plan_server: { args: { presetId: string; apiKey: string }; ret: ModelCatalog };
   set_gemini_region: { args: { region: Region }; ret: ModelCatalog };
   check_provider_key: { args: { providerId: string }; ret: number };
+  refresh_provider_models: { args: { providerId: string }; ret: ModelCatalog };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   update_remote_server: {
@@ -366,6 +389,11 @@ interface Commands {
   reopen_unknown_outcome: { args: { key: string }; ret: null };
   list_artifacts: { args: { conversationId: Id }; ret: ArtifactSummary[] };
   get_artifact: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactDetail };
+  list_all_artifacts: { args: { query: LibraryQuery | null }; ret: LibraryPage };
+  rename_artifact: { args: { conversationId: Id; artifactId: Id; title: string }; ret: ArtifactSummary };
+  delete_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  restore_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  export_artifact: { args: { conversationId: Id; artifactId: Id; version: number | null }; ret: ExportResult };
   rollback_artifact: {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
@@ -380,6 +408,14 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; seenVersion: number; keep: boolean };
     ret: ArtifactCapability[];
   };
+  artifact_sites: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactSite[] };
+  artifact_add_site: {
+    args: { conversationId: Id; artifactId: Id; site: string; understood: boolean };
+    ret: ArtifactSite;
+  };
+  artifact_remove_site: { args: { conversationId: Id; artifactId: Id; host: string }; ret: boolean };
+  /** Hosts the open renders asked for that weren't on the list, since they opened. */
+  artifact_blocked_sites: { args: { artifactId: Id }; ret: string[] };
   artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
   artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
@@ -570,8 +606,8 @@ export const api = {
   openLink: (url: string) => call("open_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
-  createConversation: (projectId: Id | null = null, model: string | null = null) =>
-    call("create_conversation", { projectId, model }),
+  createConversation: (projectId: Id | null = null, model: string | null = null, incognito = false) =>
+    call("create_conversation", { projectId, model, incognito }),
   listProjects: () => call("list_projects", {}),
   createProject: (name: string) => call("create_project", { name }),
   updateProject: (projectId: Id, name: string, instructions: string) =>
@@ -665,6 +701,9 @@ export const api = {
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
+  exportChat: (conversationId: Id) => call("export_chat", { conversationId }),
+  /** Deletes an incognito chat for good, with what it kept: no Undo. Any other chat is refused. */
+  discardIncognitoChat: (conversationId: Id) => call("discard_incognito_chat", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
   /** The chat's running summary, if its earlier messages were summarised for the model. */
   getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
@@ -686,13 +725,19 @@ export const api = {
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>
     call("set_chat_skill", { conversationId, skill }),
+  /** The thinking level chosen for this chat; `null` = none chosen (the default for new chats, or Auto). */
+  getChatThinking: (conversationId: Id) => call("get_chat_thinking", { conversationId }),
+  /** Applies from the chat's next answer on; `null` = none chosen. */
+  setChatThinking: (conversationId: Id, level: ThinkingLevel | null) =>
+    call("set_chat_thinking", { conversationId, level }),
   /** Gives this chat another model (#878); the Chat slot stays the default for new chats. */
   setChatModel: (conversationId: Id, model: string) =>
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
-  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
-    call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  // `model`: answer with it for this answer only; the chat keeps its own.
+  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
+    call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),
   /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
   editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
@@ -724,6 +769,22 @@ export const api = {
   checkKeys: () => call("check_keys", {}),
   /** The paired Node's status and devices, asked now. */
   nodeOverview: () => call("node_overview", {}),
+  /** Settings › Plan: the plan's state on this computer. */
+  planView: () => call("plan_view", {}),
+  /** Sends a 6-digit code to the email, for a trial or a restore. */
+  planSendCode: (email: string, restore: boolean) => call("plan_send_code", { email, restore }),
+  planStartTrial: (email: string, code: string) => call("plan_start_trial", { email, code }),
+  /** Starts a purchase; returns the checkout page to open in the browser. */
+  planBuy: () => call("plan_buy", {}),
+  /** Whether the waiting purchase's licence arrived (and was stored). */
+  planCheckPayment: () => call("plan_check_payment", {}),
+  planCancelPayment: () => call("plan_cancel_payment", {}),
+  planEnterLicence: (licence: string) => call("plan_enter_licence", { licence }),
+  planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
+  planRefresh: () => call("plan_refresh", {}),
+  /** The payment provider's subscription page, to open in the browser. */
+  planSubscriptionPage: () => call("plan_subscription_page", {}),
+  planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
   /** Starts joining the Node in a `dn node pair` link; returns the check numbers. */
   nodeJoinBegin: (link: string) => call("node_join_begin", { link }),
   /** Resolves once the person answered on the Node (no time limit). */
@@ -754,6 +815,7 @@ export const api = {
   addFreePlanServer: (presetId: string, apiKey: string) => call("add_free_plan_server", { presetId, apiKey }),
   setGeminiRegion: (region: Region) => call("set_gemini_region", { region }),
   checkProviderKey: (providerId: string) => call("check_provider_key", { providerId }),
+  refreshProviderModels: (providerId: string) => call("refresh_provider_models", { providerId }),
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
@@ -777,6 +839,16 @@ export const api = {
   listArtifacts: (conversationId: Id) => call("list_artifacts", { conversationId }),
   getArtifact: (conversationId: Id, artifactId: Id) =>
     call("get_artifact", { conversationId, artifactId }),
+  /** The Artifacts page: every artifact of every chat, one filtered and sorted page at a time. */
+  listAllArtifacts: (query: LibraryQuery | null = null) => call("list_all_artifacts", { query }),
+  renameArtifact: (conversationId: Id, artifactId: Id, title: string) =>
+    call("rename_artifact", { conversationId, artifactId, title }),
+  /** Hidden at once, gone for good at the next start; `restoreArtifact` is its Undo. */
+  deleteArtifact: (conversationId: Id, artifactId: Id) => call("delete_artifact", { conversationId, artifactId }),
+  restoreArtifact: (conversationId: Id, artifactId: Id) => call("restore_artifact", { conversationId, artifactId }),
+  /** Asks where to save, then writes the artifact there (`version`: the latest when none). */
+  exportArtifact: (conversationId: Id, artifactId: Id, version: number | null = null) =>
+    call("export_artifact", { conversationId, artifactId, version }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
   artifactPermissions: (conversationId: Id, artifactId: Id) =>
@@ -786,6 +858,13 @@ export const api = {
   /** "Keep its permissions?": restore (`keep`) or turn off what a model's version paused. */
   artifactResolvePaused: (conversationId: Id, artifactId: Id, seenVersion: number, keep: boolean) =>
     call("artifact_resolve_paused", { conversationId, artifactId, seenVersion, keep }),
+  artifactSites: (conversationId: Id, artifactId: Id) => call("artifact_sites", { conversationId, artifactId }),
+  /** `understood`: the person saw what the site will receive (the pane's second step). */
+  artifactAddSite: (conversationId: Id, artifactId: Id, site: string, understood: boolean) =>
+    call("artifact_add_site", { conversationId, artifactId, site, understood }),
+  artifactRemoveSite: (conversationId: Id, artifactId: Id, host: string) =>
+    call("artifact_remove_site", { conversationId, artifactId, host }),
+  artifactBlockedSites: (artifactId: Id) => call("artifact_blocked_sites", { artifactId }),
   artifactClearStorage: (conversationId: Id, artifactId: Id) =>
     call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */

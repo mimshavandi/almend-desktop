@@ -1,0 +1,51 @@
+[package]
+name = "dn-docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Text from PDF and Word (DOCX) files, with limits, for a chat to read (bytes in, text out)."
+
+[dependencies]
+# The reply token (`aws_lc_rs::rand`, the system's random source): the app's client only.
+aws-lc-rs = { workspace = true, optional = true }
+flate2 = "1"
+# Reads the text of a PDF. Re-exports lopdf, which this crate uses to look at a file's streams
+# before extracting (docs/dependencies.md).
+pdf-extract = "=0.12.1"
+# The DOCX container and its XML. Both are already in the tree through calamine (dn-data).
+quick-xml = { version = "0.42", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { workspace = true, optional = true }
+thiserror.workspace = true
+unicode-normalization.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# The helper caps its own address space on Linux (`setrlimit`), as the sandbox launcher does,
+# and keeps its reply off fd 1 (`dup`, `dup2`).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "stdio"] }
+
+# On Windows the helper runs in a job object with a hard memory limit (dn-sandbox's approved
+# job, #1199).
+[target.'cfg(windows)'.dependencies]
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0", optional = true }
+
+# `client`: the app's side, which runs the helper. The helper binary is built without it
+# (`scripts/package/stage-docs.mjs`), so it links none of them.
+[features]
+default = ["client"]
+client = ["dep:aws-lc-rs", "dep:dn-sandbox", "dep:sysinfo"]
+
+[dev-dependencies]
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+
+[[bin]]
+name = "almend-docs"
+path = "src/bin/almend-docs.rs"
+
+[lints]
+workspace = true

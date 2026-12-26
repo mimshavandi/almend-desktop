@@ -5,7 +5,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RunActivity } from "../state/chat";
-import { Button, ICON } from "./primitives";
+import { ICON } from "./primitives";
 import { toolDoing } from "./ToolCards";
 
 /** Silence shorter than this is normal for a model that is starting up. */
@@ -37,14 +37,11 @@ export function RunProgress({
   summarising,
   activity,
   modelName,
-  onStop,
 }: {
   summarising: boolean;
   activity: RunActivity | null;
   /** The name of the model being loaded, when `activity` says one is. */
   modelName?: string | undefined;
-  /** Stops the answer; shown beside the time, where the person is looking while they wait. */
-  onStop?: (() => void) | undefined;
 }) {
   const now = useNow();
   const loading = activity?.loading != null;
@@ -74,17 +71,6 @@ export function RunProgress({
         <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
       )}
       {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
-      {onStop !== undefined && (
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={onStop}
-          aria-label="Stop this answer"
-          data-testid="run-stop"
-        >
-          Stop
-        </Button>
-      )}
       <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="run-silence">
         {announced > 0 ? `No response for ${announced} seconds` : ""}
       </span>
@@ -101,23 +87,20 @@ export function formatSize(bytes: number): string {
  * Under an answer that has started and is still being written (#1541): which of the two things
  * is true. The model is writing a tool call the stream doesn't show (its name and size so far),
  * or nothing has arrived for a few seconds. Both come from real events and clocks; nothing
- * shows while words are arriving. Stop is offered because a long wait is the time a person wants it.
+ * shows while words are arriving. Stopping is the message box's button, not one in this line.
  */
 export function StreamNote({
   activity,
   summarising = false,
   approval = false,
-  onStop,
 }: {
   activity: RunActivity | null;
   /** The earlier messages are being summarised (between steps of this answer). */
   summarising?: boolean;
   /** A call of this answer waits for the person to allow or deny it. */
   approval?: boolean;
-  onStop?: (() => void) | undefined;
 }) {
   const now = useNow();
-  const [stopping, setStopping] = useState(false);
   if (activity === null) return null;
   const idle = now - activity.lastAt;
   const writing = activity.writing;
@@ -156,21 +139,6 @@ export function StreamNote({
                   ? `${activity.reasoning.toLocaleString()} characters so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
                   : `Nothing new for ${formatWait(idle)}`}
             </span>
-          )}
-          {onStop !== undefined && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={stopping}
-              onClick={() => {
-                setStopping(true);
-                onStop();
-              }}
-              aria-label={stopping ? "Stopping this answer" : "Stop this answer"}
-              data-testid="run-stop"
-            >
-              {stopping ? "Stopping…" : "Stop"}
-            </Button>
           )}
         </span>
       )}

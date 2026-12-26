@@ -16,11 +16,14 @@ export interface ChatTitleProps {
   projects: ProjectSummary[];
   /** `false` for a chat with nothing sent yet: it can be moved, not renamed or deleted. */
   saved: boolean;
+  /** An incognito chat has no Move entry (it can't be moved into a project) and no Export entry (a copy on disk would outlast it). */
+  incognito?: boolean | undefined;
   onOpenProject: (id: Id) => void;
   /** Rejects with the reason when the name couldn't be saved. */
   onRename: (title: string) => Promise<void>;
   onMove: (projectId: Id | null) => void | Promise<void>;
   onNewProject: () => void;
+  onExport: () => void | Promise<void>;
   onDelete: () => void;
   /** Whether the chat is pinned, and how to pin or unpin it. */
   pinned: boolean;
@@ -171,10 +174,12 @@ export function ChatTitle(p: ChatTitleProps) {
             renameField: () => inputRef.current,
             onMove: p.onMove,
             onNewProject: p.onNewProject,
+            onExport: p.onExport,
             onDelete: p.onDelete,
             pin: { pinned: p.pinned, onToggle: p.onTogglePin, unavailable: p.pinUnavailable },
             afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
             unsaved: p.saved ? undefined : "Send a message first",
+            incognito: p.incognito,
           })}
         />
       )}

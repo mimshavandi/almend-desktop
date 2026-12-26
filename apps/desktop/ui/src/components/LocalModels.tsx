@@ -71,7 +71,7 @@ const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_press
  * person put them there, so they are not ranked. Plain code over the fit result and the size. */
 export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
   const key = (r: LocalModelRow): [number, number, number] =>
-    r.origin === "hf_cache"
+    r.origin === "hf_cache" && !r.on_list
       ? [3, 0, 0]
       : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
   return [...rows].sort((a, b) => {
@@ -332,15 +332,15 @@ export function LocalModelsCard({
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
       {bestFitFirst(rows)
-        .filter((r) => r.origin !== "hf_cache")
+        .filter((r) => !(r.origin === "hf_cache" && !r.on_list))
         .map((r) => (
           <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
         ))}
-      {rows.some((r) => r.origin === "hf_cache") && (
+      {rows.some((r) => r.origin === "hf_cache" && !r.on_list) && (
         <>
           <h3 className="local-found">Found on this computer</h3>
           {rows
-            .filter((r) => r.origin === "hf_cache")
+            .filter((r) => r.origin === "hf_cache" && !r.on_list)
             .map((r) => (
               <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
             ))}
@@ -449,14 +449,14 @@ function LocalModelRowView({
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.origin === "hf_cache" ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {row.origin === "hf_cache" && !row.on_list ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
           {row.recommended && (
             <>
               {" "}
               <RecommendedBadge />
             </>
           )}
-          {row.origin !== "catalog" && (
+          {!row.on_list && (
             <>
               {" "}
               <NotOnListBadge />
@@ -485,7 +485,7 @@ function LocalModelRowView({
                 </>
               ) : null}
             </span>
-            <span className="dn-help">{notOnListNote(row.repo)}</span>
+            {!row.on_list && <span className="dn-help">{notOnListNote(row.repo)}</span>}
           </>
         )}
         <span className="local-meta">

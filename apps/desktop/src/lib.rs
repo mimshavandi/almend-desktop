@@ -18,9 +18,11 @@ pub mod artifact_net;
 pub mod artifacts;
 pub mod blocks;
 pub mod chat;
+pub mod chat_export;
 pub mod chat_files;
 pub mod chat_profile;
 pub mod chat_search;
+pub mod chat_thinking;
 pub mod citations;
 pub mod commands;
 pub mod connect;
@@ -31,6 +33,7 @@ pub mod definitions;
 pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
+pub mod docs_reader;
 pub mod error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
@@ -55,6 +58,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod old_install;
 pub mod origins;
+pub mod plan;
 pub mod projects;
 pub mod recovery_key;
 pub mod remote;
@@ -574,6 +578,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_list,
             addons::commands::addons_watch,
             artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_blocked_sites,
             artifact_bridge::commands::artifact_render_close,
             artifact_bridge::commands::artifact_bridge_call,
             addons::commands::addon_views,
@@ -668,9 +673,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::import_picked_skill,
             commands::cancel_skill_import,
             commands::get_chat_skill,
+            commands::get_chat_thinking,
+            commands::set_chat_thinking,
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,
+            commands::discard_incognito_chat,
             projects::list_projects,
             projects::create_project,
             projects::update_project,
@@ -761,12 +769,24 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_tour,
             commands::node_role,
             commands::node_role_activate,
+            plan::plan_view,
+            plan::plan_send_code,
+            plan::plan_start_trial,
+            plan::plan_buy,
+            plan::plan_check_payment,
+            plan::plan_cancel_payment,
+            plan::plan_enter_licence,
+            plan::plan_restore,
+            plan::plan_refresh,
+            plan::plan_subscription_page,
+            plan::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,
             commands::free_plan_presets,
             commands::set_gemini_region,
             commands::check_provider_key,
+            commands::refresh_provider_models,
             remote::refresh_remote_server,
             remote::remove_remote_server,
             remote::restore_remote_server,
@@ -796,9 +816,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::delete_artifact,
             commands::restore_artifact,
             artifact_export::export_artifact,
+            chat_export::export_chat,
             commands::artifact_permissions,
             commands::artifact_set_grant,
             commands::artifact_resolve_paused,
+            commands::artifact_sites,
+            commands::artifact_add_site,
+            commands::artifact_remove_site,
             commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::denylist_status,
@@ -849,6 +873,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 window_state::persist_at_exit(app);
+                // An incognito chat is deleted when Almend closes (a crash is caught at the
+                // next start).
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    state.discard_incognito_at_exit();
+                }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()

@@ -419,6 +419,69 @@ pub fn resolve_paused(
     .map_err(store_error)
 }
 
+// ---- sites (ADR-0024 Amendment E)
+
+/// The artifact's allowed sites. Blocking.
+pub fn sites(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<Vec<dn_artifacts::sites::AllowedSite>> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::sites::Sites::new(&db)
+        .list(artifact_id)
+        .map_err(store_error)
+}
+
+/// Adds the site the person typed, after they have been told what it means (`understood`: the
+/// pane's second step). Only for an artifact a version of which asks to reach sites, and never
+/// in an incognito chat. A model-written version does not undo its pause: this changes the
+/// list, not the answer. Blocking.
+pub fn add_site(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    input: &str,
+    understood: bool,
+) -> IpcResult<dn_artifacts::sites::AllowedSite> {
+    use dn_core::artifact::ArtifactCapability::Network;
+    if !understood {
+        return Err(IpcError::invalid("Say what this site is for first."));
+    }
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't reach sites in an incognito chat.",
+        ));
+    }
+    if !a.versions.iter().any(|v| v.capabilities.contains(&Network)) {
+        return Err(IpcError::invalid("This artifact doesn't ask for that."));
+    }
+    let site =
+        dn_artifacts::sites::normalize(input).map_err(|e| IpcError::invalid(e.to_string()))?;
+    dn_artifacts::sites::Sites::new(&db)
+        .add(artifact_id, &site)
+        .map_err(store_error)
+}
+
+/// Takes a site off the list; it stops at once (the bridge asks the list for every hop).
+/// Blocking.
+pub fn remove_site(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    host: &str,
+) -> IpcResult<bool> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::sites::Sites::new(&db)
+        .remove(artifact_id, host)
+        .map_err(store_error)
+}
+
 /// Clear storage: everything the artifact stored, and the origins it held. Its open render
 /// can't use storage after this; the pane shows it again. Blocking.
 pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
@@ -698,6 +761,10 @@ pub struct ArtifactTools {
     /// The turn's assistant message; versions point at it (provenance, "Made by").
     pub message_id: Id,
     pub sink: Arc<dyn EventSink>,
+    /// Failed `artifact_update` calls in this run, per artifact: after
+    /// [`dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES`] a large artifact may be rewritten.
+    /// A saved write of the artifact starts the count again.
+    pub failed_updates: std::sync::Mutex<std::collections::HashMap<Id, u32>>,
 }
 
 /// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
@@ -961,6 +1028,38 @@ impl RunTools {
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
+            if call.name == dn_artifacts::protocol::TOOL_VIEW {
+                // Read-only: the artifact's latest text with line numbers. It carries the
+                // version's origins, so a run that reads what came from outside is tainted.
+                let shown = tauri::async_runtime::spawn_blocking(move || {
+                    let db = state.db().map_err(|e| e.message)?;
+                    Ok::<_, String>(dn_artifacts::execute_view(
+                        &ArtifactStore::new(&db),
+                        conversation_id,
+                        &owned,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+                return Ok(match shown {
+                    Ok(Ok((text, origins))) => capped(
+                        &a.state,
+                        call,
+                        ctx,
+                        ToolOutput::text(text).with_origins(origins),
+                    ),
+                    Ok(Err(e)) => ToolOutput::error(e.to_string()),
+                    Err(e) => {
+                        tracing::warn!("artifact_view failed: {e}");
+                        ToolOutput::error("The artifact couldn't be read. Try again.")
+                    }
+                });
+            }
+            let target = dn_artifacts::protocol::call_artifact_id(call);
+            let failed = target
+                .and_then(|id| a.failed_updates.lock().ok()?.get(&id).copied())
+                .unwrap_or(0);
             // A model-written version takes what the run read (ADR-0022 §2).
             let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
@@ -970,11 +1069,12 @@ impl RunTools {
                 if dn_store::retention::check_writable(&db, &read).is_err() {
                     return Ok(None);
                 }
-                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call_in_run(
                     &ArtifactStore::new(&db),
                     conversation_id,
                     &owned,
                     &OpContext::model(Some(message_id)).with_origins(read),
+                    failed,
                 )))
             })
             .await
@@ -996,6 +1096,20 @@ impl RunTools {
             };
             if let Ok(ap) = &result {
                 a.sink.send(changed(message_id, conversation_id, ap));
+            }
+            // The count of failed updates: a failed match counts, a saved write starts again.
+            if let (Some(id), Ok(mut counts)) = (target, a.failed_updates.lock()) {
+                match &result {
+                    Ok(_) => {
+                        counts.remove(&id);
+                    }
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                        *counts.entry(id).or_insert(0) += 1;
+                    }
+                    Err(_) => {}
+                }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
             let out = if result.is_ok() {
@@ -1057,6 +1171,29 @@ mod tests {
             preloaded_guide(&crate::skills::Library::default(), "Make a timer.", false),
             None
         );
+    }
+
+    #[test]
+    fn both_design_guides_end_with_the_pre_delivery_checklist() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        for short in [false, true] {
+            let g = lib.guide("artifact-design", short).unwrap();
+            let tail = g.rsplit("Before you finish").next().unwrap();
+            for want in [
+                "4.5:1",
+                "raw hex",
+                "aria-label",
+                "focus ring",
+                "line height",
+                "320 px",
+                "prefers-reduced-motion",
+                "not colour alone",
+                "loading, an empty and an error",
+            ] {
+                assert!(tail.contains(want), "short={short}: missing {want}");
+            }
+        }
     }
 
     fn req(uri: &str) -> Request<Vec<u8>> {
@@ -1354,6 +1491,49 @@ mod permission_tests {
             )
             .unwrap();
         (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn a_site_is_added_only_when_understood_asked_for_and_not_incognito() {
+        with_state(|st| {
+            let net = ArtifactCapability::Network;
+            let (conv, id) = artifact(st, false, &[net]);
+            assert_eq!(
+                add_site(st, conv, id, "api.example.com", false)
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+            for bad in ["*.example.com", "localhost", "10.0.0.1", ""] {
+                assert!(add_site(st, conv, id, bad, true).is_err(), "{bad}");
+            }
+            let a = add_site(st, conv, id, "https://API.Example.com/x", true).unwrap();
+            assert_eq!(a.host, "api.example.com");
+            assert!(
+                add_site(st, conv, id, "api.example.com", true).is_err(),
+                "listed"
+            );
+            assert_eq!(sites(st, conv, id).unwrap().len(), 1);
+            assert!(remove_site(st, conv, id, "api.example.com").unwrap());
+            assert!(!remove_site(st, conv, id, "api.example.com").unwrap());
+            // An artifact that doesn't ask for sites, and an incognito chat.
+            let (c2, plain) = artifact(st, false, &[ArtifactCapability::Storage]);
+            assert!(add_site(st, c2, plain, "a.example.com", true).is_err());
+            let (c3, secret) = artifact(st, true, &[net]);
+            assert_eq!(
+                add_site(st, c3, secret, "a.example.com", true)
+                    .unwrap_err()
+                    .code,
+                "incognito"
+            );
+            // Another chat's artifact isn't reachable.
+            assert_eq!(
+                add_site(st, c2, id, "a.example.com", true)
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+        });
     }
 
     #[test]

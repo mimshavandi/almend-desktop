@@ -38,6 +38,8 @@ pub enum ReadKind {
     Addon,
     /// The model provider's own web search.
     WebSearch,
+    /// A document the person attached to the chat (PDF, Word): third-party text.
+    Document,
 }
 
 impl ReadKind {
@@ -46,6 +48,7 @@ impl ReadKind {
             Self::ToolServer => "tool_server",
             Self::Addon => "addon",
             Self::WebSearch => "web_search",
+            Self::Document => "document",
         }
     }
 
@@ -54,6 +57,7 @@ impl ReadKind {
             "tool_server" => Self::ToolServer,
             "addon" => Self::Addon,
             "web_search" => Self::WebSearch,
+            "document" => Self::Document,
             _ => return None,
         })
     }

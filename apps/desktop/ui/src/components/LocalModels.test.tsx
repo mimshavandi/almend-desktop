@@ -13,6 +13,7 @@ function row(state: DownloadState, over: Partial<LocalModelRow> = {}): LocalMode
   return {
     id: "qwen3-8b",
     origin: "catalog",
+    on_list: true,
     location: null,
     model_ref: "local:qwen3-8b",
     name: "Qwen3 8B",
@@ -267,7 +268,7 @@ describe("On this device: the download controls are icon buttons on the progress
 
 describe("On this device: files found on this computer (#1049)", () => {
   it("falls back to the row's name when the repository id has no name part", async () => {
-    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
+    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", on_list: false, repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
     const { api } = fake(r);
     ui(api, r);
     expect(await screen.findByRole("heading", { name: "Found on this computer" })).toBeTruthy();
@@ -277,12 +278,12 @@ describe("On this device: files found on this computer (#1049)", () => {
   });
 
   it("labels a model that isn't in Almend's list, and only that one (#1248)", async () => {
-    const found = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/x-GGUF", name: "x", location: "/m/x.gguf" });
+    const found = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", on_list: false, repo: "owner/x-GGUF", name: "x", location: "/m/x.gguf" });
     ui(fake(found).api, found);
     expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
     expect(screen.getByText("Almend hasn't tested this model. It comes from Hugging Face (owner/x-GGUF).")).toBeTruthy();
     cleanup();
-    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", repo: "org/y-GGUF", name: "y" });
+    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", on_list: false, repo: "org/y-GGUF", name: "y" });
     ui(fake(hub).api, hub);
     expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
     cleanup();
@@ -290,6 +291,15 @@ describe("On this device: files found on this computer (#1049)", () => {
     ui(fake(listed).api, listed);
     await screen.findByText("Qwen3 8B");
     expect(screen.queryByText("Not on Almend's list")).toBeNull();
+  });
+
+  it("shows a catalogue file found on this computer as that model, with its location and no label (#1641)", async () => {
+    const found = row({ state: "ready" }, { origin: "hf_cache", on_list: true, location: "/Users/me/.cache/huggingface/hub/models--Qwen--Qwen3-8B-GGUF/snapshots/x/Qwen3-8B-Q4_K_M.gguf" });
+    ui(fake(found).api, found);
+    await screen.findByText("Qwen3 8B");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+    expect(screen.queryByText("Found on this computer")).toBeNull();
+    expect(screen.getByText("Qwen3-8B-Q4_K_M.gguf")).toBeTruthy();
   });
 });
 
@@ -379,8 +389,8 @@ describe("On this device: best fit first (#1049)", () => {
 
   it("leaves Hugging Face cache files last and in their own order", () => {
     const list = [
-      m("c2", 9_000, "ready", { origin: "hf_cache" }),
-      m("c1", 1_000, "ready", { origin: "hf_cache" }),
+      m("c2", 9_000, "ready", { origin: "hf_cache", on_list: false }),
+      m("c1", 1_000, "ready", { origin: "hf_cache", on_list: false }),
       m("cat", 500, "ready"),
     ];
     expect(ids(list)).toEqual(["cat", "c2", "c1"]);

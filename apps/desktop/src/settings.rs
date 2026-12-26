@@ -159,6 +159,9 @@ pub struct Settings {
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
+    /// The one-time note before the first incognito chat was read and accepted, so it is not
+    /// shown again. "Delete all local data" clears it.
+    pub incognito_intro_seen: bool,
     /// The address of the SearXNG instance the web search tool uses (http or https, the
     /// person's own). Empty or missing: no search tool. Read when Almend starts.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +201,10 @@ pub struct Settings {
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_servers: Vec<RemoteServer>,
+    /// The chat models each provider's own API listed for the person's key (provider id →
+    /// model ids), kept so the list is there offline. Set only by `refresh_provider_models`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_models: BTreeMap<String, Vec<String>>,
     /// Context sizes the person set (model ref → tokens) for models whose provider doesn't
     /// report one and that aren't in the published table (ADR-0020 §2.1, design ContextSize).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -217,6 +224,15 @@ pub struct Settings {
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,
+    /// Settings › Models: the thinking level a new chat starts with (#1548). `None`: Auto, the
+    /// reasoning policy decides. The chat screen copies it into the chat when the chat is made,
+    /// and only if the chat's model has that level; later changes touch no chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<dn_core::chat::ThinkingLevel>,
+    /// Settings › Plan: the end-of-trial reminders already shown (`crate::plan::reminder_key`),
+    /// so each shows at most once (design PlanSettings: at most twice per trial).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub plan_reminders_shown: BTreeSet<String>,
 }
 
 /// The default of [`Settings::answer_token_limit`].
@@ -347,6 +363,7 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.reviewed_destinations = stored.reviewed_destinations;
         self.remote_servers = stored.remote_servers;
+        self.provider_models = stored.provider_models;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
@@ -692,6 +709,7 @@ mod tests {
         assert!(!s.ai_notice_seen);
         assert!(!s.check_updates_at_launch, "the launch check is opt-in");
         assert!(!s.launch_check_offered);
+        assert!(!s.incognito_intro_seen);
         assert!(s.slots.is_empty());
     }
 

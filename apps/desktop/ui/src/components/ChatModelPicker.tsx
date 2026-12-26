@@ -33,12 +33,35 @@ export interface PickerOption {
   source: string | null;
   /** A model that isn't in Almend's list: the label says so (#1248). */
   unlisted: boolean;
+  /** Why a model that can't be picked can't ("No longer offered by OpenAI"); `null`: it isn't set up. */
+  offNote: string | null;
+}
+
+/**
+ * This chat's provider model when the provider's list for the saved key doesn't have it: kept in view, marked,
+ * never swapped for another. `undefined` when it's in the catalog, or isn't a provider model with a saved key.
+ */
+function missingProviderModel(catalog: ModelCatalog, ref: string): ModelCatalog["models"][number] | undefined {
+  if (catalog.models.some((m) => m.model_ref === ref)) return undefined;
+  const [scheme, providerId = "", ...rest] = ref.split(":");
+  const p = catalog.providers.find((x) => x.id === providerId);
+  if (scheme !== "byok" || p === undefined || p.key !== "saved") return undefined;
+  const modelId = rest.join(":");
+  const note = p.models_error ?? (p.models_listing ? `Still listing ${p.name}'s models` : `No longer offered by ${p.name}`);
+  return { model_ref: ref, label: `${p.name} · ${modelId}`, source: "byok", capabilities: ["chat"], available: false, note, thinking_levels: [], thinking_always_on: false };
 }
 
 /** The chat models set up, grouped by where they run: this device, then each provider or server. */
-export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | null): PickerGroup[] {
+export function pickerGroups(
+  catalog: ModelCatalog,
+  presets: FreePlanPreset[] | null,
+  current: string | null = null,
+): PickerGroup[] {
   const groups = new Map<string, PickerGroup>();
-  for (const m of catalog.models) {
+  const models = [...catalog.models];
+  const missing = current === null ? undefined : missingProviderModel(catalog, current);
+  if (missing !== undefined) models.push(missing);
+  for (const m of models) {
     if (!m.capabilities.includes("chat")) continue;
     const [scheme, a = ""] = m.model_ref.split(":");
     let key = "local";
@@ -48,9 +71,9 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
     let note: string | null = null;
     let source: string | null = null;
     const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
-    const unlisted = local !== undefined && local.origin !== "catalog";
+    const unlisted = local !== undefined && !local.on_list;
     const label = displayName(m.model_ref, catalog);
-    const found = catalog.local_models.find((r) => r.origin === "hf_cache" && r.model_ref === m.model_ref);
+    const found = catalog.local_models.find((r) => r.origin === "hf_cache" && !r.on_list && r.model_ref === m.model_ref);
     if (found !== undefined) {
       // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
       key = "found";
@@ -75,7 +98,8 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
       }
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted });
+    const offNote = m.available || scheme !== "byok" ? null : m.note;
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote });
     groups.set(key, g);
   }
   const all = [...groups.values()];
@@ -179,7 +203,7 @@ export function ChatModelPicker({
   const search = useRef<HTMLInputElement>(null);
   const listId = useId();
   const info = describeModel(model, catalog);
-  const groups = catalog === null ? [] : pickerGroups(catalog, presets);
+  const groups = catalog === null ? [] : pickerGroups(catalog, presets, model);
   const rows = catalog === null ? [] : pickerRows(groups, catalog);
   const makers = makersOf(rows);
   const current = rows.find((r) => r.o.ref === model);
@@ -277,6 +301,23 @@ export function ChatModelPicker({
     const where = withMaker ? `${r.maker} · ${whereItRuns(r)}` : whereItRuns(r);
     const groupUse = withMaker ? r.g.use : null;
     const shownUse = o.use ?? groupUse;
+    // A provider's model that its list no longer has: it says why, and can't be picked or "set up".
+    if (!o.available && o.offNote !== null) {
+      return (
+        <RMenu.Item
+          key={o.ref}
+          className="dn-menu-item model-picker-item"
+          aria-label={`${o.label}, ${o.offNote}. Can't be picked.`}
+          disabled
+        >
+          <span className="dn-menu-check-slot" aria-hidden="true" />
+          <span className="model-picker-off model-picker-label">
+            {o.label}
+            <span className="dn-help model-picker-source">{o.offNote}</span>
+          </span>
+        </RMenu.Item>
+      );
+    }
     if (!o.available) {
       return (
         <RMenu.Item
@@ -286,7 +327,7 @@ export function ChatModelPicker({
           onSelect={onSetUp}
           onPointerMove={keepTyping}
         >
-          <span className="model-picker-check" aria-hidden="true" />
+          <span className="dn-menu-check-slot" aria-hidden="true" />
           <span className="model-picker-off model-picker-label">
             {o.label}
             <span className="dn-help model-picker-source">{where}</span>
@@ -307,8 +348,8 @@ export function ChatModelPicker({
         aria-label={spoken}
         onPointerMove={keepTyping}
       >
-        <span className="model-picker-check" aria-hidden="true">
-          <RMenu.ItemIndicator>
+        <span className="dn-menu-check-slot" aria-hidden="true">
+          <RMenu.ItemIndicator className="dn-menu-check">
             <Check {...ICON} />
           </RMenu.ItemIndicator>
         </span>
@@ -394,7 +435,7 @@ export function ChatModelPicker({
               }
             }}
           >
-            <span className="model-picker-check" aria-hidden="true" />
+            <span className="dn-menu-check-slot" aria-hidden="true" />
             {makerText(m)}
             <ChevronRight {...ICON} className="dn-menu-chevron" aria-hidden="true" />
           </RMenu.Item>
@@ -415,7 +456,7 @@ export function ChatModelPicker({
               }
             }}
           >
-            <span className="model-picker-check" aria-hidden="true">
+            <span className="dn-menu-check-slot" aria-hidden="true">
               <ChevronLeft {...ICON} />
             </span>
             <span className="model-picker-label">Makers</span>
@@ -428,7 +469,7 @@ export function ChatModelPicker({
     body = makers.map((m) => (
       <RMenu.Sub key={m}>
         <RMenu.SubTrigger className="dn-menu-item model-picker-item" aria-label={makerLabel(m)}>
-          <span className="model-picker-check" aria-hidden="true" />
+          <span className="dn-menu-check-slot" aria-hidden="true" />
           {makerText(m)}
           <ChevronRight {...ICON} className="dn-menu-chevron" aria-hidden="true" />
         </RMenu.SubTrigger>

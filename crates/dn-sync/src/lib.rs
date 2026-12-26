@@ -73,6 +73,9 @@ pub fn migrations() -> &'static [&'static str] {
         space::MIGRATION,
         space::request::MIGRATION,
         space::removal::MIGRATION,
+        space::marks::MIGRATION,
+        space::standby::MIGRATION,
+        space::takeover::MIGRATION,
     ]
 }
 
@@ -121,6 +124,10 @@ pub enum SyncError {
     ForkedChain,
     #[error("this space's chain wasn't started by the steward the invitation named")]
     StewardMismatch,
+    /// The steward and the backup owner both wrote the same place in a space chain: not a
+    /// fork, a race the takeover rules settle (ADR-0035 Amendment A1.4).
+    #[error("the steward and the backup owner both wrote one place in the space chain")]
+    StewardRace,
     #[error("device {0} sent two different changes under one number")]
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]

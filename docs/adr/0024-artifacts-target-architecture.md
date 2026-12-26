@@ -1037,6 +1037,7 @@ The network permission stops meaning "any website". An artifact reaches only the
 - **A site is one host name,** exactly as written. `api.example.com` does not cover `example.com` or `cdn.example.com`. No wildcards. Hosts are shown in punycode, with the readable name beside it when they differ.
 - **The list starts empty** and belongs to one artifact. At most **10 sites** for one artifact.
 - **Never reachable, whatever the list says:** `localhost`, loopback, private and link-local addresses, and names that resolve to them. The egress proxy (§4.4) checks the address after resolving and refuses it, so a name can't be pointed at the local network.
+- **NAT64 stays refused.** The proxy also refuses the NAT64 range (`64:ff9b::/32`, and `64:ff9b:1::/48`), because a name there can wrap a private IPv4 address. On a network that reaches the internet only through NAT64 (IPv6-only with a translator), an allowed site therefore can't be reached. That is a known limit, not a fault of the site or of the list.
 - **Adding a site is always two steps,** the second naming the risk ("the site will receive what this artifact sends, which can include what you type into it"), from the asking line, from **Permissions…** by hand, or from the notice in E.2. The pane asks, never the frame, because a notice drawn in the frame could be faked.
 - **Removing a site** takes effect at once, with Undo for 10 seconds.
 - **A version the model wrote keeps its list but pauses it,** as §4 already says for `network`. The person keeps or turns off the paused permissions on the newest version. A model's call can name sites it wants (`network:<host>`), but never adds one.
@@ -1057,3 +1058,50 @@ One PR with the egress proxy's per-artifact list and the removal of the all-`htt
 ### E.5 The owner's answers (2026-12-20, all as recommended)
 
 1. Exact names only. 2. A notice when a page asks for an unlisted site, once per site until the artifact is reopened. 3. At most 10 sites. 4. Remove at once with Undo, no confirmation.
+
+## Amendment F (accepted, 2026-12-25): changing an artifact that exists: read, patch, check
+
+**Status:** Accepted by the owner (2026-12-25, all seven points). Build: one PR. It amends the tool protocol of [ADR-0004](0004-artifacts-runtime.md) and the replay of history; it adds no dependency and changes no `dn-core` type.
+
+### F.1 The problem
+
+A local model asked to fix an artifact ("the arrows don't work") wrote the whole artifact again, every time. That is slow, and a rewrite of the same text three times ends the run on the identical-calls stop. A survey of the code found three causes:
+
+1. **The model can't read the artifact.** It saw the source only as the arguments of old create and rewrite calls in its history, and those are lost when the chat is summarised.
+2. **`artifact_update` needed text that matched to the character** (only line endings were normalised), and after two failures its description told the model to rewrite.
+3. **Every version's full source stayed in the replayed history.** Five versions of a 6 KB page put 30 KB of source in front of the model, five times the page.
+
+### F.2 The rules
+
+1. **`artifact_view {id, path?, start?, end?}`.** Returns the latest version's text with line numbers, at most 200 lines and 12,000 characters per call; the answer says where to continue (`start=N`). An artifact of several files lists its files until a `path` is given. Read-only; capability `artifact.view`, listed in `assistant.default` and covered by `artifact.*`.
+2. **The match ladder for `artifact_update`.** In order: (a) exact text; (b) whole lines, ignoring indentation and trailing whitespace, the new text re-indented by the difference of the first line; (c) the text with typographic quotes, long dashes and no-break spaces written plainly. A rung is accepted only if it finds exactly one place; two places is an error that asks for more context, and the ladder does not go on. When rung (b) or (c) matched, the answer says so. There is no similarity matching: a slip that is not one of these fails.
+3. **A failed match shows the nearest lines.** The error lists up to four real lines of the artifact that share words with `old_str`, numbered, and says to copy them exactly.
+4. **No update is a success unless it changed something.** `old_str` equal to `new_str`, or a result equal to the text, is an error.
+5. **The model reads the latest write's source only.** When the history is built for a request, the source in the arguments of every earlier create, rewrite and update of an artifact (and of a call that did not save) is replaced by `[artifact <id> v<n> source left out; call artifact_view for the current version]`, and an `artifact_view` result that a later write made stale is replaced by a similar line. The latest saved write of each artifact stays whole when it is a create or a rewrite. Arguments under 400 characters stay. Done on a copy for the request; the stored chat and the pane are unchanged.
+6. **Steering, and a rule the executor holds.** The descriptions of the three tools say: to change an artifact that exists, call `artifact_view`, then `artifact_update` with the smallest piece. `artifact_rewrite` of an artifact (or file) of more than **150 lines** is refused with an error that says why and what to call, until two `artifact_update` calls on it have failed in the run. A rewrite is always allowed for a document (`doc`), a new file path, and a change of `capabilities` (an update can't make one). The count is per artifact and per run, and a saved write of the artifact starts it again.
+7. **A guide, `artifact-fix`.** Read the code with `artifact_view`, find the handler, make the smallest replace, check it. Served by `artifact_guide` like the other `artifact-*` guides, with a shorter `SKILL.local.md` for local models.
+
+### F.3 Why 150 lines
+
+The limit is a start value, a constant (`REWRITE_SMALL_LINES`) that the eval can move. Below it a rewrite costs a local model less than the round trips of view and update; above it the output the model must write grows with the page while an update's does not.
+
+### F.4 Measured
+
+`dn eval artifacts` with the cases in `apps/cli/eval/artifacts.edit.json` (four cases, three runs each), Qwen3-8B Q4_K_M, the model's own sampling, on one Mac. The "before" is the build from before this amendment run with the guides of today, because that build's guide folder no longer existed; it is not a pure before.
+
+| Case | Before | After |
+|---|---|---|
+| `fix-arrows` (124 lines) | 3/3 | 3/3 |
+| `fix-tab-indented` (160 lines, tabs) | 0/3 | 3/3 |
+| `context-five-versions` ("Change the title to Quarterly Plan." after five versions) | 3/3 | 0/3 |
+| `change-not-create` | 3/3 | 3/3 |
+| Total | 9/12 | 9/12 |
+
+What moved: the model now views the large page before it patches it, and so finds the line it wants (`fix-tab-indented`). On `context-five-versions` the page is under `REWRITE_SMALL_LINES`, so neither the limit nor the guides kept it from rewriting. It chose `artifact_update` and then either patched only `<title>` (the case wants the visible `<h1>` changed too) or sent `old_str` "Weekly plan", which matches in both places, got the "matches 2 times" error and ended its turn with a reply instead of calling again. Before the amendment it rewrote the whole page, which changes both places by construction.
+
+The match error now lists the matching lines, so a call that fails on ambiguity shows where each match is. With that, the model no longer stops on the error, but in three of three runs it patches `<title>` only, so the case still fails (0/3, and the other three cases unchanged). An added guide sentence about changing every place a title appears did not change that and is not kept. The limit of 150 lines is not moved by this measure: it would need cases that differ in size to tell.
+
+### F.5 Not changed
+
+The stored versions, the pane, rollback, the 24,000-character write limit, the write size message and every type's rules. Whole-artifact undo still works through versions.
+

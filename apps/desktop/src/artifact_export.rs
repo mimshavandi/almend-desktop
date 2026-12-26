@@ -162,6 +162,17 @@ fn safe(name: &str) -> IpcResult<(String, bool)> {
 /// of that name is never written into (`name 2`, `name 3` …). Returns whether a file name was
 /// made safe. Every part of a path is checked first, so nothing is written outside the folder.
 pub fn write_folder(parent: &Path, name: &str, files: &[(String, Vec<u8>)]) -> IpcResult<bool> {
+    let (checked, made_safe) = check_names(files)?;
+    write_checked(parent, name, checked, made_safe)
+}
+
+/// Paths as they will be written, with their bytes.
+pub type Checked<'a> = Vec<(PathBuf, &'a [u8])>;
+
+/// What `write_folder` checks before it writes anything: every part of every path can be saved
+/// (as itself or made safe), and no two files land on one name. Returns the paths as they will
+/// be written and whether a name was made safe.
+pub fn check_names(files: &[(String, Vec<u8>)]) -> IpcResult<(Checked<'_>, bool)> {
     let mut checked: Vec<(PathBuf, &[u8])> = Vec::with_capacity(files.len());
     let mut made_safe = false;
     for (path, bytes) in files {
@@ -196,6 +207,15 @@ pub fn write_folder(parent: &Path, name: &str, files: &[(String, Vec<u8>)]) -> I
             }
         }
     }
+    Ok((checked, made_safe))
+}
+
+fn write_checked(
+    parent: &Path,
+    name: &str,
+    checked: Vec<(PathBuf, &[u8])>,
+    made_safe: bool,
+) -> IpcResult<bool> {
     let failed = |e: std::io::Error| {
         tracing::warn!("artifact export failed: {e}");
         IpcError::new("failed", "Couldn't save the files there.")

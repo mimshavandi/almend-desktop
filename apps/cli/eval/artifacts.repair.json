@@ -1,0 +1,139 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "game-snake",
+      "kind": "react",
+      "ask": "Make a playable snake game as a React artifact: arrow keys to steer, a score, game over and a restart button.",
+      "repair_rounds": 3,
+      "task": {
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "score"
+        ]
+      }
+    },
+    {
+      "id": "game-memory",
+      "kind": "react",
+      "ask": "Make a memory card matching game as a React artifact: a 4 by 4 grid of cards to flip, a move counter, a win message and a restart button.",
+      "repair_rounds": 3,
+      "task": {
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate",
+          "moves"
+        ]
+      }
+    },
+    {
+      "id": "repair-duplicate-tail",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token, expected \",\" (204:16). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(0);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n      }\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(0);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    },
+    {
+      "id": "repair-duplicate-inside",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token (186:1). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(0);\n  const queued = useRef<Dir>(\"right\");\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(0);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n      }\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    },
+    {
+      "id": "repair-lost-brace",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token, expected \",\" (67:16). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(0);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    },
+    {
+      "id": "heldout-memory-duplicate-inside",
+      "kind": "fix",
+      "ask": "The Memory game does not run. It says: Error transforming artifact.tsx: Unexpected token (142:1). Fix it.",
+      "seed": {
+        "ask": "A memory card matching game.",
+        "type": "react",
+        "title": "Memory Game",
+        "content": "import { useEffect, useState } from \"react\";\n\ntype Card = { id: number; symbol: string; flipped: boolean; matched: boolean };\n\nconst SYMBOLS = [\"\u2605\", \"\u2665\", \"\u2663\", \"\u2666\", \"\u2600\", \"\u2602\", \"\u263e\", \"\u273f\"];\nconst PAIRS = SYMBOLS.length;\n\nfunction shuffle<T>(items: T[]): T[] {\n  const copy = [...items];\n  for (let i = copy.length - 1; i > 0; i--) {\n    const j = Math.floor(Math.random() * (i + 1));\n    [copy[i], copy[j]] = [copy[j], copy[i]];\n  }\n  return copy;\n}\n\nfunction deal(): Card[] {\n  const symbols = shuffle([...SYMBOLS, ...SYMBOLS]);\n  return symbols.map((symbol, id) => ({\n    id,\n    symbol,\n    flipped: false,\n    matched: false,\n  }));\n}\n\nfunction cardStyle(card: Card): React.CSSProperties {\n  const open = card.flipped || card.matched;\n  return {\n    width: 64,\n    height: 84,\n    fontSize: 30,\n    borderRadius: 8,\n    border: \"2px solid #8a8a8a\",\n    cursor: open ? \"default\" : \"pointer\",\n    background: card.matched ? \"#cfe8d5\" : open ? \"#fff\" : \"#4d6a8f\",\n    color: \"#222\",\n  };\n}\n\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\n\n  const matched = cards.filter((c) => c.matched).length;\n  const won = matched === PAIRS * 2;\n\n  function restart() {\n    setCards(deal());\n    setFirst(null);\n    setSecond(null);\n    setMoves(0);\n    setLocked(false);\n  }\n\n  function flip(id: number) {\n    if (locked) return;\n    const card = cards[id];\n    if (card.flipped || card.matched) return;\n    setCards((current) =>\n      current.map((c) => (c.id === id ? { ...c, flipped: true } : c)),\n    );\n    if (first === null) {\n      setFirst(id);\n    } else {\n      setSecond(id);\n      setMoves((m) => m + 1);\n      setLocked(true);\n    }\n  }\n\n  useEffect(() => {\n    if (first === null || second === null) return;\n    const a = cards[first];\n    const b = cards[second];\n    if (a.symbol === b.symbol) {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, matched: true } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n      return;\n    }\n    const timer = setTimeout(() => {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, flipped: false } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n    }, 800);\n    return () => clearTimeout(timer);\n  }, [second]);\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 380 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Memory</h1>\n      <p style={{ margin: \"0 0 12px\" }}>Moves: {moves}</p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: \"repeat(4, 64px)\",\n          gap: 10,\n        }}\n      >\n        {cards.map((card) => (\n          <button\n            key={card.id}\n            style={cardStyle(card)}\n            onClick={() => flip(card.id)}\n            aria-label={card.flipped || card.matched ? card.symbol : \"Hidden card\"}\n          >\n            {card.flipped || card.matched ? card.symbol : \"?\"}\n          </button>\n        ))}\n      </div>\n      {won && (\n        <p style={{ fontWeight: 600, marginTop: 16 }}>\n          You won in {moves} moves.\n        </p>\n      )}\n      <button style={{ marginTop: 16 }} onClick={restart}>\n        Restart\n      </button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "settimeout",
+          "usestate"
+        ]
+      }
+    },
+    {
+      "id": "heldout-memory-extra-brace",
+      "kind": "fix",
+      "ask": "The Memory game does not run. It says: Error transforming artifact.tsx: Unexpected token (102:4). Fix it.",
+      "seed": {
+        "ask": "A memory card matching game.",
+        "type": "react",
+        "title": "Memory Game",
+        "content": "import { useEffect, useState } from \"react\";\n\ntype Card = { id: number; symbol: string; flipped: boolean; matched: boolean };\n\nconst SYMBOLS = [\"\u2605\", \"\u2665\", \"\u2663\", \"\u2666\", \"\u2600\", \"\u2602\", \"\u263e\", \"\u273f\"];\nconst PAIRS = SYMBOLS.length;\n\nfunction shuffle<T>(items: T[]): T[] {\n  const copy = [...items];\n  for (let i = copy.length - 1; i > 0; i--) {\n    const j = Math.floor(Math.random() * (i + 1));\n    [copy[i], copy[j]] = [copy[j], copy[i]];\n  }\n  return copy;\n}\n\nfunction deal(): Card[] {\n  const symbols = shuffle([...SYMBOLS, ...SYMBOLS]);\n  return symbols.map((symbol, id) => ({\n    id,\n    symbol,\n    flipped: false,\n    matched: false,\n  }));\n}\n\nfunction cardStyle(card: Card): React.CSSProperties {\n  const open = card.flipped || card.matched;\n  return {\n    width: 64,\n    height: 84,\n    fontSize: 30,\n    borderRadius: 8,\n    border: \"2px solid #8a8a8a\",\n    cursor: open ? \"default\" : \"pointer\",\n    background: card.matched ? \"#cfe8d5\" : open ? \"#fff\" : \"#4d6a8f\",\n    color: \"#222\",\n  };\n}\n\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\n\n  const matched = cards.filter((c) => c.matched).length;\n  const won = matched === PAIRS * 2;\n\n  function restart() {\n    setCards(deal());\n    setFirst(null);\n    setSecond(null);\n    setMoves(0);\n    setLocked(false);\n  }\n\n  function flip(id: number) {\n    if (locked) return;\n    const card = cards[id];\n    if (card.flipped || card.matched) return;\n    setCards((current) =>\n      current.map((c) => (c.id === id ? { ...c, flipped: true } : c)),\n    );\n    if (first === null) {\n      setFirst(id);\n    } else {\n      setSecond(id);\n      setMoves((m) => m + 1);\n      setLocked(true);\n    }\n  }\n\n  useEffect(() => {\n    if (first === null || second === null) return;\n    const a = cards[first];\n    const b = cards[second];\n    if (a.symbol === b.symbol) {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, matched: true } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n      return;\n    }\n    const timer = setTimeout(() => {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, flipped: false } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n    }, 800);\n    return () => clearTimeout(timer);\n    }, 800);\n  }, [second]);\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 380 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Memory</h1>\n      <p style={{ margin: \"0 0 12px\" }}>Moves: {moves}</p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: \"repeat(4, 64px)\",\n          gap: 10,\n        }}\n      >\n        {cards.map((card) => (\n          <button\n            key={card.id}\n            style={cardStyle(card)}\n            onClick={() => flip(card.id)}\n            aria-label={card.flipped || card.matched ? card.symbol : \"Hidden card\"}\n          >\n            {card.flipped || card.matched ? card.symbol : \"?\"}\n          </button>\n        ))}\n      </div>\n      {won && (\n        <p style={{ fontWeight: 600, marginTop: 16 }}>\n          You won in {moves} moves.\n        </p>\n      )}\n      <button style={{ marginTop: 16 }} onClick={restart}>\n        Restart\n      </button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "settimeout",
+          "usestate"
+        ]
+      }
+    }
+  ]
+}

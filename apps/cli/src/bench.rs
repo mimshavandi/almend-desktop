@@ -222,7 +222,8 @@ async fn chat_once(
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     let end = Instant::now();

@@ -36,16 +36,40 @@ pub enum ArtifactError {
     EmptyOldStr,
 
     #[error(
-        "old_str was not found in artifact {id} (latest version {n}); copy the exact text \
-         (including whitespace) from the latest version, or use artifact_rewrite"
+        "old_str was not found in artifact {id} (latest version {n}).{} Copy the text exactly, \
+         or call artifact_view to see the current lines",
+        near_lines(.near)
     )]
-    NoMatch { id: Id, n: u32 },
+    NoMatch { id: Id, n: u32, near: String },
+
+    /// `new_str` is what `old_str` already says: nothing would change, so it is not a success.
+    #[error(
+        "old_str and new_str are the same text, so nothing would change. Give the new text in \
+         `new_str`"
+    )]
+    NoChange,
+
+    /// A whole-artifact rewrite of a large artifact that no update has failed on yet.
+    #[error(
+        "this artifact is {lines} lines, too large to rewrite in one call (the limit is \
+         {limit}). Call artifact_view to read it, then change one part with artifact_update. \
+         artifact_rewrite is for artifacts under {limit} lines, or after two artifact_update \
+         calls on it fail"
+    )]
+    RewriteTooLarge { lines: usize, limit: usize },
 
     #[error(
-        "old_str matches {count} times in artifact {id} (latest version {n}); include more \
-         surrounding text so it matches exactly once"
+        "old_str matches {count} times in artifact {id} (latest version {n}).{} Include more \
+         surrounding text, such as the tag around it, so it matches exactly once; to change \
+         each place, make one call per place",
+        near_lines(.near)
     )]
-    AmbiguousMatch { id: Id, n: u32, count: usize },
+    AmbiguousMatch {
+        id: Id,
+        n: u32,
+        count: usize,
+        near: String,
+    },
 
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \
@@ -119,6 +143,15 @@ pub enum ArtifactError {
 }
 
 pub type Result<T, E = ArtifactError> = std::result::Result<T, E>;
+
+/// The nearest-lines hint of a failed match, as a sentence of its own (empty when none).
+fn near_lines(near: &str) -> String {
+    if near.is_empty() {
+        String::new()
+    } else {
+        format!(" The nearest lines are below; copy these lines exactly.\n{near}\n")
+    }
+}
 
 /// What the model is told to do after naming an id this chat does not have.
 fn known_ids(known: &[(Id, String)]) -> String {

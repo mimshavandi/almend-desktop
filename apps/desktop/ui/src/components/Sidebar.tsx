@@ -1,4 +1,4 @@
-import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from "lucide-react";
+import { Folder, FolderOpen, LayoutTemplate, MessageSquarePlus, MoreHorizontal, Search, Settings, VenetianMask } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
@@ -25,7 +25,12 @@ interface Props {
   activeProject: Id | "new" | null;
   /** The Projects page is open. */
   projectsOpen: boolean;
+  /** Opens the search dialog (⌘K). */
+  onSearch: () => void;
   onOpenProjects: () => void;
+  /** The Artifacts page is open. */
+  artifactsOpen: boolean;
+  onOpenArtifacts: () => void;
   onOpenProject: (id: Id) => void;
   onRetryProjects: () => void;
   /** Add-on views that have their own sidebar entry, and the one open (ADR-0013 §9.3). */
@@ -35,8 +40,11 @@ interface Props {
   /** Settings is open (any page). */
   settingsOpen: boolean;
   onNew: () => void;
+  /** Starts an incognito chat (after the one-time note). */
+  onNewIncognito: () => void;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
+  onExport: (c: Conversation) => void | Promise<void>;
   /** Moves a chat into a project, or out of one with `null` (with Undo). */
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   /** Renames a chat; rejects with the reason if it couldn't be saved. */
@@ -93,6 +101,24 @@ export function Sidebar(p: Props) {
         <kbd>{mod}N</kbd>
       </button>
 
+      <button type="button" className="nav" onClick={p.onNewIncognito} data-testid="new-incognito-chat">
+        <VenetianMask {...ICON} aria-hidden="true" />
+        Incognito chat
+      </button>
+
+      <button
+        type="button"
+        className="nav"
+        onClick={p.onSearch}
+        aria-keyshortcuts={`${mod}K`}
+        aria-haspopup="dialog"
+        data-testid="open-search"
+      >
+        <Search {...ICON} aria-hidden="true" />
+        Search
+        <kbd>{mod}K</kbd>
+      </button>
+
       <button
         type="button"
         className={projectsCurrent ? "nav active" : "nav"}
@@ -103,6 +129,17 @@ export function Sidebar(p: Props) {
       >
         <FolderOpen {...ICON} aria-hidden="true" />
         Projects
+      </button>
+
+      <button
+        type="button"
+        className={p.artifactsOpen ? "nav active" : "nav"}
+        aria-current={p.artifactsOpen ? "page" : undefined}
+        onClick={p.onOpenArtifacts}
+        data-testid="open-artifacts"
+      >
+        <LayoutTemplate {...ICON} aria-hidden="true" />
+        Artifacts
       </button>
 
       <span className="dn-visually-hidden" role="status">
@@ -156,6 +193,7 @@ export function Sidebar(p: Props) {
                     projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                     onOpen={p.onOpen}
                     onDelete={p.onDelete}
+                    onExport={p.onExport}
                     onMove={p.onMove}
                     onRename={p.onRename}
                     onNewProject={p.onNewProject}
@@ -207,6 +245,7 @@ export function Sidebar(p: Props) {
                 projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
                 onDelete={p.onDelete}
+                onExport={p.onExport}
                 onMove={p.onMove}
                 onRename={p.onRename}
                 onNewProject={p.onNewProject}
@@ -272,6 +311,7 @@ function ChatRow({
   projectName,
   onOpen,
   onDelete,
+  onExport,
   onMove,
   onRename,
   onNewProject,
@@ -287,6 +327,7 @@ function ChatRow({
   projectName: string | null;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
+  onExport: (c: Conversation) => void | Promise<void>;
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   onRename: (c: Conversation, title: string) => Promise<void>;
   onNewProject?: ((c: Conversation) => void) | undefined;
@@ -385,6 +426,12 @@ function ChatRow({
         onClick={() => onOpen(c.id)}
         title={projectName === null ? c.title : `${c.title} · ${projectName}`}
       >
+        {c.incognito && (
+          <>
+            <VenetianMask {...ICON} aria-hidden="true" className="conv-incognito" />
+            <span className="dn-visually-hidden">Incognito chat: </span>
+          </>
+        )}
         <span className="conv-title">{c.title}</span>
         {projectName !== null && <span className="conv-tag">· {projectName}</span>}
       </button>
@@ -403,7 +450,9 @@ function ChatRow({
           renameField: () => inputRef.current,
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
+          onExport: () => onExport(c),
           onDelete: () => onDelete(c),
+          incognito: c.incognito,
           pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),

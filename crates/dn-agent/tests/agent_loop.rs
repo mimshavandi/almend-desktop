@@ -319,6 +319,45 @@ async fn runs_a_two_step_tool_chain() {
     );
 }
 
+/// The provider's in-memory state for a turn rides on that assistant turn into its
+/// continuation, and nowhere else.
+#[tokio::test]
+async fn provider_state_goes_back_with_its_turn() {
+    let state = dn_core::chat::ProviderState {
+        provider_id: "anthropic".into(),
+        model_id: "m".into(),
+        data: json!([{"type": "thinking", "thinking": "t", "signature": "s"}]),
+    };
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "read", json!({"path": "/nope"})),
+            StreamEvent::ProviderState {
+                state: state.clone(),
+            },
+            done(FinishReason::ToolCalls, 1, 1),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 1, 1)],
+    ]);
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let msgs = &model.requests()[1].messages;
+    let turn = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .unwrap();
+    assert_eq!(turn.provider_state, Some(state));
+    assert!(msgs.iter().filter(|m| m.provider_state.is_some()).count() == 1);
+}
+
 #[tokio::test]
 async fn tool_errors_go_back_to_the_model() {
     let model = ScriptedModel::new(vec![
@@ -664,7 +703,7 @@ async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
     )
     .await
     .unwrap();
-    let note = out.stop_note.expect("a note");
+    let note = out.stop_note.expect("a note").english();
     assert!(note.contains("hit its output limit"), "{note}");
     assert!(!note.contains("Ask for"), "{note}");
 }
@@ -735,6 +774,7 @@ async fn ids_already_in_history_are_never_reused() {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         });
         h.push(ChatMessage {
             role: Role::Tool,
@@ -743,6 +783,7 @@ async fn ids_already_in_history_are_never_reused() {
             tool_call_id: Some(id.into()),
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         });
     }
     let model = ScriptedModel::new(vec![
@@ -897,7 +938,7 @@ async fn the_second_identical_call_gets_a_steer_and_the_third_stops_the_run() {
         results[1]
     );
     assert!(results[2].contains("Not run"), "{}", results[2]);
-    let note = out.stop_note.unwrap();
+    let note = out.stop_note.unwrap().english();
     assert!(
         note.contains("“search”") && note.contains("3 times"),
         "{note}"
@@ -1014,7 +1055,7 @@ async fn a_cap_of_two_still_stops_at_the_second_call_without_a_steer() {
     .unwrap();
     assert_eq!(out.result.stop, StopReason::RepeatedCall);
     assert_eq!(tools.calls.lock().unwrap().len(), 1);
-    assert!(out.stop_note.unwrap().contains("2 times"));
+    assert!(out.stop_note.unwrap().english().contains("2 times"));
 }
 
 #[tokio::test]
@@ -1061,7 +1102,7 @@ async fn the_same_title_again_and_again_with_other_text_is_stopped() {
         "the fourth Meal Plan didn't run"
     );
     assert!(consistent(&out.messages));
-    let note = out.stop_note.unwrap();
+    let note = out.stop_note.unwrap().english();
     assert!(
         note.contains("“thing_create”") && note.contains("4 times"),
         "{note}"
@@ -1193,7 +1234,7 @@ async fn a_streak_of_tool_errors_stops_the_run_and_a_success_resets_it() {
     assert_eq!(out.result.stop, StopReason::ToolErrors);
     assert_eq!(tools.calls.lock().unwrap().len(), 3);
     assert!(consistent(&out.messages));
-    let note = out.stop_note.unwrap();
+    let note = out.stop_note.unwrap().english();
     assert!(
         note.contains("3 tool calls in a row failed") && note.contains("“read”"),
         "{note}"
@@ -1241,7 +1282,7 @@ async fn the_time_limit_stops_a_slow_answer_and_keeps_what_streamed() {
     assert_eq!(out.result.stop, StopReason::TimeLimit);
     assert_eq!(out.final_text, "Working on it");
     assert_eq!(last_text(out.messages.last().unwrap()), "Working on it");
-    let note = out.stop_note.unwrap();
+    let note = out.stop_note.unwrap().english();
     assert!(note.contains("time limit of 10 minutes"), "{note}");
 }
 
@@ -1336,8 +1377,11 @@ async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work
     );
     assert!(consistent(&out.messages), "every call has its result");
     let note = out.stop_note.unwrap();
-    assert_eq!(note, "This answer stopped at its limit of 50 tokens.");
-    assert!(note.starts_with(dn_agent::TOKEN_LIMIT_PREFIX));
+    assert_eq!(note, dn_agent::StopNote::TokenLimit { limit: 50 });
+    assert_eq!(
+        note.english(),
+        "This answer stopped at its limit of 50 tokens."
+    );
 }
 
 #[tokio::test]
@@ -1366,7 +1410,12 @@ async fn the_token_limit_stops_a_step_that_never_ends_and_keeps_what_it_wrote() 
         "the text so far is kept: {kept}"
     );
     assert!(kept.len() < 100 * 15, "the rest was never written");
-    assert!(out.stop_note.unwrap().contains("limit of 50 tokens"));
+    assert!(
+        out.stop_note
+            .unwrap()
+            .english()
+            .contains("limit of 50 tokens")
+    );
 }
 
 #[tokio::test]
@@ -1825,7 +1874,7 @@ async fn stop_note_after_three_failures(own: &'static [&'static str], names: [&s
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::ToolErrors);
-    out.stop_note.unwrap()
+    out.stop_note.unwrap().stored()
 }
 
 #[tokio::test]
@@ -1833,10 +1882,9 @@ async fn three_failed_calls_to_the_apps_own_tools_say_the_model_failed() {
     let note = stop_note_after_three_failures(&["read"], ["read", "read", "read"]).await;
     assert_eq!(
         note,
-        "This model couldn't finish after 3 tries in a row. A larger model may do better: \
-         choose another model and try again."
+        "stop:model_failed?tries=3|This model couldn't finish after 3 tries in a row. A larger \
+         model may do better: choose another model and try again."
     );
-    assert!(note.starts_with(dn_agent::MODEL_FAILED_PREFIX));
 }
 
 #[tokio::test]
@@ -1845,12 +1893,15 @@ async fn a_connected_tool_in_the_streak_keeps_the_check_the_tool_wording() {
     let note = stop_note_after_three_failures(&[], ["read", "read", "read"]).await;
     assert_eq!(
         note,
-        "Stopped: 3 tool calls in a row failed, the last one “read”. Check the tool, then try again."
+        "stop:tool_errors?tries=3&tool=read|Stopped: 3 tool calls in a row failed, the last one \
+         “read”. Check the tool, then try again."
     );
     // Two of ours, then a connected one.
     let note = stop_note_after_three_failures(&["read"], ["read", "read", "other"]).await;
     assert!(
-        note.starts_with("Stopped: 3 tool calls in a row failed"),
+        note.starts_with(
+            "stop:tool_errors?tries=3&tool=other|Stopped: 3 tool calls in a row failed"
+        ),
         "{note}"
     );
 }

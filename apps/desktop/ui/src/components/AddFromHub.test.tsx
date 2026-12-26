@@ -251,6 +251,7 @@ describe("LocalModelsCard with Hub and cache models", () => {
     const row: LocalModelRow = {
       id: "hfcache/org/M/M-Q8_0",
       origin: "hf_cache",
+      on_list: false,
       location: "/Users/me/.cache/huggingface/hub/models--org--M/snapshots/x/M-Q8_0.gguf",
       model_ref: "local:hfcache/org/M/M-Q8_0",
       name: "M",

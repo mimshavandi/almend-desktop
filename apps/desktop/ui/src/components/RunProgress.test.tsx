@@ -94,14 +94,12 @@ describe("RunProgress while a model loads", () => {
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
   });
 
-  it("offers Stop beside the time", () => {
-    const onStop = vi.fn();
+  it("has no Stop button: stopping is the message box's", () => {
     render(
-      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} onStop={onStop} />,
+      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />,
     );
-    // Not "Stop answer": that is the message box's own button, and the two must tell apart.
-    act(() => screen.getByRole("button", { name: "Stop this answer" }).click());
-    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("run-stop")).toBeNull();
   });
 
   it("announces its stage in a live region, not the per-second counter", () => {
@@ -156,13 +154,12 @@ describe("StreamNote (#1541)", () => {
     expect(live()).toBe("Editing the artifact…");
   });
 
-  it("says a call waits for the person's approval, at once, and keeps Stop", () => {
-    render(<StreamNote activity={a} approval onStop={() => {}} />);
+  it("says a call waits for the person's approval, at once", () => {
+    render(<StreamNote activity={a} approval />);
     expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("approval");
     expect(note()).toContain("Waiting for your approval…");
     expect(note()).toContain("Allow or deny it below.");
     expect(live()).toBe("Waiting for your approval…");
-    expect(screen.getByRole("button", { name: "Stop this answer" })).toBeTruthy();
   });
 
   it("says a tool the app doesn't know by its own name", () => {
@@ -196,18 +193,11 @@ describe("StreamNote (#1541)", () => {
     expect(note()).not.toContain("Waiting for the model");
   });
 
-  it("offers Stop once: it then says Stopping… and can't be pressed again", () => {
-    const stop = vi.fn();
-    render(<StreamNote activity={a} onStop={stop} />);
+  it("has no Stop button, and the running seconds are not in the live region", () => {
+    render(<StreamNote activity={a} />);
     tick(4000);
-    const button = screen.getByRole("button", { name: "Stop this answer" }) as HTMLButtonElement;
-    act(() => button.click());
-    act(() => button.click());
-    expect(stop).toHaveBeenCalledTimes(1);
-    const after = screen.getByRole("button", { name: "Stopping this answer" }) as HTMLButtonElement;
-    expect(after.disabled).toBe(true);
-    expect(after.textContent).toBe("Stopping…");
-    // The running seconds are not in the live region.
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("run-stop")).toBeNull();
     expect(live()).toBe("Waiting for the model…");
   });
 

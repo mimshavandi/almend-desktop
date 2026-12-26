@@ -105,7 +105,7 @@ jobs:
         shell: bash
         run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stage the sandbox launcher
-        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs && node scripts/package/stage-docs.mjs
       - name: tauri build (release)
         working-directory: apps/desktop
         env:

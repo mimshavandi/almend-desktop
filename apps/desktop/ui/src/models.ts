@@ -113,7 +113,8 @@ export function displayName(ref: string, catalog: ModelCatalog | null): string {
   const [scheme, a = "", ...rest] = ref.split(":");
   if (scheme !== "local") return rest.join(":") || a;
   const row = catalog?.local_models.find((r) => r.model_ref === ref);
-  if (row !== undefined && row.origin === "hf_cache" && row.repo !== "") {
+  // A cached file that is on Almend's list is a catalogue model and keeps its catalogue name.
+  if (row !== undefined && row.origin === "hf_cache" && !row.on_list && row.repo !== "") {
     const name = dropMakerPrefix(cachedName(row.repo));
     return row.quant === "" ? name : `${name} · ${row.quant}`;
   }

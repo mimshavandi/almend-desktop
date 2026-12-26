@@ -13,14 +13,15 @@
 //! nonce last applied for this kind and target (otherwise `superseded`); and the signer's
 //! role may ask for it:
 //! - any member may leave, add a device of its own and remove a device of its own;
-//! - owners may invite, remove anyone, change roles and ask for a new key.
+//! - owners may invite, remove anyone, change roles and ask for a new key;
+//! - only the steward's own member may name or clear the backup owner (Amendment A1.1).
 //!
 //! What the chain itself refuses (the steward's own member removed or demoted, a role set to
 //! the one it has) is refused here too, before anything is written. The steward answers with
 //! chain entries that name the request's hash and nonce ([`Answer`]), or with a signed
 //! [`Refusal`] sent to the requester's sync mailbox. The sender resends until one comes.
 
-use super::chain::Answer;
+use super::chain::{Answer, SignedMessage};
 use super::{Chain, Mailbox, MemberId, Role, SpaceId};
 use crate::b64;
 use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
@@ -71,12 +72,17 @@ pub enum Ask {
     },
     /// A new space key. A struct variant, so a field added to it is refused.
     Rotate {},
+    /// Names the backup owner with its signed statement, or clears it (both `None`).
+    SetStandby {
+        standby: Option<String>,
+        statement: Option<SignedMessage>,
+    },
 }
 
 impl Ask {
     /// The kind and target `replaces` is scoped to; `None` for an invitation, which has no
     /// earlier request to replace.
-    fn scope(&self) -> Option<(&'static str, String)> {
+    pub(crate) fn scope(&self) -> Option<(&'static str, String)> {
         match self {
             Ask::Invite { .. } => None,
             Ask::AddDevice { keys, .. } => Some(("add_device", keys.clone())),
@@ -84,6 +90,7 @@ impl Ask {
             Ask::RemoveMember { member } => Some(("remove_member", member.clone())),
             Ask::SetRole { member, .. } => Some(("set_role", member.clone())),
             Ask::Rotate {} => Some(("rotate", String::new())),
+            Ask::SetStandby { .. } => Some(("set_standby", String::new())),
         }
     }
 }
@@ -313,6 +320,45 @@ pub fn check(
     now_ms: i64,
     seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
 ) -> Result<std::result::Result<Checked, Rejected>> {
+    check_at(chain, signed, Some(now_ms), seen)
+}
+
+/// [`check`] for the removal request an urgent removal mark carries (Amendment A2.3):
+/// `request` must be the request of a mark in `opened`, a change this chain accepts. Its
+/// times aren't checked against the clock: the mark's time is fixed by its acceptance, so a
+/// mark outlives its request's `expires_at`.
+pub fn check_marked(
+    chain: &Chain,
+    opened: &super::change::Opened,
+    request: &[u8; 32],
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
+    if super::verdict::judge(chain, opened)? != super::verdict::Verdict::Accept {
+        return Err(SyncError::Protocol("not a change this chain accepts"));
+    }
+    let mark = opened
+        .change
+        .change
+        .ops
+        .iter()
+        .filter_map(super::marks::read)
+        .filter_map(std::result::Result::ok)
+        .find(|m| m.request.hash() == *request)
+        .ok_or(SyncError::Protocol("that change carries no such mark"))?;
+    if super::marks::ended_by_chain(chain, mark.target, request) {
+        return Ok(Err(
+            Refused::Invalid("a removal mark the chain has ended").into()
+        ));
+    }
+    check_at(chain, &mark.request, None, seen)
+}
+
+fn check_at(
+    chain: &Chain,
+    signed: &SignedRequest,
+    now_ms: Option<i64>,
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
     let r = match read(&signed.bytes) {
         Ok(r) => r,
         Err(why) => return Ok(Err(Refused::Malformed(why).into())),
@@ -337,11 +383,13 @@ pub fn check(
         )
         .into()));
     }
-    if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
-        return Ok(Err(Refused::FromTheFuture.into()));
-    }
-    if now_ms > r.expires_at {
-        return Ok(Err(Refused::Expired.into()));
+    if let Some(now_ms) = now_ms {
+        if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
+            return Ok(Err(Refused::FromTheFuture.into()));
+        }
+        if now_ms > r.expires_at {
+            return Ok(Err(Refused::Expired.into()));
+        }
     }
     let hash = signed.hash();
     if chain.answered(&hash) {
@@ -520,6 +568,25 @@ pub(crate) fn allowed(
                 Ok(())
             } else {
                 Err(Refused::NotAllowed)
+            }
+        }
+        // The steward's choice alone: a backup owner can become steward without anyone
+        // else's approval. The chain checks the device and its statement.
+        Ask::SetStandby { standby, statement } => {
+            if Some(member) != steward_member {
+                return Err(Refused::NotAllowed);
+            }
+            match (standby, statement) {
+                (None, None) => Ok(()),
+                (Some(device), Some(statement)) => {
+                    let (id, _) = target_device(device)?;
+                    chain
+                        .check_standby(id, statement, None)
+                        .map_err(|_| Refused::Invalid("that device can't be the backup owner"))
+                }
+                _ => Err(Refused::Invalid(
+                    "a backup owner is named with its statement",
+                )),
             }
         }
     }
