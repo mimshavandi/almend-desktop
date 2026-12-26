@@ -1610,6 +1610,7 @@ mod tests {
                 tool_call_id: None,
                 web_citations: vec![],
                 search_suggestions: None,
+                provider_state: None,
             };
             let mut call = msg(Role::Assistant, "");
             call.tool_calls = vec![ToolCall {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plan-cancel-payment"
+description = "Enables the plan_cancel_payment command without any pre-configured scope."
+commands.allow = ["plan_cancel_payment"]
+
+[[permission]]
+identifier = "deny-plan-cancel-payment"
+description = "Denies the plan_cancel_payment command without any pre-configured scope."
+commands.deny = ["plan_cancel_payment"]
