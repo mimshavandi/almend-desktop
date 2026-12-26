@@ -31,16 +31,64 @@ export interface FixMeta {
   sources?: { path: string; content: string }[];
 }
 
-/** Lines shown on each side of a reported position, and the most characters of the whole excerpt. */
-export const CONTEXT_LINES = 5;
-export const CONTEXT_MAX_CHARS = 1600;
+/** Lines shown before and after a reported position (more before: the cause is usually earlier), and the most characters of one excerpt. */
+export const CONTEXT_BEFORE = 25;
+export const CONTEXT_AFTER = 10;
+export const CONTEXT_MAX_CHARS = 3600;
+/** A page this small goes whole, so nothing has to be looked up. */
+export const WHOLE_SOURCE_MAX_CHARS = 3000;
 const CONTEXT_LINE_CHARS = 200;
 
+function numbered(all: string[], from: number, to: number, budget: number): string {
+  let out = "";
+  for (let n = from; n <= to; n++) {
+    const row = `${n}| ${(all[n - 1] ?? "").slice(0, CONTEXT_LINE_CHARS)}\n`;
+    if (out.length + row.length > budget) break;
+    out += row;
+  }
+  return out;
+}
+
+/** Top-level names defined more than once: `function Name`, `class Name`, `const Name =` at the start of a line. */
+export function duplicatedNames(content: string): { name: string; lines: number[] }[] {
+  const seen = new Map<string, number[]>();
+  const re = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*|(?:const|let|var|class)\s+)([A-Za-z_$][\w$]*)/;
+  content.split("\n").forEach((l, i) => {
+    const m = re.exec(l);
+    if (m) seen.set(m[1] as string, [...(seen.get(m[1] as string) ?? []), i + 1]);
+  });
+  return [...seen].filter(([, l]) => l.length > 1).map(([name, lines]) => ({ name, lines }));
+}
+
+/** Openings with no closing, by a plain scan that skips quoted text and `//` comments (a hint, not a parse). */
+function unclosed(all: string[]): string[] {
+  const stack: { ch: string; line: number }[] = [];
+  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  all.forEach((text, i) => {
+    let quote = "";
+    for (let k = 0; k < text.length; k++) {
+      const c = text[k] as string;
+      if (quote) {
+        if (c === "\\") k++;
+        else if (c === quote) quote = "";
+      } else if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "/" && text[k + 1] === "/") break;
+      else if ("([{".includes(c)) stack.push({ ch: c, line: i + 1 });
+      else if (pairs[c]) {
+        if (stack.length > 0 && stack[stack.length - 1]?.ch === pairs[c]) stack.pop();
+      }
+    }
+  });
+  return stack.slice(-4).map((s) => `\`${s.ch}\` at line ${s.line}`);
+}
+
 /**
- * The numbered lines around a "(line:col)" in an issue's detail, from the file the detail names
- * (or the only file), or `""`. The text is the artifact's own, so it goes inside the untrusted
- * block, and it is cut by lines and by characters so a one-line minified page cannot flood the
- * prompt.
+ * What the report shows of the page for an issue with a "(line:col)" position, from the file the
+ * detail names (or the only file), or `""`: the whole page when it is small; otherwise the lines
+ * around the position (more before than after), the end of the page and the openings left
+ * unclosed when the error is at the end, and where each top-level name defined twice starts. The
+ * text is the artifact's own, so it goes inside the untrusted block, cut by lines and by
+ * characters so a one-line minified page cannot flood the prompt.
  */
 export function linesAround(detail: string | undefined, sources: { path: string; content: string }[] | undefined): string {
   if (!detail || !sources || sources.length === 0) return "";
@@ -50,17 +98,29 @@ export function linesAround(detail: string | undefined, sources: { path: string;
   const file = sources.find((f) => detail.includes(f.path)) ?? (sources.length === 1 ? sources[0] : undefined);
   if (!file || !Number.isFinite(line) || line < 1) return "";
   const all = file.content.split("\n");
-  const from = Math.max(1, line - CONTEXT_LINES);
-  const to = Math.min(all.length, line + CONTEXT_LINES);
-  if (from > all.length) return "";
-  let out = "";
-  for (let n = from; n <= to; n++) {
-    const text = (all[n - 1] ?? "").slice(0, CONTEXT_LINE_CHARS);
-    const row = `${n}| ${text}\n`;
-    if (out.length + row.length > CONTEXT_MAX_CHARS) break;
-    out += row;
+  if (line > all.length + 1) return "";
+  const head = (from: number, to: number) => `Lines ${from}-${to} of ${file.path} (the numbers and "| " are not part of the text):\n`;
+  if (file.content.length <= WHOLE_SOURCE_MAX_CHARS && all.length <= 120) {
+    return `The whole of ${file.path} (${all.length} lines; the numbers and "| " are not part of the text):\n${numbered(all, 1, all.length, CONTEXT_MAX_CHARS)}`;
   }
-  return out === "" ? "" : `Lines ${from}-${to} of ${file.path} (the numbers and "| " are not part of the text):\n${out}`;
+  const from = Math.max(1, line - CONTEXT_BEFORE);
+  const to = Math.min(all.length, line + CONTEXT_AFTER);
+  const body = numbered(all, from, to, CONTEXT_MAX_CHARS);
+  if (body === "") return "";
+  let out = `${head(from, to)}${body}`;
+  if (line >= all.length - 1) {
+    const open = unclosed(all);
+    if (open.length > 0) out += `The page ends with openings left open: ${open.join(", ")}.\n`;
+  }
+  const dup = duplicatedNames(file.content);
+  for (const d of dup.slice(0, 3)) {
+    out += `\`${d.name}\` is defined more than once: at lines ${d.lines.join(", ")}.\n`;
+    for (const l of d.lines.slice(0, 3)) {
+      if (l >= from && l <= to) continue;
+      out += numbered(all, l, Math.min(all.length, l + 2), 600);
+    }
+  }
+  return out;
 }
 
 export function buildFixPrompt(artifactId: string, title: string, version: number, issues: SandboxIssue[], meta: FixMeta = {}): string {
