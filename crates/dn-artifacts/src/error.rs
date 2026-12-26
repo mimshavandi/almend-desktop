@@ -59,10 +59,17 @@ pub enum ArtifactError {
     RewriteTooLarge { lines: usize, limit: usize },
 
     #[error(
-        "old_str matches {count} times in artifact {id} (latest version {n}); include more \
-         surrounding text so it matches exactly once"
+        "old_str matches {count} times in artifact {id} (latest version {n}).{} Include more \
+         surrounding text, such as the tag around it, so it matches exactly once; to change \
+         each place, make one call per place",
+        near_lines(.near)
     )]
-    AmbiguousMatch { id: Id, n: u32, count: usize },
+    AmbiguousMatch {
+        id: Id,
+        n: u32,
+        count: usize,
+        near: String,
+    },
 
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \

@@ -822,6 +822,7 @@ impl<'c> ArtifactStore<'c> {
                     id,
                     n: latest.n,
                     count,
+                    near: crate::matching::nearest_lines(text, &old_str),
                 });
             }
             crate::matching::Found::One {
@@ -2749,6 +2750,24 @@ pub(crate) mod tests {
             err,
             ArtifactError::AmbiguousMatch { count: 2, .. }
         ));
+    }
+
+    #[test]
+    fn an_ambiguous_update_shows_where_the_matches_are() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = create(
+            &store,
+            conv,
+            "<title>Weekly plan</title>\n<h1>Weekly plan</h1>\n",
+        );
+        let msg = update(&store, conv, id, "Weekly plan", "Quarterly plan")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("2 times"), "{msg}");
+        assert!(msg.contains("1: <title>Weekly plan</title>"), "{msg}");
+        assert!(msg.contains("2: <h1>Weekly plan</h1>"), "{msg}");
     }
 
     #[test]
