@@ -684,41 +684,58 @@ fn tool_resolver(state: &AppState) -> CapabilityResolver {
     })
 }
 
-/// Tells the model which data files are attached to this chat (#370), so it can read them
-/// with the data tools. File names are the person's, quoted and kept to one line.
+/// Tells the model which files are attached to this chat (#370): data files it reads with the
+/// data tools, and documents whose matching passages come with each question. File names are
+/// the person's, quoted and kept to one line.
 fn attached_files_note(
     db: &dn_store::Connection,
     conversation_id: Id,
 ) -> IpcResult<Option<String>> {
-    let names: Vec<String> = crate::chat_files::list(db, conversation_id)?
-        .into_iter()
-        .filter(|f| dn_data::tool::reads(&f.name))
-        .map(|f| {
-            let flat: String = f
-                .name
-                .chars()
-                .map(|c| {
-                    // One line: no control characters, line or paragraph separators.
-                    if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .collect();
-            format!(
-                "\"{}\"",
-                dn_core::untrusted::neutralise(&flat.replace('"', "'"))
-            )
-        })
-        .collect();
-    Ok((!names.is_empty()).then(|| {
+    let quote = |name: &str| {
+        let flat: String = name
+            .chars()
+            .map(|c| {
+                // One line: no control characters, line or paragraph separators.
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
         format!(
+            "\"{}\"",
+            dn_core::untrusted::neutralise(&flat.replace('"', "'"))
+        )
+    };
+    let files = crate::chat_files::list(db, conversation_id)?;
+    let documents: Vec<String> = files
+        .iter()
+        .filter(|f| dn_docs::kind_of(&f.name).is_some())
+        .map(|f| quote(&f.name))
+        .collect();
+    let data: Vec<String> = files
+        .iter()
+        .filter(|f| dn_data::tool::reads(&f.name))
+        .map(|f| quote(&f.name))
+        .collect();
+    let mut notes = Vec::new();
+    if !data.is_empty() {
+        notes.push(format!(
             "Data files attached to this chat: {}. Read their numbers with data_profile and \
              data_aggregate.",
-            names.join(", ")
-        )
-    }))
+            data.join(", ")
+        ));
+    }
+    if !documents.is_empty() {
+        notes.push(format!(
+            "Documents attached to this chat: {}. The passages of them that match the question \
+             come with it as numbered excerpts; cite the ones you use as [S1], [S2], … right \
+             after the statement. If the excerpts don't hold the answer, say so.",
+            documents.join(", ")
+        ));
+    }
+    Ok((!notes.is_empty()).then(|| notes.join("\n\n")))
 }
 
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
@@ -757,10 +774,14 @@ fn turn_parts(
     // What the chat read from outside before this app started (ADR-0033 §3.5). If the record
     // can't be read, the turn doesn't start: its calls must not run on standing choices.
     if let Some(exec) = &state.executor {
-        exec.load_reads(&format!("conv:{conversation_id}"))
-            .map_err(|e| {
-                IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
-            })?;
+        let scope = format!("conv:{conversation_id}");
+        exec.load_reads(&scope).map_err(|e| {
+            IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
+        })?;
+        // Its documents are reads too, whether or not their record was saved.
+        for name in crate::chat_files::document_names(db, conversation_id)? {
+            exec.note_document_read(&scope, &name);
+        }
     }
     let question = messages
         .iter()
@@ -768,7 +789,16 @@ fn turn_parts(
         .find(|m| m.role == Role::User)
         .map(|m| m.text())
         .unwrap_or_default();
-    let retrieved = crate::knowledge::context_for(db, conversation_id, exclude, &question, search)?;
+    let documents = crate::chat_files::document_texts(state, db, conversation_id)?;
+    // A call that copies a run of a document, a short number say, asks too.
+    if let Some(exec) = &state.executor {
+        let scope = format!("conv:{conversation_id}");
+        for d in &documents {
+            exec.remember_read_text(&scope, &d.text);
+        }
+    }
+    let retrieved =
+        crate::knowledge::context_for(db, conversation_id, exclude, &question, search, &documents)?;
     let attached = attached_files_note(db, conversation_id)?;
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
@@ -2092,6 +2122,35 @@ mod tests {
             "nothing was written"
         );
         assert!(!st.is_generating(conv.id), "the slot was released");
+    }
+
+    #[test]
+    fn the_model_is_told_which_data_files_and_which_documents_are_attached() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "New chat").unwrap();
+        assert_eq!(attached_files_note(&db, conv.id).unwrap(), None);
+        for (i, name) in ["sales.csv", "plan \"v2\".pdf", "memo.docx"]
+            .iter()
+            .enumerate()
+        {
+            db.execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, ?3, 'x', 1, 'x', ?4)",
+                rusqlite::params![Id::new().to_string(), conv.id.to_string(), name, i as i64],
+            )
+            .unwrap();
+        }
+        let note = attached_files_note(&db, conv.id).unwrap().unwrap();
+        assert!(
+            note.starts_with("Data files attached to this chat: \"sales.csv\"."),
+            "{note}"
+        );
+        assert!(
+            note.contains("Documents attached to this chat: \"plan 'v2'.pdf\", \"memo.docx\"."),
+            "{note}"
+        );
+        assert!(note.contains("cite the ones you use as [S1]"), "{note}");
     }
 
     fn sink() -> (Arc<Mutex<Vec<ChatEvent>>>, impl EventSink) {
@@ -3765,6 +3824,66 @@ mod tests {
         }
     }
 
+    /// On an 8K model a long document's passage has no room: the answer's Sources don't list
+    /// it, and say a passage of the documents was left out (#1583).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn at_8k_a_document_passage_that_did_not_fit_is_not_listed_and_is_counted() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-8k-{}", Id::new()));
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register_without_tools(
+            "local:small".parse().unwrap(),
+            Arc::new(NoSize(rec.clone())),
+        );
+        let st = {
+            let mut s = AppState::in_memory().unwrap();
+            s.models = models;
+            s.chat_files = Some(dir.join("chat-files"));
+            Arc::new(s)
+        };
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:small".into());
+        settings.context_sizes.insert("local:small".into(), 8_192);
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        // About 11,000 characters: more than the 4,096 tokens left for the prompt on its own.
+        let text =
+            "The supplier agreement sets the price per unit and the delivery terms. ".repeat(155);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("terms.pdf"),
+            crate::chat_files::tests::pdf(Some(&text)),
+        )
+        .unwrap();
+        let added = crate::chat_files::add(&st, conv.id, &[src.join("terms.pdf")]).unwrap();
+        assert_eq!(added.added.len(), 1, "{:?}", added.skipped);
+        let (started, evs) = turn(&st, conv.id, "What is the price per unit?").await;
+        assert!(
+            matches!(evs.last(), Some(ChatEvent::Done { .. })),
+            "{evs:?}"
+        );
+        wait_idle(&st, conv.id).await;
+        let sent = rec.requests.lock().unwrap();
+        assert!(
+            sent.iter()
+                .all(|r| !format!("{:?}", r.messages).contains("supplier agreement")),
+            "the passage didn't reach the model"
+        );
+        let db = st.db().unwrap();
+        let shown = crate::knowledge::shown_sources(&db, started.assistant_message.id)
+            .unwrap()
+            .expect("the answer's sources are recorded");
+        assert!(
+            shown.sources.citations.is_empty(),
+            "{:?}",
+            shown.sources.citations
+        );
+        assert_eq!(shown.documents_left_out, 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unknown_context_size_asks_the_person_and_their_size_is_used() {
         let rec = Arc::new(Recorder::default());
@@ -5035,6 +5154,52 @@ mod tests {
                 .into_iter(),
             ))
         }
+    }
+
+    /// A turn starts with what the chat read: its attached documents count even when their
+    /// record is gone, so the chat's risky calls ask (ADR-0033 §3.5).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_starts_with_the_document_the_chat_read_before_a_restart() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-docread-{}", Id::new()));
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), rec.clone());
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.chat_files = Some(dir.join("chat-files"));
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(ledger)),
+        ));
+        s.executor = Some(Arc::clone(&exec));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("brief.pdf"),
+            crate::chat_files::tests::pdf(Some("A sentence with more than twenty letters")),
+        )
+        .unwrap();
+        crate::chat_files::add(&st, conv.id, &[src.join("brief.pdf")]).unwrap();
+        let scope = format!("conv:{}", conv.id);
+        // A restart that lost the record too (its save failed): the attached document still
+        // counts.
+        exec.forget_all_reads().unwrap();
+        assert!(exec.gate().reads(&scope).is_empty());
+        turn(&st, conv.id, "Summarise it").await;
+        wait_idle(&st, conv.id).await;
+        let reads = exec.gate().reads(&scope);
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert_eq!(reads[0].kind, dn_tools::ReadKind::Document);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A search that cites nothing still means the chat read from outside (ADR-0033 §3.5):

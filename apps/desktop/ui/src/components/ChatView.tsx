@@ -28,7 +28,7 @@ import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
@@ -148,6 +148,8 @@ export interface Attachments {
   files: ChatFile[];
   /** Files the last attach turned away, with the engine's reasons. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text. */
+  notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
   busy: boolean;
   /** Names picked and still being copied, each shown as a chip until it's attached. */
@@ -159,6 +161,7 @@ export interface Attachments {
   onAttach: () => void;
   onRemove: (f: ChatFile) => void;
   onDismissSkipped: () => void;
+  onDismissNotes: () => void;
 }
 
 /** One artifact a message created or changed: its latest version from that message. */
@@ -698,6 +701,9 @@ export function ChatView(p: Props) {
       </form>
       {p.attachments !== undefined && (
         <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
+      )}
+      {p.attachments !== undefined && (
+        <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
       )}
       <p id="composer-disclosure" className="composer-disclosure">
         {AI_DISCLOSURE}

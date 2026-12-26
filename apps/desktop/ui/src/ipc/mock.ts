@@ -1423,7 +1423,7 @@ export function createMockApi(): Api {
     voiceTranscribe: async () => ({ text: "" }),
     listChatFiles: async (cid) =>
       chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
-    // The mock has no file picker: each call "picks" two tables and a PDF.
+    // The mock has no file picker: each call "picks" two tables, a PDF and a picture.
     addChatFiles: async (cid, projectId, model, onProgress) => {
       let conversationId = cid;
       if (conversationId === null) {
@@ -1438,16 +1438,17 @@ export function createMockApi(): Api {
         { name: "orders.csv", size: 676 },
         { name: "budget-2026.xlsx", size: 2_458 },
         { name: "notes.pdf", size: 81_920 },
+        { name: "photo.png", size: 120_000 },
       ];
       const added: ChatFile[] = [];
       const skipped: { name: string; reason: string }[] = [];
       for (const x of picked) {
         onProgress({ conversation_id: conversationId, name: x.name, state: "copying" });
         await new Promise((r) => setTimeout(r, 400));
-        const refused = x.name.endsWith(".pdf") || here.some((f) => f.name === x.name);
+        const refused = x.name.endsWith(".png") || here.some((f) => f.name === x.name);
         onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
-        if (x.name.endsWith(".pdf")) {
-          skipped.push({ name: x.name, reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." });
+        if (x.name.endsWith(".png")) {
+          skipped.push({ name: x.name, reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." });
         } else if (here.some((f) => f.name === x.name)) {
           skipped.push({
             name: x.name,
@@ -1458,7 +1459,11 @@ export function createMockApi(): Api {
             id: id(),
             conversation_id: conversationId,
             name: x.name,
-            media_type: x.name.endsWith(".csv") ? "text/csv" : "application/vnd.ms-excel",
+            media_type: x.name.endsWith(".csv")
+              ? "text/csv"
+              : x.name.endsWith(".pdf")
+                ? "application/pdf"
+                : "application/vnd.ms-excel",
             size: x.size,
             sha256: "0".repeat(64),
             created_at: now(),
@@ -1468,7 +1473,8 @@ export function createMockApi(): Api {
           added.push(f);
         }
       }
-      return { cancelled: false, added, skipped, conversation_id: conversationId };
+      const notes = added.filter((f) => f.name.endsWith(".pdf")).map((f) => ({ name: f.name, note: "Images in the file are not read." }));
+      return { cancelled: false, added, skipped, notes, conversation_id: conversationId };
     },
     removeChatFile: async (cid, fid) => {
       const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);

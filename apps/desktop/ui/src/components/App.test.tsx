@@ -595,7 +595,7 @@ function fakeApi() {
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
-        return { cancelled: true, added: [], skipped: [], conversation_id: null };
+        return { cancelled: true, added: [], skipped: [], notes: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
@@ -623,7 +623,7 @@ function fakeApi() {
         missing: false,
       }));
       chat.files.push(...added.map((f) => ({ ...f, removed: false })));
-      return { cancelled: false, added, skipped: chat.skipped, conversation_id: conversationId };
+      return { cancelled: false, added, skipped: chat.skipped, notes: [], conversation_id: conversationId };
     },
     removeChatFile: async (_cid, fid) => {
       const f = chat.files.find((x) => x.id === fid);
@@ -2540,7 +2540,10 @@ describe("App", () => {
           description: "",
           risk: "external_write",
           policy: "ask_once_per_conversation",
-          read: [{ kind: "tool_server", name: "Work mail" }],
+          read: [
+            { kind: "tool_server", name: "Work mail" },
+            { kind: "document", name: "contract.pdf" },
+          ],
           paused: "chat_grant",
           arguments: { text: "hi" },
           requester: { kind: "model" },
@@ -2556,6 +2559,7 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
     // The sources by name; nothing of what they said.
     expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(screen.getByTestId("approval-read").textContent).toContain("Attached document · contract.pdf");
     expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
@@ -2902,7 +2906,7 @@ describe("Data files attached to a chat (#370)", () => {
       { name: "budget.xlsx", size: 2_458 },
     ];
     // A refused file's chip goes as soon as it's skipped; its reason comes with the result.
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
     const copying = await screen.findByText("orders.csv");
     expect(screen.queryByText("notes.pdf")).toBeNull();
@@ -2919,13 +2923,13 @@ describe("Data files attached to a chat (#370)", () => {
   it("says why files weren't attached: one sentence, or a list for several", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
     expect(
-      await screen.findByText("notes.pdf wasn't attached: only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."),
+      await screen.findByText("notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."),
     ).toBeTruthy();
     chat.skipped = [
-      { name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." },
+      { name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
     await attachFiles();

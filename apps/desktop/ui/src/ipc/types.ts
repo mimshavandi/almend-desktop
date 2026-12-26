@@ -163,7 +163,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +194,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }
@@ -392,7 +394,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -1341,6 +1343,8 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
 /** A search model in the offer (knowledge.rs `OfferedModel`). */
@@ -1371,6 +1375,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {
