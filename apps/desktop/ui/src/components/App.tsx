@@ -606,37 +606,40 @@ function Shell({
           }
         });
         if (openIdRef.current !== id) return;
-        const tabs = tabsAfterLoad(
-          tabsByChatRef.current[id],
-          list.map((a) => a.id),
-          focus,
-        );
-        setTabsByChat((m) => ({ ...m, [id]: tabs }));
-        setArtifacts(list);
+        // A read that a later one has overtaken only adds what it found: its list and its
+        // tabs are older than what is on screen, and an artifact only gains versions.
+        const latest = run === artifactRefreshes.current;
+        const opened = focus !== undefined && details.some((d) => d.id === focus);
+        if (latest) {
+          const tabs = tabsAfterLoad(
+            tabsByChatRef.current[id],
+            list.map((a) => a.id),
+            opened ? focus : undefined,
+          );
+          setTabsByChat((m) => ({ ...m, [id]: tabs }));
+          setArtifacts(list);
+          setOpenArtifact((cur) => (opened ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null)));
+        }
         setArtifactProblems((all) => {
-          const next = focus !== undefined ? { ...all } : {};
+          const next = latest && focus === undefined ? {} : { ...all };
           for (const d of details) delete next[d.id];
           return { ...next, ...problems };
         });
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
-          // A slower read that started earlier must not put back an older copy: an artifact
-          // only gains versions, so the copy with more of them is the newer one.
           const merged: Record<Id, ArtifactDetail> = {};
-          for (const [aid, d] of Object.entries({ ...(focus !== undefined ? all : {}), ...fresh })) {
-            const older = all[aid as Id];
-            merged[aid as Id] = older !== undefined && older.versions.length > d.versions.length ? older : d;
+          for (const [aid, d] of Object.entries({ ...all, ...fresh })) {
+            const other = all[aid as Id];
+            const mine = fresh[aid as Id];
+            merged[aid as Id] = other !== undefined && mine !== undefined && other.versions.length > mine.versions.length ? other : d;
           }
           // The latest full read decides which artifacts the chat has.
-          if (focus === undefined && run === artifactRefreshes.current) {
+          if (latest && focus === undefined) {
             return Object.fromEntries(Object.entries(merged).filter(([aid]) => list.some((a) => a.id === aid)));
           }
           return merged;
         });
-        setOpenArtifact((cur) =>
-          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
-        );
-        if (focus !== undefined) {
+        if (opened) {
           setArtifactsOpen(true);
           writePref("dn.artifacts", true);
         }

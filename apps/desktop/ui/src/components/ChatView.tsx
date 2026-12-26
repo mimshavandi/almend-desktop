@@ -236,6 +236,9 @@ function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
   return out;
 }
 
+/** Calls whose result names the artifact they made or changed (a read or a list names others too). */
+const MAKES_ARTIFACT = new Set(["artifact_create", "artifact_update", "artifact_rewrite"]);
+
 export type MessageCard<C> =
   | { kind: "call"; call: C; tries: C[] }
   | { kind: "artifact"; artifact: ArtifactCardInfo }
@@ -260,7 +263,7 @@ export function orderCards<C extends { name: string; status: string; summary: st
       // The version this message made names it; failing that (an artifact saved by an older build,
       // or a version with no message) the chat's own list does: a call that worked has a card.
       const problem = typeof id === "string" ? problems[id] : undefined;
-      const a = artifacts.find((x) => x.id === id) ?? (problem === undefined ? known.find((x) => x.id === id) : undefined);
+      const a = artifacts.find((x) => x.id === id) ?? (problem === undefined && MAKES_ARTIFACT.has(c.name) ? known.find((x) => x.id === id) : undefined);
       if (a === undefined && problem !== undefined && typeof id === "string") {
         out.push({ kind: "call", call: c, tries });
         if (!placed.has(id)) {
