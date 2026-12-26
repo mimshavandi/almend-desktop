@@ -1,11 +1,13 @@
 //! Files attached to a chat (#370): data files (CSV and spreadsheets) the data tools can
-//! read in any chat, not only in a project. Picked in a native dialog from Rust (the webview
+//! read in any chat, not only in a project, and documents (PDF and Word) whose text the
+//! chat searches for each question ([`document_texts`], [`crate::knowledge::context_for`]). Picked in a native dialog from Rust (the webview
 //! never chooses a path), copied in with the project files' size cap and a SHA-256, kept
 //! under `<data dir>/chat-files/<conversation id>/<file id>`, and deleted with the chat and
 //! by "Delete all local data". App-owned table `app_chat_files`.
 //!
-//! Only data files for now (the approved ChatAttachments design). A file is checked at attach
-//! time to read as a table, so a chip is never a broken file. Removing is deferred: the row
+//! A file is checked at attach time to read as a table, or to give text (`dn-docs`, which
+//! keeps its extracted text next to the copy as `<file id>.txt`), so a chip is never a broken
+//! file. Removing is deferred: the row
 //! is hidden at once and the copy kept for [`UNDO_MS`], so Undo can bring it back and an
 //! answer already running can still read it; after that the copy is deleted and a tool call
 //! for it says it was removed.
@@ -149,10 +151,12 @@ pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Res
         .collect::<rusqlite::Result<_>>()?;
     for (id, conv) in old {
         let p = root.join(&conv).join(&id);
-        if let Err(e) = std::fs::remove_file(&p)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("could not delete a removed chat file's copy: {e}");
+        for path in [p.with_file_name(format!("{id}.txt")), p] {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("could not delete a removed chat file's copy: {e}");
+            }
         }
     }
     Ok(())
@@ -165,10 +169,78 @@ pub fn has_data_files(conn: &Connection, conversation_id: Id) -> bool {
         .unwrap_or(false)
 }
 
+/// The names of the chat's documents still on record (removed ones too, until they expire).
+/// Each is a read the chat made; the ledger keeps it after that (ADR-0033 §3.5).
+pub fn document_names(conn: &Connection, conversation_id: Id) -> dn_store::Result<Vec<String>> {
+    Ok(select(conn, conversation_id, "1 = 1", None)?
+        .into_iter()
+        .filter(|f| dn_docs::kind_of(&f.name).is_some())
+        .map(|f| f.name)
+        .collect())
+}
+
+/// The extracted text of a document's copy.
+fn text_path(root: &Path, f: &ChatFile) -> PathBuf {
+    file_path(root, f).with_file_name(format!("{}.txt", f.id))
+}
+
+/// A document attached to a chat, with the text taken from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentText {
+    pub file_id: Id,
+    pub name: String,
+    pub text: String,
+}
+
+/// The chat's documents (PDF and Word files, not removed) with their text, oldest first.
+/// A document whose text can't be read is an error, not a document left out: the answer
+/// would otherwise go on as if it weren't attached.
+pub fn document_texts(
+    state: &AppState,
+    db: &Connection,
+    conversation_id: Id,
+) -> IpcResult<Vec<DocumentText>> {
+    let files: Vec<ChatFile> = list(db, conversation_id)?
+        .into_iter()
+        .filter(|f| dn_docs::kind_of(&f.name).is_some())
+        .collect();
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = root(state)?;
+    files
+        .into_iter()
+        .map(|f| {
+            let text = std::fs::read_to_string(text_path(&root, &f)).map_err(|e| {
+                tracing::warn!("could not read a chat document's text: {e}");
+                IpcError::new(
+                    "chat_files",
+                    format!(
+                        "\"{}\" can't be read any more. Remove it and attach it again.",
+                        f.name
+                    ),
+                )
+            })?;
+            Ok(DocumentText {
+                file_id: f.id,
+                name: f.name,
+                text,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 pub struct SkippedFile {
     pub name: String,
     pub reason: String,
+}
+
+/// Something to know about an attached document: what was left out of its text.
+#[derive(Debug, Serialize)]
+pub struct FileNote {
+    pub name: String,
+    pub note: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -177,6 +249,8 @@ pub struct AddedFiles {
     pub cancelled: bool,
     pub added: Vec<ChatFile>,
     pub skipped: Vec<SkippedFile>,
+    /// What was left out of an attached document's text (images, pages), for the person.
+    pub notes: Vec<FileNote>,
     /// The chat the files are in: the one given, or the one created for them (a new chat has
     /// no conversation until something is in it). `None` when cancelled without a chat.
     pub conversation_id: Option<Id>,
@@ -214,7 +288,9 @@ pub fn list_for_ui(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ChatF
     let mut files = list(&*state.db()?, conversation_id)?;
     if let Some(root) = state.chat_files_root() {
         for f in &mut files {
-            f.missing = !file_path(root, f).is_file();
+            // A document is also missing when the text taken from it is gone.
+            f.missing = !file_path(root, f).is_file()
+                || (dn_docs::kind_of(&f.name).is_some() && !text_path(root, f).is_file());
         }
     }
     Ok(files)
@@ -246,6 +322,7 @@ pub fn add_with(
         cancelled: false,
         added: vec![],
         skipped: vec![],
+        notes: vec![],
         conversation_id: Some(conversation_id),
     };
     // The file in progress, settled (attached or skipped) when the next one starts and at
@@ -272,10 +349,14 @@ pub fn add_with(
             name: name.clone(),
             reason: reason.into(),
         };
-        if !dn_data::tool::reads(&name) {
-            out.skipped.push(skip(
-                "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now.",
-            ));
+        let document = dn_docs::kind_of(&name).is_some();
+        if !document && !dn_data::tool::reads(&name) {
+            let why = if dn_docs::is_old_word(&name) {
+                dn_docs::DocError::OldWord
+            } else {
+                dn_docs::DocError::Unsupported
+            };
+            out.skipped.push(skip(&why.to_string()));
             continue;
         }
         let existing = list(&*state.db()?, conversation_id)?;
@@ -304,30 +385,44 @@ pub fn add_with(
         match copy_in(&dir, p) {
             Ok((id, size, sha256)) => {
                 let copy = dir.join(id.to_string());
-                // Checked now, so a chip is never a file the data tools can't read.
-                let check = std::fs::read(&copy)
-                    .map_err(|_| "it couldn't be read.".to_string())
-                    .and_then(|b| {
-                        dn_data::read(&name, &b, &dn_data::Limits::default())
-                            .map(|_| ())
-                            .map_err(|e| match e {
-                                dn_data::DataError::Empty => {
-                                    "it can't be read as a table (the file is empty).".to_string()
-                                }
-                                dn_data::DataError::TooLarge(_) => "it's larger than 50 MB.".to_string(),
-                                dn_data::DataError::Unreadable(why) => {
-                                    format!("it can't be read as a table ({why}).")
-                                }
-                                dn_data::DataError::Unsupported(_) => {
-                                    "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."
-                                        .to_string()
-                                }
-                            })
-                    });
+                // Checked now, so a chip is never a file that gives nothing to read.
+                let mut doc_notes = Vec::new();
+                let check = if document {
+                    read_document(&name, &copy, &dir.join(format!("{id}.txt")))
+                        .map(|notes| doc_notes = notes)
+                } else {
+                    std::fs::read(&copy)
+                        .map_err(|_| "it couldn't be read.".to_string())
+                        .and_then(|b| {
+                            dn_data::read(&name, &b, &dn_data::Limits::default())
+                                .map(|_| ())
+                                .map_err(|e| match e {
+                                    dn_data::DataError::Empty => {
+                                        "it can't be read as a table (the file is empty)."
+                                            .to_string()
+                                    }
+                                    dn_data::DataError::TooLarge(_) => {
+                                        "it's larger than 50 MB.".to_string()
+                                    }
+                                    dn_data::DataError::Unreadable(why) => {
+                                        format!("it can't be read as a table ({why}).")
+                                    }
+                                    dn_data::DataError::Unsupported(_) => {
+                                        dn_docs::DocError::Unsupported.to_string()
+                                    }
+                                })
+                        })
+                };
                 if let Err(reason) = check {
                     let _ = std::fs::remove_file(&copy);
+                    let _ = std::fs::remove_file(dir.join(format!("{id}.txt")));
                     out.skipped.push(skip(&reason));
                     continue;
+                }
+                // A document is third-party text: the chat counts as having read from outside,
+                // for good, before the file is listed (ADR-0033 §3.5).
+                if document && let Some(exec) = &state.executor {
+                    exec.note_document_read(&format!("conv:{conversation_id}"), &name);
                 }
                 let f = ChatFile {
                     id,
@@ -353,9 +448,16 @@ pub fn add_with(
                     ],
                 );
                 match stored {
-                    Ok(_) => out.added.push(f),
+                    Ok(_) => {
+                        out.notes.extend(doc_notes.into_iter().map(|note| FileNote {
+                            name: name.clone(),
+                            note,
+                        }));
+                        out.added.push(f);
+                    }
                     Err(e) => {
                         let _ = std::fs::remove_file(file_path(&root, &f));
+                        let _ = std::fs::remove_file(text_path(&root, &f));
                         tracing::warn!("could not record a chat file: {e}");
                         out.skipped.push(skip("it couldn't be saved."));
                     }
@@ -376,6 +478,22 @@ pub fn add_with(
     }
     settle(&mut current, &out);
     Ok(out)
+}
+
+/// Takes the text out of a document's copy and keeps it at `text`; the notes about what was
+/// left out. The reason a document can't be attached is plain words.
+fn read_document(name: &str, copy: &Path, text: &Path) -> Result<Vec<String>, String> {
+    let bytes = std::fs::read(copy).map_err(|_| "it couldn't be read.".to_string())?;
+    let got = dn_docs::extract(name, &bytes).map_err(|e| e.to_string())?;
+    // Private to this user, like the copy; a half-written text is removed with the failure.
+    let kept = crate::projects::create_private_file(text)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, got.text.as_bytes()));
+    if let Err(e) = kept {
+        tracing::warn!("could not keep a document's text: {e}");
+        let _ = std::fs::remove_file(text);
+        return Err("it couldn't be saved.".to_string());
+    }
+    Ok(got.notes.iter().map(ToString::to_string).collect())
 }
 
 /// Where one file is (`add_chat_files`' `onProgress`).
@@ -469,6 +587,40 @@ pub fn restore(state: &AppState, conversation_id: Id, file_id: Id) -> IpcResult<
     Ok(f)
 }
 
+/// Every chat that has files: by a row, or by a folder of copies (one a failed deletion left
+/// without its rows). For the start-up sweep of what a chat that no longer exists left behind.
+pub fn conversation_ids(conn: &Connection, root: Option<&Path>) -> dn_store::Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT conversation_id FROM app_chat_files")?;
+    // A row whose id doesn't read as one can't be matched to a chat: left alone, not fatal.
+    let mut out: Vec<Id> = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|id| parse_id(id.ok()?).ok())
+        .collect();
+    if let Some(root) = root {
+        let dirs = match std::fs::read_dir(root) {
+            Ok(dirs) => dirs,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => {
+                return Err(dn_store::StoreError::Invalid(format!(
+                    "the chat files folder couldn't be read: {e}"
+                )));
+            }
+        };
+        for entry in dirs.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(id) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| parse_id(n.to_string()).ok())
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Forgets a purged chat's files: rows and the folder of copies. Idempotent.
 pub fn forget_chat(
     conn: &Connection,
@@ -544,8 +696,10 @@ pub async fn add_chat_files(
             .file()
             .set_parent(&window)
             .add_filter(
-                "Data files",
-                &["csv", "tsv", "txt", "xlsx", "xlsm", "xlsb", "xls", "ods"],
+                "Documents and data files",
+                &[
+                    "pdf", "docx", "csv", "tsv", "txt", "xlsx", "xlsm", "xlsb", "xls", "ods",
+                ],
             )
             .pick_files(move |picked| {
                 let _ = tx.send(picked);
@@ -598,6 +752,7 @@ fn pick_and_add(
             cancelled: true,
             added: vec![],
             skipped: vec![],
+            notes: vec![],
             conversation_id,
         });
     };
@@ -642,7 +797,7 @@ pub async fn restore_chat_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn state() -> (std::sync::Arc<AppState>, PathBuf) {
@@ -666,16 +821,15 @@ mod tests {
         let (st, dir) = state();
         let conv = st.create_conversation().unwrap();
         let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
-        let pdf = src(&dir, "notes.pdf", b"%PDF");
-        let r = add(&st, conv.id, &[csv, pdf]).unwrap();
+        let png = src(&dir, "notes.png", b"\x89PNG");
+        let r = add(&st, conv.id, &[csv, png]).unwrap();
         assert_eq!(r.added.len(), 1);
         assert_eq!(r.added[0].name, "sales.csv");
         assert_eq!(r.added[0].size, 8);
         assert_eq!(r.skipped.len(), 1);
-        assert!(
-            r.skipped[0]
-                .reason
-                .starts_with("only tables (CSV, TSV, TXT)")
+        assert_eq!(
+            r.skipped[0].reason,
+            "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."
         );
         let root = st.chat_files_root().unwrap();
         assert_eq!(
@@ -683,6 +837,187 @@ mod tests {
             b"a,b\n1,2\n"
         );
         assert!(has_data_files(&st.db().unwrap(), conv.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A one-page PDF drawing `text` in Helvetica (`None`: a page with no text, like a scan).
+    pub(crate) fn pdf(text: Option<&str>) -> Vec<u8> {
+        let content = match text {
+            Some(t) => format!("BT /F1 12 Tf 72 720 Td ({t}) Tj ET"),
+            None => "0 0 10 10 re f".to_string(),
+        };
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![];
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for o in &offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn a_document_is_attached_with_its_text_and_the_others_are_refused_by_name() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        let sentence = "The launch is on the fourteenth of May in Berlin";
+        let out = add(
+            &st,
+            c.id,
+            &[
+                src(&dir, "plan.pdf", &pdf(Some(sentence))),
+                src(&dir, "scan.pdf", &pdf(None)),
+                src(&dir, "broken.pdf", b"%PDF-1.4 nothing here"),
+                src(&dir, "old.DOC", b"\xD0\xCF\x11\xE0"),
+                src(&dir, "broken.docx", b"not a zip"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(out.added.len(), 1);
+        assert_eq!(out.added[0].name, "plan.pdf");
+        assert_eq!(out.added[0].media_type, "application/pdf");
+        let reasons: Vec<(&str, &str)> = out
+            .skipped
+            .iter()
+            .map(|s| (s.name.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (
+                    "scan.pdf",
+                    "there is no text in it. It looks scanned, and images of text can't be read yet."
+                ),
+                (
+                    "broken.pdf",
+                    "it can't be read (it's damaged or isn't a PDF)."
+                ),
+                (
+                    "old.DOC",
+                    "old Word files (.doc) can't be read. Save it as .docx and attach that."
+                ),
+                (
+                    "broken.docx",
+                    "it can't be read (it's damaged or isn't a Word file)."
+                ),
+            ]
+        );
+        // The text is kept next to the copy and read back for the chat.
+        let docs = document_texts(&st, &st.db().unwrap(), c.id).unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].name, "plan.pdf");
+        assert!(docs[0].text.starts_with("[page 1]\n"), "{}", docs[0].text);
+        assert!(docs[0].text.contains(sentence), "{}", docs[0].text);
+        // A document isn't a data file: the data tools aren't offered for it.
+        assert!(!has_data_files(&st.db().unwrap(), c.id));
+        // Nothing is left behind for the refused ones: the copy and the text of one file.
+        let root = st.chat_files_root().unwrap();
+        assert_eq!(std::fs::read_dir(chat_dir(root, c.id)).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_document_counts_as_outside_content_the_chat_read_for_good() {
+        let (st, dir) = state();
+        let exec = st.executor.clone().expect("the app has an executor");
+        let c = st.create_conversation().unwrap();
+        let reads = |id: Id| exec.gate().reads(&format!("conv:{id}"));
+        add(&st, c.id, &[src(&dir, "sales.csv", b"a,b\n1,2\n")]).unwrap();
+        assert!(reads(c.id).is_empty(), "a table is the person's own data");
+        let f = add(
+            &st,
+            c.id,
+            &[src(
+                &dir,
+                "plan.pdf",
+                &pdf(Some("A sentence with more than twenty letters")),
+            )],
+        )
+        .unwrap()
+        .added
+        .remove(0);
+        let r = reads(c.id);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, dn_tools::ReadKind::Document);
+        assert_eq!(r[0].name, "plan.pdf");
+        remove(&st, c.id, f.id).unwrap().unwrap();
+        assert_eq!(
+            reads(c.id).len(),
+            1,
+            "removed: its text is still in the chat"
+        );
+        // Kept across a restart: the record is in the ledger, not only in memory.
+        exec.gate().forget_all_reads();
+        exec.load_reads(&format!("conv:{}", c.id)).unwrap();
+        assert_eq!(reads(c.id)[0].kind, dn_tools::ReadKind::Document);
+        // Not another chat.
+        let other = st.create_conversation().unwrap();
+        assert!(reads(other.id).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removing_a_document_takes_its_text_with_it_after_the_undo_window() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        let f = add(
+            &st,
+            c.id,
+            &[src(
+                &dir,
+                "plan.pdf",
+                &pdf(Some("A sentence with more than twenty letters")),
+            )],
+        )
+        .unwrap()
+        .added
+        .remove(0);
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        assert!(text_path(&root, &f).is_file());
+        remove(&st, c.id, f.id).unwrap().unwrap();
+        // Removed: the next question doesn't read it, but Undo still can bring it back.
+        assert!(
+            document_texts(&st, &st.db().unwrap(), c.id)
+                .unwrap()
+                .is_empty()
+        );
+        expire_removed(&st.db().unwrap(), &root, dn_store::now_ms() + UNDO_MS + 1).unwrap();
+        assert!(!text_path(&root, &f).exists() && !file_path(&root, &f).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_lists_chat_folders_only_and_skips_a_row_it_cannot_read() {
+        let (st, dir) = state();
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let by_folder = Id::new();
+        std::fs::create_dir_all(root.join(by_folder.to_string())).unwrap();
+        // A plain file named like a chat is not a chat's folder; a row with a bad id is skipped.
+        let by_file = Id::new();
+        std::fs::write(root.join(by_file.to_string()), b"x").unwrap();
+        let db = st.db().unwrap();
+        db.execute(
+            "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+             VALUES ('f', 'not-an-id', 'a.csv', 'text/csv', 1, 'x', 0)",
+            [],
+        )
+        .unwrap();
+        let ids = conversation_ids(&db, Some(&root)).unwrap();
+        assert_eq!(ids, vec![by_folder]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -831,7 +1166,7 @@ mod tests {
             &[
                 src(&dir, "export.csv", b""),
                 src(&dir, "broken.xlsx", b"not a workbook"),
-                src(&dir, "notes.pdf", b"%PDF"),
+                src(&dir, "notes.png", b"\x89PNG"),
             ],
         )
         .unwrap();
@@ -848,7 +1183,7 @@ mod tests {
         );
         assert_eq!(
             reasons[2],
-            "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."
+            "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."
         );
         // Nothing left behind for the refused files.
         let root = st.chat_files_root().unwrap();
@@ -1005,7 +1340,7 @@ mod tests {
             &[
                 src(&dir, "a.csv", b"x\n1\n"),
                 src(&dir, "b.csv", b"y\n2\n"),
-                src(&dir, "notes.pdf", b"%PDF"),
+                src(&dir, "notes.png", b"%PDF"),
                 src(&dir, "empty.csv", b""),
             ],
             &|a| heard.borrow_mut().push(a),
@@ -1024,7 +1359,7 @@ mod tests {
                 (n("empty.csv"), FileState::Copying),
                 (n("empty.csv"), FileState::Skipped),
             ],
-            "notes.pdf is refused by type before copying, so it sends no progress"
+            "notes.png is refused by type before copying, so it sends no progress"
         );
         let root = st.chat_files_root().unwrap().to_path_buf();
         std::fs::remove_file(file_path(&root, &out.added[0])).unwrap();

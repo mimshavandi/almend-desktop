@@ -98,6 +98,7 @@ One retrieval service for project files, past chats, memory items and add-on dat
 - **Slots become roles:** `chat`, `fast` (already declared, unused), `thinking`, `embed`, and optionally `frontier` (a BYOK model). A surface asks for a role, not a model.
 - **Per-request router.** A cheap classifier (rules first, a small local model later) picks fast, thinking or frontier from the request: complexity, tool needs, length, explicit intent ("think hard"). The user's explicit model choice always wins. If a role isn't configured, the request fails with a clear message; there is no silent fallback to another model or provider.
 - **Effort and thinking are separate controls.** Thinking is off by default on local models unless the router or the user turns it on.
+  - **Thinking level per chat (amendment, #1548):** a chat can pick a thinking level from the model's own list (`ModelInfo.thinking_levels`; a level the model doesn't list is refused). Each answer records the level it was actually sent with in `Usage.thinking`, so its detail line can say it.
 - **Caching.** Provider prompt caching on the stable prefix; for local models, `cache_prompt` with one llama.cpp slot per surface or project, warm slots saved and restored across restarts on the Node.
 - **Speed.** Speculative decoding for 14–32B local models where the build supports it; every step streams, including tool status.
 

@@ -827,7 +827,8 @@ async fn run(a: RunArgs) -> Result<(), String> {
             StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
             StreamEvent::Done {
                 finish_reason,
                 usage,

@@ -10,6 +10,7 @@ import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
+import type { ThinkingLevel } from "@dn-core/ThinkingLevel";
 import type { FitStatus } from "@dn-core/FitStatus";
 import type { ContentPart } from "@dn-core/ContentPart";
 import type { FinishReason } from "@dn-core/FinishReason";
@@ -163,7 +164,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +195,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }
@@ -392,7 +395,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -472,6 +475,8 @@ export interface Settings {
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
+  /** The note before the first incognito chat was accepted (once). */
+  incognito_intro_seen?: boolean;
   /** Passed through untouched (no screen edits MCP servers yet). */
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
@@ -566,6 +571,10 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /** Thinking levels a chat can pick for this model, in menu order; empty: no control. */
+  thinking_levels: ThinkingLevel[];
+  /** The model thinks at its lowest level too (its list has no "off"). */
+  thinking_always_on: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -1126,6 +1135,32 @@ export type NodeLicence =
   | { state: "missing" }
   | { state: "unusable"; reason: string };
 
+// ---- Settings › Plan (ADR-0041, design PlanSettings)
+
+/** This computer's Node role and its licence (`node_role::RoleView`). */
+export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+
+/** What the licence service last said about the subscription (not signed: shown only). */
+export interface Subscription {
+  state: "active" | "cancelled" | "past_due" | "ended";
+  renews_at?: number;
+  ends_at?: number;
+  grace_until?: number;
+  /** Unix seconds of the service's last answer. */
+  checked_at: number;
+}
+
+export interface PlanView {
+  node: RoleView;
+  subscription: Subscription | null;
+  /** Bought through Almend: it can be refreshed and its subscription managed. */
+  from_service: boolean;
+  /** A purchase was started and its licence hasn't arrived. */
+  waiting_for_payment: boolean;
+  /** End-of-trial reminders already shown ("<trial end>:ending" or "<trial end>:ended"). */
+  reminders_shown: string[];
+}
+
 export interface NodeDevice {
   id: string;
   name: string;
@@ -1315,6 +1350,8 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
 /** A search model in the offer (knowledge.rs `OfferedModel`). */
@@ -1345,6 +1382,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {
