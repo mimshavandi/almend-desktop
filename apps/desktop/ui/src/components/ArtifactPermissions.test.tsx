@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ArtifactCapability, ArtifactGrant, ArtifactPermissionsView } from "../ipc/types";
-import { ArtifactPermissions, formatBytes, type ArtifactPermissionsProps } from "./ArtifactPermissions";
+import type { PermissionSummary } from "./ArtifactMenu";
+import { ArtifactPermissions, formatBytes, summarise, type ArtifactPermissionsProps } from "./ArtifactPermissions";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -70,12 +73,32 @@ async function allowSite(host: string) {
   fireEvent.click(b);
 }
 
-function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermissionsProps> = {}) {
+type Props = Omit<ArtifactPermissionsProps, "openRequest" | "menuTrigger" | "onSummary">;
+
+/** Stands in for the pane: a "Permissions…" button where the "…" menu's entry would be. */
+function WithMenu({ barSlot, summaries, ...props }: Props & { barSlot: HTMLElement; summaries: (PermissionSummary | null)[] }) {
+  const [request, setRequest] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      {createPortal(
+        <button ref={trigger} type="button" data-testid="artifact-permissions-open" onClick={() => setRequest((r) => r + 1)}>
+          Permissions…
+        </button>,
+        barSlot,
+      )}
+      <ArtifactPermissions {...props} openRequest={request} menuTrigger={trigger} onSummary={(x) => summaries.push(x)} />
+    </>
+  );
+}
+
+function setup(api: ArtifactPermissionsProps["api"], over: Partial<Props> = {}) {
+  const summaries: (PermissionSummary | null)[] = [];
   const barSlot = document.createElement("div");
   const noticeSlot = document.createElement("div");
   document.body.append(barSlot, noticeSlot);
   const events: string[] = [];
-  const props: ArtifactPermissionsProps = {
+  const props: Props = {
     api,
     conversationId: "c1",
     artifactId: "a1",
@@ -83,7 +106,6 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     asks: ["storage"],
     version: 2,
     newest: true,
-    barSlot,
     noticeSlot,
     notNow: false,
     onNotNow: () => events.push("not now"),
@@ -94,11 +116,11 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
   const r = render(
     <TooltipProvider>
       <ToastProvider>
-        <ArtifactPermissions {...props} />
+        <WithMenu {...props} barSlot={barSlot} summaries={summaries} />
       </ToastProvider>
     </TooltipProvider>,
   );
-  return { barSlot, noticeSlot, events, rerender: r.rerender };
+  return { barSlot, noticeSlot, events, summaries, rerender: r.rerender };
 }
 
 describe("ArtifactPermissions", () => {
@@ -142,8 +164,10 @@ describe("ArtifactPermissions", () => {
             asks={["storage"]}
             version={2}
             newest
-            barSlot={s.barSlot}
             noticeSlot={s.noticeSlot}
+            openRequest={0}
+            menuTrigger={{ current: null }}
+            onSummary={() => {}}
             notNow={false}
             onNotNow={() => {}}
             modelLine={() => null}
@@ -234,13 +258,39 @@ describe("ArtifactPermissions", () => {
     const a = setup(incognito.api);
     await waitFor(() => expect(incognito.calls).toEqual(["read"]));
     expect(a.noticeSlot.childElementCount).toBe(0);
-    expect(a.barSlot.childElementCount).toBe(0);
+    expect(a.summaries.at(-1) ?? null).toBeNull();
     cleanup();
     const none = fake();
     const b = setup(none.api, { asks: [] });
     await act(async () => {});
     expect(none.calls).toEqual([]);
-    expect(b.barSlot.childElementCount).toBe(0);
+    expect(b.summaries.at(-1) ?? null).toBeNull();
+  });
+
+  it("tells the menu what is waiting, then what is allowed", async () => {
+    const { api } = fake();
+    const { noticeSlot, summaries } = setup(api);
+    await waitFor(() => expect(summaries.at(-1)).toEqual({ waiting: 1, allowed: [] }));
+    fireEvent.click(await waitFor(() => within(noticeSlot).getByRole("button", { name: "Allow: Remember things" })));
+    await waitFor(() => expect(summaries.at(-1)).toEqual({ waiting: 0, allowed: ["Storage"] }));
+  });
+
+  it("counts paused grants as waiting only on the newest version", () => {
+    const view = (grants: ArtifactGrant[]): ArtifactPermissionsView => ({
+      grants,
+      storage_used: 0,
+      storage_max: 1,
+      incognito: false,
+      model: null,
+      model_calls: 0,
+      model_tokens: 0,
+      model_max_calls: 1,
+      model_max_tokens: 1,
+    });
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "x" };
+    const kept: ArtifactGrant = { capability: "storage", allowed: true, paused: false, decided_at: "x" };
+    expect(summarise(view([kept, paused]), ["storage", "model", "files.open"], true)).toEqual({ waiting: 2, allowed: ["Storage"] });
+    expect(summarise(view([kept, paused]), ["storage", "model"], false)).toEqual({ waiting: 0, allowed: ["Storage"] });
   });
 
   it("Turn off takes effect at once, with Undo", async () => {
@@ -257,6 +307,67 @@ describe("ArtifactPermissions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(events).toEqual(["reload", "reload"]));
     expect(calls.filter((c) => c === "storage=true")).toHaveLength(1);
+  });
+
+  it("a Permissions… opened before doesn't open by itself on another artifact", async () => {
+    const { api } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }] });
+    const barSlot = document.createElement("div");
+    const noticeSlot = document.createElement("div");
+    document.body.append(barSlot, noticeSlot);
+    // As in the pane: the request counter outlives the dialog, which is keyed by artifact.
+    function Pane() {
+      const [request, setRequest] = useState(0);
+      const [artifact, setArtifact] = useState("a1");
+      const trigger = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button ref={trigger} type="button" onClick={() => setRequest((r) => r + 1)}>
+            Open permissions
+          </button>
+          <button type="button" onClick={() => setArtifact("a2")}>
+            Other artifact
+          </button>
+          <ArtifactPermissions
+            key={artifact}
+            api={api}
+            conversationId="c1"
+            artifactId={artifact}
+            title="Habit tracker"
+            asks={["storage"]}
+            version={2}
+            newest
+            noticeSlot={noticeSlot}
+            notNow={false}
+            onNotNow={() => {}}
+            modelLine={() => null}
+            onReload={() => {}}
+            openRequest={request}
+            menuTrigger={trigger}
+            onSummary={() => {}}
+          />
+        </>
+      );
+    }
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <Pane />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open permissions" }));
+    const d = await screen.findByRole("dialog");
+    fireEvent.click(within(d).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Other artifact" }));
+    // Give a wrongly opened dialog the time to show.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // A new request still opens it there.
+    fireEvent.click(screen.getByRole("button", { name: "Open permissions" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("Clear storage asks first, focused on Keep", async () => {

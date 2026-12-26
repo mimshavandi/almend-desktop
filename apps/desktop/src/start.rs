@@ -131,6 +131,15 @@ pub enum Notice {
     Encrypted,
     /// The data is stored plain, and why (the reason in its own words, for Copy details).
     NotEncrypted { reason: Reason, details: String },
+    /// This start copied the earlier app's data, models and keys here (see
+    /// [`crate::old_install`]). The earlier ones are untouched.
+    BroughtOver {
+        data_files: u64,
+        model_files: u64,
+        keys: usize,
+        /// Keys the earlier keychain wouldn't give: added again in Settings.
+        skipped: Vec<String>,
+    },
 }
 
 /// Which line the window says; the details are shown only through Copy details.

@@ -35,6 +35,8 @@ export interface ArtifactFrameOptions {
   onSize?: (size: { width: number; height: number }) => void;
   /** Escape or an app shortcut pressed inside the frame (untrusted: see protocol.ts KeyPress). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses (they reach it only once the frame has focus). */
+  onKeys?: () => void;
 }
 
 /**
@@ -47,6 +49,8 @@ export interface FrameLike {
   render(type: ArtifactType, content: string, opts?: RenderOptions): Promise<void>;
   /** The iframe, when it is in this document. */
   readonly frame: HTMLIFrameElement | null;
+  /** Gives the content the keyboard focus (a deliberate Open); a frame that can't says nothing. */
+  focus?(): void;
   destroy(): void;
 }
 
@@ -73,6 +77,8 @@ export interface RenderOptions {
   files?: ArtifactFile[] | undefined;
   /** The app's theme for the starter tokens; the system's when absent. */
   theme?: ArtifactTheme | undefined;
+  /** The CSS the host compiled from the version's DESIGN.md (ADR-0040); none when it has no design. */
+  designCss?: string | undefined;
   /** This render's bridge: the frame gets a port, and its requests go here. */
   bridge?: BridgeSession | undefined;
 }
@@ -81,7 +87,13 @@ export interface RenderOptions {
 export async function prepareDocument(
   type: ArtifactType,
   content: string,
-  opts: { allowNetwork?: boolean; libSources?: string; files?: ArtifactFile[] | undefined; theme?: ArtifactTheme | undefined } = {},
+  opts: {
+    allowNetwork?: boolean;
+    libSources?: string;
+    files?: ArtifactFile[] | undefined;
+    theme?: ArtifactTheme | undefined;
+    designCss?: string | undefined;
+  } = {},
 ): Promise<{ html: string; nonce: string }> {
   const runtimes = await runtimesFor(rendererFor(type));
   const nonce = randomNonce();
@@ -89,6 +101,7 @@ export async function prepareDocument(
   if (opts.libSources) doc.libSources = opts.libSources;
   if (opts.files && opts.files.length > 0) doc.files = opts.files;
   if (opts.theme) doc.theme = opts.theme;
+  if (opts.designCss !== undefined) doc.designCss = opts.designCss;
   return { html: buildDocument(type, content, runtimes, doc), nonce };
 }
 
@@ -120,7 +133,7 @@ export class ArtifactFrame implements FrameLike {
     const seq = ++this.renderSeq;
     const allowNetwork = opts.allowNetwork === true;
     const libSources = new URL("/lib/", new URL(this.opts.frameUrl, location.href)).href;
-    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files, theme: opts.theme });
+    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files, theme: opts.theme, designCss: opts.designCss });
     if (seq !== this.renderSeq) {
       opts.bridge?.close(); // superseded while loading
       return;
@@ -151,6 +164,10 @@ export class ArtifactFrame implements FrameLike {
     this.nonce = nonce;
     this.element.appendChild(iframe);
     await posted;
+  }
+
+  focus(): void {
+    this.iframe?.focus();
   }
 
   /** The current iframe (tests and embedding code; never script into it). */
@@ -242,6 +259,9 @@ export class ArtifactFrame implements FrameLike {
         break;
       case "key":
         this.opts.onKey?.(msg.key);
+        break;
+      case "keys":
+        this.opts.onKeys?.();
         break;
     }
   }

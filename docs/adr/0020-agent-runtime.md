@@ -1,10 +1,10 @@
 # ADR-0020: One agent runtime: harness, context and memory for every surface
 
-**Status:** Accepted (owner, 2026-11-27) · **Date:** 2026-11-27 · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§5, §9), [ADR-0014](0014-demios-node.md) · **Issue:** to be filed on acceptance
+**Status:** Accepted (owner, 2026-11-27) · **Date:** 2026-11-27 · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§5, §9), [ADR-0014](0014-almend-node.md) · **Issue:** to be filed on acceptance
 
 ## Context
 
-Demios should answer as well as Claude and ChatGPT, mostly on local 4–32B models, with an optional BYOK frontier model. What makes those apps good is not only the model. It's the layer around it: how context is packed, how long chats are handled, what they remember and how, which model answers which request, and how all of that is measured.
+Almend should answer as well as Claude and ChatGPT, mostly on local 4–32B models, with an optional BYOK frontier model. What makes those apps good is not only the model. It's the layer around it: how context is packed, how long chats are handled, what they remember and how, which model answers which request, and how all of that is measured.
 
 Today every surface does this on its own, or not at all. Read from `main` @6bb7335:
 
@@ -34,7 +34,7 @@ Every model call goes through one assembler:
 1. **Budget from the real model.** Tokens are counted with the model's own tokenizer (llama.cpp locally; the provider's count or a calibrated estimate remotely). The usable input budget is the model's *effective* context, not its advertised window: by default 60% of `n_ctx` for local models, a per-model setting measured by the eval suite (§7), and the provider's window minus output reserve for BYOK.
 2. **Fixed slot order**, the same on every surface: system → tool definitions → skills index → core profile (memory) → project or add-on knowledge → conversation (summary + recent turns) → retrieved items → the new input → a one-line task recap. *Amended 2026-11-27 (lead, #344):* retrieved items come after the conversation, because they change with every request; before it, they would end the cacheable prefix (§2.3). The stored conversation keeps only the person's input: retrieved items and the recap are rendered for the current turn only. A surface's policy sets each slot's cap and priority; when over budget the assembler compresses or drops the lowest priority first and records what it dropped.
 3. **Byte-stable prefix.** Slots up to the core profile change rarely and are rendered deterministically (no timestamps, sorted keys). The date and other volatile values go at the end. This is what makes caching work (§6).
-4. **Untrusted content in one format.** Everything not written by the user or Demios (files, retrieved text, web and MCP tool output, mail and calendar for add-ons) is rendered by one function: delimited, datamarked, neutralised, with its source id. `dn-knowledge`'s `<<<SOURCE` format and the plugin API's `Quoted` become this one renderer; MCP tool results get it too.
+4. **Untrusted content in one format.** Everything not written by the user or Almend (files, retrieved text, web and MCP tool output, mail and calendar for add-ons) is rendered by one function: delimited, datamarked, neutralised, with its source id. `dn-knowledge`'s `<<<SOURCE` format and the plugin API's `Quoted` become this one renderer; MCP tool results get it too.
 5. **Tool results at the source.** Tools return a compact projection with a "more: ref" pointer; old tool results are replaced by placeholders before older messages are summarised; the last error stays.
 
 ### 3. Long conversations: compaction, never silent loss
@@ -98,6 +98,7 @@ One retrieval service for project files, past chats, memory items and add-on dat
 - **Slots become roles:** `chat`, `fast` (already declared, unused), `thinking`, `embed`, and optionally `frontier` (a BYOK model). A surface asks for a role, not a model.
 - **Per-request router.** A cheap classifier (rules first, a small local model later) picks fast, thinking or frontier from the request: complexity, tool needs, length, explicit intent ("think hard"). The user's explicit model choice always wins. If a role isn't configured, the request fails with a clear message; there is no silent fallback to another model or provider.
 - **Effort and thinking are separate controls.** Thinking is off by default on local models unless the router or the user turns it on.
+  - **Thinking level per chat (amendment, #1548):** a chat can pick a thinking level from the model's own list (`ModelInfo.thinking_levels`; a level the model doesn't list is refused). Each answer records the level it was actually sent with in `Usage.thinking`, so its detail line can say it.
 - **Caching.** Provider prompt caching on the stable prefix; for local models, `cache_prompt` with one llama.cpp slot per surface or project, warm slots saved and restored across restarts on the Node.
 - **Speed.** Speculative decoding for 14–32B local models where the build supports it; every step streams, including tool status.
 
@@ -129,7 +130,7 @@ One retrieval service for project files, past chats, memory items and add-on dat
 
 ### 9. Research behind this
 
-Agent harnesses (Claude Agent SDK, OpenAI Agents SDK, LangGraph, OpenHands, Letta, Goose, smolagents, Microsoft Agent Framework, OpenClaw, Hermes Agent), products (Claude, ChatGPT, Gemini, AnythingLLM, Open WebUI), memory systems (Letta, mem0, Zep/Graphiti, LangMem, A-MEM, Cognee, MemoryOS/MemOS), and studies on long context (NoLiMa, RULER, Chroma "context rot", lost in the middle), retrieval (Anthropic contextual retrieval), structured output, prompt-injection defences (spotlighting, CaMeL) and memory poisoning (SpAIware, MINJA, AgentPoison). Sources are listed in the study (demios-pro `docs/twin/harness-context-memory.md` and its follow-up). Many published benchmark numbers are vendor-reported and not comparable; that's why §8 builds our own.
+Agent harnesses (Claude Agent SDK, OpenAI Agents SDK, LangGraph, OpenHands, Letta, Goose, smolagents, Microsoft Agent Framework, OpenClaw, Hermes Agent), products (Claude, ChatGPT, Gemini, AnythingLLM, Open WebUI), memory systems (Letta, mem0, Zep/Graphiti, LangMem, A-MEM, Cognee, MemoryOS/MemOS), and studies on long context (NoLiMa, RULER, Chroma "context rot", lost in the middle), retrieval (Anthropic contextual retrieval), structured output, prompt-injection defences (spotlighting, CaMeL) and memory poisoning (SpAIware, MINJA, AgentPoison). Many published benchmark numbers are vendor-reported and not comparable; that's why §8 builds our own.
 
 ## Options considered
 
@@ -164,7 +165,7 @@ Each stage ships behind a setting and is measured by §8 before it's turned on b
 | **R5 Routing** | roles, per-request router, effort/thinking controls, frontier role for research and long agentic chains |
 | **R6 Add-ons and Node** | `run_model`, memory and knowledge offered to add-ons on desktop and Node; durable job runs |
 
-R0 goes first so every later change is measured; R1–R2 give the biggest quality and speed gains for chat; R3–R6 follow. The Twin's plan (demios-pro) builds on R1, R3 and R6 instead of its own copies.
+R0 goes first so every later change is measured; R1–R2 give the biggest quality and speed gains for chat; R3–R6 follow.
 
 ## Owner's answers (2026-11-27)
 

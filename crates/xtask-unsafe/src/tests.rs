@@ -374,7 +374,7 @@ fn winjob_is_exactly_the_approved_file() {
 #[test]
 fn windows_sys_features_and_place_are_pinned() {
     let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
-    let feats = "[\"Win32_Foundation\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
+    let feats = "[\"Win32_Foundation\", \"Win32_System_IO\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
     let ok_dep = format!(
         "[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ version = \"0.61\", features = {feats} }}\n"
     );
@@ -685,7 +685,7 @@ fn the_third_reviews_findings() {
             &format!("{PKG}[dependencies]\n{d}\n[lints]\nworkspace = true\n"),
         )
     };
-    assert!(!dep("evil = { git = \"https://x/demios-desktop\", branch = \"evil\" }").is_empty());
+    assert!(!dep("evil = { git = \"https://x/almend-desktop\", branch = \"evil\" }").is_empty());
     assert!(!dep("evil = { version = \"1\", registry = \"other\" }").is_empty());
     assert!(dep("serde = \"1\"").is_empty());
     assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
@@ -965,4 +965,17 @@ fn a_crlf_checkout_of_the_pinned_file_still_passes() {
         source_problems(WINFILE, &real.replace('\n', "\r\n")),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn dn_netguard_stays_dependency_free_and_takes_the_workspace_lints() {
+    let ok = "[package]\nname = \"dn-netguard\"\nedition.workspace = true\nversion.workspace = true\nlicense.workspace = true\npublish.workspace = true\nrepository.workspace = true\nrust-version.workspace = true\ndescription = \"x\"\n\n[lints]\nworkspace = true\n";
+    let p = crate::manifest_problems("crates/dn-netguard", ok);
+    assert!(p.is_empty(), "{p:?}");
+    let with_dep = format!("{ok}\n[dependencies]\nserde = {{ workspace = true }}\n");
+    let p = crate::manifest_problems("crates/dn-netguard", &with_dep);
+    assert!(p.iter().any(|m| m.contains("dependency-free")), "{p:?}");
+    let no_lints = ok.replace("[lints]\nworkspace = true\n", "");
+    let p = crate::manifest_problems("crates/dn-netguard", &no_lints);
+    assert!(p.iter().any(|m| m.contains("[lints] workspace")), "{p:?}");
 }

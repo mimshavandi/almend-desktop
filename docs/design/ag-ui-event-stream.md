@@ -1,6 +1,6 @@
 # Research note: Almend's event stream compared with AG-UI 1.0
 
-**Status:** Research note. Nothing is decided and no code changes with it. **Date:** 2026-12-22 · **Related:** [ADR-0034](../adr/0034-inline-blocks-a2ui.md) (option E), [ADR-0014](../adr/0014-demios-node.md) §6, [ADR-0030](../adr/0030-open-model-link-host.md), [ADR-0033](../adr/0033-roles.md), [connect-on-node.md](connect-on-node.md)
+**Status:** Research note. Nothing is decided and no code changes with it. **Date:** 2026-12-22 · **Related:** [ADR-0034](../adr/0034-inline-blocks-a2ui.md) (option E), [ADR-0014](../adr/0014-almend-node.md) §6, [ADR-0030](../adr/0030-open-model-link-host.md), [ADR-0033](../adr/0033-roles.md), [connect-on-node.md](connect-on-node.md)
 
 Facts are checked against the AG-UI 1.0 spec pages and this repository on the date above. Anything that is our reading and not a statement in a source is marked **(inferred)**.
 

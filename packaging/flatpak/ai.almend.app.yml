@@ -44,7 +44,7 @@ finish-args:
   # backend yet, so it talks to org.freedesktop.secrets directly.
   - --talk-name=org.freedesktop.secrets
   # Where the bundled skills (the agent's prompts) are installed below.
-  - --env=ALMEND_SKILLS_DIR=/app/share/demios-desktop/skills
+  - --env=ALMEND_SKILLS_DIR=/app/share/almend-desktop/skills
   # Not requested, on purpose:
   # - no --filesystem: chats, settings and models live in ~/.var/app/ai.almend.app/; links
   #   open through the OpenURI portal and confirm dialogs are plain GTK windows, so neither
@@ -57,12 +57,12 @@ finish-args:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin:/usr/lib/sdk/llvm20/bin
   env:
-    CARGO_HOME: /run/build/demios-desktop/cargo
+    CARGO_HOME: /run/build/almend-desktop/cargo
     CARGO_NET_OFFLINE: 'true'
     LIBCLANG_PATH: /usr/lib/sdk/llvm20/lib
 
 modules:
-  # cargo-about generates the Open-source licences list (Settings › General › Help and legal). It is
+  # cargo-about generates the Open-source licences list (Settings › About › Help and legal). It is
   # a build tool only: installed into the build sandbox and deleted from the final app.
   - name: cargo-about
     buildsystem: simple
@@ -91,7 +91,7 @@ modules:
         url: https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.321.0.tar.gz
         sha256: 5bbea925663d4cd2bab23efad53874f2718248a73dcaf9dd21dff8cb48e602fc
 
-  - name: demios-desktop
+  - name: almend-desktop
     buildsystem: simple
     build-options:
       env:
@@ -100,9 +100,9 @@ modules:
         # SDK in /usr: CMake only adds /app to where it looks.
         VULKAN_SDK: /app
         # Offline npm from the generated cache (flatpak-node-generator layout).
-        npm_config_cache: /run/build/demios-desktop/flatpak-node/npm-cache
+        npm_config_cache: /run/build/almend-desktop/flatpak-node/npm-cache
         npm_config_offline: 'true'
-        XDG_CACHE_HOME: /run/build/demios-desktop/flatpak-node/cache
+        XDG_CACHE_HOME: /run/build/almend-desktop/flatpak-node/cache
         # The licences list is required in this build: fail instead of shipping without it.
         ALMEND_REQUIRE_LICENSES: '1'
         # Flathub updates the app: About says so, and the `updater` cargo feature must stay
@@ -113,7 +113,7 @@ modules:
       - cd apps/desktop && npm ci --offline --no-audit --no-fund
       # prebuild builds the artifact sandbox; build writes the licences list and the UI.
       - cd apps/desktop && PATH="/app/bin:$PATH" npm run build
-      - cargo build --release --locked --offline -p demios-desktop --features custom-protocol,flatpak,vulkan
+      - cargo build --release --locked --offline -p almend-desktop --features custom-protocol,flatpak,vulkan
       - install -Dm755 target/release/almend-desktop /app/bin/almend-desktop
       - install -Dm644 apps/desktop/icons/32x32.png /app/share/icons/hicolor/32x32/apps/ai.almend.app.png
       - install -Dm644 apps/desktop/icons/128x128.png /app/share/icons/hicolor/128x128/apps/ai.almend.app.png
@@ -122,7 +122,7 @@ modules:
       - install -Dm644 packaging/flatpak/ai.almend.app.desktop /app/share/applications/ai.almend.app.desktop
       - install -Dm644 packaging/flatpak/ai.almend.app.metainfo.xml /app/share/metainfo/ai.almend.app.metainfo.xml
       # Skills the app reads at run time (tauri.conf.json bundle.resources).
-      - mkdir -p /app/share/demios-desktop && cp -r skills /app/share/demios-desktop/skills
+      - mkdir -p /app/share/almend-desktop && cp -r skills /app/share/almend-desktop/skills
     sources:
       - type: dir
         path: ../..

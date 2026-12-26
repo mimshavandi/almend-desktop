@@ -1,6 +1,6 @@
 //! The Node as a role that a desktop holds (ADR-0025 §1, §9).
 //!
-//! The Node runtime ships in every desktop app, but a computer holds the role only once For teams
+//! The Node runtime ships in every desktop app, but a computer holds the role only once Almend Mesh
 //! or a trial is activated on it. [`activate`] is that step: it checks the licence, then
 //! writes the Node's folder (`node.json` naming this computer as the holder, and the licence in
 //! the Node's own secret store). The group, the Node's keys and the database are made the
@@ -24,7 +24,7 @@ use std::path::Path;
 /// What a computer's Node folder says about the role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleState {
-    /// This computer doesn't hold the role: For teams or a trial hasn't been activated on it.
+    /// This computer doesn't hold the role: Almend Mesh or a trial hasn't been activated on it.
     NotActive,
     /// It holds the role. `licence` is the licence's state now: `Ended` means it lapsed, and the
     /// role, keys and data are all still here.
@@ -64,7 +64,7 @@ pub struct Activation<'a> {
     pub secrets: SecretsConfig,
 }
 
-/// Makes this computer the Node, if `licence_text` is a For teams or trial licence that is in force.
+/// Makes this computer the Node, if `licence_text` is an Almend Mesh or trial licence that is in force.
 /// Otherwise nothing is created or changed, and the reason says what to do. Doesn't start the
 /// Node: it listens, owns mailboxes and runs jobs only once a device is paired or a job is on.
 pub fn activate(
@@ -137,6 +137,74 @@ fn keep(store: &dyn SecretStore, licence_text: &str, now: i64) -> Result<String,
         }
     }
     licence::add(store, licence::trusted(), licence_text, now, None)
+}
+
+fn open_store(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Box<dyn server::ServerStore>, String> {
+    config::check_private_dir(data_dir)?;
+    let config = NodeConfig::load(data_dir)?;
+    server::open(&config.secrets.choice(), data_dir, env)
+        .map_err(|e| format!("couldn't open the secret store: {e}"))
+}
+
+/// Replaces the licence of the Node this computer holds, through the Node's own check (so a
+/// licence that ends earlier than the one in use is refused), and keeps the refresh token
+/// that came with it (ADR-0041 §6). A running Node picks it up at its next check.
+pub fn replace_licence(
+    data_dir: &Path,
+    licence_text: &str,
+    refresh_token: Option<&str>,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
+    let store = open_store(data_dir, env)?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let message = licence::add(&*store, licence::trusted(), licence_text, now, recorded)?;
+    if let Some(token) = refresh_token {
+        licence::keep_refresh_token(&*store, token)?;
+    }
+    Ok(message)
+}
+
+/// Keeps the refresh token of a licence that was just activated.
+pub fn keep_refresh_token(
+    data_dir: &Path,
+    refresh_token: &str,
+    env: server::Env<'_>,
+) -> Result<(), String> {
+    licence::keep_refresh_token(&*open_store(data_dir, env)?, refresh_token)
+}
+
+/// The refresh token, for the Plan screen's subscription page. `None` for a licence without one.
+pub fn refresh_token(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Option<dn_secrets::Secret>, String> {
+    open_store(data_dir, env)?
+        .get(&licence::refresh_id())
+        .map_err(|e| format!("the secret store couldn't be read ({e})"))
+}
+
+/// What the licence service last said about the subscription.
+pub fn subscription(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Option<licence::Subscription>, String> {
+    licence::subscription(&*open_store(data_dir, env)?)
+}
+
+/// Keeps what a refresh the app made brought (when the Node isn't running to make it).
+pub fn apply_refresh(
+    data_dir: &Path,
+    answer: &licence::RefreshAnswer,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
+    let store = open_store(data_dir, env)?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    licence::apply_refresh(&*store, licence::trusted(), answer, now, recorded)
 }
 
 /// "Delete all local data" for the role: the Node's keys, licence, database and folder.
@@ -253,7 +321,7 @@ mod tests {
         names
     }
 
-    /// No Node without For teams: a file that is no licence, one that ended and one for something
+    /// No Node without Almend Mesh: a file that is no licence, one that ended and one for something
     /// else all leave no Node folder, and nothing starts without one.
     #[tokio::test]
     async fn there_is_no_node_without_pro() {

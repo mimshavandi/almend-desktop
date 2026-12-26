@@ -51,6 +51,35 @@ fn a_signed_file_checks_out_and_reads_back() {
 }
 
 #[test]
+fn the_signing_label_says_almend_and_a_signature_under_the_old_one_is_refused() {
+    assert_eq!(SIGNING_LABEL, b"almend-licence/1\n");
+    let key = TestKey::new();
+    let payload = serde_json::to_value(payload()).unwrap();
+    let mut bytes = b"demios-licence/1\n".to_vec();
+    canonical(&payload, &mut bytes).unwrap();
+    let envelope = Envelope {
+        format: FORMAT,
+        key: "test-1".into(),
+        cert: None,
+        payload,
+        signature: key
+            .pair
+            .sign(&bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    assert_eq!(
+        verify(
+            &serde_json::to_vec(&envelope).unwrap(),
+            &[key.public("test-1")]
+        ),
+        Err(LicenceError::Signature)
+    );
+}
+
+#[test]
 fn layout_and_key_order_dont_matter_but_content_does() {
     let key = TestKey::new();
     let file = key.sign(&payload(), "test-1");
@@ -133,10 +162,10 @@ fn damaged_and_newer_files_are_refused_with_a_reason() {
         Err(LicenceError::Damaged(_))
     ));
 
-    value["format"] = 2.into();
+    value["format"] = 3.into();
     assert_eq!(
         verify(&serde_json::to_vec(&value).unwrap(), &keys),
-        Err(LicenceError::NewerFormat(2))
+        Err(LicenceError::NewerFormat(3))
     );
     value["format"] = 1.into();
 
@@ -165,6 +194,7 @@ fn a_signed_payload_must_still_make_sense() {
         let envelope = Envelope {
             format: FORMAT,
             key: "test-1".into(),
+            cert: None,
             payload,
             signature: sig.as_ref().iter().map(|b| format!("{b:02x}")).collect(),
         };
@@ -190,6 +220,7 @@ fn a_signed_payload_must_still_make_sense() {
     let envelope = Envelope {
         format: FORMAT,
         key: "test-1".into(),
+        cert: None,
         payload: p,
         signature: "00".repeat(64),
     };
@@ -211,7 +242,10 @@ fn the_signer_refuses_a_payload_that_makes_no_sense() {
     let mut p = payload();
     p.kind = Kind::Pro;
     p.expires_at = None;
-    assert!(signing_bytes(&p).is_ok(), "a For teams licence may not end");
+    assert!(
+        signing_bytes(&p).is_ok(),
+        "an Almend Mesh licence may not end"
+    );
 }
 
 #[test]

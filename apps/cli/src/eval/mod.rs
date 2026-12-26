@@ -1,4 +1,4 @@
-//! `dn eval` (ADR-0020 §8, R0): measures what Demios does with a model, through the same
+//! `dn eval` (ADR-0020 §8, R0): measures what Almend does with a model, through the same
 //! agent loop the app runs, so every case comes with its typed run result.
 //!
 //! Suites:
@@ -308,6 +308,9 @@ impl ModelArgs {
             _ => self.load.clone(),
         };
         let (mut opts, _) = load.auto_options(&path)?;
+        // The catalogue's sampling for this file, as the app loads it (#1364): used by a
+        // request that sets no temperature.
+        opts.sampling = catalog_sampling(&path);
         checked.confirm_load(&mut opts)?;
         let t0 = Instant::now();
         let chat = LoadedModel::load(
@@ -333,6 +336,26 @@ impl ModelArgs {
             load_ms: Some(load_ms),
         })
     }
+}
+
+/// The catalogue's sampling for the file at `path`, matched by file name.
+fn catalog_sampling(path: &Path) -> Option<dn_inference::ModelSampling> {
+    let file = path.file_name()?.to_str()?;
+    let m = dn_models::Catalog::builtin()
+        .models
+        .into_iter()
+        .find(|e| e.file == file)?
+        .sampling?;
+    let one = |s: dn_models::Sampling| dn_inference::Sampling {
+        temperature: s.temperature,
+        top_p: s.top_p,
+        top_k: s.top_k,
+        min_p: s.min_p,
+    };
+    Some(dn_inference::ModelSampling {
+        default: one(m.default),
+        thinking: m.thinking.map(one),
+    })
 }
 
 /// One answered case.

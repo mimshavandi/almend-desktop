@@ -19,7 +19,7 @@ import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SearchField
 import { useToast } from "./toast";
 
 /**
- * Settings › Memory (MemorySettings in the Design System, approved 2026-11-27): the switches,
+ * Settings › Memory (MemorySettings in the Design System): the switches,
  * **Waiting for you**, and the list with Why, Export and Delete all. Everything a memory says
  * is shown as plain text, and a memory from someone else's content is shown as their claim.
  */
@@ -144,9 +144,9 @@ export function MemoryPage({ api }: { api: Api }) {
     );
   }
 
-  const setSettings = (enabled: boolean, auto: boolean) =>
+  const setSettings = (enabled: boolean, auto: boolean, paid: boolean) =>
     api
-      .setMemorySettings(enabled, auto)
+      .setMemorySettings(enabled, auto, paid)
       .then(setOverview)
       .catch(failed("Couldn't change memory."));
 
@@ -268,7 +268,7 @@ export function MemoryPage({ api }: { api: Api }) {
         <InlineMessage
           tone="info"
           action={
-            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically)}>
+            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically, overview.from_paid_models)}>
               Turn on
             </Button>
           }
@@ -287,14 +287,21 @@ export function MemoryPage({ api }: { api: Api }) {
               label="Use memory"
               description="Chats can use what's below and suggest new things to remember. Turned off, chats neither read nor add memories. What's here stays until you delete it."
               checked={overview.enabled}
-              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically)}
+              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically, overview.from_paid_models)}
             />
             <Switch
               label="Remember without asking"
               description="Save what Almend learns from your own messages straight away, instead of waiting for you. Anything learned from mail, web pages or files other people wrote always waits."
               checked={overview.remember_automatically}
               disabled={!overview.enabled}
-              onCheckedChange={(v) => void setSettings(overview.enabled, v)}
+              onCheckedChange={(v) => void setSettings(overview.enabled, v, overview.from_paid_models)}
+            />
+            <Switch
+              label="Suggest memories with paid models"
+              description="After each answer, Almend checks it for things worth remembering. With a model you pay for per use, that's one more request each time. Models on your computer always do this."
+              checked={overview.from_paid_models}
+              disabled={!overview.enabled}
+              onCheckedChange={(v) => void setSettings(overview.enabled, overview.remember_automatically, v)}
             />
             <p className="dn-help">Almend never saves health details, money matters, ID numbers or passwords.</p>
           </>
@@ -569,26 +576,26 @@ function Toolbar({
 }
 
 function MemoryRow({ m, onWhy, onEdit, onDelete }: { m: MemoryItem; onWhy: () => void; onEdit: () => void; onDelete: () => void }) {
+  // One line each; the whole memory and where it came from only when asked for. The full
+  // content of every memory is in "Export memories".
   const [more, setMore] = useState(false);
-  const long = m.text.length > 240 || m.text.split("\n").length > 3;
   const name = short(m.text);
   return (
     <div className="row" data-testid="memory-row">
       <div className="row-main">
-        <span className={`row-title memory-text${long && !more ? " memory-clamp" : ""}`}>{m.text}</span>
-        {long && (
-          <span>
-            <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
-              {more ? "Show less" : "Show more"}
-            </Button>
-          </span>
-        )}
-        <span className="dn-help">{helpLine(m)}</span>
+        <span className={`row-title memory-text${more ? "" : " memory-oneline"}`}>{m.text}</span>
         {m.third_party && (
           <span className="dn-help">
             <Badge tone="warning">From someone else</Badge>
           </span>
         )}
+        {more && <span className="dn-help">{helpLine(m)}</span>}
+        <span>
+          <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? "Hide details" : "Show details"}
+            <span className="dn-visually-hidden"> of “{name}”</span>
+          </Button>
+        </span>
       </div>
       <div className="row-actions">
         <IconButton label={`Why Almend remembers “${name}”`} onClick={onWhy}>

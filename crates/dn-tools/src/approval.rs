@@ -38,6 +38,8 @@ pub enum ReadKind {
     Addon,
     /// The model provider's own web search.
     WebSearch,
+    /// A document the person attached to the chat (PDF, Word): third-party text.
+    Document,
 }
 
 impl ReadKind {
@@ -46,6 +48,7 @@ impl ReadKind {
             Self::ToolServer => "tool_server",
             Self::Addon => "addon",
             Self::WebSearch => "web_search",
+            Self::Document => "document",
         }
     }
 
@@ -54,6 +57,7 @@ impl ReadKind {
             "tool_server" => Self::ToolServer,
             "addon" => Self::Addon,
             "web_search" => Self::WebSearch,
+            "document" => Self::Document,
             _ => return None,
         })
     }
@@ -119,7 +123,7 @@ pub struct ApprovalPrompt {
 impl ApprovalPrompt {
     /// The call asks again whatever the policy and grants say.
     pub fn asks_fresh(&self) -> bool {
-        self.approval_required || (!self.read.is_empty() && self.risk > RiskTier::LowWrite)
+        self.approval_required || !self.read.is_empty()
     }
 }
 

@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { COPY_HELP, FileChips, MISSING_HELP, fileSize, middleCut, providerHelp } from "./ChatAttachments";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AttachNotes, COPY_HELP, FileChips, MISSING_HELP, fileSize, middleCut, providerHelp } from "./ChatAttachments";
 import { TooltipProvider } from "./primitives";
 
 afterEach(cleanup);
@@ -42,7 +42,7 @@ describe("ChatAttachments", () => {
     expect(screen.getByRole("list", { name: "Files in this chat" })).toBeTruthy();
     cleanup();
     chips("Anthropic");
-    expect(screen.getByText(new RegExp(providerHelp("Anthropic").slice(0, 40)))).toBeTruthy();
+    expect(screen.getByText(new RegExp(providerHelp("Anthropic", [file]).slice(0, 40)))).toBeTruthy();
     expect(screen.getByText(/A narrow question can show single entries\./)).toBeTruthy();
   });
 
@@ -55,5 +55,41 @@ describe("ChatAttachments", () => {
     expect(screen.getByRole("img", { name: MISSING_HELP })).toBeTruthy();
     expect(screen.getByTitle(MISSING_HELP)).toBeTruthy();
     expect(screen.getByRole("button", { name: `Remove ${file.name}` })).toBeTruthy();
+  });
+});
+
+describe("documents", () => {
+  const pdf = { ...file, id: "d1", name: "report.pdf", media_type: "application/pdf" };
+
+  it("tell a provider about passages, and a table about computed numbers, each only when attached", () => {
+    expect(providerHelp("Anthropic", [pdf])).toBe(
+      "Anthropic gets the passages of the documents that match each question, as text, or the whole text of a short document.",
+    );
+    const both = providerHelp("Anthropic", [pdf, file]);
+    expect(both).toMatch(/^Anthropic gets what the data tools compute/);
+    expect(both).toMatch(/gets the passages of the documents/);
+  });
+
+  it("show a document chip with no table help", () => {
+    render(
+      <TooltipProvider>
+        <FileChips files={[pdf]} copying={[]} provider="Anthropic" onRemove={() => {}} removeRef={() => {}} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTitle("report.pdf")).toBeTruthy();
+    expect(screen.queryByText(/data tools compute/)).toBeNull();
+    expect(screen.getByText(/gets the passages of the documents/)).toBeTruthy();
+  });
+
+  it("notes say what was left out, and can be dismissed", () => {
+    const onDismiss = vi.fn();
+    render(
+      <TooltipProvider>
+        <AttachNotes notes={[{ name: "report.pdf", note: "Images in the file are not read." }]} onDismiss={onDismiss} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("report.pdf: Images in the file are not read.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalled();
   });
 });

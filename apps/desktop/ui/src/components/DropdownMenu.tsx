@@ -13,6 +13,7 @@ export type MenuOption = { value: string; label: string; hint?: string | undefin
  * - `item`: an action. `run` may be async; if it fails, the menu shows `failure` with the
  *   error as a toast. Nothing is retried or swallowed.
  * - `choice`: a submenu where exactly one value is chosen (the current one is marked).
+ * - `info`: a labelled group of plain lines at the top (not focusable; arrow keys skip it).
  * - `radio`: the same choice, in the menu itself rather than a submenu.
  * - `separator`.
  */
@@ -24,6 +25,8 @@ export type MenuEntry =
       danger?: boolean;
       /** Why it can't be used right now; the item shows disabled with this as its hint. */
       disabled?: string | undefined;
+      /** Shown on the right of an enabled item, e.g. a status or a count. */
+      end?: ReactNode;
       /** Toast title when `run` fails, e.g. "Couldn't delete the chat". */
       failure: string;
       run: () => void | Promise<void>;
@@ -69,6 +72,7 @@ export type MenuEntry =
       /** An action after the choices and a separator, e.g. "New project…". */
       extra?: { label: string; icon?: ReactNode; failure: string; run: () => void | Promise<void> } | undefined;
     }
+  | { kind: "info"; label: string; lines: string[] }
   | { kind: "separator" };
 
 /**
@@ -183,6 +187,17 @@ export function DropdownMenu({
         >
           {entries.map((entry, i) => {
             if (entry.kind === "separator") return <RMenu.Separator key={`sep-${i}`} className="dn-menu-sep" />;
+            if (entry.kind === "info") {
+              return (
+                <RMenu.Group key={`info-${i}`} aria-label={entry.label} className="dn-menu-info">
+                  {entry.lines.map((line, j) => (
+                    <RMenu.Label key={j} className="dn-menu-info-line">
+                      {line}
+                    </RMenu.Label>
+                  ))}
+                </RMenu.Group>
+              );
+            }
             if (entry.kind === "radio") {
               return (
                 <RMenu.RadioGroup
@@ -200,7 +215,7 @@ export function DropdownMenu({
             if (entry.kind === "item") {
               return (
                 <RMenu.Item
-                  key={entry.label}
+                  key={`item-${i}-${entry.label}`}
                   className={`dn-menu-item${entry.danger === true ? " is-danger" : ""}`}
                   disabled={entry.disabled !== undefined}
                   onSelect={() => {
@@ -209,8 +224,12 @@ export function DropdownMenu({
                   }}
                 >
                   {entry.icon}
-                  <span>{entry.label}</span>
-                  {entry.disabled !== undefined && <span className="dn-menu-hint">{entry.disabled}</span>}
+                  <span className="dn-menu-label">{entry.label}</span>
+                  {entry.disabled !== undefined ? (
+                    <span className="dn-menu-hint">{entry.disabled}</span>
+                  ) : (
+                    entry.end !== undefined && <span className="dn-menu-end">{entry.end}</span>
+                  )}
                 </RMenu.Item>
               );
             }

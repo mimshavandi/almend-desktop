@@ -1,4 +1,5 @@
 import mermaid from "mermaid";
+import { normaliseDiagram } from "./diagram";
 import { readSource, showError } from "./source";
 
 // dagre layout: mermaid 12 defaults to ELK, which is stubbed out of the bundle (licence, see build.mjs).
@@ -18,7 +19,7 @@ function withHint(e: unknown): unknown {
 
 const root = document.getElementById("root");
 mermaid
-  .render("dn-mermaid", readSource())
+  .render("dn-mermaid", normaliseDiagram(readSource()))
   .then(({ svg }) => {
     if (root) root.innerHTML = svg;
   })

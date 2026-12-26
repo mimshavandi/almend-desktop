@@ -3,13 +3,15 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, MAX_TABS, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex, splitTabs } from "./ArtifactPane";
 
 afterEach(cleanup);
 
 const props = {
   api: {} as Api,
   artifacts: [],
+  openTabs: [],
+  onCloseTab: () => {},
   detail: null,
   frameUrl: "http://localhost:4175/frame/",
   onOpen: () => {},
@@ -31,6 +33,154 @@ describe("appTheme", () => {
     expect(appTheme(root)).toBe("light");
     root.dataset["theme"] = "other";
     expect(appTheme(root)).toBe("system");
+  });
+});
+
+describe("splitTabs", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `a${i}` }));
+
+  it("gives every artifact a tab while there are few", () => {
+    expect(splitTabs(ids(MAX_TABS), "a0")).toEqual({ tabs: ids(MAX_TABS), more: [] });
+  });
+
+  it("keeps the open one and the newest, in order, and puts the rest behind 'more'", () => {
+    const r = splitTabs(ids(60), "a2");
+    expect(r.tabs.map((a) => a.id)).toEqual(["a2", "a57", "a58", "a59"]);
+    expect(r.more).toHaveLength(56);
+    expect(r.tabs.length + r.more.length).toBe(60);
+  });
+
+  it("with none open, shows the newest", () => {
+    expect(splitTabs(ids(10), undefined).tabs.map((a) => a.id)).toEqual(["a6", "a7", "a8", "a9"]);
+  });
+});
+
+describe("the tab strip with sixty artifacts", () => {
+  const sixty = Array.from({ length: 60 }, (_, i) => ({
+    id: `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`,
+    title: i % 2 ? "Shopping List" : "Meal Plan",
+    artifact_type: { kind: "code", language: "text" },
+  })) as never;
+
+  it("is one short row and a 'more' menu, never sixty chips", () => {
+    render(<ArtifactPane {...props} artifacts={sixty} openTabs={(sixty as { id: string }[]).map((a) => a.id)} />);
+    expect(screen.getAllByTestId("artifact-tab")).toHaveLength(MAX_TABS);
+    expect(screen.getByTestId("artifact-more").textContent).toContain("56 more");
+  });
+});
+
+describe("the 'more' menu", () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({
+    id: `id-${i}`,
+    title: i === 0 ? "Weekly Meal Plan" : "Shopping List",
+    artifact_type: { kind: "code", language: "text" },
+  })) as never;
+
+  it("opens the artifacts that have no tab, and choosing one opens it", async () => {
+    const onOpen = vi.fn();
+    render(<ArtifactPane {...props} artifacts={many} openTabs={(many as { id: string }[]).map((a) => a.id)} onOpen={onOpen} />);
+    const more = screen.getByTestId("artifact-more");
+    more.focus();
+    fireEvent.keyDown(more, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items).toHaveLength(4);
+    // The oldest is at the bottom of the list, newest first.
+    expect(items.at(-1)?.textContent).toContain("Weekly Meal Plan");
+    fireEvent.click(items.at(-1)!);
+    expect(onOpen).toHaveBeenCalledWith("id-0");
+  });
+});
+
+describe("closing a tab", () => {
+  const three = [
+    { id: "a", title: "Snake Game", artifact_type: { kind: "html" } },
+    { id: "b", title: "Airport Dashboard", artifact_type: { kind: "html" } },
+    { id: "c", title: "Meal Plan", artifact_type: { kind: "markdown" } },
+  ] as never;
+  const detail = { id: "b", conversation_id: "chat", versions: [] } as never;
+  const view = (extra: Partial<React.ComponentProps<typeof ArtifactPane>> = {}) => (
+    <ArtifactPane {...props} artifacts={three} openTabs={["a", "b", "c"]} detail={detail} {...extra} />
+  );
+  const tab = (title: string) => screen.getByRole("button", { name: new RegExp(`^${title}$`) });
+
+  it("gives each tab a × named for it, and a click closes that tab", () => {
+    const onCloseTab = vi.fn();
+    render(view({ onCloseTab }));
+    expect(screen.getAllByTestId("artifact-tab-close").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Close Snake Game",
+      "Close Airport Dashboard",
+      "Close Meal Plan",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Close Meal Plan" }));
+    expect(onCloseTab).toHaveBeenCalledExactlyOnceWith("c");
+  });
+
+  it("shows the tabs that are open, in their order, and the closed artifacts in the menu", async () => {
+    const onOpen = vi.fn();
+    render(view({ openTabs: ["c", "a"], onOpen }));
+    expect(screen.getAllByTestId("artifact-tab").map((t) => t.textContent)).toEqual(["Meal Plan", "Snake Game"]);
+    const more = screen.getByTestId("artifact-more");
+    expect(more.textContent).toContain("1 more");
+    more.focus();
+    fireEvent.keyDown(more, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Airport Dashboard/ }));
+    expect(onOpen).toHaveBeenCalledWith("b");
+  });
+
+  it("has a × on a lone tab, so the last one can be closed", () => {
+    const onCloseTab = vi.fn();
+    render(view({ openTabs: ["b"], onCloseTab }));
+    fireEvent.click(screen.getByRole("button", { name: "Close Airport Dashboard" }));
+    expect(onCloseTab).toHaveBeenCalledWith("b");
+  });
+
+  it("closes on a middle click, and a left click only opens", () => {
+    const onCloseTab = vi.fn();
+    const onOpen = vi.fn();
+    render(view({ onCloseTab, onOpen }));
+    fireEvent.click(tab("Snake Game"));
+    expect(onOpen).toHaveBeenCalledWith("a");
+    expect(onCloseTab).not.toHaveBeenCalled();
+    fireEvent(tab("Meal Plan"), new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    expect(onCloseTab).toHaveBeenCalledExactlyOnceWith("c");
+    fireEvent(tab("Meal Plan"), new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 }));
+    expect(onCloseTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on ⌘W or Ctrl+W in the tab or its ×, and not on a bare W, other combinations or a held key", () => {
+    const onCloseTab = vi.fn();
+    render(view({ onCloseTab }));
+    const press = (el: HTMLElement, init: KeyboardEventInit) =>
+      fireEvent.keyDown(el, { key: "w", bubbles: true, cancelable: true, ...init });
+    press(tab("Snake Game"), { metaKey: true });
+    expect(onCloseTab).toHaveBeenLastCalledWith("a");
+    press(tab("Airport Dashboard"), { ctrlKey: true });
+    expect(onCloseTab).toHaveBeenLastCalledWith("b");
+    press(screen.getByRole("button", { name: "Close Meal Plan" }), { ctrlKey: true });
+    expect(onCloseTab).toHaveBeenLastCalledWith("c");
+    expect(onCloseTab).toHaveBeenCalledTimes(3);
+    press(tab("Snake Game"), {});
+    press(tab("Snake Game"), { metaKey: true, shiftKey: true });
+    press(tab("Snake Game"), { ctrlKey: true, altKey: true });
+    press(tab("Snake Game"), { ctrlKey: true, repeat: true });
+    expect(onCloseTab).toHaveBeenCalledTimes(3);
+  });
+
+  it("moves focus to the tab that is shown after a close", () => {
+    const onCloseTab = vi.fn();
+    const { rerender } = render(view({ onCloseTab }));
+    const x = screen.getByRole("button", { name: "Close Airport Dashboard" });
+    x.focus();
+    fireEvent.click(x);
+    // The app closed it and now shows the next tab.
+    rerender(view({ onCloseTab, openTabs: ["a", "c"], detail: { id: "c", conversation_id: "chat", versions: [] } as never }));
+    expect(document.activeElement).toBe(tab("Meal Plan"));
+  });
+
+  it("offers the menu when every tab is closed", () => {
+    render(view({ openTabs: [], detail: null }));
+    expect(screen.queryAllByTestId("artifact-tab")).toHaveLength(0);
+    expect(screen.getByTestId("artifact-more").textContent).toContain("Open an artifact");
   });
 });
 

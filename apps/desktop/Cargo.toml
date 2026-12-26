@@ -1,5 +1,5 @@
 [package]
-name = "demios-desktop"
+name = "almend-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 default-run = "almend-desktop"
 
 [lib]
-name = "demios_desktop_lib"
+name = "almend_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
@@ -54,8 +54,10 @@ dn-agent.workspace = true
 dn-blocks.workspace = true
 dn-modelcheck.workspace = true
 dn-data.workspace = true
+dn-docs.workspace = true
 dn-providers = { path = "../../crates/dn-providers", version = "0.1.0" }
 dn-sandbox = { path = "../../crates/dn-sandbox", version = "0.1.0" }
+dn-web = { path = "../../crates/dn-web", version = "0.1.0" }
 dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
 dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
 dn-skillscan = { path = "../../crates/dn-skillscan", version = "0.1.0" }

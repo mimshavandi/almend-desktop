@@ -10,6 +10,7 @@ import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
+import type { ThinkingLevel } from "@dn-core/ThinkingLevel";
 import type { FitStatus } from "@dn-core/FitStatus";
 import type { ContentPart } from "@dn-core/ContentPart";
 import type { FinishReason } from "@dn-core/FinishReason";
@@ -163,7 +164,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +195,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }
@@ -336,6 +339,10 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The model's weights are being read from disk (a local model): the answer's row says so. A load that fails or is stopped ends with `error` or `done` and no `model_loaded`. */
+  | { type: "model_loading"; message_id: Id; /** The model's reference, as the chat stores it. */ model: string }
+  /** It is loaded and reads the prompt; the first words follow. */
+  | { type: "model_loaded"; message_id: Id }
   /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
   | { type: "summarising"; message_id: Id }
   /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
@@ -388,7 +395,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -468,6 +475,8 @@ export interface Settings {
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
+  /** The note before the first incognito chat was accepted (once). */
+  incognito_intro_seen?: boolean;
   /** Passed through untouched (no screen edits MCP servers yet). */
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
@@ -562,6 +571,10 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /** Thinking levels a chat can pick for this model, in menu order; empty: no control. */
+  thinking_levels: ThinkingLevel[];
+  /** The model thinks at its lowest level too (its list has no "off"). */
+  thinking_always_on: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -808,8 +821,9 @@ export interface ModelCatalog {
   settings: Settings;
   /** The Chat slot's model when it resolves (#219: no automatic pick); null otherwise. */
   chat_model: string | null;
-  /** Whether the chat model makes tool calls; without them it can't make artifacts. */
-  chat_model_tools: boolean;
+  /** The models in `models` that make no tool calls (or aren't known to); without them a
+   * model can't make artifacts. */
+  models_without_tools: string[];
   /** Where local models run on this computer; null when local models are off. */
   compute: LocalCompute | null;
 }
@@ -859,7 +873,8 @@ export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<s
 /** What the start says about how the data is stored (the window says it once). */
 export type StartNotice =
   | { kind: "encrypted" }
-  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string };
+  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string }
+  | { kind: "brought_over"; data_files: number; model_files: number; keys: number; skipped: string[] };
 
 /** How the app is starting; the page shows the app only once it is `ready`. */
 export type StartPhase =
@@ -1120,6 +1135,32 @@ export type NodeLicence =
   | { state: "missing" }
   | { state: "unusable"; reason: string };
 
+// ---- Settings › Plan (ADR-0041, design PlanSettings)
+
+/** This computer's Node role and its licence (`node_role::RoleView`). */
+export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+
+/** What the licence service last said about the subscription (not signed: shown only). */
+export interface Subscription {
+  state: "active" | "cancelled" | "past_due" | "ended";
+  renews_at?: number;
+  ends_at?: number;
+  grace_until?: number;
+  /** Unix seconds of the service's last answer. */
+  checked_at: number;
+}
+
+export interface PlanView {
+  node: RoleView;
+  subscription: Subscription | null;
+  /** Bought through Almend: it can be refreshed and its subscription managed. */
+  from_service: boolean;
+  /** A purchase was started and its licence hasn't arrived. */
+  waiting_for_payment: boolean;
+  /** End-of-trial reminders already shown ("<trial end>:ending" or "<trial end>:ended"). */
+  reminders_shown: string[];
+}
+
 export interface NodeDevice {
   id: string;
   name: string;
@@ -1309,6 +1350,8 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
 /** A search model in the offer (knowledge.rs `OfferedModel`). */
@@ -1339,6 +1382,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {
@@ -1653,6 +1698,8 @@ export interface MemoryScope {
 export interface MemoryOverview {
   enabled: boolean;
   remember_automatically: boolean;
+  /** Chats with a pay-per-use model may read answers for things to remember. */
+  from_paid_models: boolean;
   /** Everywhere first, then each project. */
   scopes: MemoryScope[];
 }
@@ -1963,9 +2010,18 @@ export interface NodeActivityStatus {
   failures: number;
 }
 
+/** Counts of everything a filter matches, not only the rows shown. */
+export interface ActivitySummary {
+  total: number;
+  by_result: { outcome: ActivityResult; count: number }[];
+  by_tool: { capability_id: string; title: string; count: number }[];
+}
+
 export interface ActivityView {
+  /** The latest few calls. The whole log is the exported file. */
   entries: ActivityRow[];
   more: boolean;
+  summary: ActivitySummary;
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
@@ -1975,16 +2031,16 @@ export interface ActivityView {
 
 /**
  * Why a tool call failed: the person declined it, it was refused before it ran, its server
- * couldn't be reached, or it ran and failed. Stored with the result as `tool_failure:<code>`.
+ * couldn't be reached, the model was cut off at its output limit while writing it, or it ran and failed. Stored with the result as `tool_failure:<code>`.
  */
-export type ToolFailure = "declined" | "refused" | "unreachable" | "failed";
+export type ToolFailure = "declined" | "refused" | "unreachable" | "cut_off" | "failed";
 
 const TOOL_FAILURE_PREFIX = "tool_failure:";
 
 /** A failed tool row's reason, from its stored `error`. Anything else, or nothing, is "failed". */
 export function toolFailureOf(error: string | null | undefined): ToolFailure {
   const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
-  return code === "declined" || code === "refused" || code === "unreachable" ? code : "failed";
+  return code === "declined" || code === "refused" || code === "unreachable" || code === "cut_off" ? code : "failed";
 }
 
 /** One count of the "Try this model" check (#1249): `count` of `of` prompts. */

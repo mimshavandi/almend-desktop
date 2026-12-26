@@ -15,6 +15,7 @@ use dn_core::{CoreError, RecoveryAction};
 use dn_providers::{ProviderAdapter, ProviderConfig, ProviderKind, SourceEntry};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -23,6 +24,9 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that take this long to "load" (the dev fake and tests, standing in for a
+    /// local model's weights), so the chat's loading state can be seen and tested.
+    load_delay: HashMap<String, std::time::Duration>,
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
@@ -44,11 +48,37 @@ impl ModelRegistry {
         #[allow(unused_mut)]
         let mut r = Self::default();
         #[cfg(fake_model)]
-        r.register(
+        r.register_slow_load(
             crate::fake::FAKE_MODEL_REF.parse().expect("valid ref"),
             Arc::new(crate::fake::FakeChatModel::default()),
+            crate::fake::load_delay(),
         );
         r
+    }
+
+    /// Registers a fixed backend whose [`Self::get`] takes `delay`, as a local model's
+    /// weights do. A zero delay is [`Self::register`].
+    pub fn register_slow_load(
+        &mut self,
+        model: ModelRef,
+        backend: Arc<dyn ChatModel>,
+        delay: std::time::Duration,
+    ) {
+        self.register(model.clone(), backend);
+        if !delay.is_zero() {
+            self.load_delay.insert(model.to_string(), delay);
+        }
+    }
+
+    /// Whether [`Self::get`] for `model` can take long (seconds): a local model's weights
+    /// are read from disk then. A chat turn loads those off the call that starts it, so the
+    /// chat shows the turn at once and says what it is waiting for.
+    pub fn loads_slowly(&self, model: &ModelRef) -> bool {
+        let key = model.to_string();
+        if self.fixed.contains_key(&key) {
+            return self.load_delay.contains_key(&key);
+        }
+        self.local.is_some() && matches!(model, ModelRef::Local { .. })
     }
 
     /// Registers a fixed backend that supports tool calls (dev fake, tests).
@@ -127,7 +157,31 @@ impl ModelRegistry {
 
     /// The backend for `model`. Blocking: may read the key from the keychain.
     pub fn get(&self, model: &ModelRef, keys: &Keys) -> Result<Arc<dyn ChatModel>, CoreError> {
-        self.get_with(model, keys, dn_providers::build)
+        self.get_with(model, keys, &AtomicBool::new(false), dn_providers::build)
+    }
+
+    /// [`Self::get`] for a turn that can be stopped: a local model whose load is still
+    /// running when `abandoned` is set is unloaded when it finishes, not kept.
+    pub fn get_unless(
+        &self,
+        model: &ModelRef,
+        keys: &Keys,
+        abandoned: &AtomicBool,
+    ) -> Result<Arc<dyn ChatModel>, CoreError> {
+        self.get_with(model, keys, abandoned, dn_providers::build)
+    }
+
+    /// The cheap checks that say a local model can't load, with no I/O: refused before a turn
+    /// reserves its chat. `Ok` for every other model.
+    pub fn preflight(&self, model: &ModelRef) -> Result<(), CoreError> {
+        match (&self.local, model) {
+            (Some(local), ModelRef::Local { model_id })
+                if !self.fixed.contains_key(&model.to_string()) =>
+            {
+                local.preflight_chat(model_id).map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// [`Self::get`] with the adapter constructor passed in (tests use it to change the key
@@ -136,15 +190,19 @@ impl ModelRegistry {
         &self,
         model: &ModelRef,
         keys: &Keys,
+        abandoned: &AtomicBool,
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
+            if let Some(delay) = self.load_delay.get(&model.to_string()) {
+                std::thread::sleep(*delay);
+            }
             return Ok(Arc::clone(m));
         }
         if let (Some(local), ModelRef::Local { model_id }) = (&self.local, model) {
             // Called on a blocking thread (chat turns run in spawn_blocking): loading the
             // weights can take seconds.
-            let r = tauri::async_runtime::block_on(local.chat_model(model_id));
+            let r = tauri::async_runtime::block_on(local.chat_model_unless(model_id, abandoned));
             // A Hub or cache file that fails to load may have changed or gone on disk: re-scan
             // so the list shows what is there now.
             if r.is_err() && local.is_external(model_id) {
@@ -432,6 +490,10 @@ pub struct ModelOption {
     pub available: bool,
     /// Why it is not available, if it is not.
     pub note: Option<String>,
+    /// The thinking levels a chat can pick for this model, in menu order; empty: no control.
+    pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
+    /// Whether the model thinks at its lowest level too (it lists no `off`).
+    pub thinking_always_on: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -495,8 +557,9 @@ pub struct ModelCatalog {
     /// The model chat uses now: the Chat slot's model when it resolves (#219: never an
     /// automatic pick); `None` otherwise.
     pub chat_model: Option<String>,
-    /// Whether `chat_model` makes tool calls (without them the model can't make artifacts).
-    pub chat_model_tools: bool,
+    /// The `model_ref`s in `models` that make no tool calls (or aren't known to): without
+    /// them a model can't make artifacts. The artifact pane checks the open chat's own model.
+    pub models_without_tools: Vec<String>,
     /// Where local models run on this computer (T-INF-24): shown above the local models, so
     /// running on the processor is a stated mode. `None` when local models are off.
     pub compute: Option<LocalCompute>,
@@ -539,6 +602,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             available: true,
             note: None,
+            thinking_levels: vec![],
+            thinking_always_on: false,
         });
     }
     if let Some(local) = &registry.local {
@@ -551,6 +616,8 @@ pub fn catalog(
                 capabilities: e.capabilities.clone(),
                 available: fits,
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
         }
     }
@@ -568,6 +635,7 @@ pub fn catalog(
             continue;
         }
         for m in p.suggested_models {
+            let levels = dn_providers::thinking_levels(p.kind, m);
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
                 available: true,
@@ -575,6 +643,8 @@ pub fn catalog(
                 model_ref: format!("byok:{}:{m}", p.id),
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
+                thinking_always_on: dn_providers::thinking_always_on(&levels),
+                thinking_levels: levels,
             });
         }
     }
@@ -593,6 +663,8 @@ pub fn catalog(
                 capabilities: vec![remote_capability(m)],
                 available: true,
                 note: None,
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),
@@ -624,6 +696,15 @@ pub fn catalog(
         .as_ref()
         .map(|l| l.rows())
         .unwrap_or_default();
+    let models_without_tools = models
+        .iter()
+        .filter(|m| {
+            m.model_ref
+                .parse()
+                .map_or(true, |r: ModelRef| !registry.supports_tools(&r))
+        })
+        .map(|m| m.model_ref.clone())
+        .collect();
     ModelCatalog {
         slots: SLOTS.iter().filter(|s| s.shown).cloned().collect(),
         models,
@@ -634,7 +715,7 @@ pub fn catalog(
         keychain: keys.status.clone(),
         settings: settings.clone(),
         chat_model: None,
-        chat_model_tools: false,
+        models_without_tools,
         compute: registry
             .local
             .as_ref()
@@ -693,6 +774,46 @@ mod tests {
     }
 
     #[test]
+    fn catalog_models_list_their_thinking_levels() {
+        use dn_core::chat::ThinkingLevel::*;
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        keys.set("gemini", &Secret::new("x")).unwrap();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "box",
+                "http://localhost:11434/v1",
+                vec![rm("qwen3:8b", Some(true), None)],
+            )],
+            ..Default::default()
+        };
+        let reg = ModelRegistry::default();
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        let of = |r: &str| {
+            let m = c.models.iter().find(|m| m.model_ref == r).expect(r);
+            (m.thinking_levels.clone(), m.thinking_always_on)
+        };
+        assert_eq!(
+            of("byok:anthropic:claude-sonnet-5-5"),
+            (vec![Low, Medium, High, Max], true)
+        );
+        assert_eq!(
+            of("byok:gemini:gemini-2.5-flash"),
+            (vec![Off, Low, Medium, High], false)
+        );
+        let remote = c
+            .models
+            .iter()
+            .find(|m| m.source == ModelSource::Remote)
+            .unwrap();
+        assert!(remote.thinking_levels.is_empty() && !remote.thinking_always_on);
+        // Present on every model, also when empty.
+        let json = serde_json::to_value(remote).unwrap();
+        assert_eq!(json["thinking_levels"], serde_json::json!([]));
+    }
+
+    #[test]
     fn a_failing_keychain_shows_unknown_keys_with_the_reason_not_no_key() {
         use crate::secrets::{SecretError, tests::failing};
         let reg = ModelRegistry::default();
@@ -726,7 +847,7 @@ mod tests {
         reg.invalidate("anthropic");
         assert!(!reg.cached("anthropic"));
         // The key changes while the real get() builds the adapter: it's not cached.
-        reg.get_with(&m, &keys, |cfg| {
+        reg.get_with(&m, &keys, &AtomicBool::new(false), |cfg| {
             reg.invalidate("anthropic");
             dn_providers::build(cfg)
         })
@@ -784,6 +905,32 @@ mod tests {
         assert!(!reg.supports_tools(&"remote:gone:m".parse().unwrap()));
         assert!(reg.supports_tools(&"remote:lan:tools".parse().unwrap()));
         assert!(reg.supports_tools(&"byok:openai:gpt-5".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_catalog_names_the_models_that_make_no_tool_calls() {
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        let reg = ModelRegistry::default();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "lan",
+                "http://192.168.1.2:11434/v1",
+                vec![
+                    rm("tools", Some(true), None),
+                    rm("plain", Some(false), None),
+                ],
+            )],
+            ..Default::default()
+        };
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert!(
+            c.models
+                .iter()
+                .any(|m| m.model_ref.starts_with("byok:anthropic:"))
+        );
+        assert_eq!(c.models_without_tools, vec!["remote:lan:plain".to_string()]);
     }
 
     #[test]
@@ -915,6 +1062,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let mut stream = backend.chat(ChatRequest {
+            thinking: None,
             model,
             messages: vec![ChatMessage::text(Role::User, "hi")],
             tools: vec![dn_core::chat::ToolSpec {

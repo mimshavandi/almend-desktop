@@ -9,7 +9,7 @@ import { useToast } from "./toast";
 /**
  * Linux, on an Ubuntu that restricts user namespaces: the person's permission for the
  * sandbox to give tool servers their own network (ADR-0021 Amendment B, Option 1 with
- * consent; Design System › SandboxPermission, approved by the owner 2026-11-30).
+ * consent; Design System › SandboxPermission).
  *
  * - The dialog never opens on its own: only from Review permission or Allow….
  * - Allow runs a fixed root helper through pkexec; the system asks for the password.

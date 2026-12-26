@@ -1,6 +1,6 @@
 // Demo and test host. It plays the desktop shell: holds a store, applies model operations,
 // shows the artifact panel. Tests drive it through the buttons and `window.dnDemo`.
-import { ArtifactView, MemoryArtifactStore, StoreError, type Artifact, type ArtifactFile, type ArtifactOp, type ArtifactType, type BridgeReply, type BridgeSession } from "../src/index";
+import { ArtifactView, MemoryArtifactStore, versionLabel, StoreError, type Artifact, type ArtifactFile, type ArtifactOp, type ArtifactType, type BridgeReply, type BridgeSession } from "../src/index";
 import { SAMPLES } from "./samples";
 
 const params = new URL(location.href).searchParams;
@@ -64,16 +64,34 @@ function openBridge(a: Artifact): Promise<BridgeSession> {
   });
 }
 
+// Stands in for the host's version menu: the desktop app draws a "…" menu in the bar's slot.
+const versionSelect = document.createElement("select");
+versionSelect.setAttribute("aria-label", "Version");
+versionSelect.dataset["testid"] = "version-select";
+
 const view = new ArtifactView(panel, {
   frameUrl,
   bridge: (a) => openBridge(a),
+  onShow: (a, v) => {
+    versionSelect.replaceChildren(
+      ...[...a.versions].reverse().map((x) => {
+        const o = document.createElement("option");
+        o.value = String(x.n);
+        o.textContent = versionLabel(x);
+        o.selected = x.n === v.n;
+        return o;
+      }),
+    );
+  },
   // The desktop app names the model and adds its AI-generated markers (ui/src/ai.ts) here.
   madeBy: (v) => (v.author === "model" ? "demo model" : null),
   mark: (a, v) =>
     v.author === "model" && a.artifact_type.kind === "html"
-      ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Demios (AI-generated with demo model)">')
+      ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Almend (AI-generated with demo model)">')
       : v.content,
   allowNetwork: (id) => networkAllowed.has(id),
+  // `?designcheck=1` plays the host turning the design check on (ADR-0040 §5.2).
+  designCheck: params.get("designcheck") === "1",
   // The app's theme for the starter tokens: `?theme=light|dark` plays a forced one.
   theme: () => (params.get("theme") === "light" || params.get("theme") === "dark" ? (params.get("theme") as "light" | "dark") : "system"),
   onAllowNetwork: (id) => {
@@ -93,6 +111,9 @@ const view = new ArtifactView(panel, {
     note(`fix request sent to model: v${req.version}, ${req.issues.length} problem(s): ${req.issues[0]?.message ?? ""}`);
   },
 });
+
+view.barSlot.append(versionSelect);
+versionSelect.addEventListener("change", () => void view.showVersion(Number(versionSelect.value)));
 
 let current: Artifact | null = null;
 

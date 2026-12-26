@@ -36,7 +36,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
   let removed: RemoteServerView | null = null;
   const calls: unknown[][] = [];
   const queue = [...statuses];
-  const fail = { forwards: false };
+  const fail = { forwards: false, update: false };
   const catalog = (): ModelCatalog => ({
     slots: [],
     models: [],
@@ -47,7 +47,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     keychain: { state: "ok" },
     settings: { slots: {}, telemetry_enabled: false },
     chat_model: null,
-    chat_model_tools: false,
+    models_without_tools: [],
     compute: null,
   });
   const api = {
@@ -62,6 +62,14 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
       calls.push(["forwards", id, forwards]);
       if (fail.forwards) throw { code: "io", message: "disk full" };
       servers = servers.map((s) => (s.id === id ? { ...s, forwards } : s));
+      return catalog();
+    },
+    updateRemoteServer: async (id: string, name: string, key: string | null, removeKey: boolean) => {
+      calls.push(["update", id, name, key, removeKey]);
+      if (fail.update) throw { code: "server_unreachable", message: "Couldn't list the server's models. The key was refused." };
+      servers = servers.map((s) =>
+        s.id === id ? { ...s, name: name.trim() || s.name, key: key !== null ? "saved" : removeKey ? "none" : s.key } : s,
+      );
       return catalog();
     },
     addRemoteServer: async (name: string, url: string, key: string | null, forwards: boolean | null) => {
@@ -117,16 +125,21 @@ function Harness({ api, initial }: { api: Api; initial: ModelCatalog }) {
   );
 }
 
+/** Opens a server's models dialog from its row icon and returns the dialog. */
+function openModels(name: string): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: `Models of ${name}` }));
+  return screen.getByRole("dialog", { name: `Models of ${name}` });
+}
+
 describe("RemoteServersCard", () => {
   it("starts empty, opens the form from Add model server, and shows tool support per model", async () => {
     const f = fake();
     render(<Harness api={f.api} initial={f.catalog()} />);
     expect(screen.getByText("No model servers yet")).toBeTruthy();
     expect(screen.queryByLabelText("Address")).toBeNull();
-    const open = screen.getByRole("button", { name: "Add model server" });
-    expect(open.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(open);
-    expect(screen.getByRole("button", { name: "Add model server" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    // The form opens in a dialog.
+    expect(within(screen.getByRole("dialog", { name: "Add model server" })).getByLabelText("Address")).toBeTruthy();
 
     // A remote http address is refused, with the reason under the field.
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://api.example.com" } });
@@ -145,14 +158,16 @@ describe("RemoteServersCard", () => {
     expect(f.calls.filter((c) => c[0] === "check")).toEqual([["check", "ollama"]]);
     expect(within(server).getByText(/http:\/\/localhost:11434\/v1 · 4 models/)).toBeTruthy();
 
-    const row = (id: string) => server.querySelector(`[data-model="${id}"]`) as HTMLElement;
+    // The models open in a dialog from the row's Models icon.
+    const models = openModels("Ollama");
+    const row = (id: string) => models.querySelector(`[data-model="${id}"]`) as HTMLElement;
     expect(within(row("qwen3:8b")).getByText("Tool calls")).toBeTruthy();
     expect(within(row("tiny")).getByText("No tool calls")).toBeTruthy();
     expect(within(row("nomic-embed-text")).getByText("Embeddings")).toBeTruthy();
     // Only the model whose server doesn't say gets a switch, and it starts off.
     const sw = within(row("mystery")).getByRole("switch", { name: "mystery: tool calls" });
     expect(sw.getAttribute("aria-checked")).toBe("false");
-    expect(server.querySelectorAll('[role="switch"]').length).toBe(1);
+    expect(models.querySelectorAll('[role="switch"]').length).toBe(1);
     fireEvent.click(sw);
     await waitFor(() => expect(f.calls.at(-1)).toEqual(["tools", "ollama", "mystery", true]));
     await waitFor(() =>
@@ -160,6 +175,19 @@ describe("RemoteServersCard", () => {
     );
     // The data-flow sentence is said once for the card, not per server or field.
     expect(screen.getAllByText(/are sent\s+to that server/).length).toBe(1);
+  });
+
+  it("closes the add dialog on Cancel without adding, and clears what was typed", async () => {
+    const f = fake();
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    const dialog = screen.getByRole("dialog", { name: "Add model server" });
+    fireEvent.change(within(dialog).getByLabelText("API key (optional)"), { target: { value: "sk-secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(f.calls.some((c) => c[0] === "add")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    expect((screen.getByLabelText("API key (optional)") as HTMLInputElement).value).toBe("");
   });
 
   it("shows Unreachable with Retry, and Needs key", async () => {
@@ -240,20 +268,84 @@ describe("RemoteServersCard", () => {
     await waitFor(() => expect(screen.queryByTestId("forwarding-dialog")).toBeNull());
     expect(f.calls).toContainEqual(["forwards", "ollama", false]);
     expect(await within(server).findByText("On this computer")).toBeTruthy();
-    const change = within(server).getByRole("button", { name: "Change where Ollama answers" });
+    const change = within(server).getByRole("button", { name: "Settings of Ollama" });
     await waitFor(() => expect(document.activeElement).toBe(change));
     expect(screen.getByTestId("forwarding-announce").textContent).toBe("Ollama: On this computer");
 
-    // A failed save keeps the dialog and the previous answer.
+    // A failed save keeps the dialog and the previous answer. The settings dialog asks it again.
     f.fail.forwards = true;
     fireEvent.click(change);
-    dialog = await screen.findByTestId("forwarding-dialog");
+    dialog = await screen.findByTestId("server-settings-dialog");
     expect((within(dialog).getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(within(dialog).getByRole("radio", { name: /Yes, it passes them on/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(await within(dialog).findByText("Couldn't save your answer. Try again.")).toBeTruthy();
+    expect(await within(dialog).findByText("disk full")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(within(server).getByText("On this computer")).toBeTruthy();
+  });
+
+  it("renames a server and replaces or removes its key in its settings", async () => {
+    const f = fake();
+    f.add({ ...ollama, key: "saved", forwards: false });
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    fireEvent.click(within(server).getByRole("button", { name: "Settings of Ollama" }));
+    let dialog = await screen.findByTestId("server-settings-dialog");
+    const key = within(dialog).getByLabelText("New API key") as HTMLInputElement;
+    expect(key.type).toBe("password");
+    expect(key.value).toBe("");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Studio" } });
+    fireEvent.change(key, { target: { value: "sk-new" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByTestId("server-settings-dialog")).toBeNull());
+    expect(f.calls).toContainEqual(["update", "ollama", "Studio", "sk-new", false]);
+    // The forwarding answer didn't change, so it isn't saved again.
+    expect(f.calls.some((c) => c[0] === "forwards")).toBe(false);
+    expect(await within(server).findByText(/Studio/)).toBeTruthy();
+
+    // Remove the key: the key field is emptied and disabled.
+    fireEvent.click(within(server).getByRole("button", { name: "Settings of Studio" }));
+    dialog = await screen.findByTestId("server-settings-dialog");
+    fireEvent.click(within(dialog).getByRole("switch", { name: /Remove the key/ }));
+    expect((within(dialog).getByLabelText("New API key") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(f.calls).toContainEqual(["update", "ollama", "Studio", null, true]));
+  });
+
+  it("keeps the settings dialog and says why when a new key is refused; no Remove for a free plan", async () => {
+    const f = fake();
+    f.add({ ...ollama, key: "saved", forwards: false, preset: "openrouter-free" });
+    f.fail.update = true;
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    fireEvent.click(within(server).getByRole("button", { name: "Settings of Ollama" }));
+    const dialog = await screen.findByTestId("server-settings-dialog");
+    expect(within(dialog).queryByRole("switch", { name: /Remove the key/ })).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("New API key"), { target: { value: "bad" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/The key was refused/)).toBeTruthy();
+    expect(screen.getByTestId("server-settings-dialog")).toBeTruthy();
+  });
+
+  it("after a save that half failed, Save again sends only what's left", async () => {
+    const f = fake();
+    f.add({ ...ollama, key: "saved", forwards: false });
+    f.fail.forwards = true;
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    fireEvent.click(within(server).getByRole("button", { name: "Settings of Ollama" }));
+    const dialog = await screen.findByTestId("server-settings-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Studio" } });
+    fireEvent.change(within(dialog).getByLabelText("New API key"), { target: { value: "sk-new" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Yes, it passes them on/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/The name and key are saved, but not the answer\. disk full/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("New API key") as HTMLInputElement).value).toBe("");
+    f.fail.forwards = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByTestId("server-settings-dialog")).toBeNull());
+    expect(f.calls.filter((c) => c[0] === "update")).toHaveLength(1);
+    expect(f.calls.filter((c) => c[0] === "forwards")).toHaveLength(2);
   });
 
   it("marks Ollama's cloud models and a cloud server", async () => {
@@ -267,8 +359,20 @@ describe("RemoteServersCard", () => {
     const server = await screen.findByTestId("remote-server");
     expect(within(server).getByText("Cloud")).toBeTruthy();
     expect(within(server).queryByRole("button", { name: /Answer for/ })).toBeNull();
-    expect(within(server).getByText("Ollama cloud")).toBeTruthy();
-    expect(within(server).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
+    const models = openModels("Ollama");
+    expect(within(models).getByText("Ollama cloud")).toBeTruthy();
+    expect(within(models).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
+  });
+
+  it("closes the models dialog on Escape", async () => {
+    const f = fake();
+    f.add(ollama);
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    await screen.findByTestId("remote-server");
+    const models = openModels("Ollama");
+    // One Esc is enough: focus doesn't start on Close, whose tooltip would take the first.
+    fireEvent.keyDown(models, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Models of Ollama" })).toBeNull());
   });
 
   it("counts an Ollama model it couldn't check as cloud", async () => {
@@ -276,8 +380,10 @@ describe("RemoteServersCard", () => {
     f.add({ ...ollama, models: [{ ...ollama.models[0]!, ollama_unchecked: true }] });
     render(<Harness api={f.api} initial={f.catalog()} />);
     const server = await screen.findByTestId("remote-server");
-    expect(within(server).getByText("Not checked")).toBeTruthy();
-    expect(within(server).getByText(/so it treats it as cloud/)).toBeTruthy();
+    expect(server).toBeTruthy();
+    const models = openModels("Ollama");
+    expect(within(models).getByText("Not checked")).toBeTruthy();
+    expect(within(models).getByText(/so it treats it as cloud/)).toBeTruthy();
   });
 
   it("a model server's chat model has one Set as default menu (Chat, Background); an embedding model gets none", async () => {
@@ -306,7 +412,8 @@ describe("RemoteServersCard", () => {
     );
     const server = await screen.findByTestId("remote-server");
     expect(await within(server).findByText("Connected")).toBeTruthy();
-    const row = (id: string) => server.querySelector(`[data-model="${id}"]`) as HTMLElement;
+    const models = openModels("Ollama");
+    const row = (id: string) => models.querySelector(`[data-model="${id}"]`) as HTMLElement;
     const chat = row("qwen3:8b");
     const embed = row("nomic-embed-text");
     expect(within(embed).queryAllByRole("button", { name: /default|Use for/ })).toHaveLength(0);

@@ -1,8 +1,8 @@
-import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from "lucide-react";
+import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings, VenetianMask } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
-import { chatMenuEntries, TITLE_MAX, titleError } from "./chatMenu";
+import { chatMenuEntries, INCOGNITO_NO_PIN, TITLE_MAX, titleError } from "./chatMenu";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, InlineMessage, Skeleton } from "./primitives";
 import { GettingStarted } from "../tour/GettingStarted";
@@ -17,6 +17,10 @@ interface Props {
   projectsState: ListState;
   /** Pinned projects (#1141): the only ones the sidebar lists. */
   pinnedProjects: Id[];
+  /** Pinned chats, newest pinned first: listed under Pinned, not under Recent. */
+  pinnedChats: Id[];
+  /** Pins or unpins a chat (the chat menu's Pin / Unpin). */
+  onTogglePinChat: (c: Conversation) => Promise<boolean>;
   /** The open project page ("new" while creating one), if any. */
   activeProject: Id | "new" | null;
   /** The Projects page is open. */
@@ -31,6 +35,8 @@ interface Props {
   /** Settings is open (any page). */
   settingsOpen: boolean;
   onNew: () => void;
+  /** Starts an incognito chat (after the one-time note). */
+  onNewIncognito: () => void;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
   /** Moves a chat into a project, or out of one with `null` (with Undo). */
@@ -45,11 +51,36 @@ interface Props {
 }
 
 export function Sidebar(p: Props) {
-  // The pinned projects, by name. The open project stays in the list while it is open, marked
-  // "not pinned", so the page you are on is never missing from the navigation.
+  // The pinned projects, by name: only those, so the list matches its heading.
   const shownProjects = p.projects
-    .filter((x) => p.pinnedProjects.includes(x.id) || x.id === p.activeProject)
+    .filter((x) => p.pinnedProjects.includes(x.id))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // Pinning moves a chat's row to the other list, which remounts it: focus follows the chat, and a
+  // polite line says what happened (as on a project's home).
+  const refocus = useRef<Id | null>(null);
+  const [pinNote, setPinNote] = useState("");
+  useEffect(() => {
+    const id = refocus.current;
+    if (id === null) return;
+    refocus.current = null;
+    const c = p.conversations.find((x) => x.id === id);
+    if (c !== undefined) setPinNote(`${p.pinnedChats.includes(id) ? "Pinned" : "Unpinned"} ${c.title}`);
+    document.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)?.focus();
+  }, [p.pinnedChats]); // eslint-disable-line react-hooks/exhaustive-deps
+  const togglePinChat = async (c: Conversation) => {
+    refocus.current = c.id;
+    // A pin that failed changes nothing: no row moves, so nothing to follow.
+    if (!(await p.onTogglePinChat(c))) refocus.current = null;
+  };
+  // The pinned chats, newest pinned first; the rest are Recent.
+  const shownChats = p.pinnedChats.flatMap((id) => p.conversations.find((c) => c.id === id) ?? []);
+  const recent = p.conversations.filter((c) => !p.pinnedChats.includes(c.id));
+  // The section is hidden while nothing is pinned (and while the projects load there is no project to show).
+  const pinnedShown = p.projectsState.kind === "error" || shownProjects.length + shownChats.length > 0;
+  // A project page that has no row in the list (not pinned, or still being made) keeps the
+  // page you are on in the navigation by marking Projects as the current entry.
+  const projectsCurrent =
+    p.projectsOpen || (p.activeProject !== null && (p.activeProject === "new" || !p.pinnedProjects.includes(p.activeProject)));
   return (
     <nav className="sidebar" aria-label="Chats">
       <button
@@ -64,10 +95,15 @@ export function Sidebar(p: Props) {
         <kbd>{mod}N</kbd>
       </button>
 
+      <button type="button" className="nav" onClick={p.onNewIncognito} data-testid="new-incognito-chat">
+        <VenetianMask {...ICON} aria-hidden="true" />
+        Incognito chat
+      </button>
+
       <button
         type="button"
-        className={p.projectsOpen ? "nav active" : "nav"}
-        aria-current={p.projectsOpen ? "page" : undefined}
+        className={projectsCurrent ? "nav active" : "nav"}
+        aria-current={projectsCurrent ? "page" : undefined}
         onClick={p.onOpenProjects}
         data-testid="open-projects"
         data-tour="projects"
@@ -76,35 +112,29 @@ export function Sidebar(p: Props) {
         Projects
       </button>
 
+      <span className="dn-visually-hidden" role="status">
+        {pinNote}
+      </span>
       <div className="conv-scroll">
-        <h2 className="group" id="projects-h">
-          Pinned projects
-        </h2>
-        {p.projectsState.kind === "loading" && (
-          <ul className="conv-list" aria-busy="true" aria-label="Loading projects">
-            {[60, 40].map((w) => (
-              <li key={w} className="conv conv-skeleton">
-                <Skeleton width={`${w}%`} />
-              </li>
-            ))}
-          </ul>
-        )}
-        {p.projectsState.kind === "error" && (
-          <InlineMessage
-            tone="error"
-            action={
-              <Button size="sm" onClick={p.onRetryProjects}>
-                Retry
-              </Button>
-            }
-          >
-            Couldn't load projects. {p.projectsState.message}
-          </InlineMessage>
-        )}
-        {p.projectsState.kind === "ready" && (
+        {pinnedShown && (
           <>
-            {shownProjects.length > 0 && (
-              <ul className="conv-list" aria-labelledby="projects-h">
+            <h2 className="group" id="pinned-h">
+              Pinned
+            </h2>
+            {p.projectsState.kind === "error" && (
+              <InlineMessage
+                tone="error"
+                action={
+                  <Button size="sm" onClick={p.onRetryProjects}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't load projects. {p.projectsState.message}
+              </InlineMessage>
+            )}
+            {shownProjects.length + shownChats.length > 0 && (
+              <ul className="conv-list" aria-labelledby="pinned-h">
                 {shownProjects.map((x) => {
                   const active = x.id === p.activeProject;
                   return (
@@ -119,21 +149,27 @@ export function Sidebar(p: Props) {
                       >
                         <Folder {...ICON} aria-hidden="true" />
                         <span className="project-open-name">{x.name}</span>
-                        {!p.pinnedProjects.includes(x.id) && <span className="conv-tag">not pinned</span>}
                       </button>
                     </li>
                   );
                 })}
+                {shownChats.map((c) => (
+                  <ChatRow
+                    key={c.id}
+                    c={c}
+                    active={c.id === p.activeId}
+                    pinned
+                    projects={p.projects}
+                    projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
+                    onOpen={p.onOpen}
+                    onDelete={p.onDelete}
+                    onMove={p.onMove}
+                    onRename={p.onRename}
+                    onNewProject={p.onNewProject}
+                    onTogglePin={togglePinChat}
+                  />
+                ))}
               </ul>
-            )}
-            {p.pinnedProjects.length === 0 && (
-              <p className="dn-help group-empty">
-                Nothing pinned. Pin a project on the{" "}
-                <button type="button" className="linklike" onClick={p.onOpenProjects}>
-                  Projects page
-                </button>{" "}
-                to keep it here.
-              </p>
             )}
           </>
         )}
@@ -165,13 +201,15 @@ export function Sidebar(p: Props) {
         {p.state.kind === "ready" && p.conversations.length === 0 && (
           <EmptyState title="No chats yet">Your conversations stay on this computer.</EmptyState>
         )}
-        {p.state.kind === "ready" && p.conversations.length > 0 && (
+        {p.state.kind === "ready" && p.conversations.length > 0 && recent.length > 0 && (
           <ul className="conv-list" aria-labelledby="recent-h">
-            {p.conversations.map((c) => (
+            {recent.map((c) => (
               <ChatRow
                 key={c.id}
                 c={c}
                 active={c.id === p.activeId}
+                pinned={false}
+                onTogglePin={togglePinChat}
                 projects={p.projects}
                 projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
@@ -244,9 +282,13 @@ function ChatRow({
   onMove,
   onRename,
   onNewProject,
+  pinned,
+  onTogglePin,
 }: {
   c: Conversation;
   active: boolean;
+  pinned: boolean;
+  onTogglePin: (c: Conversation) => Promise<void>;
   projects: ProjectSummary[];
   /** The chat's project, shown quietly after its title. */
   projectName: string | null;
@@ -345,10 +387,17 @@ function ChatRow({
         type="button"
         className="conv-open"
         data-testid="conversation-item"
+        data-conversation-id={c.id}
         aria-current={active ? "page" : undefined}
         onClick={() => onOpen(c.id)}
         title={projectName === null ? c.title : `${c.title} · ${projectName}`}
       >
+        {c.incognito && (
+          <>
+            <VenetianMask {...ICON} aria-hidden="true" className="conv-incognito" />
+            <span className="dn-visually-hidden">Incognito chat: </span>
+          </>
+        )}
         <span className="conv-title">{c.title}</span>
         {projectName !== null && <span className="conv-tag">· {projectName}</span>}
       </button>
@@ -368,6 +417,8 @@ function ChatRow({
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
           onDelete: () => onDelete(c),
+          incognito: c.incognito,
+          pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
         })}

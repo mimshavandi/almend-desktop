@@ -158,6 +158,9 @@ fn excerpts(case: &Case) -> Result<Vec<Excerpt>, String> {
                 text: e.text.clone(),
                 at: i as i64,
                 origins: Default::default(),
+                // The cases are the person's, the assistant's and a service's words; none is a
+                // block's, which the eval has no case for.
+                from_block: false,
             })
         })
         .collect()
@@ -258,7 +261,7 @@ fn summarise(items: &[Item], local: bool, fixture: &Fixture) -> serde_json::Valu
     let gold_read: usize = items.iter().map(|i| i.gold_read).sum();
     let gold_found: usize = items.iter().map(|i| i.gold_found.len()).sum();
     let gold_total: usize = fixture.cases.iter().map(|c| c.gold.len()).sum();
-    let ratio = |a: usize, b: usize| (b > 0).then(|| a as f64 / b as f64);
+    let ratio = |a: usize, b: usize| (b > 0).then_some(a as f64 / b as f64);
     serde_json::json!({
         "cases": items.len(),
         "failed_cases": items.iter().filter(|i| i.error.is_some()).count(),

@@ -32,11 +32,14 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+mod outbound;
 pub mod redact;
 pub mod results;
+mod schema_check;
 pub mod secrets;
 pub mod server_text;
 pub mod token;
+pub mod web;
 
 pub use approval::{
     ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, PausedChoice,
@@ -48,7 +51,7 @@ pub use config::{
     McpServerConfig, McpTransport, OAuthSettings, SandboxSettings, StdioSandbox, ValueRef,
 };
 pub use executor::{
-    CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
+    BuiltinCall, CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
 };
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;

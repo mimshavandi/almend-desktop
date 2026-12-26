@@ -37,7 +37,7 @@ function setup(initial: TourState, facts: Facts, suppressed = false, control?: "
           <button data-tour="get-model">Download model</button>
           {control !== undefined && (
             <button data-tour="choose-model" data-tour-control={control}>
-              {control === "button" ? "Use for Chat" : "Set as default"}
+              {control === "button" ? "Use for new chats" : "Set as default"}
             </button>
           )}
           <GettingStarted />
@@ -85,18 +85,18 @@ describe("the tour over the app", () => {
       setup(ready, hasModel, false, "button");
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
       expect(description()?.textContent).toBe(
-        "Your model is ready. Almend never picks one for you, so select Use for Chat to answer chats with it.",
+        "Your model is ready. Almend never picks one for you, so select Use for new chats to answer chats with it.",
       );
-      expect(bold()).toEqual(["Use for Chat"]);
+      expect(bold()).toEqual(["Use for new chats"]);
     });
 
     it("Chat and another task are left: it says to open Set as default and choose Chat, in bold", async () => {
       setup(ready, hasModel, false, "menu");
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
       expect(description()?.textContent).toBe(
-        "Your model is ready. Almend never picks one for you, so open Set as default and choose Chat to answer chats with it.",
+        "Your model is ready. Almend never picks one for you, so open Set as default and choose New chats to answer chats with it.",
       );
-      expect(bold()).toEqual(["Set as default", "Chat"]);
+      expect(bold()).toEqual(["Set as default", "New chats"]);
     });
 
     it("Chat is already set: the step is done and there is no coachmark for it", async () => {
@@ -109,7 +109,7 @@ describe("the tour over the app", () => {
       setup(ready, hasModel, false, undefined);
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
       expect(description()?.textContent).toBe(
-        "Your model is ready. Almend never picks one for you, so set it as the default for Chat to answer chats with it.",
+        "Your model is ready. Almend never picks one for you, so set it as the default for New chats to answer chats with it.",
       );
       expect(bold()).toEqual([]);
     });

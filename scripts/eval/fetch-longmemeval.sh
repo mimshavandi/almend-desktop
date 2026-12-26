@@ -5,7 +5,7 @@
 #
 #   scripts/eval/fetch-longmemeval.sh [--dir DIR] [--with-m]
 #
-# Default folder: ${XDG_CACHE_HOME:-~/.cache}/demios-eval/longmemeval. Files:
+# Default folder: ${XDG_CACHE_HOME:-~/.cache}/almend-eval/longmemeval. Files:
 #   longmemeval_oracle.json       15 MB   only the sessions that hold the answer
 #   longmemeval_s_cleaned.json   277 MB   ~115k tokens of history per question
 #   longmemeval_m_cleaned.json   2.7 GB   ~500 sessions per question (only with --with-m)
@@ -21,7 +21,7 @@ REPO="xiaowu0162/longmemeval-cleaned"
 REV="98d7416c24c778c2fee6e6f3006e7a073259d48f"
 BASE="https://huggingface.co/datasets/${REPO}/resolve/${REV}"
 
-DIR="${XDG_CACHE_HOME:-$HOME/.cache}/demios-eval/longmemeval"
+DIR="${XDG_CACHE_HOME:-$HOME/.cache}/almend-eval/longmemeval"
 WITH_M=0
 while [ $# -gt 0 ]; do
   case "$1" in

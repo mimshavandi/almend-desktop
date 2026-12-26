@@ -1,0 +1,38 @@
+# The release builds' check of the binary: no dev-only code in it, and this build's commit is.
+# Used by the macOS, Windows and Linux build workflows (build-*.yml).
+name: No dev-only code in the binary
+description: Fails if the binary holds a dev-only string, or lacks the commit or (in an updater build) the updater.
+inputs:
+  bin:
+    description: Path of the built binary
+    required: true
+  commit:
+    description: The short commit the build embeds (ALMEND_BUILD_COMMIT)
+    required: true
+  updater:
+    description: "'true' for a build with the self-updater (a release), which must contain it"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BIN: ${{ inputs.bin }}
+        COMMIT: ${{ inputs.commit }}
+        UPDATER: ${{ inputs.updater }}
+      run: |
+        set -euo pipefail
+        # Strings only src/fake.rs (cfg(fake_model)), the Windows e2e config and the #86 spike
+        # contain.
+        for s in 'ALMEND_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' \
+                 'spike_open_child' 'spike_child_report'; do
+          if grep -aqF -- "$s" "$BIN"; then echo "::error::dev-only string '$s' in $BIN"; exit 1; fi
+        done
+        # The updater plugin is in a release build and only there (a preview has no self-updater).
+        if [ "$UPDATER" = true ]; then
+          grep -aqF -- 'plugin:updater' "$BIN" || { echo "::error::the updater is not in $BIN"; exit 1; }
+        elif grep -aqF -- 'plugin:updater' "$BIN"; then
+          echo "::error::dev-only string 'plugin:updater' in $BIN"; exit 1
+        fi
+        grep -aqF -- "$COMMIT" "$BIN" || { echo "::error::commit $COMMIT not embedded"; exit 1; }
+        echo "ok: no dev-only strings, commit $COMMIT embedded"

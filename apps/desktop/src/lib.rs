@@ -5,11 +5,14 @@
 #[cfg(all(fake_model, not(debug_assertions)))]
 compile_error!("the dev fake model must never be in a release build");
 
+pub mod activity_export;
 pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_export;
 pub mod artifact_files;
+pub mod artifact_library;
 pub mod artifact_model;
 pub mod artifact_net;
 pub mod artifacts;
@@ -29,6 +32,7 @@ pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
 pub mod error;
+pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
 pub mod hub;
@@ -38,6 +42,7 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod memory_map;
+pub mod memory_suggest;
 pub mod menu;
 pub mod model_check;
 pub mod models;
@@ -48,7 +53,9 @@ pub mod node_connect;
 pub mod node_pair;
 pub mod node_role;
 pub mod node_sync;
+pub mod old_install;
 pub mod origins;
+pub mod plan;
 pub mod projects;
 pub mod recovery_key;
 pub mod remote;
@@ -269,6 +276,26 @@ fn open_and_finish(
         }
         app.state::<start::Start>().set(start::Phase::Encrypting);
     };
+    // The first start after the app's id changed: what the earlier id kept is copied here
+    // before anything opens it. A copy that can't be checked stops the start and says why; the
+    // earlier data is never touched, and an empty folder never stands in for it.
+    let (old_keys, new_keys) = (
+        dn_secrets::KeyringStore::new(old_install::OLD_APP_ID),
+        dn_secrets::KeyringStore::default(),
+    );
+    if let Some(places) = old_install::Places::here(dir)
+        && let Err(e) = old_install::bring_over(&places, &old_keys, &new_keys)
+    {
+        fail_start(
+            app,
+            start::Failure::Open(format!(
+                "could not bring over your data from the earlier version: {e}. Nothing was \
+                 changed there. Free some disk space or fix the folder's permissions, then \
+                 start Almend again."
+            )),
+        );
+        return;
+    }
     let opened = state::AppState::open_with(
         &dir.join(dn_store::paths::DB_FILE),
         skills.as_deref(),
@@ -344,7 +371,25 @@ fn finish_start(
         .unwrap_or_else(dn_models::download::default_models_dir);
     let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
     app.manage(voice.clone());
-    let notice = start::Notice::of(&state.protection, state.encrypted_now);
+    // The keys that need the open database to be known, then what was brought over, said once
+    // (after the data's own notice, which comes first when both are due).
+    let mut notice = start::Notice::of(&state.protection, state.encrypted_now);
+    if let Some(dir) = state.data_dir() {
+        let later = state.bring_over_later_keys(dir);
+        if let Err(e) = &later {
+            tracing::warn!("could not bring over every key from the earlier version: {e}");
+        }
+        if notice.is_none()
+            && let Some(r) = old_install::notice_report(dir, &later)
+        {
+            notice = Some(start::Notice::BroughtOver {
+                data_files: r.data_files,
+                model_files: r.model_files,
+                keys: r.keys.len(),
+                skipped: r.skipped,
+            });
+        }
+    }
     // The recovery key's dialog opens by itself once, after the first encrypted start or the
     // migration. Remembering that is the page's convenience: a failure only means it may
     // open again.
@@ -426,7 +471,7 @@ pub fn run() {
 /// is sent anywhere. `RUST_LOG` overrides the filter (e.g. `RUST_LOG=dn_agent=debug`).
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("warn,demios_desktop_lib=info,dn_agent=info")
+        tracing_subscriber::EnvFilter::new("warn,almend_desktop_lib=info,dn_agent=info")
     });
     // Fails only when a subscriber is already set (e.g. by an embedding build): keep that one.
     let _ = tracing_subscriber::fmt()
@@ -510,6 +555,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
+        .manage(menu::CloseRequests::default())
         .on_window_event(window_state::on_event)
         .manage(start::Start::default())
         .setup(move |app| {
@@ -627,6 +673,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,
+            commands::discard_incognito_chat,
             projects::list_projects,
             projects::create_project,
             projects::update_project,
@@ -689,6 +736,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::stop_everything,
             commands::stop_everything_running,
             commands::stop_everything_watch,
+            commands::close_window_watch,
+            commands::close_window,
             commands::get_settings,
             commands::update_settings,
             commands::model_context,
@@ -715,6 +764,17 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_tour,
             commands::node_role,
             commands::node_role_activate,
+            plan::plan_view,
+            plan::plan_send_code,
+            plan::plan_start_trial,
+            plan::plan_buy,
+            plan::plan_check_payment,
+            plan::plan_cancel_payment,
+            plan::plan_enter_licence,
+            plan::plan_restore,
+            plan::plan_refresh,
+            plan::plan_subscription_page,
+            plan::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,
@@ -728,12 +788,14 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::set_remote_model_tools,
             remote::server_address,
             remote::set_remote_server_forwards,
+            remote::update_remote_server,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,
             commands::respond_approval,
             commands::list_unknown_outcomes,
             commands::list_activity,
+            commands::export_activity,
             commands::delete_activity,
             commands::node_activity_status,
             commands::retry_node_activity,
@@ -743,6 +805,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::list_all_artifacts,
+            commands::rename_artifact,
+            commands::delete_artifact,
+            commands::restore_artifact,
+            artifact_export::export_artifact,
             commands::artifact_permissions,
             commands::artifact_set_grant,
             commands::artifact_resolve_paused,
@@ -799,6 +866,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 window_state::persist_at_exit(app);
+                // An incognito chat is deleted when Almend closes (a crash is caught at the
+                // next start).
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    state.discard_incognito_at_exit();
+                }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()
