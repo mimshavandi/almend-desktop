@@ -224,11 +224,10 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       await api.artifactSetGrant(conversationId, artifactId, c, allowed);
       setSaveFailed(false);
       setAnnounce(`${allowed ? "Allowed" : "Not allowed"}: ${text(c).name}`);
+      // Show the page again first: a call held for the old render must end with it, not run.
+      if (allowed) p.onReload();
       await refresh();
-      if (allowed) {
-        toast({ tone: "success", title: "Allowed for this artifact." });
-        p.onReload();
-      }
+      if (allowed) toast({ tone: "success", title: "Allowed for this artifact." });
     } catch {
       setSaveFailed(true);
     } finally {
@@ -272,8 +271,8 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       await api.artifactResolvePaused(conversationId, artifactId, p.version, keep);
       setSaveFailed(false);
       setAnnounce(keep ? "Permissions kept." : "Permissions turned off.");
-      await refresh();
       p.onReload();
+      await refresh();
     } catch (e) {
       await refresh();
       toast({ tone: "error", title: errorMessage(e) });
@@ -285,9 +284,9 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const allowFromDialog = async (c: ArtifactCapability) => {
     try {
       await api.artifactSetGrant(conversationId, artifactId, c, true);
+      p.onReload();
       await refresh();
       toast({ tone: "success", title: "Allowed for this artifact." });
-      p.onReload();
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
     }

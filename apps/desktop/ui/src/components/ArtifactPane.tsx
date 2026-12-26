@@ -373,8 +373,12 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
               close: () => {
-                wake(); // calls held for this render ask once more and end ("ended")
-                void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {});
+                // Calls held for this render ask once more and end ("ended"): wake them only
+                // once the render is closed, or they would still find it live and run.
+                void latest.current.api
+                  .artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview)
+                  .catch(() => {})
+                  .finally(wake);
               },
             };
           },
