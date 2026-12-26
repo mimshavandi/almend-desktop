@@ -97,6 +97,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
+- **"No model connected" no longer shows above a chat that can answer.** A chat on a cloud model (or any model of its own) no longer gets the notice, or a disabled message box, because the **Chat** setting for new chats holds a model that isn't there. When the **Chat** setting's model is gone but another model can answer, the notice asks you to choose one instead of saying to download a model ([#1664](https://github.com/mimshavandi/almend-desktop/issues/1664)).
 - **Models found on this computer:** a file in your Hugging Face cache or downloaded through the Hub that is exactly one of Almend's models (same repository and file name, and the same checksum once it is known) is now listed as that model, with its name and settings and no "Not on list" label, and is used where it is. A file with the same name but a different checksum stays unlisted and says why ([#1641](https://github.com/mimshavandi/almend-desktop/issues/1641)).
 - **Chat:** a long line of code, a wide table or a long link in an answer no longer makes the chat scroll sideways. The code block and the table scroll inside their own boxes; the link wraps ([#1539](https://github.com/mimshavandi/almend-desktop/pull/1539)).
 - **Retry:** pressing **Retry** soon after an answer failed could lose the new answer's "Loading…" line and show the failed answer again while the retry ran; the chat now ignores the late read of the old answer ([#1563](https://github.com/mimshavandi/almend-desktop/pull/1563)).

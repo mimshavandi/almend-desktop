@@ -23,7 +23,7 @@ import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
-import { chatModelsAvailable, describeModel } from "../models";
+import { chatModelsAvailable, chatSlotUsable, describeModel } from "../models";
 import { useLang } from "../i18n";
 import { mod } from "../platform";
 import { stopView } from "../stopNoteText";
@@ -284,8 +284,9 @@ export function ChatView(p: Props) {
   const tour = useTour();
   const startCard = p.aiNotice === true && tour?.tour?.status === "new";
   const showNotice = p.aiNotice === true && (tour === null || tour.unavailable || (tour.tour !== null && tour.tour.status !== "new"));
-  // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
-  const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
+  // Chat models are there but the Chat slot has none that works (#219: none chosen, or the chosen one is gone):
+  // ask for a choice, never pick one. "No model connected" is only for when nothing can answer at all.
+  const choose = !p.ready && chatModelsAvailable(p.catalog) && !chatSlotUsable(p.catalog);
   // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
   // link) and back keeps it.
   const [localDraft, setLocalDraft] = useState("");

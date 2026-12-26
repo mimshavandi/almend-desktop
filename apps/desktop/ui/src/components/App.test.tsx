@@ -3304,6 +3304,70 @@ describe("App", () => {
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  describe("the no-model notice follows what can answer, not only the Chat slot (#1664)", () => {
+    const row = (ref: string, label: string, available: boolean) => ({
+      model_ref: ref,
+      label,
+      source: ref.startsWith("local:") ? ("local" as const) : ("byok" as const),
+      capabilities: ["chat" as const],
+      available,
+      note: null,
+      thinking_levels: [],
+      thinking_always_on: false,
+    });
+    const LOCAL = "local:qwen3-8b";
+    const CLOUD = "byok:anthropic:claude-haiku-5-5";
+
+    /** An app where `models` are listed, the Chat slot holds `slot`, and one chat has `own` as its model. */
+    async function open(models: ReturnType<typeof row>[], slot: string, own: string | null) {
+      const { api } = fakeApi();
+      api.appInfo = async () => ({ version: "0.1.0", dev_fake_model: false, data_dir: null, models_dir: null, updates: "off" });
+      await api.updateSettings({ slots: slot === "" ? {} : { chat: slot }, telemetry_enabled: false, ai_notice_seen: true });
+      const list = api.listModels;
+      api.listModels = async () => ({ ...(await list()), models, chat_model: null });
+      const conv = await api.createConversation(null);
+      if (own !== null) await api.setChatModel(conv.id, own);
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByLabelText("Message");
+    }
+    const composer = () => screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    it("provider key only: a chat on that provider's model has no notice, the Chat slot's local model being missing", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], LOCAL, CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("local model only: no notice, and the composer is on", async () => {
+      await open([row(LOCAL, "Qwen3 8B", true)], LOCAL, LOCAL);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("both: a chat on the cloud model has no notice though the Chat slot is empty", async () => {
+      await open([row(LOCAL, "Qwen3 8B", true), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], "", CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("neither: nothing can answer, so it says no model is connected", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", false)], LOCAL, null);
+      expect(await screen.findByText(/No model connected/)).toBeTruthy();
+      expect(composer().disabled).toBe(true);
+    });
+
+    it("a model can answer but the Chat slot's is gone and the chat has none of its own: it asks for a choice, not a download", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], LOCAL, null);
+      expect(await screen.findByText("Choose a model for Chat.")).toBeTruthy();
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(composer().disabled).toBe(true);
+    });
+  });
+
   it("shows an approval card with the exact arguments and never auto-allows", async () => {
     const f = fakeApi();
     const c = await f.api.createConversation();
