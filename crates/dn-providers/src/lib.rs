@@ -17,6 +17,7 @@ mod gemini;
 mod http;
 pub mod limits;
 pub mod listing;
+mod moonshot;
 mod openai;
 mod openai_context;
 pub mod policy;

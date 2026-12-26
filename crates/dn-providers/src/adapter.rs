@@ -23,6 +23,9 @@ pub enum ProviderKind {
     Gemini,
     /// Any server speaking OpenAI Chat Completions: Ollama, LM Studio, vLLM, OpenRouter, ...
     OpenAiCompatible,
+    /// Moonshot's Kimi API: Chat Completions with Kimi's own thinking settings, and its
+    /// reasoning sent back with the turn's tool calls (`moonshot.rs`).
+    Moonshot,
 }
 
 impl ProviderKind {
@@ -31,6 +34,7 @@ impl ProviderKind {
             Self::OpenAi => Some("https://api.openai.com/v1"),
             Self::Anthropic => Some("https://api.anthropic.com/v1"),
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
+            Self::Moonshot => Some("https://api.moonshot.ai/v1"),
             Self::OpenAiCompatible => None,
         }
     }
@@ -375,6 +379,8 @@ pub(crate) fn guess_caps(
             ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
                 .iter()
                 .any(|k| m.contains(k)),
+            // Images aren't sent to Kimi yet.
+            ProviderKind::Moonshot => false,
         };
     // Hosted providers support tool calls on every chat model. An OpenAI-compatible server
     // supports them only when it says so: a model it says nothing about isn't assumed to.
@@ -415,7 +421,9 @@ pub fn build(cfg: ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>
         limits: Default::default(),
     });
     Ok(match inner.cfg.kind {
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => Arc::new(openai::OpenAi(inner)),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::Moonshot => {
+            Arc::new(openai::OpenAi(inner))
+        }
         ProviderKind::Anthropic => Arc::new(anthropic::Anthropic(inner)),
         ProviderKind::Gemini => Arc::new(gemini::Gemini(inner)),
     })

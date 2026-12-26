@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1790000000,"model":"kimi-k3","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"The user wants the weather. "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1790000000,"model":"kimi-k3","choices":[{"index":0,"delta":{"reasoning_content":"I'll call get_weather."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1790000000,"model":"kimi-k3","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"get_weather:0","type":"function","function":{"name":"get_weather","arguments":"{\"ci"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1790000000,"model":"kimi-k3","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ty\":\"Berlin\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1790000000,"model":"kimi-k3","choices":[],"usage":{"prompt_tokens":61,"completion_tokens":30,"total_tokens":91,"completion_tokens_details":{"reasoning_tokens":14}}}
+
+data: [DONE]
+

@@ -60,7 +60,7 @@ You can do these steps yourself or follow the tour.
 2. Until a model is set up, the message box says "Connect a model to start chatting". Select **Connect a model**. This opens **Settings → Models → On this device**. You can also get there any time with **Settings** at the bottom of the sidebar.
 3. Add a model in one of two ways (details in [Adding a model](models.md)):
    - **On this device:** pick a model that shows **Ready** and select **Download model**.
-   - **Your own key:** paste an Anthropic, OpenAI or Google Gemini API key on the **Providers** tab and select **Save key**.
+   - **Your own key:** paste an Anthropic, OpenAI, Google Gemini or Moonshot (Kimi) API key on the **Providers** tab and select **Save key**.
 4. Go back to the chat, type a message and press Enter. Or select one of the example prompts: it goes into the message box, and nothing is sent until you press Enter.
 
 The model in use is shown at the top right of the window and under each answer.
