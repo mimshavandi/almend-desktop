@@ -5595,6 +5595,7 @@ mod tests {
             tool_call_id: Some(id.into()),
             web_citations: Vec::new(),
             search_suggestions: None,
+            provider_state: None,
         };
         let answer = ChatMessage {
             role: Role::Assistant,
@@ -5605,6 +5606,7 @@ mod tests {
             tool_call_id: None,
             web_citations: Vec::new(),
             search_suggestions: None,
+            provider_state: None,
         };
         let mut w = Writing {
             calls: &calls,

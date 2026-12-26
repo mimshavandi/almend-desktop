@@ -234,6 +234,8 @@ impl StoredMessage {
             // Citations and suggestions are for showing the answer, not model input.
             web_citations: vec![],
             search_suggestions: None,
+            // Stored messages carry no provider state (it is in memory only).
+            provider_state: None,
         }
     }
 }

@@ -10,6 +10,7 @@ import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
+import type { ThinkingLevel } from "@dn-core/ThinkingLevel";
 import type { FitStatus } from "@dn-core/FitStatus";
 import type { ContentPart } from "@dn-core/ContentPart";
 import type { FinishReason } from "@dn-core/FinishReason";
@@ -568,6 +569,10 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /** Thinking levels a chat can pick for this model, in menu order; empty: no control. */
+  thinking_levels: ThinkingLevel[];
+  /** The model thinks at its lowest level too (its list has no "off"). */
+  thinking_always_on: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */

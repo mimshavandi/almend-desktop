@@ -101,7 +101,8 @@ async fn run(
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     Ok((text, usage.expect("done")))
