@@ -58,6 +58,7 @@ import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
+import { ArtifactsPage } from "./ArtifactsPage";
 import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -79,6 +80,7 @@ type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
   | { kind: "projects" }
+  | { kind: "artifacts" }
   | {
       kind: "project";
       id: Id | "new";
@@ -1548,6 +1550,15 @@ function Shell({
     [chat.conversationId, openTabs, openArtifact],
   );
 
+  // From the Artifacts page: the artifact's chat, with it shown in the pane. Opening a chat
+  // clears the pane's choice first (synchronously), so the choice made after it is kept.
+  const openArtifactIn = useCallback(
+    (cid: Id, aid: Id) => {
+      void open(cid);
+      openArtifactById(aid);
+    },
+    [open, openArtifactById],
+  );
   // ⌘W on a Mac comes from the menu (menu.rs), because the menu takes the key before the page:
   // it closes the artifact tab that has the focus, as a browser does, and otherwise the window.
   const closeRequest = () => {
@@ -1801,6 +1812,8 @@ function Shell({
         ? (openAddonView?.title ?? "Add-on")
       : view.kind === "projects"
         ? "Projects"
+      : view.kind === "artifacts"
+        ? "Artifacts"
       : view.kind === "project"
         ? view.settings !== undefined && openProject !== undefined
           ? `${openProject.name} / Project settings`
@@ -1920,6 +1933,8 @@ function Shell({
           projectsOpen={view.kind === "projects"}
           onSearch={openSearch}
           onOpenProjects={() => setView({ kind: "projects" })}
+          artifactsOpen={view.kind === "artifacts"}
+          onOpenArtifacts={() => setView({ kind: "artifacts" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
           addonViews={addonViews.filter((v) => v.placement === "sidebar")}
@@ -2164,6 +2179,18 @@ function Shell({
             onSkill={(n) => void chooseSkill(n)}
             onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
+          />
+        ) : view.kind === "artifacts" ? (
+          <ArtifactsPage
+            api={api}
+            projects={projects}
+            onOpen={(r) => openArtifactIn(r.conversation_id, r.id)}
+            onGoToChat={(r) => void open(r.conversation_id)}
+            onNewChat={newChat}
+            onChanged={(cid) => {
+              // The open chat's cards and pane follow a rename, a delete or an Undo made here.
+              if (openIdRef.current === cid) void refreshArtifacts(cid);
+            }}
           />
         ) : view.kind === "projects" ? (
           <ProjectsPage

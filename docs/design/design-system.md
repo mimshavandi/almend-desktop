@@ -162,6 +162,7 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 |---|---|---|---|---|---|
 | Chat list (sidebar) | Skeleton rows | EmptyState "No chats yet" + New chat | list | InlineMessage + Retry | – |
 | Pinned (sidebar) | Hidden | Hidden: no heading and no line while nothing is pinned | pinned projects A–Z, then pinned chats newest first; a pinned chat is not in Recent | InlineMessage + Retry | – |
+| Artifacts page | Skeleton cards | EmptyState "No artifacts yet" + New chat | search, Type, Project, Sort, Grid or List; cards with type icon or text excerpt, title, type badge, project · chat, "Updated … · vN", More actions | InlineMessage + Retry | "No artifacts match" + Clear filters |
 | Projects page | Skeleton rows | EmptyState "No projects yet" + New project | Pinned, then Other projects; search, sort | InlineMessage + Retry | "No projects match" + Clear search |
 | Project home | – | "No chats yet" line under the message box | message box, chats (Pinned, Recent), summary card | per-field "Couldn't load" in the summary | "Connect a model" in place of Send |
 | Conversation | Skeleton messages | Welcome: model status + 3 example prompts (one fills the message box, focus there; Enter sends) | messages | per-message error, prompt kept | "No model connected" banner → Connect |
