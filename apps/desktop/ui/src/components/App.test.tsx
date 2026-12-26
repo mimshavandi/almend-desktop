@@ -733,6 +733,17 @@ function fakeApi() {
     nodePairProgress: async () => ({ state: "none" as const }),
     nodePairAnswer: async () => ({ state: "declined" as const }),
     nodePairCancel: async () => null,
+    planView: async () => ({ node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] }),
+    planSendCode: async () => null,
+    planStartTrial: async () => { throw new Error("not in this test"); },
+    planBuy: async () => { throw new Error("not in this test"); },
+    planCheckPayment: async () => false,
+    planCancelPayment: async () => null,
+    planEnterLicence: async () => { throw new Error("not in this test"); },
+    planRestore: async () => { throw new Error("not in this test"); },
+    planRefresh: async () => { throw new Error("not in this test"); },
+    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
     addRemoteServer: async () => catalog(),
@@ -4307,10 +4318,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -4350,6 +4361,7 @@ describe("Settings sections (#174)", () => {
         "Skills",
         "Memory",
         "Devices",
+        "Plan",
         "Add-ons",
         "About",
       ]),

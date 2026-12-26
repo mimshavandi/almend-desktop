@@ -1269,6 +1269,11 @@ impl AppState {
                 failed.push("sync data");
             }
         }
+        // A purchase still waiting for its payment (Settings › Plan).
+        if let Err(e) = self.keys.store.delete(&crate::plan::claim_id()) {
+            tracing::warn!("could not delete the waiting purchase: {e}");
+            keys_ok = false;
+        }
         // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
