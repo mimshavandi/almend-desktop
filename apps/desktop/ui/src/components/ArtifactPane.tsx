@@ -322,7 +322,6 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         if (dead || hostRef.current === null) return;
         view = new m.ArtifactView(hostRef.current, {
           frameUrl: latest.current.frameUrl,
-          fill: true,
           onRestore: (id, n) => latest.current.onRestore(id, n),
           onFix: (req) => {
             // The person asked: fresh chains, and the note of a stop is answered.
