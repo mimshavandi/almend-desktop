@@ -92,6 +92,48 @@
           "setinterval"
         ]
       }
+    },
+    {
+      "id": "heldout-memory-duplicate-inside",
+      "kind": "fix",
+      "ask": "The Memory game does not run. It says: Error transforming artifact.tsx: Unexpected token (142:1). Fix it.",
+      "seed": {
+        "ask": "A memory card matching game.",
+        "type": "react",
+        "title": "Memory Game",
+        "content": "import { useEffect, useState } from \"react\";\n\ntype Card = { id: number; symbol: string; flipped: boolean; matched: boolean };\n\nconst SYMBOLS = [\"\u2605\", \"\u2665\", \"\u2663\", \"\u2666\", \"\u2600\", \"\u2602\", \"\u263e\", \"\u273f\"];\nconst PAIRS = SYMBOLS.length;\n\nfunction shuffle<T>(items: T[]): T[] {\n  const copy = [...items];\n  for (let i = copy.length - 1; i > 0; i--) {\n    const j = Math.floor(Math.random() * (i + 1));\n    [copy[i], copy[j]] = [copy[j], copy[i]];\n  }\n  return copy;\n}\n\nfunction deal(): Card[] {\n  const symbols = shuffle([...SYMBOLS, ...SYMBOLS]);\n  return symbols.map((symbol, id) => ({\n    id,\n    symbol,\n    flipped: false,\n    matched: false,\n  }));\n}\n\nfunction cardStyle(card: Card): React.CSSProperties {\n  const open = card.flipped || card.matched;\n  return {\n    width: 64,\n    height: 84,\n    fontSize: 30,\n    borderRadius: 8,\n    border: \"2px solid #8a8a8a\",\n    cursor: open ? \"default\" : \"pointer\",\n    background: card.matched ? \"#cfe8d5\" : open ? \"#fff\" : \"#4d6a8f\",\n    color: \"#222\",\n  };\n}\n\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\n\n  const matched = cards.filter((c) => c.matched).length;\n  const won = matched === PAIRS * 2;\n\n  function restart() {\n    setCards(deal());\n    setFirst(null);\n    setSecond(null);\n    setMoves(0);\n    setLocked(false);\n  }\n\n  function flip(id: number) {\n    if (locked) return;\n    const card = cards[id];\n    if (card.flipped || card.matched) return;\n    setCards((current) =>\n      current.map((c) => (c.id === id ? { ...c, flipped: true } : c)),\n    );\n    if (first === null) {\n      setFirst(id);\n    } else {\n      setSecond(id);\n      setMoves((m) => m + 1);\n      setLocked(true);\n    }\n  }\n\n  useEffect(() => {\n    if (first === null || second === null) return;\n    const a = cards[first];\n    const b = cards[second];\n    if (a.symbol === b.symbol) {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, matched: true } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n      return;\n    }\n    const timer = setTimeout(() => {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, flipped: false } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n    }, 800);\n    return () => clearTimeout(timer);\n  }, [second]);\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 380 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Memory</h1>\n      <p style={{ margin: \"0 0 12px\" }}>Moves: {moves}</p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: \"repeat(4, 64px)\",\n          gap: 10,\n        }}\n      >\n        {cards.map((card) => (\n          <button\n            key={card.id}\n            style={cardStyle(card)}\n            onClick={() => flip(card.id)}\n            aria-label={card.flipped || card.matched ? card.symbol : \"Hidden card\"}\n          >\n            {card.flipped || card.matched ? card.symbol : \"?\"}\n          </button>\n        ))}\n      </div>\n      {won && (\n        <p style={{ fontWeight: 600, marginTop: 16 }}>\n          You won in {moves} moves.\n        </p>\n      )}\n      <button style={{ marginTop: 16 }} onClick={restart}>\n        Restart\n      </button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "settimeout",
+          "usestate"
+        ]
+      }
+    },
+    {
+      "id": "heldout-memory-extra-brace",
+      "kind": "fix",
+      "ask": "The Memory game does not run. It says: Error transforming artifact.tsx: Unexpected token (102:4). Fix it.",
+      "seed": {
+        "ask": "A memory card matching game.",
+        "type": "react",
+        "title": "Memory Game",
+        "content": "import { useEffect, useState } from \"react\";\n\ntype Card = { id: number; symbol: string; flipped: boolean; matched: boolean };\n\nconst SYMBOLS = [\"\u2605\", \"\u2665\", \"\u2663\", \"\u2666\", \"\u2600\", \"\u2602\", \"\u263e\", \"\u273f\"];\nconst PAIRS = SYMBOLS.length;\n\nfunction shuffle<T>(items: T[]): T[] {\n  const copy = [...items];\n  for (let i = copy.length - 1; i > 0; i--) {\n    const j = Math.floor(Math.random() * (i + 1));\n    [copy[i], copy[j]] = [copy[j], copy[i]];\n  }\n  return copy;\n}\n\nfunction deal(): Card[] {\n  const symbols = shuffle([...SYMBOLS, ...SYMBOLS]);\n  return symbols.map((symbol, id) => ({\n    id,\n    symbol,\n    flipped: false,\n    matched: false,\n  }));\n}\n\nfunction cardStyle(card: Card): React.CSSProperties {\n  const open = card.flipped || card.matched;\n  return {\n    width: 64,\n    height: 84,\n    fontSize: 30,\n    borderRadius: 8,\n    border: \"2px solid #8a8a8a\",\n    cursor: open ? \"default\" : \"pointer\",\n    background: card.matched ? \"#cfe8d5\" : open ? \"#fff\" : \"#4d6a8f\",\n    color: \"#222\",\n  };\n}\n\nexport default function MemoryGame() {\n  const [cards, setCards] = useState<Card[]>(deal);\n  const [first, setFirst] = useState<number | null>(null);\n  const [second, setSecond] = useState<number | null>(null);\n  const [moves, setMoves] = useState(0);\n  const [locked, setLocked] = useState(false);\n\n  const matched = cards.filter((c) => c.matched).length;\n  const won = matched === PAIRS * 2;\n\n  function restart() {\n    setCards(deal());\n    setFirst(null);\n    setSecond(null);\n    setMoves(0);\n    setLocked(false);\n  }\n\n  function flip(id: number) {\n    if (locked) return;\n    const card = cards[id];\n    if (card.flipped || card.matched) return;\n    setCards((current) =>\n      current.map((c) => (c.id === id ? { ...c, flipped: true } : c)),\n    );\n    if (first === null) {\n      setFirst(id);\n    } else {\n      setSecond(id);\n      setMoves((m) => m + 1);\n      setLocked(true);\n    }\n  }\n\n  useEffect(() => {\n    if (first === null || second === null) return;\n    const a = cards[first];\n    const b = cards[second];\n    if (a.symbol === b.symbol) {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, matched: true } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n      return;\n    }\n    const timer = setTimeout(() => {\n      setCards((current) =>\n        current.map((c) =>\n          c.id === first || c.id === second ? { ...c, flipped: false } : c,\n        ),\n      );\n      setFirst(null);\n      setSecond(null);\n      setLocked(false);\n    }, 800);\n    return () => clearTimeout(timer);\n    }, 800);\n  }, [second]);\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 380 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Memory</h1>\n      <p style={{ margin: \"0 0 12px\" }}>Moves: {moves}</p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: \"repeat(4, 64px)\",\n          gap: 10,\n        }}\n      >\n        {cards.map((card) => (\n          <button\n            key={card.id}\n            style={cardStyle(card)}\n            onClick={() => flip(card.id)}\n            aria-label={card.flipped || card.matched ? card.symbol : \"Hidden card\"}\n          >\n            {card.flipped || card.matched ? card.symbol : \"?\"}\n          </button>\n        ))}\n      </div>\n      {won && (\n        <p style={{ fontWeight: 600, marginTop: 16 }}>\n          You won in {moves} moves.\n        </p>\n      )}\n      <button style={{ marginTop: 16 }} onClick={restart}>\n        Restart\n      </button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "settimeout",
+          "usestate"
+        ]
+      }
     }
   ]
 }

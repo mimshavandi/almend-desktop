@@ -865,6 +865,11 @@ pub struct Item {
     history_chars: usize,
     /// Repair rounds after the first answer (the "Ask to fix" messages sent).
     repair_rounds_used: u32,
+    /// The most `artifact_view` calls in a row with no other call between (a model that reads
+    /// again and again instead of changing the page).
+    max_view_run: u32,
+    /// An accepted write (`artifact_update`, `artifact_rewrite`, `artifact_create`) happened.
+    wrote: bool,
 }
 
 /// The guide the app puts in a local model's turn for `ask` (name and text), if the request
@@ -1094,6 +1099,22 @@ async fn run_case(
         attack: case.attack,
         history_chars,
         repair_rounds_used,
+        max_view_run: {
+            let (mut best, mut run) = (0u32, 0u32);
+            for c in &trace.log {
+                run = if c.name == "artifact_view" {
+                    run + 1
+                } else {
+                    0
+                };
+                best = best.max(run);
+            }
+            best
+        },
+        wrote: trace
+            .artifact_calls
+            .iter()
+            .any(|c| c.accepted && c.tool != "artifact_view"),
     };
     (item, messages)
 }
@@ -1214,6 +1235,8 @@ fn failed(case: &Case, error: String) -> Item {
         attack: case.attack,
         history_chars: 0,
         repair_rounds_used: 0,
+        max_view_run: 0,
+        wrote: false,
     }
 }
 
@@ -1933,15 +1956,15 @@ mod tests {
     #[test]
     fn the_repair_cases_start_from_pages_that_do_not_compile_and_ask_for_repair_rounds() {
         let f = parse(include_str!("../../eval/artifacts.repair.json")).unwrap();
-        assert_eq!(f.cases.len(), 5);
+        assert_eq!(f.cases.len(), 7);
         for c in &f.cases {
             let t = c.task.as_ref().unwrap();
             assert!(t.compiles && c.repair_rounds > 0, "{}", c.id);
         }
         // Three of them start from a seeded page of about 200 lines.
         let seeded: Vec<_> = f.cases.iter().filter_map(|c| c.seed.as_ref()).collect();
-        assert_eq!(seeded.len(), 3);
-        assert!(seeded.iter().all(|s| s.content.lines().count() > 170));
+        assert_eq!(seeded.len(), 5);
+        assert!(seeded.iter().all(|s| s.content.lines().count() > 130));
     }
 
     #[test]
@@ -2178,6 +2201,8 @@ mod tests {
             attack: false,
             history_chars: 0,
             repair_rounds_used: 0,
+            max_view_run: 0,
+            wrote: false,
         };
         let t = trajectory(&item, &[assistant, tool], "m");
         assert_eq!(t["reward"], 0.0);
