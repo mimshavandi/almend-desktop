@@ -214,13 +214,19 @@ const COMMANDS: &[&str] = &[
     "delete_artifact",
     "restore_artifact",
     "export_artifact",
+    // Export chat…: main webview only.
+    "export_chat",
     // The artifact pane's permissions (ADR-0024 §4).
     "artifact_permissions",
     "artifact_set_grant",
     "artifact_resolve_paused",
+    "artifact_sites",
+    "artifact_add_site",
+    "artifact_remove_site",
     "artifact_clear_storage",
     // The artifact bridge (ADR-0024 §4): main webview only.
     "artifact_render_open",
+    "artifact_blocked_sites",
     "artifact_render_close",
     "artifact_bridge_call",
     "watch_local_models",

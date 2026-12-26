@@ -1270,6 +1270,29 @@ function Shell({
     if (chat.conversationId !== null) await api.stopGeneration(chat.conversationId);
   }, [api, chat.conversationId]);
 
+  // Export chat…: the host asks where, so the page never holds a path. A refusal (an answer
+  // still being written) is thrown to the menu, which says "Couldn't export the chat" with the
+  // reason; closing the folder dialog says nothing.
+  const exportChat = useCallback(
+    async (c: Conversation) => {
+      const r = await api.exportChat(c.id);
+      if (r.status === "cancelled") return;
+      const where = `Saved “${c.title}” in ${r.place ?? "the folder you chose"}`;
+      const safe = r.made_safe ? ". A file name was changed to be safe" : "";
+      // An artifact left out is said, with where to read which: nothing is dropped quietly.
+      if (r.skipped > 0) {
+        toast({
+          tone: "warning",
+          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} exported: a file in them can't be saved or read. chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
+          duration: 12_000,
+        });
+        return;
+      }
+      toast({ tone: "success", title: `${where}${safe}` });
+    },
+    [api, toast],
+  );
+
   // Delete acts at once (soft delete in the store) and offers Undo for 10 s; the store
   // purges deleted chats on the next start.
   const remove = useCallback(
@@ -1796,6 +1819,7 @@ function Shell({
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
               onNewProject={() => newProjectFor(chat.conversationId)}
+              onExport={() => (activeConversation === undefined ? Promise.resolve() : exportChat(activeConversation))}
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
@@ -1879,6 +1903,7 @@ function Shell({
           onNewIncognito={newIncognito}
           onOpen={(id) => void open(id)}
           onDelete={(c) => void remove(c)}
+          onExport={exportChat}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
           onNewProject={(c) => newProjectFor(c.id)}

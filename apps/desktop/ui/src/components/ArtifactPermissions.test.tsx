@@ -10,10 +10,11 @@ import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
 
-function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant[]; failSave?: boolean } = {}) {
+function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant[]; failSave?: boolean; sites?: string[]; blocked?: string[] } = {}) {
   const calls: string[] = [];
   let grants = opts.grants ?? [];
   let used = opts.used ?? 0;
+  let sites = (opts.sites ?? []).map((host) => ({ host, added_at: "2026-12-20T10:00:00Z" }));
   const api: ArtifactPermissionsProps["api"] = {
     artifactPermissions: async (): Promise<ArtifactPermissionsView> => {
       calls.push("read");
@@ -42,6 +43,20 @@ function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant
       grants = grants.map((g) => (g.paused ? { ...g, paused: false, allowed: keep } : g));
       return was;
     },
+    artifactSites: async () => sites,
+    artifactAddSite: async (_c, _a, site: string, understood: boolean) => {
+      calls.push(`add ${site} understood=${understood}`);
+      if (site === "bad") throw { code: "invalid_input", message: "That isn't a site name." };
+      const s = { host: site, added_at: "2026-12-23T10:00:00Z" };
+      sites = [...sites, s];
+      return s;
+    },
+    artifactRemoveSite: async (_c, _a, host: string) => {
+      calls.push(`remove ${host}`);
+      sites = sites.filter((s) => s.host !== host);
+      return true;
+    },
+    artifactBlockedSites: async () => opts.blocked ?? [],
     artifactClearStorage: async () => {
       calls.push("clear");
       used = 0;
@@ -49,6 +64,13 @@ function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant
     },
   };
   return { api, calls };
+}
+
+/** The red button of the second step stays disabled for a moment (the key guard): wait, then press. */
+async function allowSite(host: string) {
+  const b = await screen.findByRole("button", { name: `Allow ${host}` });
+  await waitFor(() => expect((b as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(b);
 }
 
 type Props = Omit<ArtifactPermissionsProps, "openRequest" | "menuTrigger" | "onSummary">;
@@ -398,6 +420,88 @@ describe("ArtifactPermissions", () => {
     const { barSlot } = setup(api);
     fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
     expect(within(await screen.findByRole("dialog")).getByText("Full: 5 MB of 5 MB.")).toBeTruthy();
+  });
+});
+
+describe("ArtifactPermissions sites", () => {
+  const on: ArtifactGrant = { capability: "network", allowed: true, paused: false, decided_at: "2026-12-20T10:00:00Z" };
+
+  it("asks for sites in plain words, with no site until the person adds one", async () => {
+    const { api } = fake();
+    const { noticeSlot } = setup(api, { asks: ["network"] });
+    const region = await within(noticeSlot).findByRole("region", { name: "What this artifact asks for" });
+    expect(within(region).getByText(/Send and receive data with sites you choose\./)).toBeTruthy();
+    expect(within(region).getByRole("button", { name: "Allow: Reach sites" })).toBeTruthy();
+  });
+
+  it("adds a site only after the second step, which starts on Keep it off", async () => {
+    const { api, calls } = fake({ grants: [on] });
+    const { barSlot, events } = setup(api, { asks: ["network"] });
+    fireEvent.click(await within(barSlot).findByTestId("artifact-permissions-open"));
+    const dialog = await screen.findByTestId("artifact-permissions-dialog");
+    expect(within(dialog).getByText("No sites allowed.")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Add a site"), { target: { value: "api.example.com" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add site…" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(calls.some((c) => c.startsWith("add"))).toBe(false);
+    expect(within(confirm).getByText(/will receive what this artifact sends/)).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Keep it off");
+    await waitFor(() => expect((within(confirm).getByRole("button", { name: "Allow api.example.com" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Allow api.example.com" }));
+    await waitFor(() => expect(calls).toContain("add api.example.com understood=true"));
+    await waitFor(() => expect(events).toContain("reload"));
+  });
+
+  it("shows the field's own error and saves nothing when the site isn't one", async () => {
+    const { api } = fake({ grants: [on] });
+    const { barSlot } = setup(api, { asks: ["network"] });
+    fireEvent.click(await within(barSlot).findByTestId("artifact-permissions-open"));
+    const dialog = await screen.findByTestId("artifact-permissions-dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add site…" }));
+    expect(await within(dialog).findByText("Type a site name, such as api.example.com.")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Add a site"), { target: { value: "bad" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add site…" }));
+    await allowSite("bad");
+    expect(await within(dialog).findByText("That isn't a site name.")).toBeTruthy();
+  });
+
+  it("removes a site at once, with Undo, and the list is paused for a model's version", async () => {
+    const { api, calls } = fake({ grants: [on], sites: ["api.example.com"] });
+    const { barSlot, events } = setup(api, { asks: ["network"] });
+    fireEvent.click(await within(barSlot).findByTestId("artifact-permissions-open"));
+    const dialog = await screen.findByTestId("artifact-permissions-dialog");
+    expect(within(dialog).getByText("1 of 10")).toBeTruthy();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Remove api.example.com" }));
+    await waitFor(() => expect(calls).toContain("remove api.example.com"));
+    await waitFor(() => expect(events).toContain("reload"));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(calls).toContain("add api.example.com understood=true"));
+  });
+
+  it("a paused list can't be changed", async () => {
+    const paused: ArtifactGrant = { ...on, paused: true };
+    const { api } = fake({ grants: [paused], sites: ["api.example.com"] });
+    const { barSlot } = setup(api, { asks: ["network"] });
+    fireEvent.click(await within(barSlot).findByTestId("artifact-permissions-open"));
+    const dialog = await screen.findByTestId("artifact-permissions-dialog");
+    expect((await within(dialog).findByRole("button", { name: "Add site…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("button", { name: "Remove api.example.com" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("tells once what the page asked for that isn't on the list, with Add and Keep it blocked", async () => {
+    const { api, calls } = fake({ grants: [on], blocked: ["a.example.com", "b.example.com", "c.example.com"] });
+    const { noticeSlot } = setup(api, { asks: ["network"] });
+    const notice = await within(noticeSlot).findByTestId("artifact-sites-notice");
+    expect(notice.textContent).toContain("tried to reach a.example.com and 2 more");
+    expect(within(notice).getByRole("button", { name: "Review sites…" })).toBeTruthy();
+    fireEvent.click(within(notice).getByRole("button", { name: "Add a.example.com…" }));
+    await allowSite("a.example.com");
+    await waitFor(() => expect(calls).toContain("add a.example.com understood=true"));
+    cleanup();
+    const again = fake({ grants: [on], blocked: ["a.example.com"] });
+    const s2 = setup(again.api, { asks: ["network"] });
+    fireEvent.click(await within(await within(s2.noticeSlot).findByTestId("artifact-sites-notice")).findByText("Keep it blocked"));
+    await waitFor(() => expect(within(s2.noticeSlot).queryByTestId("artifact-sites-notice")).toBeNull());
   });
 });
 
