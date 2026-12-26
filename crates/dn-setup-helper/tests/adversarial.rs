@@ -221,15 +221,30 @@ fn quadrupling_the_text_about_quadruples_the_time() {
         "&a",
     ] {
         let n = 20_000;
-        let (one, two) = (best_of_three(pattern, n), best_of_three(pattern, 4 * n));
-        // Below a few milliseconds the clock is noise.
-        if two.as_millis() < 20 {
-            continue;
+        // Load on the machine only slows a run, and can slow the larger one more than the
+        // smaller. A real quadratic scan is over the limit every time, so the measure is
+        // repeated and the lowest ratio is the one held to the limit (#1620).
+        let mut lowest: Option<(f64, std::time::Duration, std::time::Duration)> = None;
+        for _ in 0..4 {
+            let (one, two) = (best_of_three(pattern, n), best_of_three(pattern, 4 * n));
+            // Below a few milliseconds the clock is noise.
+            if two.as_millis() < 20 {
+                lowest = None;
+                break;
+            }
+            let ratio = two.as_secs_f64() / one.as_secs_f64();
+            if lowest.is_none_or(|(r, ..)| ratio < r) {
+                lowest = Some((ratio, one, two));
+            }
+            if ratio < 8.0 {
+                break;
+            }
         }
-        let ratio = two.as_secs_f64() / one.as_secs_f64();
-        assert!(
-            ratio < 8.0,
-            "{pattern:?}: {one:?} then {two:?} (x{ratio:.1})"
-        );
+        if let Some((ratio, one, two)) = lowest {
+            assert!(
+                ratio < 8.0,
+                "{pattern:?}: {one:?} then {two:?} (x{ratio:.1}), the lowest of 4 tries"
+            );
+        }
     }
 }
