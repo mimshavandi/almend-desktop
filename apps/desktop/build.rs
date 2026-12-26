@@ -214,6 +214,8 @@ const COMMANDS: &[&str] = &[
     "delete_artifact",
     "restore_artifact",
     "export_artifact",
+    // Export chat…: main webview only.
+    "export_chat",
     // The artifact pane's permissions (ADR-0024 §4).
     "artifact_permissions",
     "artifact_set_grant",

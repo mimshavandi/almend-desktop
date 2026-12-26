@@ -1507,6 +1507,7 @@ export function createMockApi(): Api {
       deleted.delete(cid);
       return null;
     },
+    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false, skipped: 0 }),
     discardIncognitoChat: async (cid) => {
       const c = convs.find((x) => x.id === cid);
       if (c === undefined) throw { code: "not_found", message: `conversation ${cid}` };

@@ -4,6 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFilter,
+  ChatExportResult,
   ActivityView,
   NodeActivityStatus,
   FreePlanPreset,
@@ -291,6 +292,7 @@ interface Commands {
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
+  export_chat: { args: { conversationId: Id }; ret: ChatExportResult };
   discard_incognito_chat: { args: { conversationId: Id }; ret: null };
   list_skills: { args: Record<string, never>; ret: SkillInfo[] };
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
@@ -681,6 +683,7 @@ export const api = {
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
+  exportChat: (conversationId: Id) => call("export_chat", { conversationId }),
   /** Deletes an incognito chat for good, with what it kept: no Undo. Any other chat is refused. */
   discardIncognitoChat: (conversationId: Id) => call("discard_incognito_chat", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),

@@ -18,6 +18,7 @@ pub mod artifact_net;
 pub mod artifacts;
 pub mod blocks;
 pub mod chat;
+pub mod chat_export;
 pub mod chat_files;
 pub mod chat_profile;
 pub mod chat_search;
@@ -813,6 +814,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::delete_artifact,
             commands::restore_artifact,
             artifact_export::export_artifact,
+            chat_export::export_chat,
             commands::artifact_permissions,
             commands::artifact_set_grant,
             commands::artifact_resolve_paused,
