@@ -79,6 +79,7 @@ import type {
   MemoryWhy,
   ProjectSummary,
   ModelCatalog,
+  ThinkingLevel,
   ModelContext,
   RemoteServerStatus,
   ServerAddress,
@@ -301,6 +302,8 @@ interface Commands {
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
+  get_chat_thinking: { args: { conversationId: Id }; ret: ThinkingLevel | null };
+  set_chat_thinking: { args: { conversationId: Id; level: ThinkingLevel | null }; ret: null };
   set_chat_model: { args: { conversationId: Id; model: string }; ret: ModelSwitched };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
   get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
@@ -701,6 +704,11 @@ export const api = {
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>
     call("set_chat_skill", { conversationId, skill }),
+  /** The thinking level chosen for this chat; `null` = none chosen (the default for new chats, or Auto). */
+  getChatThinking: (conversationId: Id) => call("get_chat_thinking", { conversationId }),
+  /** Applies from the chat's next answer on; `null` = none chosen. */
+  setChatThinking: (conversationId: Id, level: ThinkingLevel | null) =>
+    call("set_chat_thinking", { conversationId, level }),
   /** Gives this chat another model (#878); the Chat slot stays the default for new chats. */
   setChatModel: (conversationId: Id, model: string) =>
     call("set_chat_model", { conversationId, model }),
