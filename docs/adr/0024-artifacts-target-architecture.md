@@ -1087,7 +1087,19 @@ The limit is a start value, a constant (`REWRITE_SMALL_LINES`) that the eval can
 
 ### F.4 Measured
 
-`dn eval artifacts` with the cases in `apps/cli/eval/artifacts.edit.json` (a fix to an artifact of 124 lines and one of 160 lines with tab indentation, and a request after five versions), before and after this change. See the numbers in the pull request for this amendment.
+`dn eval artifacts` with the cases in `apps/cli/eval/artifacts.edit.json` (four cases, three runs each), Qwen3-8B Q4_K_M, the model's own sampling, on one Mac. The "before" is the build from before this amendment run with the guides of today, because that build's guide folder no longer existed; it is not a pure before.
+
+| Case | Before | After |
+|---|---|---|
+| `fix-arrows` (124 lines) | 3/3 | 3/3 |
+| `fix-tab-indented` (160 lines, tabs) | 0/3 | 3/3 |
+| `context-five-versions` ("Change the title to Quarterly Plan." after five versions) | 3/3 | 0/3 |
+| `change-not-create` | 3/3 | 3/3 |
+| Total | 9/12 | 9/12 |
+
+What moved: the model now views the large page before it patches it, and so finds the line it wants (`fix-tab-indented`). On `context-five-versions` the page is under `REWRITE_SMALL_LINES`, so neither the limit nor the guides kept it from rewriting. It chose `artifact_update` and then either patched only `<title>` (the case wants the visible `<h1>` changed too) or sent `old_str` "Weekly plan", which matches in both places, got the "matches 2 times" error and ended its turn with a reply instead of calling again. Before the amendment it rewrote the whole page, which changes both places by construction.
+
+The match error now lists the matching lines, so a call that fails on ambiguity shows where each match is. With that, the model no longer stops on the error, but in three of three runs it patches `<title>` only, so the case still fails (0/3, and the other three cases unchanged). An added guide sentence about changing every place a title appears did not change that and is not kept. The limit of 150 lines is not moved by this measure: it would need cases that differ in size to tell.
 
 ### F.5 Not changed
 
