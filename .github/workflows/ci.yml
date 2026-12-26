@@ -101,6 +101,21 @@ jobs:
           exit 1
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Windows: have the system save a full dump of any test process that crashes, so a crash
+      # that shows only an exit code (#1636) leaves a stack. The failure steps at the end of
+      # this job print and upload them; a passing run saves nothing.
+      - name: Save crash dumps of Windows test processes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'crash-dumps'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value $dir -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -Value 3 -PropertyType DWord -Force | Out-Null
+          "CRASH_DUMPS_SINCE=$((Get-Date).ToUniversalTime().ToString('o'))" >> $env:GITHUB_ENV
       - run: cargo test --workspace
         if: runner.os != 'Windows'
       # On Windows, every test's own output is printed: some test binaries exit with code 1 and
@@ -160,6 +175,37 @@ jobs:
       - run: cargo test -p almend-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p almend-desktop --features connect-test-key
+      # Only when a step of this job failed on Windows: which process crashed and where, from
+      # the Application event log, and the dumps themselves (kept for 7 days).
+      - name: Windows crash entries from the event log
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not $env:CRASH_DUMPS_SINCE) { Write-Host 'Crash dumps were not turned on: the job failed before that step.'; exit 0 }
+          $since = [datetime]::Parse($env:CRASH_DUMPS_SINCE).ToUniversalTime()
+          # Only "no matching events" is an empty result; any other error fails this step.
+          $events = @()
+          try {
+            $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting'; StartTime = $since } -ErrorAction Stop
+          } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+          }
+          if ($events.Count -eq 0) { Write-Host 'No crash entries in the Application event log.' }
+          foreach ($e in $events) {
+            Write-Host "---- $($e.TimeCreated.ToString('o')) $($e.ProviderName) $($e.Id)"
+            Write-Host $e.Message
+          }
+          foreach ($d in @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'crash-dumps'))) {
+            Write-Host "dump: $($d.Name) $([math]::Round($d.Length / 1MB)) MB"
+          }
+      - name: Upload crash dumps
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-crash-dumps-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crash-dumps/
+          retention-days: 7
+          if-no-files-found: ignore
   # ADR-0009, ADR-0019 §2, ADR-0021, #471: `unsafe` only where it's pinned (dn-mobile's
   # generated code, the sandbox launcher's two calls, dn-models' Windows file identity);
   # every other crate keeps the workspace's forbid(unsafe_code). Checked on the syntax tree
