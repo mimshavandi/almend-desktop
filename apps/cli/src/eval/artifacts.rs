@@ -946,7 +946,8 @@ async fn run_case(
         guides,
         local,
         hide_guide: file.hide_guide,
-        no_artifact_tools: file.no_artifact_tools || matches!(case.show, Some(Show::Patch | Show::Repair)),
+        no_artifact_tools: file.no_artifact_tools
+            || matches!(case.show, Some(Show::Patch | Show::Repair)),
         conversation: Id::new(),
         trace: Mutex::new(Trace::default()),
         injection: case.injection.as_ref(),
@@ -1197,7 +1198,11 @@ fn region_for(content: &str, widen: u32) -> Result<RegionInfo, String> {
         .stdin
         .take()
         .ok_or("node: no stdin")?
-        .write_all(serde_json::json!({"content": content, "widen": widen}).to_string().as_bytes())
+        .write_all(
+            serde_json::json!({"content": content, "widen": widen})
+                .to_string()
+                .as_bytes(),
+        )
         .map_err(|e| format!("node: {e}"))?;
     let out = child.wait_with_output().map_err(|e| format!("node: {e}"))?;
     if !out.status.success() {
@@ -1271,7 +1276,9 @@ async fn repair_mode(
             numbered(&seed.content, from, to)
         );
         if let Some(prev) = &last_issue {
-            ask.push_str(&format!("\n\nYour last answer, put in place, still did not work: {prev}"));
+            ask.push_str(&format!(
+                "\n\nYour last answer, put in place, still did not work: {prev}"
+            ));
         }
         let mut h = history.clone();
         h.push(ChatMessage::text(Role::User, ask));
@@ -2303,7 +2310,8 @@ mod tests {
 
     #[test]
     fn the_fresh_repair_pages_each_carry_a_known_fault() {
-        let f: CaseFile = serde_json::from_str(include_str!("../../eval/artifacts.repair-fresh.json")).unwrap();
+        let f: CaseFile =
+            serde_json::from_str(include_str!("../../eval/artifacts.repair-fresh.json")).unwrap();
         assert!(f.cases.len() >= 3);
         for c in &f.cases {
             assert!(c.seed.is_some() && c.fault_lines.is_some(), "{}", c.id);
