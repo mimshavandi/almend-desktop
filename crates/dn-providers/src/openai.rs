@@ -187,7 +187,13 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             url: format!("{}/chat/completions", inner.base),
             headers: OpenAi(inner.clone()).headers(),
             body: Some(body),
-            optional: OPTIONAL.to_vec(),
+            // Kimi's thinking and limit fields are never dropped and retried: a refused
+            // effort would then run at Moonshot's default (max) without a word.
+            optional: if moonshot {
+                vec![OptionalParam::new("stream_options")]
+            } else {
+                OPTIONAL.to_vec()
+            },
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;

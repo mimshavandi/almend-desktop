@@ -246,3 +246,18 @@ fn thinking_levels_per_kimi_model() {
     assert!(l("kimi-k2.7-code").is_empty());
     assert!(l("moonshot-v1-8k").is_empty());
 }
+
+/// A refused effort fails clearly: never dropped and sent again at Moonshot's default (max).
+#[tokio::test]
+async fn a_refused_effort_is_not_retried_without_it() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"error":{"message":"invalid reasoning_effort for this model","type":"invalid_request_error"}}"#,
+    )])
+    .await;
+    let mut req = request("kimi-k3");
+    req.thinking = Some(ThinkingLevel::Low);
+    assert!(run(&srv.base, req).await.is_err());
+    assert_eq!(srv.requests().len(), 1);
+}
