@@ -183,15 +183,26 @@ jobs:
         run: |
           if (-not $env:CRASH_DUMPS_SINCE) { Write-Host 'Crash dumps were not turned on: the job failed before that step.'; exit 0 }
           $since = [datetime]::Parse($env:CRASH_DUMPS_SINCE).ToUniversalTime()
-          $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting'; StartTime = $since } -ErrorAction SilentlyContinue
-          if (-not $events) { Write-Host 'No crash entries in the Application event log.' }
-          $events | ForEach-Object { Write-Host "---- $($_.TimeCreated.ToString('o')) $($_.ProviderName) $($_.Id)"; Write-Host $_.Message }
-          Get-ChildItem (Join-Path $env:RUNNER_TEMP 'crash-dumps') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "dump: $($_.Name) $([math]::Round($_.Length / 1MB)) MB" }
+          # Only "no matching events" is an empty result; any other error fails this step.
+          $events = @()
+          try {
+            $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting'; StartTime = $since } -ErrorAction Stop
+          } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+          }
+          if ($events.Count -eq 0) { Write-Host 'No crash entries in the Application event log.' }
+          foreach ($e in $events) {
+            Write-Host "---- $($e.TimeCreated.ToString('o')) $($e.ProviderName) $($e.Id)"
+            Write-Host $e.Message
+          }
+          foreach ($d in @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'crash-dumps'))) {
+            Write-Host "dump: $($d.Name) $([math]::Round($d.Length / 1MB)) MB"
+          }
       - name: Upload crash dumps
         if: failure() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: windows-crash-dumps
+          name: windows-crash-dumps-${{ github.run_attempt }}
           path: ${{ runner.temp }}/crash-dumps/
           retention-days: 7
           if-no-files-found: ignore
