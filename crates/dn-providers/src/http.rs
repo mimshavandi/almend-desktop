@@ -179,13 +179,25 @@ fn schema_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<
 /// A reasoning effort the model refused (#699). Never retried without it: the provider's
 /// default effort could turn thinking back on.
 fn effort_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<CoreError> {
-    let effort = get_path(body, "reasoning.effort")?.as_str()?;
+    // OpenAI's Responses API nests it; Chat Completions (Moonshot) has it at the top. A
+    // server whose `reasoning_effort` is optional has dropped it before this runs.
+    let (effort, top) = match get_path(body, "reasoning.effort") {
+        Some(e) => (e.as_str()?, false),
+        None => (get_path(body, "reasoning_effort")?.as_str()?, true),
+    };
     if !error_text.to_ascii_lowercase().contains("reasoning") {
         return None;
     }
     let model = body["model"].as_str().unwrap_or("this model");
+    let message = if top {
+        format!(
+            "{model} refused the thinking level `{effort}`. Choose another level for this chat."
+        )
+    } else {
+        format!("{model} refused the reasoning effort `{effort}`. Choose another model.")
+    };
     Some(unavailable(
-        format!("{model} refused the reasoning effort `{effort}`. Choose another model."),
+        message,
         format!(
             "{provider_id}: reasoning effort `{effort}` rejected (HTTP 400{})",
             error_label(error_text)

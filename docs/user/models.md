@@ -3,7 +3,7 @@
 Almend Desktop doesn't come with a model. Add one in **Settings → Models**, in either of two ways:
 
 - **On this device:** download an open model and run it on your computer. Nothing you type leaves your computer.
-- **Your own key:** add an API key for Anthropic, OpenAI or Google Gemini. Your messages go to that provider under your account with them.
+- **Your own key:** add an API key for Anthropic, OpenAI, Google Gemini or Moonshot (Kimi). Your messages go to that provider under your account with them.
 
 You can do both and switch between them.
 
@@ -83,7 +83,7 @@ Each model on this device writes its prompts with its own chat template. The tem
 
 ## Your own key
 
-On the **Providers** tab there's a field for each provider: Anthropic, OpenAI and Google Gemini.
+On the **Providers** tab there's a field for each provider: Anthropic, OpenAI, Google Gemini and Moonshot (Kimi).
 
 1. Get an API key from the provider's website.
 2. Paste it into the provider's field and select **Save key**.
@@ -97,6 +97,18 @@ Once a key is saved, Almend asks the provider which models your key can use and 
 If a model you chose (for a chat, or as a task's default) isn't in the provider's list for your key, it stays where you chose it, marked **No longer offered by** the provider, or **Still listing** while the first list is on its way. Almend never switches to another model on its own: sending with it fails with that reason and a way to choose another model.
 
 Using a provider's model costs whatever that provider charges your account.
+
+### Moonshot (Kimi)
+
+A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi models your account can use.
+
+- **Kimi K3** always thinks. Its thinking level sets how much: Low, High or Max (the most expensive). With the level on Auto, Almend asks for High. Where Almend would otherwise turn thinking off (for example, for a chat's title), K3 thinks at Low, its minimum.
+- **Kimi K2.6** thinks unless you set its thinking level to Off (its instant mode).
+- **Kimi K2.7 Code** always thinks, and has no thinking level.
+
+While a Kimi model works through tool calls in one answer, Almend sends its reasoning back with each step, as Moonshot asks. Reasoning from earlier answers isn't kept, so it isn't sent again.
+
+Moonshot's developer terms say it may use what you send to improve its services. Read them before you add a key.
 
 ### Let a model search the web
 

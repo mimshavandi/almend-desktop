@@ -69,6 +69,8 @@ pub fn chat_models(kind: ProviderKind, models: Vec<ModelInfo>) -> Vec<ModelInfo>
                 m.methods.iter().any(|x| x == "generateContent") && !has_word(&m.id, NOT_CHAT_WORDS)
             }
             ProviderKind::OpenAiCompatible => m.embedding != Some(true),
+            // Moonshot lists only its chat models.
+            ProviderKind::Moonshot => true,
         })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));

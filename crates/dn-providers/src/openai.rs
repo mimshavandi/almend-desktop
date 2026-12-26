@@ -8,8 +8,8 @@ use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
 use dn_core::chat::{
-    ChatMessage, ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall,
-    Usage,
+    ChatMessage, ChatModel, ChatRequest, EventStream, FinishReason, ProviderState, Role,
+    StreamEvent, ToolCall, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -51,7 +51,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let reasoning = is_reasoning_model(model);
     let mut b = json!({
         "model": model,
-        "messages": req.messages.iter().map(message).collect::<Vec<_>>(),
+        "messages": req.messages.iter().map(|m| message(inner, model, m)).collect::<Vec<_>>(),
         "stream": true,
         "stream_options": {"include_usage": true},
     });
@@ -78,6 +78,10 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             "response_format".into(),
             json!({"type": "json_schema", "json_schema": {"name": "response", "schema": schema}}),
         );
+    }
+    if inner.cfg.kind == ProviderKind::Moonshot {
+        crate::moonshot::apply(inner, model, req, o);
+        return b;
     }
     // Local servers: each family has its own switch, driven by the same policy. These go
     // with every request (on or off), so the server's default never decides.
@@ -120,7 +124,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     b
 }
 
-fn message(m: &ChatMessage) -> Value {
+fn message(inner: &Inner, model: &str, m: &ChatMessage) -> Value {
     match m.role {
         Role::System => json!({"role": "system", "content": text_of(&m.content)}),
         Role::User => json!({"role": "user", "content": text_of(&m.content)}),
@@ -137,6 +141,11 @@ fn message(m: &ChatMessage) -> Value {
                             "function": {"name": c.name, "arguments": c.arguments.to_string()}})
                     })
                     .collect();
+            }
+            if inner.cfg.kind == ProviderKind::Moonshot
+                && let Some(r) = crate::moonshot::reasoning_of(inner, model, m)
+            {
+                v["reasoning_content"] = r;
             }
             v
         }
@@ -164,18 +173,33 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         }
         let model = inner.model_id(&req)?;
         crate::thinking::chosen(inner.cfg.kind, &id, &model, &req)?;
+        let body = body(&inner, &model, &req);
+        let moonshot = inner.cfg.kind == ProviderKind::Moonshot;
+        let level = if moonshot {
+            crate::moonshot::sent(&body)
+        } else {
+            None
+        };
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
             method: reqwest::Method::POST,
             url: format!("{}/chat/completions", inner.base),
             headers: OpenAi(inner.clone()).headers(),
-            body: Some(body(&inner, &model, &req)),
-            optional: OPTIONAL.to_vec(),
+            body: Some(body),
+            // Kimi's thinking and limit fields are never dropped and retried: a refused
+            // effort would then run at Moonshot's default (max) without a word.
+            optional: if moonshot {
+                vec![OptionalParam::new("stream_options")]
+            } else {
+                OPTIONAL.to_vec()
+            },
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
         let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
+        // Kimi's reasoning for this turn, sent back with its tool calls.
+        let mut reasoning = String::new();
         let mut finish = None;
         // `[DONE]` or a `finish_reason` ends a complete stream; EOF before either is a cut-off.
         let mut terminal = false;
@@ -205,6 +229,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             let delta = &choice["delta"];
             for key in ["reasoning_content", "reasoning"] {
                 if let Some(t) = delta[key].as_str().filter(|t| !t.is_empty()) {
+                    if moonshot {
+                        reasoning.push_str(t);
+                    }
                     emit(&tx, StreamEvent::ReasoningDelta { text: t.into() }).await?;
                 }
             }
@@ -260,6 +287,16 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             (false, Some(f)) => f,
             (false, None) => FinishReason::Stop,
         };
+        // Only a turn that returned reasoning has any to send back.
+        if moonshot && any_call && !reasoning.is_empty() {
+            let state = ProviderState {
+                provider_id: id.clone(),
+                model_id: model.clone(),
+                data: json!({"reasoning_content": reasoning}),
+            };
+            emit(&tx, StreamEvent::ProviderState { state }).await?;
+        }
+        usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())
     }

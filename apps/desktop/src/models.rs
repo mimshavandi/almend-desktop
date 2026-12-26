@@ -587,6 +587,12 @@ pub const PROVIDERS: &[ProviderDef] = &[
         terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
     },
+    ProviderDef {
+        id: "moonshot",
+        name: "Moonshot (Kimi)",
+        terms_url: "https://platform.kimi.ai/docs/agreement/modeluse",
+        kind: ProviderKind::Moonshot,
+    },
 ];
 
 /// The thinking levels a chat on `model` can pick: the same lists the model list shows. Empty: the
