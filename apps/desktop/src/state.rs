@@ -92,6 +92,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
     vec![
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
+        MigrationSet::new("app_chat_thinking", crate::chat_thinking::migrations()),
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
         MigrationSet::new("tool_result", dn_tools::results::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
@@ -248,6 +249,8 @@ pub struct AppState {
     data_dir: Option<std::path::PathBuf>,
     /// The sandbox launcher to use; the one next to this program unless a test sets another.
     sandbox_launcher: Option<std::path::PathBuf>,
+    /// Reads the documents attached to chats, in a helper process (#1190).
+    pub docs: dn_docs::Client,
     /// The sandbox for local tool servers (ADR-0021 Amendment A), checked on first use.
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
@@ -403,6 +406,10 @@ fn forget_chat_data(
         tracing::warn!("could not forget the skill of a deleted chat: {e}");
         failed.push("its skill");
     }
+    if let Err(e) = crate::chat_thinking::forget_chat(conn, id) {
+        tracing::warn!("could not forget the thinking level of a deleted chat: {e}");
+        failed.push("its thinking level");
+    }
     if let Err(e) = crate::runs::forget_chat(conn, id) {
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
@@ -485,6 +492,7 @@ impl AppState {
             local_servers: crate::mcp::local_servers_allowed(),
             data_dir: None,
             sandbox_launcher: crate::sandbox::launcher_path(),
+            docs: crate::docs_reader::client(),
             sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
             node: Default::default(),
@@ -1373,6 +1381,7 @@ impl AppState {
                 let r = store::delete_all(&db)
                     .and_then(|()| settings::delete_all(&db))
                     .and_then(|()| crate::skills::delete_all(&db))
+                    .and_then(|()| crate::chat_thinking::delete_all(&db))
                     .and_then(|()| crate::runs::delete_all(&db))
                     .and_then(|()| crate::chat_files::delete_all(&db, self.chat_files_root()));
                 let artifacts = dn_artifacts::ArtifactStore::new(&db).delete_all();
@@ -2458,6 +2467,12 @@ mod tests {
                     )
                     .unwrap();
                     crate::skills::set_chat_skill(&c, conv, Some("summarize")).unwrap();
+                    crate::chat_thinking::set_chat_thinking(
+                        &c,
+                        conv,
+                        Some(dn_core::chat::ThinkingLevel::High),
+                    )
+                    .unwrap();
                 }
                 (gone.id, kept.id)
             };
@@ -2474,6 +2489,12 @@ mod tests {
             assert_eq!(arts.list(kept).unwrap().len(), 1);
             assert_eq!(crate::skills::chat_skill(&c, gone).unwrap(), None);
             assert!(crate::skills::chat_skill(&c, kept).unwrap().is_some());
+            assert_eq!(crate::chat_thinking::chat_thinking(&c, gone).unwrap(), None);
+            assert!(
+                crate::chat_thinking::chat_thinking(&c, kept)
+                    .unwrap()
+                    .is_some()
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

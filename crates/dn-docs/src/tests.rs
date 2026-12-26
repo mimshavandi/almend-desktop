@@ -256,7 +256,7 @@ fn an_object_stream_with_an_odd_zlib_header_is_counted_too() {
 #[test]
 fn page_content_that_calls_itself_an_image_still_counts_as_content() {
     // The picture exemption is for pictures: a page's own stream marked /Subtype /Image
-    // must meet the page-content limit (4 MiB), though the raw check passes it as a picture.
+    // must meet the page-content limit (8 MiB), though the raw check passes it as a picture.
     let file = bomb_marked(20, "/Subtype /Image ");
     assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
@@ -427,63 +427,6 @@ fn right_to_left_text_gets_a_note() {
 }
 
 #[test]
-fn a_read_that_takes_too_long_is_given_up_on() {
-    use std::time::Duration;
-    static ROOM: Slots = Slots {
-        live: AtomicUsize::new(0),
-        most: 8,
-        wait: Duration::ZERO,
-    };
-    let slow = within(Duration::from_millis(50), &ROOM, || {
-        std::thread::sleep(Duration::from_secs(2));
-        Ok(())
-    });
-    assert_eq!(slow, Err(DocError::TooSlow));
-    assert_eq!(within(Duration::from_secs(5), &ROOM, || Ok(7)), Ok(7));
-    // A read that panics outside the guards is damaged, not a hang or a crash.
-    let boom: Result<(), DocError> = within(Duration::from_secs(5), &ROOM, || panic!("boom"));
-    assert!(matches!(boom, Err(DocError::Unreadable(_))));
-}
-
-#[test]
-fn reads_given_up_on_still_count_against_the_limit_on_live_threads() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-    static TWO: Slots = Slots {
-        live: AtomicUsize::new(0),
-        most: 2,
-        wait: Duration::from_millis(30),
-    };
-    let (release, hold) = mpsc::channel::<()>();
-    let hold = std::sync::Arc::new(std::sync::Mutex::new(hold));
-    // Two reads that are given up on after 20 ms but keep running.
-    for _ in 0..2 {
-        let hold = hold.clone();
-        let r = within(Duration::from_millis(20), &TWO, move || {
-            let _ = hold.lock().unwrap().recv();
-            Ok(())
-        });
-        assert_eq!(r, Err(DocError::TooSlow));
-    }
-    assert_eq!(
-        within(Duration::from_secs(5), &TWO, || Ok(1)),
-        Err(DocError::Busy)
-    );
-    // Let them end: the room comes back.
-    drop(release);
-    let start = std::time::Instant::now();
-    loop {
-        match within(Duration::from_secs(5), &TWO, || Ok(1)) {
-            Ok(1) => break,
-            Err(DocError::Busy) if start.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
-#[test]
 fn a_read_past_its_deadline_stops_in_its_own_loops() {
     let past = Instant::now() - Duration::from_secs(1);
     assert_eq!(
@@ -535,7 +478,7 @@ fn a_page_packed_with_ascii85_and_flate_is_read_not_refused() {
     // filter must not be charged at the best possible zlib ratio.
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     // Enough varied text that the packed form is over 8 KB: charged at 1032 times its size,
-    // that would pass the 4 MiB page-content limit.
+    // that would pass the 8 MiB page-content limit.
     let mut seed = 12345u32;
     let mut page = String::from(
         "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue of 4.2 million) Tj ET\n",
@@ -794,10 +737,10 @@ fn an_object_stream_hidden_in_another_streams_data_is_found() {
 #[test]
 fn a_bomb_with_a_broken_checksum_still_counts() {
     // The loader keeps what a broken zlib stream gave before it broke; so must the count.
-    let mut file = bomb(8);
+    let mut file = bomb(12);
     let end = file.windows(10).position(|w| w == b"\nendstream").unwrap();
     file[end - 4..end].copy_from_slice(&[0; 4]);
-    // 8 MiB passes the raw check (16 MiB) and fails the page-content limit (4 MiB).
+    // 12 MiB passes the raw check (16 MiB) and fails the page-content limit (8 MiB).
     assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
 
@@ -1122,4 +1065,30 @@ fn a_predictor_row_as_wide_as_memory_is_refused() {
         extract("wide.pdf", &with_object_three(o)),
         Err(DocError::TooMuchData)
     );
+}
+
+#[test]
+fn every_refusal_the_readers_give_is_plain_words_the_app_will_believe() {
+    use crate::helper::plain;
+    let mut seen = 0;
+    let mut check = |got: Result<Extracted, DocError>| {
+        if let Err(DocError::Unreadable(m)) = got {
+            assert!(plain(&m), "{m}");
+            seen += 1;
+        }
+    };
+    check(extract("a.pdf", b"not a pdf"));
+    check(extract("a.docx", b"not a zip"));
+    check(extract("a.pdf", &objstm_bomb("/A [1-2]", 1)));
+    let objs = a_page_and_filler(17);
+    check(extract(
+        "a.pdf",
+        &assemble_with_offset(&objs, 7, |o, _| o + 3),
+    ));
+    check(extract("a.pdf", &with_xref_stream(true)));
+    check(extract(
+        "a.pdf",
+        &assemble(&[b"<< /Length 99999 >>\nstream\nabc\nendstream".to_vec()]),
+    ));
+    assert!(seen >= 5, "{seen}");
 }

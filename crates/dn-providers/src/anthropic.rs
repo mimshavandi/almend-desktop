@@ -19,7 +19,11 @@ use std::sync::Arc;
 pub(crate) struct Anthropic(pub Arc<Inner>);
 
 pub(crate) const API_VERSION: &str = "2023-06-01";
+/// Output limit for a Claude model Almend doesn't know.
 const DEFAULT_MAX_TOKENS: u32 = 8192;
+/// Output limit for Claude models before 4.5, which refuse input plus limit beyond their
+/// 200K window.
+const EARLIER_MAX_TOKENS: u32 = 16_000;
 
 /// `thinking` is never dropped and retried: an Off request could then think, and a refused
 /// setting must fail clearly.
@@ -210,9 +214,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         Some(l) => Some(level_name(l)),
         None => (effort == Effort::Low).then_some("low"),
     };
-    let mut max_tokens = req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+    // Anthropic requires a limit; without one from the caller, the model's own maximum, so
+    // a long answer or a whole file in one tool call isn't cut short.
+    let mut max_tokens = req.max_tokens.unwrap_or_else(|| max_output_tokens(model));
     if thinking && mode == ClaudeThinking::Budget && max_tokens <= budget {
-        max_tokens = budget + req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+        max_tokens = budget + req.max_tokens.unwrap_or_else(|| max_output_tokens(model));
     }
     let mut b = json!({
         "model": model,
@@ -299,6 +305,40 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         o.insert("temperature".into(), crate::f32_json(t));
     }
     b
+}
+
+/// The output limit sent when the caller sets none (Anthropic's models overview): the
+/// model's maximum from Claude 4.5 on (128K for 4.6 and later, 64K for the 4.5 models),
+/// which accept a limit past the context window and stop when it's full. Earlier models
+/// refuse input plus limit beyond the window, so Claude 3.7 to 4.1 get 16K, well inside
+/// it; Claude 3 and 3.5 and unknown ids keep 8K.
+pub(crate) fn max_output_tokens(model_id: &str) -> u32 {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let Some(rest) = m.strip_prefix("claude-") else {
+        return DEFAULT_MAX_TOKENS;
+    };
+    if rest.contains("3-7") {
+        return EARLIER_MAX_TOKENS;
+    }
+    let parts: Vec<&str> = rest.split('-').collect();
+    let family = parts.iter().find(|p| p.parse::<u32>().is_err()).copied();
+    let nums: Vec<u32> = parts
+        .iter()
+        .filter(|p| p.len() <= 2)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    let major = nums.first().copied().unwrap_or(0);
+    let minor = nums.get(1).copied().unwrap_or(0);
+    match (family, major, minor) {
+        (Some("fable" | "mythos"), ..) => 128_000,
+        (_, 5.., _) => 128_000,
+        (_, 4, 6..) => 128_000,
+        (_, 4, 5) => 64_000,
+        (_, 4, _) => EARLIER_MAX_TOKENS,
+        // Claude 3 and 3.5 write at most 8K.
+        _ => DEFAULT_MAX_TOKENS,
+    }
 }
 
 /// How a Claude model takes thinking, from its id (Anthropic's thinking configuration
@@ -547,7 +587,11 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                                 vec![],
                             ));
                         }
-                        Some("max_tokens") => FinishReason::Length,
+                        // Claude 4.5 and later accept a limit past the context window and stop
+                        // when the window is full.
+                        Some("max_tokens" | "model_context_window_exceeded") => {
+                            FinishReason::Length
+                        }
                         Some("tool_use") => FinishReason::ToolCalls,
                         _ => FinishReason::Stop,
                     };
@@ -669,6 +713,31 @@ impl ProviderAdapter for Anthropic {
                 })
                 .collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::max_output_tokens;
+
+    #[test]
+    fn claude_output_limits_per_model() {
+        for (id, want) in [
+            ("claude-sonnet-5-5", 128_000),
+            ("claude-opus-4-7", 128_000),
+            ("claude-opus-4-6", 128_000),
+            ("claude-sonnet-4-6", 128_000),
+            ("claude-sonnet-4-5-20250929", 64_000),
+            ("claude-haiku-4-5", 64_000),
+            ("claude-sonnet-4-20250514", 16_000),
+            ("claude-opus-4-1", 16_000),
+            ("claude-3-7-sonnet-latest", 16_000),
+            ("claude-fable-5-2", 128_000),
+            ("claude-3-5-haiku-latest", 8192),
+            ("not-a-claude", 8192),
+        ] {
+            assert_eq!(max_output_tokens(id), want, "{id}");
+        }
     }
 }
 

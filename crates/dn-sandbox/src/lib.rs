@@ -23,6 +23,28 @@ mod winjob;
 
 pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 
+/// A Windows job object holding a process and everything it starts: their committed memory
+/// together can't pass the limit (the OS refuses the allocation), and all of them end when
+/// this is dropped. The approved job of `winjob.rs`, for a helper that runs outside the
+/// sandbox, such as the document reader.
+#[cfg(windows)]
+pub struct MemoryJob(winjob::Job);
+
+#[cfg(windows)]
+impl MemoryJob {
+    /// Puts process `pid` in a new job limited to `limit` bytes, if it started at `started`
+    /// (seconds since 1970, to within two seconds): an id now held by another program is
+    /// refused.
+    pub fn around(pid: u32, limit: u64, started: u64) -> std::io::Result<Self> {
+        winjob::Job::around(pid, limit, started).map(Self)
+    }
+
+    /// Whether the OS has said a process in the job reached its limit.
+    pub fn limit_hit(&self) -> std::io::Result<bool> {
+        self.0.limit_hit()
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod linux;

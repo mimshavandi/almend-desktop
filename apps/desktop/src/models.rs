@@ -589,6 +589,20 @@ pub const PROVIDERS: &[ProviderDef] = &[
     },
 ];
 
+/// The thinking levels a chat on `model` can pick: the same lists the model list shows. Empty: the
+/// model has no thinking control here (a local or remote model, until their lists are added here).
+pub fn thinking_levels_of(model: &ModelRef) -> Vec<dn_core::chat::ThinkingLevel> {
+    match model {
+        ModelRef::Byok {
+            provider_id,
+            model_id,
+        } => provider(provider_id)
+            .map(|p| dn_providers::thinking_levels(p.kind, model_id))
+            .unwrap_or_default(),
+        ModelRef::Local { .. } | ModelRef::Remote { .. } => vec![],
+    }
+}
+
 pub fn provider(id: &str) -> Option<&'static ProviderDef> {
     PROVIDERS.iter().find(|p| p.id == id)
 }

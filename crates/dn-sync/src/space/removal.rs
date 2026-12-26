@@ -306,12 +306,14 @@ pub fn cancel(conn: &rusqlite::Connection, space: &SpaceId, request: &[u8; 32]) 
     forget(conn, space, request)
 }
 
-/// Every device this device withholds from in `chain`'s space: its own [`pending`] removals
-/// and the standing urgent removal marks it accepted ([`super::marks::marked`]). What
+/// Every device this device withholds from in `chain`'s space: its own [`pending`] removals,
+/// the standing urgent removal marks it accepted ([`super::marks::marked`]), and the cutoffs
+/// of branches it voided ([`super::takeover::held`]). What
 /// [`delivery_list`], [`sync_grantees`] and [`holds`] take.
 pub fn withheld(conn: &rusqlite::Connection, chain: &Chain) -> Result<BTreeSet<DeviceId>> {
     let mut out = pending(conn, chain)?;
     out.extend(super::marks::marked(conn, chain)?);
+    out.extend(super::takeover::held(conn, chain)?);
     Ok(out)
 }
 

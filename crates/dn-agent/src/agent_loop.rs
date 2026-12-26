@@ -35,6 +35,9 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// The thinking level the person chose for the chat: sent as it is, over `reasoning` and
+    /// `low_after_tools`. `None`: `reasoning` decides.
+    pub thinking: Option<dn_core::chat::ThinkingLevel>,
     /// Once a step of this run has called a tool whose name starts with one of these, the
     /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
     /// the level never changes.
@@ -119,6 +122,7 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
@@ -140,6 +144,7 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
@@ -452,7 +457,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
-            thinking: None,
+            thinking: cfg.thinking,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,

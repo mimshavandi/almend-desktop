@@ -388,7 +388,7 @@ pub fn add_with(
                 // Checked now, so a chip is never a file that gives nothing to read.
                 let mut doc_notes = Vec::new();
                 let check = if document {
-                    read_document(&name, &copy, &dir.join(format!("{id}.txt")))
+                    read_document(&state.docs, &name, &copy, &dir.join(format!("{id}.txt")))
                         .map(|notes| doc_notes = notes)
                 } else {
                     std::fs::read(&copy)
@@ -482,9 +482,14 @@ pub fn add_with(
 
 /// Takes the text out of a document's copy and keeps it at `text`; the notes about what was
 /// left out. The reason a document can't be attached is plain words.
-fn read_document(name: &str, copy: &Path, text: &Path) -> Result<Vec<String>, String> {
+fn read_document(
+    docs: &dn_docs::Client,
+    name: &str,
+    copy: &Path,
+    text: &Path,
+) -> Result<Vec<String>, String> {
     let bytes = std::fs::read(copy).map_err(|_| "it couldn't be read.".to_string())?;
-    let got = dn_docs::extract(name, &bytes).map_err(|e| e.to_string())?;
+    let got = docs.extract(name, &bytes).map_err(|e| e.to_string())?;
     // Private to this user, like the copy; a half-written text is removed with the failure.
     let kept = crate::projects::create_private_file(text)
         .and_then(|mut f| std::io::Write::write_all(&mut f, got.text.as_bytes()));
