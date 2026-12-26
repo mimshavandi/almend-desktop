@@ -71,6 +71,15 @@ describe("the search model line in a project's Files card", () => {
     await waitFor(() => expect(download).toHaveBeenCalled());
   });
 
+  it("a download that was left half done (paused) is offered again, with how far it got", async () => {
+    const { api, download } = fakeApi(status({ state: "paused", done: 120_000_000, total: 370_828_256 }));
+    render(<SearchModelNeeded api={api} hasFiles />);
+    const offer = await screen.findByTestId("better-search-offer");
+    expect(offer.textContent).toContain("The search model's download stopped at 120 MB of 371 MB.");
+    fireEvent.click(screen.getByTestId("better-search-download"));
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+  });
+
   it("says the passages are being improved once the model is there", async () => {
     const { api } = fakeApi(status({ state: "ready" }, { embedding: { done: 120, total: 480 } }));
     render(<SearchModelNeeded api={api} hasFiles />);

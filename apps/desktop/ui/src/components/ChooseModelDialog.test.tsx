@@ -102,6 +102,11 @@ describe("ChooseModelDialog (background)", () => {
     ).toBe(true);
   });
 
+  it("keeps a local model's name whole", async () => {
+    open();
+    expect(await screen.findByRole("radio", { name: "Phi-4-mini · Q4_K_M" })).toBeTruthy();
+  });
+
   it("sets the Background model, keeps the other slots, and closes saying a model was chosen", async () => {
     const { saved, onClose } = open();
     fireEvent.click(await screen.findByRole("radio", { name: /Phi-4-mini/ }));

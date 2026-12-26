@@ -46,7 +46,11 @@ export function progressText(s: KnowledgeStatus | null): string | null {
 const busy = (s: KnowledgeStatus | null) => progressText(s) !== null;
 
 /** Reads the status, and again every POLL_MS while a download or embedding is running. */
-export function useKnowledgeStatus(load: () => Promise<KnowledgeStatus>) {
+export function useKnowledgeStatus(
+  load: () => Promise<KnowledgeStatus>,
+  /** Whether to read again after this status; by default while a download or embedding runs. */
+  again: (s: KnowledgeStatus) => boolean = busy,
+) {
   const [status, setStatus] = useState<KnowledgeStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -56,11 +60,13 @@ export function useKnowledgeStatus(load: () => Promise<KnowledgeStatus>) {
       const s = await load();
       setStatus(s);
       setFailed(false);
-      if (busy(s)) timer.current = window.setTimeout(() => void refresh(), POLL_MS);
+      if (again(s)) timer.current = window.setTimeout(() => void refresh(), POLL_MS);
     } catch (e) {
       console.error("knowledge status", e);
       setFailed(true);
     }
+    // `again` is a fixed function of the caller.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
   useEffect(() => {
     void refresh();
@@ -120,7 +126,8 @@ export function SearchModelNeeded({ api, hasFiles }: { api: Api; hasFiles: boole
   if (!hasFiles || status?.model == null) return null;
   const m = status.model;
   const st = m.state.state;
-  if (st === "queued" || st === "downloading" || st === "paused" || st === "verifying") {
+  const paused = m.state.state === "paused" ? m.state : null;
+  if (st === "queued" || st === "downloading" || st === "verifying") {
     return (
       <div role="status" data-testid="better-search-progress">
         <SearchModelBar state={m.state} />
@@ -146,7 +153,9 @@ export function SearchModelNeeded({ api, hasFiles }: { api: Api; hasFiles: boole
         }
       >
         {reason === null
-          ? `Project search needs its search model (${formatBytes(m.size)}).`
+          ? paused !== null
+            ? `The search model's download stopped at ${formatBytes(paused.done)} of ${formatBytes(m.size)}.`
+            : `Project search needs its search model (${formatBytes(m.size)}).`
           : `The download stopped: ${reason}`}
       </InlineMessage>
       {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}

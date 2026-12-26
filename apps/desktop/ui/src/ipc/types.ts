@@ -1423,6 +1423,8 @@ export interface MessageSources {
   citations: Citation[];
   /** Passages of the attached documents the model's context had no room for (not listed). */
   documents_left_out?: number;
+  /** In a project chat, and the project's files weren't searched: the search model wasn't there. */
+  project_unsearched?: boolean;
 }
 
 export interface ArtifactSummary {

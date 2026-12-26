@@ -602,7 +602,7 @@ export function ChatModelPicker({
           </span>
           {notFound && (
             <InlineMessage tone="warning">
-              {`This chat's model, ${info?.text.split(" · ").pop() ?? "its model"}, isn't available. Choose another to continue.`}
+              {`This chat's model, ${info?.text.replace(/^On this device · /, "") ?? "its model"}, isn't available. Choose another to continue.`}
             </InlineMessage>
           )}
           <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>

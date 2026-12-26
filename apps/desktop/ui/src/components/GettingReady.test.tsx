@@ -70,6 +70,13 @@ describe("Getting ready", () => {
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
   });
 
+  it("a download left half done by a quit continues by itself", async () => {
+    const { api, download } = fakeApi(status({ state: "paused", done: 100_000_000, total: SIZE }));
+    render(<SetupGate api={api}>{app}</SetupGate>);
+    await screen.findByTestId("getting-ready");
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+  });
+
   it("is not shown when it isn't due, or when the status can't be read", async () => {
     const due = fakeApi(status({ state: "ready" }, false));
     render(<SetupGate api={due.api}>{app}</SetupGate>);

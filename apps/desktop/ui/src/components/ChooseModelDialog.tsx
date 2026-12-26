@@ -130,7 +130,7 @@ export function ChooseModelDialog({
           aria-describedby={cloud !== null ? `${id}-d` : undefined}
           onChange={() => setPicked(m.model_ref)}
         />{" "}
-        {m.label.replace(`${cloud ?? ""} · `, "")}
+        {cloud === null ? m.label : m.label.replace(`${cloud} · `, "")}
         {cloud !== null && (
           <span id={`${id}-d`} className="dn-help choose-model-note">
             {blocked

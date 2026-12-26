@@ -34,12 +34,8 @@ export function Sources({ messageId }: { messageId: Id }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   // Keyword-only answers: whether the search model is on its way (download or embedding).
   const [progress, setProgress] = useState<string | null>(null);
-  // The advice to add the search model is about the project's files: an answer given
-  // documents alone (always searched by keyword) doesn't get it.
-  const keyword =
-    state.kind === "ready" &&
-    state.sources.mode === "keyword" &&
-    !(state.sources.citations.length > 0 && state.sources.citations.every((c) => c.document === true));
+  // The project's files weren't searched (no search model): said even when attached documents were read.
+  const keyword = state.kind === "ready" && state.sources.project_unsearched === true;
   useEffect(() => {
     if (!keyword || statusLoader === null) return;
     let live = true;

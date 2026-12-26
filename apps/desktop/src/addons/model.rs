@@ -289,8 +289,8 @@ async fn embed_with(
             })?
             .ok_or_else(|| {
                 PluginError::unavailable(format!(
-                    "{name} can't embed text: the search model isn't downloaded yet. Open a \
-                     project to download it"
+                    "{name} can't embed text: the search model isn't downloaded yet. Download it \
+                     from a project that has files"
                 ))
             })?;
         let lengths = emb

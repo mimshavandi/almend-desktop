@@ -4,7 +4,7 @@
 // app by itself once the file is checked. The model is a pinned, verified download (nothing is
 // used before its checksum matches).
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 import type { Api } from "../ipc/commands";
 import { SearchModelBar, failureText, useKnowledgeStatus } from "./BetterSearch";
@@ -13,9 +13,12 @@ import { Button, InlineMessage } from "./primitives";
 
 const ICON = { size: 16, strokeWidth: 1.5 } as const;
 
+const dueStatus = (s: { setup: boolean }) => s.setup;
+
 /** Shows `children` once the search model is there or the screen was skipped. */
 export function SetupGate({ api, children }: { api: Api; children: ReactNode }) {
-  const { status, failed, refresh } = useKnowledgeStatus(api.knowledgeStatus);
+  // Reads again only while the screen is due: the app never polls for it once it is open.
+  const { status, failed, refresh } = useKnowledgeStatus(api.knowledgeStatus, dueStatus);
   // A status that can't be read never keeps the app closed.
   if (failed || (status !== null && !status.setup)) return <>{children}</>;
   if (status === null || status.model === null) return null;
@@ -32,6 +35,7 @@ function GettingReady({
   onChange: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const progress = useRef<HTMLDivElement>(null);
   const start = async () => {
     setError(null);
     try {
@@ -41,9 +45,12 @@ function GettingReady({
       setError("The download couldn't start.");
     }
     onChange();
+    // Retry goes away once the download runs: focus goes to the progress, not to the page.
+    progress.current?.focus();
   };
   // Starts by itself the first time; a failed download waits for Retry.
-  const idle = model.state.state === "not_downloaded";
+  // (Paused: a partial file left by a quit, with nothing running; it continues.)
+  const idle = model.state.state === "not_downloaded" || model.state.state === "paused";
   useEffect(() => {
     if (idle) void start();
     // Once per screen: `start` only reads `api`.
@@ -69,15 +76,9 @@ function GettingReady({
           {formatBytes(model.size)}, once.
         </p>
         {reason === null ? (
-          idle ? (
-            <span className="dn-help" role="status">
-              Starting…
-            </span>
-          ) : (
-            <div role="status">
-              <SearchModelBar state={model.state} />
-            </div>
-          )
+          <div role="status" ref={progress} tabIndex={-1} className="getting-ready-progress">
+            {idle ? <span className="dn-help">Starting…</span> : <SearchModelBar state={model.state} />}
+          </div>
         ) : (
           <InlineMessage tone="error">{`The download stopped: ${reason}`}</InlineMessage>
         )}

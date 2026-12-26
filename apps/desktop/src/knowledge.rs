@@ -401,10 +401,7 @@ fn vector_for(emb: Option<&LocalEmbedder>, text: &str) -> Result<Option<QueryVec
 
 fn search_failed(e: String) -> IpcError {
     tracing::warn!("knowledge search: {e}");
-    IpcError::new(
-        "knowledge",
-        "Searching the files failed. Try again, or check the embedding model in Settings › Models.",
-    )
+    IpcError::new("knowledge", "Searching the files failed. Try again.")
 }
 
 /// What a project chat's search takes from the embedding model: made by [`prepare_search`]
@@ -790,6 +787,9 @@ pub struct ShownSources {
     #[serde(flatten)]
     pub sources: Sources,
     pub documents_left_out: usize,
+    /// The chat is in a project and its files weren't searched: the search model wasn't there
+    /// (no keyword stand-in, #1667). The documents attached to the chat were still read.
+    pub project_unsearched: bool,
 }
 
 /// What the answer `message_id` was given, or `None` when it was given no excerpts. Excerpts
@@ -816,9 +816,17 @@ pub fn shown_sources(conn: &Connection, message_id: Id) -> IpcResult<Option<Show
         .filter(|c| c.document && left_out.contains(&c.label))
         .count();
     sources.citations.retain(|c| !left_out.contains(&c.label));
+    // In a project chat the project's files are searched with the model or not at all, so an
+    // answer recorded as keyword-only there means they weren't searched.
+    let in_project = dn_store::chat::get_message(conn, message_id)
+        .and_then(|m| dn_store::chat::get_conversation(conn, m.conversation_id))
+        .map(|c| c.project_id.is_some())
+        .unwrap_or(false);
+    let project_unsearched = in_project && sources.mode == SearchMode::Keyword;
     Ok(Some(ShownSources {
         sources,
         documents_left_out,
+        project_unsearched,
     }))
 }
 
@@ -1075,9 +1083,42 @@ mod tests {
         );
         // A document attached to the chat is still read, as for any chat.
         let d = doc("memo.pdf", "The launch is on the 14th of May.".into());
-        let items = context_for(&db, conv.id, Id::new(), "launch", &prep, &[d]).unwrap();
+        let answer = dn_store::chat::add_message(
+            &db,
+            conv.id,
+            dn_store::chat::NewMessage::user_text("launch"),
+        )
+        .unwrap();
+        let items = context_for(&db, conv.id, answer.id, "launch", &prep, &[d]).unwrap();
         assert_eq!(items.len(), 1);
         assert!(items[0].text.contains("14th of May"));
+        // The sources under that answer say the project's files weren't searched, though a
+        // document was read (a chat outside a project never says it).
+        let shown = shown_sources(&db, answer.id).unwrap().unwrap();
+        assert!(shown.project_unsearched);
+        let loose = dn_store::chat::create_conversation_in(&db, "Loose", None).unwrap();
+        let other = dn_store::chat::add_message(
+            &db,
+            loose.id,
+            dn_store::chat::NewMessage::user_text("launch"),
+        )
+        .unwrap();
+        let d = doc("memo.pdf", "The launch is on the 14th of May.".into());
+        context_for(
+            &db,
+            loose.id,
+            other.id,
+            "launch",
+            &SearchPrep::default(),
+            &[d],
+        )
+        .unwrap();
+        assert!(
+            !shown_sources(&db, other.id)
+                .unwrap()
+                .unwrap()
+                .project_unsearched
+        );
     }
 
     #[test]
