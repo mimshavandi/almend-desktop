@@ -62,6 +62,12 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - **Deletes are tombstones,** so deleting a chat on one device deletes it everywhere. A purge also removes the data behind it on every runtime (§8).
   - Text that two devices change at once keeps both versions and shows a conflict. It never silently picks one.
   - The details (record format, clock, compaction) go into a `dn-sync` design note before implementation.
+  - **Amendment (proposed, 2026-12-19; [ADR-0007](0007-local-storage-and-secrets.md) Amendment A):** messages name their parent, so an edited message can keep its versions. The message record carries `parent_id` from **protocol minor 10**.
+    - **Versions switch on for a group only once every device in it is at minor 10** (owner, 2026-12-19). Until then, Edit replaces a message as today. A device below 10 orders messages by time, so it would show versions inline and give them to its model.
+    - From minor 10 the Node keeps each member's protocol minor. When every member is at 10 or later, it records the switch-on and reports it in `SyncState`. A device that never updates keeps versions off until it's removed.
+    - After the switch-on, the Node refuses sync and pairing for any device below minor 10 ("Update this device"), on every exchange.
+    - A message from an older peer has no stored parent. Every device derives it the same way from the chat's rows when the chat is read, which is today's order. A delete from one never brings a hidden version forward.
+    - Which version a device shows doesn't sync. Details, including the switch-on record and the minor 9 → 10 bump, are in `dn-sync.md` §6.3.
 
 ### 4. The Node never needs Almend servers
 - **Pairing, sync, models, tools and approvals all work with no Almend server.** Devices connect to the Node directly or through a Relay the user runs (§4a).

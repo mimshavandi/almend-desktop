@@ -50,7 +50,7 @@ Pairing, the paired transport, the Node runtime and the server secret stores eac
 | Collection | Source today | Kind (§3.3) | Notes |
 |---|---|---|---|
 | `chat` | `store_conversations` | fields | Title is text; model, project and the trash time are scalars |
-| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming |
+| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming. Carries `parent_id` from minor 10 (§6.3) |
 | `project` | `store_projects` | fields | Name and instructions are text |
 | `project_file` | `store_project_files` + the file | fields + blob | The content goes as a blob addressed by SHA-256 (§10.3). `source_path` is per device and doesn't sync |
 | `artifact`, `artifact_version` | `artifact_*` | fields, append | Needs a version id; see §6.4 |
@@ -131,7 +131,98 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 - **Sync never merges text** automatically. A character-level merge (a CRDT) is a possible later change for long text; it isn't needed for the fields here.
 
 ### 6.3 Messages
-Messages are append records, so two devices that add to one chat at the same time both keep their messages. They are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations. The chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+Messages are append records, so two devices that add to one chat at the same time both keep their messages.
+
+**From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn.
+- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided by the owner on 2026-12-19). Until then, every device shows a chat in `(created_at, id)` order as today (`created_at` is the author's time, carried in the record), and Edit replaces a message and what came after it, as today.
+- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by `(created_at, id)` until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved by the owner, 2026-12-19). Nothing is merged or dropped.
+- **Which version a device shows** (`store_message_choice`) is local and never syncs.
+- **A parent always arrives first.** A record's deps name every change its author had seen, the parent included, so a device applies the parent before the child.
+- **The notice.** Once versions are on, the arrows replace the "two devices" notice. Until then the notice stays as it is.
+- **A device in no sync group** has versions on from the start.
+
+#### 6.3.1 Switching versions on
+A device below minor 10 orders messages by `(created_at, id)`. It would show a new version inline after the old one's answer and give both to its model. So versions stay off until every device in the group is at minor 10, and once they're on, no device below 10 may sync again. Nothing is held back or kept on one device only.
+
+**The group floor**
+A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
+- The Node keeps `sync_member_minor (device TEXT PRIMARY KEY, minor INTEGER NOT NULL, seen_at INTEGER NOT NULL)`, the minor each member reported in its last handshake.
+  - Pairing writes a new member's row at once.
+  - Removing a member deletes its row.
+- `SyncState` gains `minors: BTreeMap<String, u16>` and `versions_on: bool` (both `#[serde(default)]`).
+- The floor is the lowest minor over the group's current members. The Node is always a member, so its own minor always counts.
+  - A member the Node hasn't seen since it updated counts as below 10.
+  - A Node below 10 sends neither field, so versions stay off.
+
+**The switch-on, recorded at the Node**
+- The Node switches versions on by itself when every current `sync_member_minor` row is 10 or above. It records the time in `sync_versions_on` (one row) and from then on sends `versions_on: true` in `SyncState`.
+- **When the Node checks:** at every handshake, at pairing and at removal. Each check runs under the same lock or transaction as pairing and handshake admission, so no device below 10 can be admitted in between. Removing the last member below 10 runs the check in the same transaction as the removal. The insert is `INSERT OR IGNORE`, so doing it again changes nothing.
+- A device turns versions on when it first sees `versions_on: true`, and remembers that locally. Until then it treats Edit as today, even if it's at minor 10. A device that's offline at the switch-on catches up at its next sync. A device that sees the flag while an Edit is open finishes that Edit as today, and uses versions from the next Edit.
+- **A device reads before it sends.** At every sync it reads `versions_on` and `minors` from the Node's `SyncState` before it sends any change.
+- **A device that already holds versions doesn't join a group where they're off** (owner, 2026-12-19). A device holds versions when it has a message with siblings, or a `store_message_choice` row. It refuses to pair with, or create, a group whose `versions_on` is false and whose floor is below 10. It names the device that is out of date: "Update *Work laptop*, or remove it, first." This is shown before anything is sent, so no version ever reaches a device below 10.
+- **A device that never updates** keeps versions off for the whole group. The Edit menu says why and names the device: "Versions turn on once *Work laptop* is updated." It offers **Remove** there; that is the existing Remove device, with its confirmation. Removing it deletes its row, and versions switch on at the next check if every remaining member is at 10.
+
+**After the switch-on, the group stays at 10 or later**
+- The Node refuses sync and pairing for a device below minor 10, with "Update this device", as it does for a major mismatch. This covers a device that joins late, one that comes back after a long time, a restored backup and a downgrade.
+- **Every exchange is checked,** not only the handshake. A session that is open at the switch-on stops at its next exchange if the peer is below 10.
+- **Delivery that skips the Node.** Direct and Relay-mailbox delivery don't go through the Node's handshake. So, once versions are on, the sender checks each recipient's last known minor (`minors` from `SyncState`) before it delivers a message envelope, and holds it for a member below 10.
+  - What remains: a member that downgraded and hasn't done a handshake since still looks up to date. It can receive a message envelope by direct or Relay delivery until its next handshake, which the Node refuses.
+- **A restored Node.** A device that has seen `versions_on` sends `versions_on: true` in its hello.
+  - The Node ORs that into `sync_versions_on` before it admits anyone else or accepts records.
+  - After a restore, `sync_member_minor` starts empty, so every member counts as below 10 until the Node sees it again.
+- **A false flag** only locks out devices below 10. Any member can already do that by removing them.
+
+**When versions switch on**
+- **Where a fork can exist at the switch-on.** Before the switch-on no Edit adds a version. A row with no `parent_id` takes its predecessor by `(created_at, id)` as its parent (below), so it continues the line and never starts a fork on its own. A fork exists only where a row with a stored parent and another row share that parent: two devices added to the same chat at the same time, and at least one of them was at minor 10. If both were below 10, both rows are threaded and no fork forms.
+- **Such a fork becomes two versions.** Each device shows the newer one by `(created_at, id)`, and the arrows say "Continued on two devices". Before, both were shown inline with the notice.
+- **A fast clock can win.** "Newest by `(created_at, id)`" uses the author's time, so a device whose clock runs ahead has its branch shown first. §4.3 refuses a change more than 10 minutes in the future, which bounds this. It's accepted: the other branch is one arrow away, and nothing is lost.
+- **Every other chat reads the same before and after.** A chat where no two devices added at the same time has no fork, so the switch-on changes nothing in it.
+
+**Rows from older devices**
+A message from a peer below minor 10, like any message written before this change, has no `parent_id`.
+- **Its parent is derived at read time and never stored** (ADR-0007 Amendment A, point 2): its predecessor by `(created_at, id)` among all the chat's rows, hidden versions included. That's today's order.
+- **It's a pure function of the row set,** so devices with the same rows agree, whatever order the rows arrived in. Nothing about it is stored per device or synced.
+- A row that arrives late can shift the threading of later rows with no `parent_id`. That's accepted; rows with a stored parent never move.
+- After the switch-on, no peer below 10 can sync. An old row that still arrives late (relayed from an earlier change) is threaded by the same rule, and never starts a fork on its own.
+  - Its predecessor can be a row on a hidden branch, so it attaches there and stays out of view until that branch is chosen. That's rare and affects only what's shown.
+- **A stored parent that doesn't sort before its child is ignored** and derived instead, and the path walk keeps a visited set, so clock skew can't make a cycle (ADR-0007 Amendment A, points 1 and 2). The check uses only `created_at` and `id`, both carried in the record.
+- **A message dated far ahead.**
+  - **On apply, a deterministic clamp.** When apply first writes a message, it stores `created_at = min(created_at, hlc_ms + 10 minutes)`, where `hlc_ms` is the physical part of the HLC of the change that carried it. Both values come from the record, so every device stores the same time. Nothing is held for `created_at`, and that author's later changes aren't blocked. (§4.3 still holds a change whose HLC itself is ahead.)
+  - **The author's own copy keeps its original `created_at`,** so for such a record the author and the others can order it differently. That's accepted: it happens only for a record that broke the writer's cap, and the reader rule keeps every device's tree free of cycles.
+  - **Before sealing:** a device re-dates its own message if its `created_at` is past the writer's bound: the local HLC time + 10 minutes + 1 ms (ADR-0007 Amendment A, point 1). The same bound is used for both, so a reply to a parent from a clock up to 10 minutes ahead is never re-dated below that parent. This covers a message written while the device's clock was wrong.
+    - Re-dating goes parent first, each message getting `min(max(now, new parent time + 1), bound)`, so a parent still sorts before its children.
+    - A put-back (`add_message_after`'s `m`) is never re-dated: its time is defined by `after`.
+  - **Test:** a far-future `created_at` with a sane HLC applies at once, clamped, and doesn't block that author's later changes.
+- **An older device can't erase a stored parent.** Apply sets `parent_id` only when it first writes a message. A later record for it, such as a redaction or an update from a minor-9 device that carries no `parent_id`, leaves the stored value as it is. The one exception is the `add_message_after` fix-up. Test: a redaction from a minor-9 device on a message written at minor 10 keeps its `parent_id`.
+- **Test:** two devices receive the same rows in different orders, a late old row among them, and end with the same shown path and the same sibling counts.
+- **A delete from an older peer** never promotes a hidden version (ADR-0007 Amendment A, point 4).
+
+**The one change to `parent_id`**
+- `add_message_after` (content put back after a marker, #484, its only use today) moves the children of `after` under the new message (ADR-0007 Amendment A, point 1). A child whose parent was derived gets a stored one.
+- Messages are append records, and `parent_id` is part of the record. That move is the only exception to append-immutability: it's logged as a fixed-up field (`parent_id`) on each moved child, and peers apply it.
+- Any other change to `parent_id` in a record is refused.
+
+**Protocol**
+- `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
+- `MessageRow` gains `parent_id` (`#[serde(default)]`). `''` means the chat's first message; absent or null means "derive it" (a minor-9 record, or a message written before this change).
+  - `''` and NULL must never be confused. No code on the path may trim, coalesce or drop an empty string: storage, record sealing, snapshot, Relay delivery.
+  - A test sends a root message (`''`) and a NULL row through a record, a snapshot and a Relay delivery, and checks both arrive unchanged.
+- **An older device tolerates the new field.** A minor-10 device sends `parent_id` before the switch-on too, and a minor-9 device ignores it:
+  - `change.rs` denies unknown fields only on the op itself (`collection`, `id`, `value` or `fields`), not inside the record;
+  - `MessageRow` doesn't deny unknown fields.
+  - A test decodes a minor-10 message record (with `parent_id`, and with the `add_message_after` fix-up) as a minor-9 device would.
+
+**Later: artifact sync.** Artifacts follow the versions: an artifact made by a hidden answer syncs like any other (§6.4). Nothing extra is needed, since nothing is held.
+
+**Alternatives considered**
+- **Hold back an edit until every device is at 10.** Versions would be on at once on the device that makes an edit. The edit and everything after it would stay on that device until every member is at minor 10, then be sent.
+  - The sync side: a `sync_held_back` list skipped when records are sealed; a `VersionsReleased` request that the Node checks against every member's minor, with retries; held redactions and deletes; and the same lock-out after release.
+  - *For it:* versions at once, where the person edits.
+  - *Against it:* a much more complex sync path, and held edits are lost if their device is lost before release.
+- **Keep versions only on the device that made them, never synced.** Other devices see an edit as today, as a replacement, so there's no protocol change. A version can't be seen on any other device, and is lost with its device.
+- **The decision (owner, 2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
+
+Before minor 10, and until versions are on, messages are shown in order of `(created_at, id)`, as the store orders them today. All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
 #### 6.3.1 The message tree and versions (protocol minor 10)
 With message versions on, Edit keeps the old message and its answers, and the chat switches between versions with arrows (ADR-0007 Amendment A). Sync carries that as a tree of messages.
@@ -372,7 +463,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 | A removed device reads new changes | Group key rotated; it can't fetch from the new mailboxes or the Node | New epoch can't be opened with the old key |
 | A member signs two histories | Equivocation detected; the Node's copy wins everywhere (§9.3) | Second copy refused, devices converge on the Node's, and the device is flagged |
 | The device that asked for a removal and the others disagree | The asking device holds, never refuses, until `Remove` arrives (§8.2) | Removal asked offline: every device ends with the same changes |
-| A device's clock is far off | The 10-minute limit; the change is held, and the device is named (§4.3) | Change from the future held, then applied once the clock allows |
+| A device's clock is far off | The 10-minute limit; the change is held, and the device is named (§4.3). A message's own `created_at` is capped by its writer, re-dated before sealing if it's still ahead, and clamped on apply to the change's HLC + 10 minutes (§6.3.1) | Change from the future held, then applied once the clock allows. A clock set far ahead and then corrected leaves the device's HLC ahead, so its later changes stay held on the others under §4.3, with the notice naming the device. The way out today is to remove the device and pair it again. A reset rule for §4.3 is a follow-up (#1202) |
 | A purge leaves content behind | Tombstones win; the log is compacted once all have applied; Relay TTL | Content gone from state and logs after acknowledgements |
 | Sync drops an edit without saying so | Text conflicts keep both versions; dropped writes to purged records show a notice | Concurrent text edit keeps both; notice on a dropped edit |
 | Forged or replayed approval answer | Signed answer, checked against members; arguments hash; applies once (§6.5) | Forged answer refused; second answer not applied |
@@ -396,7 +487,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 1. **A group with no Node** (a desktop and a phone only). This note requires a Node, because it orders removals. Is that fine for now?
 2. **The 90-day line** for a device that's been away (§9.2), and the **10-minute clock limit** (§4.3). Are these the right numbers?
 3. **The 64 MiB limit** for blobs through a Relay (§10.3), against the 256 MiB restricted mailbox cap.
-4. **Message order across devices** (§6.3): shown by HLC with a notice. The alternative is showing them as two branches.
+4. **Message order across devices** (§6.3): decided. Until versions are on, messages are shown by `(created_at, id)` with a notice; after, concurrent adds are two versions (owner, 2026-12-19).
 
 ## 14. Implementation order for `dn-sync`
 Each step is its own PR with tests, after pairing and the paired transport land:
