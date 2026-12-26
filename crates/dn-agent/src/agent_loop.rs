@@ -1076,7 +1076,7 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
 fn repeat_steer(tool: &str, can_view: bool) -> String {
     if tool == "artifact_view" {
         "Not run: an identical call was already made, and its text is above and unchanged. \
-         Make the change now with artifact_update."
+         Use that text to answer or to make the change (artifact_update)."
             .into()
     } else if tool.starts_with("artifact_") && can_view {
         "Not run: an identical call was already made and its result is unchanged. Make a \

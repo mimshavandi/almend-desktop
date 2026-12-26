@@ -276,7 +276,14 @@ fn declared_name(line: &str) -> Option<&str> {
     while matches!(first, "export" | "default" | "async" | "pub" | "public") {
         first = words.next()?;
     }
-    KEYWORDS.contains(&first).then(|| words.next()).flatten()
+    // A declaration of code has a parameter list, a body, an assignment or a colon at the end;
+    // prose ("let me know") and data ("type: bar") do not.
+    let code = line.contains(['(', '{', '=']) || line.trim_end().ends_with(':');
+    KEYWORDS
+        .contains(&first)
+        .then(|| words.next())
+        .flatten()
+        .filter(|_| code)
 }
 
 /// Why applying `new` in place of `text[start..end]` would put page text in twice, if it would:
@@ -285,7 +292,8 @@ fn declared_name(line: &str) -> Option<&str> {
 ///    lines the page has outside the replaced span.
 /// 2. It declares (at the start of a line) a name that the page declares outside the span.
 /// 3. It holds both the first and the last real lines of the page, which the span does not cover.
-/// 4. It is most of the page's size and replaces only a small part.
+/// 4. It is most of the page's size, replaces only a small part, and a fifth or more of its real
+///    lines (at least two) are lines the page already has.
 pub(crate) fn repeats_page(text: &str, start: usize, end: usize, new: &str) -> Option<String> {
     let (before, after) = (&text[..start], &text[end..]);
     let outside: std::collections::HashSet<&str> = before
@@ -335,6 +343,10 @@ pub(crate) fn repeats_page(text: &str, start: usize, end: usize, new: &str) -> O
     if n >= SIZE_JUMP_MIN_CHARS
         && n as f64 >= SIZE_JUMP_SHARE * page as f64
         && span as f64 <= SMALL_SPAN * page as f64
+        // New text built onto a page (a chunked build) shares nothing with it; a page sent
+        // again does.
+        && repeated >= 2
+        && repeated * 5 >= distinct.len()
     {
         return Some(format!(
             "is {n} characters, most of the page ({page}), while old_str is only {span}"
@@ -590,13 +602,29 @@ mod tests {
         let why = repeats_page(&text, s, e, both);
         assert!(why.is_some(), "{why:?}");
         // 4. A big new_str for a small span.
-        let big = (0..120)
+        let fresh = (0..80)
             .map(|i| format!("  const fresh{i} = build({i}, other);\n"))
             .collect::<String>();
+        let big = format!(
+            "{fresh}{}",
+            (5..30)
+                .map(|i| format!("  const value{i} = compute({i}) + offset;\n"))
+                .collect::<String>()
+        );
         assert!(
             repeats_page(&text, s, e, &big)
                 .unwrap()
                 .contains("most of the page")
+        );
+        // ...but the same size of new text that shares nothing with the page is a chunked
+        // build, not a repeat.
+        assert_eq!(repeats_page(&text, s, e, &fresh), None);
+        // 2 again: prose and data that start with a keyword are not declarations.
+        let prose = "page one\nlet me know what you think\ntype: bar\n";
+        let (ps, pe) = (prose.len(), prose.len());
+        assert_eq!(
+            repeats_page(prose, ps, pe, "let me know when\ntype: foo\n"),
+            None
         );
         // Edits: a new function sharing braces and a return, a small replacement, and a
         // moderately larger one.

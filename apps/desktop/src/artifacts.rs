@@ -1119,8 +1119,32 @@ impl RunTools {
                 }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            let out = if result.is_ok() {
-                ToolOutput::text(text)
+            let out = if let Ok(ap) = &result {
+                // The result may carry lines of the page (`changed`), so it carries the page's
+                // origins like `artifact_view` does: reading what came from outside taints the run.
+                let origins = if ap.changed.is_some() {
+                    let (state, id) = (Arc::clone(&a.state), ap.artifact_id);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let db = state.db().map_err(|e| e.message)?;
+                        ArtifactStore::new(&db)
+                            .view_origins(id)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+                } else {
+                    Ok(Default::default())
+                };
+                match origins {
+                    Ok(o) => ToolOutput::text(text).with_origins(o),
+                    Err(e) => {
+                        tracing::warn!("artifact origins failed: {e}");
+                        ToolOutput::error(
+                            "The artifact was saved, but its origins couldn't be read.",
+                        )
+                    }
+                }
             } else {
                 ToolOutput::error(text)
             };

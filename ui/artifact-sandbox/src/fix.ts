@@ -2,6 +2,7 @@
 // artifact code (which the model may have been tricked into writing, or which an attacker wrote)
 // and is passed on as clearly delimited, labelled, size-capped data, never as instructions.
 
+import { scanBrackets } from "./brackets.ts";
 import type { SandboxIssue } from "./types";
 
 export const FIX_PROMPT_MAX_CHARS = 8000;
@@ -42,8 +43,12 @@ const CONTEXT_LINE_CHARS = 200;
 function numbered(all: string[], from: number, to: number, budget: number): string {
   let out = "";
   for (let n = from; n <= to; n++) {
-    const row = `${n}| ${(all[n - 1] ?? "").slice(0, CONTEXT_LINE_CHARS)}\n`;
-    if (out.length + row.length > budget) break;
+    const line = all[n - 1] ?? "";
+    const row = `${n}| ${line.slice(0, CONTEXT_LINE_CHARS)}${line.length > CONTEXT_LINE_CHARS ? "…" : ""}\n`;
+    if (out.length + row.length > budget) {
+      out += "… (more lines follow; use artifact_view for them)\n";
+      break;
+    }
     out += row;
   }
   return out;
@@ -60,26 +65,9 @@ export function duplicatedNames(content: string): { name: string; lines: number[
   return [...seen].filter(([, l]) => l.length > 1).map(([name, lines]) => ({ name, lines }));
 }
 
-/** Openings with no closing, by a plain scan that skips quoted text and `//` comments (a hint, not a parse). */
+/** Openings with no closing (see brackets.ts): a hint, not a parse. */
 function unclosed(all: string[]): string[] {
-  const stack: { ch: string; line: number }[] = [];
-  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
-  all.forEach((text, i) => {
-    let quote = "";
-    for (let k = 0; k < text.length; k++) {
-      const c = text[k] as string;
-      if (quote) {
-        if (c === "\\") k++;
-        else if (c === quote) quote = "";
-      } else if (c === '"' || c === "'" || c === "`") quote = c;
-      else if (c === "/" && text[k + 1] === "/") break;
-      else if ("([{".includes(c)) stack.push({ ch: c, line: i + 1 });
-      else if (pairs[c]) {
-        if (stack.length > 0 && stack[stack.length - 1]?.ch === pairs[c]) stack.pop();
-      }
-    }
-  });
-  return stack.slice(-4).map((s) => `\`${s.ch}\` at line ${s.line}`);
+  return scanBrackets(all).open.slice(-4).map((s) => `\`${s.ch}\` at line ${s.line}`);
 }
 
 /**
@@ -92,10 +80,14 @@ function unclosed(all: string[]): string[] {
  */
 export function linesAround(detail: string | undefined, sources: { path: string; content: string }[] | undefined): string {
   if (!detail || !sources || sources.length === 0) return "";
+  // Only what the build reports: a position in the page's own source. A runtime error's position
+  // may be in the bundle the page was turned into.
+  if (!/Error transforming|SyntaxError|Unexpected token/i.test(detail)) return "";
   const at = /\((\d+):(\d+)\)/.exec(detail);
   if (!at) return "";
   const line = Number(at[1]);
-  const file = sources.find((f) => detail.includes(f.path)) ?? (sources.length === 1 ? sources[0] : undefined);
+  const named = (path: string): boolean => new RegExp(`(^|[^\\w./-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w./-]|$)`).test(detail);
+  const file = sources.find((f) => named(f.path)) ?? (sources.length === 1 ? sources[0] : undefined);
   if (!file || !Number.isFinite(line) || line < 1) return "";
   const all = file.content.split("\n");
   if (line > all.length + 1) return "";

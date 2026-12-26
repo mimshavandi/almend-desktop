@@ -52,7 +52,7 @@ pub enum ArtifactError {
     /// A whole-artifact rewrite of a large artifact that no update has failed on yet.
     #[error(
         "this artifact is {lines} lines, too large to rewrite in one call (the limit is \
-         {limit}). Call artifact_view to read it, then change one part with artifact_update. \
+         {limit}). Change one part with artifact_update (artifact_view for lines you have not seen). \
          artifact_rewrite is for artifacts under {limit} lines, or after two artifact_update \
          calls on it fail"
     )]

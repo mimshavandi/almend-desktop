@@ -7,6 +7,8 @@
  * NEXT thing starts), and every other unit that declares the same name (a duplicate: both
  * copies). `widen` adds the neighbouring units once more.
  */
+import { scanBrackets } from "./brackets.ts";
+
 export interface Region { from: number; to: number; units: number }
 
 const DECL = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*|(?:const|let|var|class|def|fn|struct|enum|interface|type|trait)\s+)([A-Za-z_$][\w$]*)/;
@@ -14,19 +16,10 @@ const DECL = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*|(?
 export const REGION_MAX_LINES = 200;
 const PAD = 2;
 
-const OPEN = "([{";
-const CLOSE = ")]}";
-
-/** True when the unit has more opening than closing brackets, or the other way round. */
+/** True when the unit has an opening with no closing, or a closing with no opening (brackets.ts). */
 function unbalanced(lines: string[], u: Unit): boolean {
-  let d = 0;
-  for (let n = u.from - 1; n < u.to; n++) {
-    for (const ch of lines[n]!) {
-      if (OPEN.includes(ch)) d++;
-      else if (CLOSE.includes(ch)) d--;
-    }
-  }
-  return d !== 0;
+  const scan = scanBrackets(lines.slice(u.from - 1, u.to), u.from);
+  return scan.open.length > 0 || scan.stray.length > 0;
 }
 
 interface Unit { from: number; to: number; name?: string | undefined }
@@ -74,8 +67,15 @@ export function pickRegion(content: string, line: number, widenBy = 0): Region {
   let to = Math.min(lines.length, us[idx[idx.length - 1]!]!.to + PAD);
   const cap = REGION_MAX_LINES * (1 + widenBy);
   if (to - from + 1 > cap) {
-    from = Math.max(from, at - cap / 2);
-    to = Math.min(to, from + cap - 1);
+    if (idx.length === 1) {
+      // One long unit: the lines around the error.
+      from = Math.max(from, at - cap / 2);
+      to = Math.min(to, from + cap - 1);
+    } else {
+      // Several units (a duplicate, the unit that does not balance): the first of them is where
+      // the fault is, so the region starts there and the error line may fall outside it.
+      to = Math.min(to, from + cap - 1);
+    }
   }
   return { from, to, units: idx.length };
 }

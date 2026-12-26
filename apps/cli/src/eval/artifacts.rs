@@ -2350,6 +2350,26 @@ mod tests {
                 c.id
             );
         }
+        // The picker and the cap were tuned on `artifacts.repair.json`: no fresh case may share
+        // an id or a page with it (a shared page would make the fresh column a tuned one).
+        let tuned = parse(include_str!("../../eval/artifacts.repair.json")).unwrap();
+        for c in &f.cases {
+            assert!(
+                tuned.cases.iter().all(|t| t.id != c.id),
+                "{} is also tuned on",
+                c.id
+            );
+            let page = &c.seed.as_ref().unwrap().content;
+            assert!(
+                tuned
+                    .cases
+                    .iter()
+                    .filter_map(|t| t.seed.as_ref())
+                    .all(|t| &t.content != page),
+                "{} repeats a tuned page",
+                c.id
+            );
+        }
     }
 
     #[test]

@@ -124,7 +124,8 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     `not_allowed`, `budget`, `unavailable`, `cancelled`), so the artifact must still work without it. \
     Use this only for a new, separate artifact. When the person asks for a change to one that \
     exists (a fix, a new feature, a second version), never create it again, not even under a \
-    new name: call artifact_view with its id, then artifact_update. Returns the artifact id.";
+    new name: call artifact_update with its id (artifact_view only for lines you have not \
+    been shown). Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
 pub const CAPABILITY_NAMES: [&str; 5] = ["storage", "model", "files.open", "files.save", "network"];
@@ -323,11 +324,13 @@ pub fn tool_specs_with_design() -> Vec<ToolSpec> {
 pub fn view_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_VIEW.into(),
-        description: "Read an artifact's latest version with line numbers, before changing it. \
+        description:
+            "Read lines of an artifact's latest version, with line numbers: for lines you \
+            have not been shown in this chat. \
             Shows up to 200 lines at a time; the answer says where to continue (`start`). For an \
             artifact of several files, it lists them until you give the `path` of one. Changes \
             nothing."
-            .into(),
+                .into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -351,8 +354,9 @@ pub fn call_artifact_id(call: &ToolCall) -> Option<Id> {
 /// What the model has been shown by `artifact_view` in one turn, by artifact, file and version:
 /// a view of lines it already has, of a version that has not changed since, is answered with a
 /// pointer to those lines instead of the same text again. A view of lines it has not seen, or of
-/// a later version, is always answered (a re-read after an edit is not a repeat). Kept per turn
-/// (a new turn starts empty: older text may have been left out of the model's history).
+/// a later version, is always answered (a re-read after an edit is not a repeat). Kept per run: a
+/// run starts empty (the app builds a new one for each run, and the history's old sources are left
+/// out before the run starts), so an answer never points at text that is no longer in context.
 #[derive(Debug, Default)]
 pub struct ViewLedger {
     turn: Option<Id>,
@@ -521,7 +525,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Replace the whole content of an existing artifact with a new \
                 version, at most 24,000 characters per call. Only for an artifact of up to 150 \
                 lines, or after two artifact_update calls on it failed; a larger artifact is \
-                changed with artifact_view and artifact_update. For an artifact of several \
+                changed with artifact_update (artifact_view for lines you have not seen). For an artifact of several \
                 files, give the `path` of one text file to replace (a new path adds the file); \
                 a larger page is written one file per call."
                 .into(),

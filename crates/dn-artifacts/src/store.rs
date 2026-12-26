@@ -548,24 +548,45 @@ impl OpContext {
 
 /// Lines around a saved edit, numbered as `artifact_view` numbers them: the lines now at
 /// `first..first + count`, three before and three after, at most 40 lines and 2,500 characters.
-fn changed_lines(text: &str, first: usize, count: usize) -> String {
+fn changed_lines(text: &str, first: usize, count: usize, path: Option<&str>) -> String {
     const AROUND: usize = 3;
     const MAX_LINES: usize = 40;
     const MAX_CHARS: usize = 2_500;
+    const LINE_CHARS: usize = 300;
     let from = first.saturating_sub(AROUND).max(1);
     let to = (first + count - 1 + AROUND).min(from + MAX_LINES - 1);
+    let total = text.lines().count();
     let mut out = String::new();
     let mut last = from - 1;
+    let mut cut = false;
     for (i, line) in text.lines().enumerate().skip(from - 1).take(to + 1 - from) {
-        let line: String = line.chars().take(300).collect();
-        let row = format!("{}| {line}\n", i + 1);
+        let mut shown: String = line.chars().take(LINE_CHARS).collect();
+        if line.chars().count() > LINE_CHARS {
+            shown.push('…');
+            cut = true;
+        }
+        let row = format!("{}| {shown}\n", i + 1);
         if out.len() + row.len() > MAX_CHARS {
+            cut = true;
             break;
         }
         out.push_str(&row);
         last = i + 1;
     }
-    format!("Lines {from}-{last} now read (the numbers and `| ` are not part of the text):\n{out}")
+    let more = if last < (first + count - 1 + AROUND).min(total) {
+        "… (more lines changed than shown: use artifact_view for them)\n"
+    } else {
+        ""
+    };
+    let note = if cut && more.is_empty() {
+        "(a line ending in … is cut here; the page has all of it)\n"
+    } else {
+        ""
+    };
+    let of = path.map_or(String::new(), |p| format!(" of `{p}`"));
+    format!(
+        "Lines {from}-{last}{of} now read (the numbers and `| ` are not part of the text):\n{out}{more}{note}"
+    )
 }
 
 /// The lines `artifact_view` showed: of which version, of which file (none for the page), from
@@ -885,7 +906,15 @@ impl<'c> ArtifactStore<'c> {
         if ctx.author == Author::Model {
             check_markdown_is_not_json(&ty, &content)?;
         }
+        let before_fence = content.clone();
         let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
+        // A removed opening fence line moves every line number up by one.
+        let first_line = if content != before_fence && before_fence.trim_start().starts_with("```")
+        {
+            first_line.saturating_sub(1).max(1)
+        } else {
+            first_line
+        };
         let content_after = content.clone();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
@@ -910,7 +939,12 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes,
-            changed: Some(changed_lines(&content_after, first_line, new_line_count)),
+            changed: Some(changed_lines(
+                &content_after,
+                first_line,
+                new_line_count,
+                target.file_name(),
+            )),
         })
     }
 
@@ -1717,6 +1751,14 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
+    /// The file's path, for a multi-file artifact.
+    fn file_name(&self) -> Option<&str> {
+        match self {
+            Self::Content => None,
+            Self::File(p) => Some(p),
+        }
+    }
+
     /// A `path` that is empty or only whitespace names no file: it is the same as none.
     /// The target. An artifact of one file stores no file name, so `entry` is the name its type
     /// implies (`index.html`, `index.tsx`, ...). A `path` that names it is allowed, with a note
@@ -2333,6 +2375,23 @@ pub(crate) mod tests {
             conn.execute_batch(m).unwrap();
         }
         conn
+    }
+
+    #[test]
+    fn changed_lines_marks_what_it_cuts_and_names_the_file() {
+        let long = "x".repeat(400);
+        let text = format!("a\n{long}\nc\n");
+        let out = changed_lines(&text, 2, 1, None);
+        assert!(out.contains("2| ") && out.contains('…'), "{out}");
+        assert!(out.contains("a line ending in …"), "{out}");
+        assert!(changed_lines("a\nb\n", 1, 1, Some("src/app.js")).contains("of `src/app.js`"));
+        let many: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        let out = changed_lines(&many, 10, 60, None);
+        assert!(out.contains("more lines changed than shown"), "{out}");
+        assert!(out.contains("Lines 7-46"), "{out}");
+        // CRLF text numbers lines the same way.
+        let crlf = "one\r\ntwo\r\nthree\r\n";
+        assert!(changed_lines(crlf, 2, 1, None).contains("2| two"));
     }
 
     #[test]

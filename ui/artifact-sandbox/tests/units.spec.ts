@@ -1,7 +1,8 @@
 // Pure-function checks (no browser needed).
 import { expect, test } from "@playwright/test";
 import { drawDoc } from "../src/doc-html";
-import { CONTEXT_MAX_CHARS, FIX_PROMPT_MAX_CHARS, buildFixPrompt, duplicatedNames } from "../src/fix";
+import { CONTEXT_MAX_CHARS, FIX_PROMPT_MAX_CHARS, buildFixPrompt, duplicatedNames, linesAround } from "../src/fix";
+import { scanBrackets } from "../src/brackets";
 import { errorLine, pickRegion } from "../src/region";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
@@ -344,5 +345,44 @@ test.describe("repair mode picks the region of a build error", () => {
     const wide = pickRegion(src, 6, 1);
     expect(wide.from).toBeLessThan(plain.from);
     expect(wide.to).toBeGreaterThan(plain.to);
+  });
+
+  test("a long page: the cap keeps the unit that does not balance, though the error is far below it", () => {
+    const body = (n: number) => Array.from({ length: n }, (_, i) => `a${i}();`);
+    // `broken` loses its closing brace, then 300 lines of other units follow; the error is at the end.
+    const src = page(unit("first", ["a();"]), ["function broken() {", "  if (x) {", "    y();", "  ", "}", ""], unit("big", body(300)));
+    const r = pickRegion(src, src.split("\n").length);
+    const at = src.split("\n").indexOf("function broken() {") + 1;
+    expect(r.from).toBeLessThanOrEqual(at);
+    expect(r.to - r.from + 1).toBeLessThanOrEqual(200);
+  });
+
+  test("brackets in strings, comments, regexes and words do not make a healthy unit look unbalanced", () => {
+    const healthy = [
+      'const a = ":) (";',
+      "const b = `1) one ( two`;",
+      "// see (a",
+      "/* ( [ { */",
+      "const re = /[(]/;",
+      "const t = \"Don't (go\";",
+      "const u = 1;",
+    ];
+    const s = scanBrackets(healthy);
+    expect(s.open).toEqual([]);
+    expect(s.stray).toEqual([]);
+    const bad = scanBrackets(["function f() {", "  if (x) {", "  }"]);
+    expect(bad.open.map((b) => b.line)).toEqual([1]);
+    expect(scanBrackets(["}"]).stray.length).toBe(1);
+  });
+
+  test("the excerpt names the exact file, only for build errors, and marks what it cuts", () => {
+    const sources = [{ path: "a.tsx", content: "AAA\nAAA" }, { path: "data.tsx", content: "DDD\nDDD" }];
+    // `a.tsx` is not inside `data.tsx`.
+    expect(linesAround("Error transforming data.tsx: Unexpected token (2:1)", sources)).toContain("DDD");
+    expect(linesAround("Error transforming data.tsx: Unexpected token (2:1)", sources)).not.toContain("AAA");
+    // A runtime error's position is not a source position.
+    expect(linesAround("TypeError: x is not a function (2:1)", sources)).toBe("");
+    const wide = [{ path: "a.tsx", content: `${"x".repeat(300)}\n${"y".repeat(40)}` }];
+    expect(linesAround("Error transforming a.tsx: Unexpected token (1:1)", wide)).toContain("…");
   });
 });
