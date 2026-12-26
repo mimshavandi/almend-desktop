@@ -31,12 +31,14 @@ import {
   type AddonConsentRequest,
   type Settings,
   type StartNotice,
+  type ThinkingLevel,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
 import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
+import { LEVEL_WORDS, alwaysThinks, wordFor, effectiveLevel, levelsFor, startingLevel } from "../thinking";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -50,12 +52,14 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
+import { ThinkingPicker } from "./ThinkingPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { usePlanReminder } from "./PlanSettings";
@@ -184,6 +188,14 @@ function Shell({
   // choice here until its first message creates the conversation.
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [skill, setSkill] = useState<string | null>(null);
+  // The thinking level chosen for the open chat (#1548); null = none chosen (Auto, or the default
+  // for a chat that isn't made yet).
+  const [thinking, setThinking] = useState<ThinkingLevel | null>(null);
+  // A chat that isn't made yet, where the person picked Auto on purpose: the default for new chats
+  // doesn't apply to it.
+  const [autoPicked, setAutoPicked] = useState(false);
+  // Counts the person's picks in the open chat: a slower read of the saved level doesn't undo one.
+  const thinkingPicks = useRef(0);
   // Which answers of the open chat were written with a skill (message id → label).
   const [answerSkills, setAnswerSkills] = useState<Record<Id, string>>({});
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
@@ -193,6 +205,17 @@ function Shell({
   const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
+  // The note before the first incognito chat is open; the open incognito chat is deleted when
+  // another chat is opened (a ref: `open` reads it, nothing draws from it).
+  const [incognitoNote, setIncognitoNote] = useState(false);
+  const incognitoOpenRef = useRef<Id | null>(null);
+  /** Incognito chats that were left and not yet deleted (a failure keeps one here to try again). */
+  const incognitoLeftRef = useRef<Set<Id>>(new Set());
+  const incognitoBusyRef = useRef<Set<Id>>(new Set());
+  /** What was last said about a chat's failed deletion: a retry that fails the same way stays quiet. */
+  const incognitoToldRef = useRef<Map<Id, string>>(new Map());
+  /** Where focus goes when the one-time note closes after Start (the new chat's field). */
+  const afterNoteRef = useRef<HTMLElement | null>(null);
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
@@ -246,9 +269,12 @@ function Shell({
   const [pendingRetry, setPendingRetry] = useState<{ model: string; id: Id } | null>(null);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
+  // The error is a saved thinking level this version can't read: the message offers a reset to Auto.
+  const [thinkingStuck, setThinkingStuck] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
     setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
+    setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
@@ -475,6 +501,38 @@ function Shell({
     }
   }, [api]);
 
+  /**
+   * Deletes an incognito chat for good (no Undo). A chat that is already gone counts as deleted. A
+   * failure is said once and the chat stays in the "left" set: it is tried again when another chat
+   * is opened (quietly, unless it works), and the next start deletes it at the latest.
+   */
+  const discardIncognito = useCallback(
+    async (id: Id) => {
+      if (incognitoBusyRef.current.has(id)) return;
+      incognitoBusyRef.current.add(id);
+      try {
+        await api.discardIncognitoChat(id);
+        incognitoLeftRef.current.delete(id);
+        incognitoToldRef.current.delete(id);
+      } catch (e) {
+        if (isIpcError(e) && e.code === "not_found") {
+          incognitoLeftRef.current.delete(id);
+          incognitoToldRef.current.delete(id);
+        } else {
+          const said = errorMessage(e);
+          if (incognitoToldRef.current.get(id) !== said) {
+            incognitoToldRef.current.set(id, said);
+            toast({ tone: "error", title: `Couldn't delete the incognito chat. ${said}` });
+          }
+        }
+      } finally {
+        incognitoBusyRef.current.delete(id);
+      }
+      void refreshConversations();
+    },
+    [api, refreshConversations, toast],
+  );
+
   const refreshProjects = useCallback(async () => {
     try {
       // One load, so a failure shows the list's error with Retry, never an empty "nothing pinned".
@@ -593,6 +651,17 @@ function Shell({
     // have opened Settings or a project while the list was loading).
     async (id: Id | null, { keepView = false }: { keepView?: boolean } = {}) => {
       if (!keepView) setView({ kind: "chat" });
+      // Leaving an incognito chat deletes it for good, once the other chat is showing (a chat that
+      // fails to load stays, and so does the one on screen); opening it again does not.
+      const leaving = incognitoOpenRef.current !== id ? incognitoOpenRef.current : null;
+      if (leaving !== null) {
+        incognitoOpenRef.current = null;
+        incognitoLeftRef.current.add(leaving);
+      }
+      if (id !== null) incognitoLeftRef.current.delete(id);
+      const discardLeft = () => {
+        for (const left of [...incognitoLeftRef.current]) if (left !== id) void discardIncognito(left);
+      };
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
@@ -601,8 +670,22 @@ function Shell({
       setOpenArtifact(null);
       void refreshArtifacts(id);
       setSkill(null);
+      setThinking(null);
+      setAutoPicked(false);
+      setThinkingStuck(false);
+      thinkingPicks.current = 0;
       setAnswerSkills({});
       if (id !== null) {
+        void api
+          .getChatThinking(id)
+          .then((l) => {
+            if (openIdRef.current === id && thinkingPicks.current === 0) setThinking(l);
+          })
+          .catch((e: unknown) => {
+            if (openIdRef.current !== id) return;
+            setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+            setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
+          });
         void api
           .getChatSkill(id)
           .then((s) => {
@@ -625,6 +708,7 @@ function Shell({
       if (id === null) {
         setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
+        discardLeft();
       } else {
         setLoadingMessages(true);
         try {
@@ -635,15 +719,21 @@ function Shell({
           ]);
           setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary, at: Date.now() });
+          discardLeft();
         } catch (e) {
           setError(errorMessage(e));
+          // The chat that was open is still on screen: it is not deleted.
+          if (leaving !== null) {
+            incognitoLeftRef.current.delete(leaving);
+            incognitoOpenRef.current ??= leaving;
+          }
         } finally {
           setLoadingMessages(false);
         }
       }
       composerRef.current?.focus();
     },
-    [api, refreshUnknowns, refreshArtifacts],
+    [api, refreshUnknowns, refreshArtifacts, discardIncognito],
   );
 
   // Tool events arrive on their own channel: approval cards show in their conversation,
@@ -849,11 +939,77 @@ function Shell({
     void open(null);
   }, [open]);
 
+  // A level the chat's model doesn't have was dropped by the engine (#1578): the screen goes to Auto and says so.
+  const sayThinkingDropped = useCallback(
+    (level: ThinkingLevel, conversationId: Id | null, modelRef: string | null) => {
+      if (conversationId === null || openIdRef.current === conversationId) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+      }
+      const name = describeModel(modelRef, catalog)?.text ?? "this model";
+      toast({ tone: "info", title: `${LEVEL_WORDS[level]} thinking isn't available for ${name}. Using Auto.` });
+    },
+    [toast, catalog],
+  );
+
+  // The chat that is open and incognito is the one to delete when another is opened. Read from
+  // the list too, so a chat opened from the sidebar is known.
+  // Keyed on the id and the flag, not the object: a refreshed list must not arm a chat that was
+  // just left while the next one is still loading.
+  const activeIncognitoId = activeConversation?.incognito === true ? activeConversation.id : null;
+  useEffect(() => {
+    if (activeIncognitoId !== null) incognitoOpenRef.current = activeIncognitoId;
+  }, [activeIncognitoId]);
+
+  /** Makes an incognito chat now (it is deleted when left, so no empty ones pile up) and opens it. */
+  const startIncognito = useCallback(async () => {
+    let id: Id;
+    try {
+      id = (await api.createConversation(null, null, true)).id;
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't start an incognito chat. ${errorMessage(e)}` });
+      return;
+    }
+    await refreshConversations();
+    // `open` sees the incognito chat that is showing, if any, and deletes it: set after it starts.
+    const opened = open(id);
+    incognitoOpenRef.current = id;
+    await opened;
+  }, [api, open, refreshConversations, toast]);
+
+  /** The sidebar button: the one-time note first, then the chat. */
+  const newIncognito = useCallback(() => {
+    if (catalog?.settings.incognito_intro_seen === true) void startIncognito();
+    else {
+      afterNoteRef.current = null;
+      setIncognitoNote(true);
+    }
+  }, [catalog, startIncognito]);
+
+  const confirmIncognitoNote = useCallback(async () => {
+    // The person came to type: the dialog hands focus to the new chat's field, not back to the button.
+    afterNoteRef.current = composerRef.current;
+    setIncognitoNote(false);
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      const saved = await api.updateSettings({ ...current, incognito_intro_seen: true });
+      setCatalog((c) => (c === null ? c : { ...c, settings: saved }));
+    } catch (e) {
+      // The chat still starts; the note will show again, and that is said.
+      toast({ tone: "error", title: `Couldn't save that you've read the note, so it will show again. ${errorMessage(e)}` });
+    }
+    void startIncognito();
+  }, [api, startIncognito, toast]);
+
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
     if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
-  }, [toast]);
+    if (turn.thinking_dropped !== undefined) {
+      sayThinkingDropped(turn.thinking_dropped, turn.assistant_message.conversation_id, turn.assistant_message.model);
+    }
+  }, [toast, sayThinkingDropped]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -870,6 +1026,10 @@ function Shell({
           const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
+          const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+          if (level !== null) await api.setChatThinking(id, level);
+          setThinking(level);
+          setAutoPicked(false);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -885,7 +1045,20 @@ function Shell({
         return false;
       }
     },
-    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+    [
+      api,
+      chat.conversationId,
+      newChatProject,
+      onEvent,
+      refreshConversations,
+      skill,
+      noteAnswerSkill,
+      pendingModel,
+      thinking,
+      autoPicked,
+      catalog,
+      devFake,
+    ],
   );
 
   /** A click on an inline block: the engine sends the message built from the stored block. */
@@ -1102,7 +1275,12 @@ function Shell({
   const remove = useCallback(
     async (c: Conversation) => {
       try {
-        await api.deleteConversation(c.id);
+        // An incognito chat goes for good: there is nothing to restore.
+        if (c.incognito) {
+          if (incognitoOpenRef.current === c.id) incognitoOpenRef.current = null;
+          incognitoLeftRef.current.delete(c.id);
+          await api.discardIncognitoChat(c.id);
+        } else await api.deleteConversation(c.id);
       } catch (e) {
         toast({ tone: "error", title: `Couldn't delete the chat. ${errorMessage(e)}` });
         return;
@@ -1118,6 +1296,10 @@ function Shell({
         setListState({ kind: "error", message: errorMessage(e) });
       }
       if (c.id === chat.conversationId) void open(next, { keepView: view.kind === "project" });
+      if (c.incognito) {
+        toast({ tone: "info", title: "Deleted the incognito chat for good" });
+        return;
+      }
       toast({
         tone: "info",
         title: `Deleted “${c.title}”`,
@@ -1428,10 +1610,16 @@ function Shell({
     try {
       if (id === null) {
         setPendingModel(ref);
+        // A chat that isn't made yet holds its pick on screen only: a level the new model lacks goes now.
+        if (thinking !== null && !levelsFor(catalog, ref).includes(thinking)) {
+          sayThinkingDropped(thinking, null, ref);
+        }
       } else {
+        // The engine drops a level the new model doesn't have, in the same step as the switch.
         const r = await api.setChatModel(id, ref);
         await refreshConversations();
         if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+        if (r.thinking_dropped !== undefined) sayThinkingDropped(r.thinking_dropped, id, ref);
       }
       setError(null);
       setConsent(null);
@@ -1442,6 +1630,50 @@ function Shell({
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+    }
+  };
+  // The chat's thinking level (#1548): saved with the chat, used from the next answer on. A chat that
+  // isn't made yet keeps it until it is.
+  const modelLevels = levelsFor(catalog, chatModelRef);
+  const shownLevel = effectiveLevel(
+    thinking,
+    chat.conversationId === null && !autoPicked ? (catalog?.settings.default_thinking ?? null) : null,
+    modelLevels,
+  );
+  const chooseThinking = async (level: ThinkingLevel | null) => {
+    const id = chat.conversationId;
+    const before = thinking;
+    const pick = (thinkingPicks.current += 1);
+    setThinking(level);
+    setAnnounce(
+      `Thinking level: ${level === null ? "Auto" : wordFor(level, modelLevels)}. It applies from the next answer.`,
+    );
+    if (id === null) {
+      setAutoPicked(level === null);
+      return;
+    }
+    try {
+      await api.setChatThinking(id, level);
+    } catch (e) {
+      // Back only if no newer pick or switch has changed it since.
+      if (openIdRef.current === id && thinkingPicks.current === pick) setThinking(before);
+      setError(`Couldn't save the thinking level. ${errorMessage(e)}`);
+    }
+  };
+  // The saved level can't be read: Auto clears it, so the chat can be sent again.
+  const resetThinking = async () => {
+    const id = chat.conversationId;
+    if (id === null) return;
+    try {
+      await api.setChatThinking(id, null);
+      if (openIdRef.current === id) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+        setThinkingStuck(false);
+        setError(null);
+      }
+    } catch (e) {
+      setError(`Couldn't reset the thinking level. ${errorMessage(e)}`);
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
@@ -1473,12 +1705,16 @@ function Shell({
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
+      const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+      if (level !== null) await api.setChatThinking(id, level);
+      setThinking(level);
+      setAutoPicked(false);
       // Set when add_chat_files created the chat (#944).
       setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, pendingModel, refreshConversations],
+    [api, skill, thinking, autoPicked, catalog, devFake, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,
@@ -1555,6 +1791,7 @@ function Shell({
               project={chatProject}
               projects={projects}
               saved={activeConversation !== undefined}
+              incognito={activeConversation?.incognito}
               onOpenProject={(id) => setView({ kind: "project", id })}
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
@@ -1595,6 +1832,15 @@ function Shell({
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
+            {view.kind === "chat" && (
+              <ThinkingPicker
+                levels={modelLevels}
+                value={shownLevel}
+                streaming={chat.streamingId !== null || chat.awaiting}
+                alwaysOn={alwaysThinks(catalog, chatModelRef)}
+                onPick={(l) => void chooseThinking(l)}
+              />
+            )}
             {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
           </div>
         </div>
@@ -1630,6 +1876,7 @@ function Shell({
           onOpenAddonView={(addon, v) => setView({ kind: "addon", addon, view: v })}
           settingsOpen={view.kind === "settings"}
           onNew={newChat}
+          onNewIncognito={newIncognito}
           onOpen={(id) => void open(id)}
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
@@ -1761,6 +2008,32 @@ function Shell({
             }}
           />
         )}
+        {view.kind === "chat" && activeConversation?.incognito === true && (
+          <section className="incognito-banner" aria-label="Incognito chat" data-testid="incognito-banner">
+            <InlineMessage tone="info">
+              Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open
+              another chat or close Almend.
+            </InlineMessage>
+          </section>
+        )}
+        <ConfirmDialog
+          open={incognitoNote}
+          onOpenChange={setIncognitoNote}
+          title="Start an incognito chat?"
+          confirmLabel="Start incognito chat"
+          confirmVariant="primary"
+          returnFocusTo={afterNoteRef}
+          onConfirm={() => void confirmIncognitoNote()}
+        >
+          <p>
+            An incognito chat is deleted for good when you open another chat or close Almend: its messages, artifacts,
+            attached files and tool history. There is no Undo.
+          </p>
+          <p>
+            While it lasts it doesn't read or add memories, and it isn't searched or synced to your other devices.
+          </p>
+          <p>The model and any tool you use still receive what you send, as in any chat.</p>
+        </ConfirmDialog>
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
@@ -1772,6 +2045,8 @@ function Shell({
             error={error}
             consent={consent}
             modelGone={modelGone}
+            thinkingStuck={thinkingStuck}
+            onResetThinking={() => void resetThinking()}
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}

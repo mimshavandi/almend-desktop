@@ -35,6 +35,9 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// The thinking level the person chose for the chat: sent as it is, over `reasoning` and
+    /// `low_after_tools`. `None`: `reasoning` decides.
+    pub thinking: Option<dn_core::chat::ThinkingLevel>,
     /// Once a step of this run has called a tool whose name starts with one of these, the
     /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
     /// the level never changes.
@@ -119,6 +122,7 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
@@ -140,6 +144,7 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
@@ -452,7 +457,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
-            thinking: None,
+            thinking: cfg.thinking,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,
@@ -494,6 +499,8 @@ async fn run(
         let mut web_citations = Vec::new();
         let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
+        // What the provider needs back on this turn's continuation (in memory only).
+        let mut provider_state = None;
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         let mut cancelled = false;
@@ -556,6 +563,7 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
                 }
@@ -679,6 +687,7 @@ async fn run(
             tool_call_id: None,
             web_citations,
             search_suggestions,
+            provider_state,
         });
         if cut_off {
             // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
@@ -1214,6 +1223,7 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         tool_call_id: Some(call.id.clone()),
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     }
 }
 

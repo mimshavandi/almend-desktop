@@ -18,12 +18,16 @@
 //! - [`request`]: requests to the steward, its checks, answers and refusals (§3).
 //! - [`removal`]: removing a member or device, and leaving (§6).
 //! - [`marks`]: urgent removal, before the steward confirms (Amendment A2).
+//! - [`standby`]: the backup owner's takeover claim (Amendment A1.2).
+//! - [`takeover`]: following a takeover, and races with the old steward (A1.2–A1.4).
 
 pub mod chain;
 pub mod change;
 pub mod marks;
 pub mod removal;
 pub mod request;
+pub mod standby;
+pub mod takeover;
 pub mod verdict;
 
 pub use chain::{Chain, CutoffAt, Device, Entry, Event, Member, StewardChain};
@@ -185,6 +189,36 @@ pub fn save(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
     }
 }
 
+/// After a race this device's chain lost (A1.4): replaces the stored entries after `base`,
+/// the last entry the branches share, with `chain`'s. Joins the caller's transaction, in
+/// which the voided branch is kept ([`takeover::keep_voided`]), so both are stored or
+/// neither.
+pub(crate) fn replace_after(conn: &rusqlite::Connection, chain: &Chain, base: u64) -> Result<()> {
+    let sp = dn_store::savepoint(conn, "sync_space_chain_replace")?;
+    let out = (|| {
+        conn.execute(
+            "DELETE FROM sync_space_chain WHERE space = ?1 AND n > ?2",
+            rusqlite::params![
+                chain.space().0.as_slice(),
+                i64::try_from(base).map_err(|_| SyncError::Protocol("bad position"))?
+            ],
+        )?;
+        save_entries(conn, chain)
+    })();
+    match out {
+        Ok(()) => {
+            sp.release()?;
+            Ok(())
+        }
+        Err(e) => {
+            if let Err(re) = sp.rollback() {
+                eprintln!("space chain replace: rolling back failed: {re}");
+            }
+            Err(e)
+        }
+    }
+}
+
 fn save_entries(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
     let space = chain.space().0;
     let stored = read_rows(conn, &space)?;
@@ -232,7 +266,8 @@ fn read_rows(conn: &rusqlite::Connection, space: &[u8; 16]) -> Result<Vec<Row>> 
 /// Loads and checks the stored chain of `space`, if any, against the steward this device
 /// pinned when it joined (the one in the invitation, or its own key for the space's
 /// creator). The caller keeps that pin apart from the chain: a pin read back from the
-/// stored chain itself would check nothing.
+/// stored chain itself would check nothing. The branches this device voided come back with
+/// it ([`takeover::load`]).
 pub fn load(
     conn: &rusqlite::Connection,
     space: &SpaceId,
@@ -253,10 +288,11 @@ pub fn load(
     if entries.is_empty() {
         return Ok(None);
     }
-    let chain = Chain::from_entries(&entries, steward)?;
+    let mut chain = Chain::from_stored(&entries, steward)?;
     if chain.space() != *space {
         return Err(SyncError::Protocol("a stored chain of another space"));
     }
+    takeover::load(conn, &mut chain)?;
     Ok(Some(chain))
 }
 

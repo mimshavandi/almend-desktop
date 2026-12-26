@@ -18,9 +18,27 @@
 //!
 //! **The format is complete from version 1** (Amendment A): `SetStandby`, `StandbyStop`,
 //! `Takeover` and `DismissRemoval` are defined, read and written, so old readers needn't be
-//! upgraded when they come into use. Until the backup owner is built the chain refuses the
-//! first three ("not supported yet"). A `Takeover` is the one entry not signed by the current steward: it is checked
-//! against the standby it names ([`Chain::append`]).
+//! upgraded when they come into use.
+//!
+//! **A `Takeover`** (Amendment A1.3) is the one entry not signed by the current steward: the
+//! standby that stands signs it, at the claim's `based_on` + 1, at least 24 hours after the
+//! claim's `signed_at`, with a new request mailbox; it raises the term by one. With reason
+//! `lost`, the next entry removes the old steward device (then `Rotate`, as for any
+//! removal). [`Chain::append`] refuses a `Takeover`: a device follows one only through
+//! [`super::takeover::follow`], which waits 24 hours on the device's own clock first.
+//!
+//! **Forks and races** (A1.4, A4): a fork is two entries at one position signed by the same
+//! key, and the device stops ([`SyncError::ForkedChain`]). An old-steward entry and a
+//! `Takeover` at one position are a race ([`SyncError::StewardRace`]), settled from signed
+//! data only ([`super::takeover::settle_race`]): the losing branch is void, and [`Chain::voided_base`]
+//! tells where a change made on it is judged.
+//!
+//! **The backup owner** (Amendment A1.1): `SetStandby` names a desktop or Node of another
+//! owner that agreed in a signed standby statement ([`standby_statement`]), or clears the
+//! designation. [`Chain::standby`] gives the designation that stands at the head: it is
+//! void once its device or member is removed, its member is no longer an owner, or the
+//! steward changes. `StandbyStop` is the entry a returning steward writes to stop a claim
+//! when it has nothing else to write (A1.2).
 //!
 //! **What the chain checks by itself:** signatures, links, positions and terms; that member
 //! and device ids are new; that roles and cutoffs name current members and cover exactly
@@ -46,6 +64,7 @@ use crate::membership::Wrapped;
 use crate::seal::{Sealed, open_from, seal_to_device};
 use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
+use dn_plugin_api::canonical_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
@@ -56,6 +75,10 @@ const MAX_ENTRIES: usize = 100_000;
 const WRAP_INFO: &[u8] = b"dn-space v1 space key";
 const ENTRY_INFO: &[u8] = b"dn-space v1 chain entry";
 const HANDOVER_LABEL: &[u8] = b"dn-space-handover-accept v1\n";
+/// A standby statement's signed bytes start with this label (Amendment A1.1).
+const STANDBY_LABEL: &[u8] = b"dn-space-standby v1\n";
+/// The longest a standby statement lives, as for requests (§3).
+const MAX_STATEMENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Signed entry bytes start with this label, so a space identity's signature over an entry
 /// can't be taken for one over anything else it signs (changes, requests, consents).
 const ENTRY_PREFIX: &[u8] = b"dn-space-entry v1\n";
@@ -199,7 +222,7 @@ pub struct SignedMessage {
     pub signature: String,
 }
 
-/// The steward names a backup owner, or clears it (Amendment A1.1). Not supported yet.
+/// The steward names a backup owner, or clears it (Amendment A1.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetStandby {
@@ -210,7 +233,8 @@ pub struct SetStandby {
     pub answers: Option<Answer>,
 }
 
-/// The steward, back, stops a pending takeover claim (Amendment A1.2). Not supported yet.
+/// The steward, back, stops a pending takeover claim (Amendment A1.2). Any steward entry at
+/// the claim's `based_on` + 1 stops it; this one is for a steward with nothing else to write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandbyStop {
@@ -231,6 +255,9 @@ pub struct Takeover {
     /// The hash of the `SetStandby` that names the standby.
     pub standby_entry: String,
     pub claim: SignedMessage,
+    /// The claim's co-signature by a third owner's device, where the chain at `based_on`
+    /// needs one (A1.2 step 3).
+    pub cosign: Option<SignedMessage>,
     pub request_mailbox: Mailbox,
 }
 
@@ -276,6 +303,50 @@ struct EntryWire {
     term: u64,
     signed_at: i64,
     event: Event,
+}
+
+/// What a standby device signs to agree to be the backup owner (Amendment A1.1). It names no
+/// chain position, so it can be signed before the device is a member.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatementWire {
+    space: String,
+    /// The steward's space identity and the standby's, in base64url.
+    steward: String,
+    standby: String,
+    /// The steward's term: a statement names one term, so it is never used in another.
+    term: u64,
+    signed_at: i64,
+    expires_at: i64,
+}
+
+/// A standby statement, signed by the standby device's space identity `me`, for the space's
+/// steward `steward` in its term `term`. It lives from `signed_at` to `expires_at`, at most
+/// 7 days. Its expiry is checked at the `SetStandby`'s `signed_at`, which the steward sets:
+/// the steward is trusted not to back-date one to use a lapsed statement within its term.
+pub fn standby_statement(
+    me: &DeviceKeys,
+    space: &SpaceId,
+    steward: &PublicIdentity,
+    term: u64,
+    signed_at: i64,
+    expires_at: i64,
+) -> Result<SignedMessage> {
+    let value = serde_json::to_value(StatementWire {
+        space: b64::encode(&space.0),
+        steward: b64::encode(&steward.to_bytes()),
+        standby: b64::encode(&me.public().to_bytes()),
+        term,
+        signed_at,
+        expires_at,
+    })
+    .map_err(|_| bad("encode standby statement"))?;
+    let mut bytes = STANDBY_LABEL.to_vec();
+    bytes.extend(canonical_json(&value).map_err(|_| bad("encode standby statement"))?);
+    Ok(SignedMessage {
+        signature: b64::encode(&me.sign(&bytes)),
+        bytes: b64::encode(&bytes),
+    })
 }
 
 fn read_wire(bytes: &[u8]) -> Result<EntryWire> {
@@ -357,6 +428,15 @@ pub struct CutoffAt {
     pub role: Option<Role>,
 }
 
+/// A backup owner designation, as `SetStandby` wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Designation {
+    device: DeviceId,
+    /// The position of the `SetStandby`, and the term it was written in.
+    pos: u64,
+    term: u64,
+}
+
 #[derive(Clone, Debug)]
 struct State {
     /// The steward of the current term.
@@ -385,6 +465,11 @@ struct State {
     /// Every nonce an answer applied, whoever signed it: a nonce answers once, so a request
     /// can't take over another's nonce to bring back a `replaces` that was superseded.
     nonces: BTreeSet<[u8; 16]>,
+    /// The last `SetStandby` that named a device, until one clears it.
+    standby: Option<Designation>,
+    /// After a `Takeover` with reason `lost`: the old steward device, which the next entry
+    /// removes.
+    must_remove: Option<DeviceId>,
     request_mailbox: Option<Mailbox>,
     /// Every request mailbox named before, which is never named again: going back to an old
     /// one would bring back the grants of devices removed since.
@@ -401,6 +486,33 @@ pub struct Chain {
     hashes: Vec<[u8; 32]>,
     space: SpaceId,
     st: State,
+    /// The hashes of entries in branches this device voided (A1.4), with the position of the
+    /// last entry the branches share. Kept by the device, not read from the entries
+    /// ([`Chain::note_voided`]).
+    voided: BTreeMap<[u8; 32], u64>,
+    /// For each entry, the backup owner that stood after it ([`Chain::standby`]): who may
+    /// sign a `Takeover` at the next position, known without a replay.
+    stood: Vec<Option<DeviceId>>,
+}
+
+/// How a race at one position ended ([`super::takeover::settle_race`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Race {
+    /// The held entry won; the chain is unchanged.
+    Kept,
+    /// The new entry won: these entries, from the race's position on, are void, and the
+    /// branches share the entries up to `base`.
+    Won { voided: Vec<Entry>, base: u64 },
+}
+
+/// What a different entry at a held position is.
+enum Rival {
+    Fork,
+    Race,
+}
+
+fn is_takeover(entry: &Entry) -> bool {
+    matches!(entry.event(), Ok(Event::Takeover(_)))
 }
 
 fn bad(what: &'static str) -> SyncError {
@@ -439,6 +551,14 @@ fn parse_member(text: &str) -> Result<MemberId> {
 
 fn parse_hash(text: &str) -> Result<[u8; 32]> {
     b64::decode_array::<32>(text).ok_or(bad("bad hash"))
+}
+
+/// A co-signature as a `Takeover` carries it.
+fn read_cosign(m: &SignedMessage) -> Result<super::standby::SignedCosign> {
+    Ok(super::standby::SignedCosign {
+        bytes: b64::decode(&m.bytes).ok_or(bad("bad co-signature"))?,
+        signature: sig64(&m.signature)?,
+    })
 }
 
 fn sig64(text: &str) -> Result<[u8; 64]> {
@@ -541,10 +661,25 @@ pub fn open_entry(space: &SpaceId, me: &DeviceKeys, sealed: &Sealed) -> Result<E
 }
 
 impl Chain {
-    /// Checks a whole chain from its first entry. `steward` is the steward this device pinned
-    /// when it joined (the invitation's, or its own key for the space's creator); a chain
-    /// started by any other key is refused. Later stewards come from `Handover` entries.
+    /// Checks a whole chain from another device, from its first entry. `steward` is the
+    /// steward this device pinned when it joined (the invitation's, or its own key for the
+    /// space's creator); a chain started by any other key is refused. Later stewards come
+    /// from `Handover` entries. **A `Takeover` in it is refused:** this device follows one
+    /// only through [`super::takeover::follow`], after its own checks and wait. New entries go
+    /// through [`Chain::append`].
     pub fn from_entries(entries: &[Entry], steward: &PublicIdentity) -> Result<Self> {
+        if entries.iter().any(is_takeover) {
+            return Err(bad(
+                "a takeover in a chain from another device: it is followed one entry at a time",
+            ));
+        }
+        Self::from_stored(entries, steward)
+    }
+
+    /// [`Chain::from_entries`] for a chain this device checked and stored itself, or a part
+    /// of one: **a `Takeover` in it is taken as followed**, since this device followed it
+    /// ([`super::takeover::follow`]).
+    pub(crate) fn from_stored(entries: &[Entry], steward: &PublicIdentity) -> Result<Self> {
         let first = entries.first().ok_or(bad("empty space chain"))?;
         let wire = read_wire(&first.bytes)?;
         let Event::Create(c) = &wire.event else {
@@ -576,26 +711,41 @@ impl Chain {
                 applied: BTreeMap::new(),
                 nonces: BTreeSet::new(),
                 dismissed: BTreeMap::new(),
+                standby: None,
+                must_remove: None,
                 request_mailbox: None,
                 old_request_mailboxes: Vec::new(),
                 must_renew_mailbox: false,
             },
+            voided: BTreeMap::new(),
+            stood: Vec::new(),
         };
         for (i, entry) in entries.iter().enumerate() {
             // In order and once each: a repeat would be a no-op, so it is refused here.
             if read_wire(&entry.bytes)?.n != i as u64 {
                 return Err(bad("space entries out of order"));
             }
-            chain.append(entry.clone())?;
+            chain.append_entry(entry.clone(), true)?;
         }
         Ok(chain)
     }
 
     /// Adds the next entry. An entry already held is a no-op; a different one at a held
-    /// position is a fork only if it would have been accepted there ([`Chain::conflict`]).
-    /// The chain is left as it was if any check fails.
+    /// position is a fork only if the same key signed both and it would have been accepted
+    /// there, and a race if one is a `Takeover` ([`Chain::conflict`]). The chain is left as
+    /// it was if any check fails. A `Takeover` is refused here: it is followed only after the
+    /// device's own wait ([`super::takeover::follow`]).
     pub fn append(&mut self, entry: Entry) -> Result<()> {
+        self.append_entry(entry, false)
+    }
+
+    pub(crate) fn append_entry(&mut self, entry: Entry, takeover: bool) -> Result<()> {
         let wire = read_wire(&entry.bytes)?;
+        if !takeover && matches!(wire.event, Event::Takeover(_)) {
+            return Err(bad(
+                "a takeover is followed only after this device's own 24-hour wait",
+            ));
+        }
         if wire.space != b64::encode(&self.space.0) {
             return Err(bad("an entry of another space"));
         }
@@ -619,8 +769,11 @@ impl Chain {
         let before = self.st.clone();
         match self.apply(&wire, prev) {
             Ok(()) => {
+                // An entry this device voided once and holds again is judged as any other.
+                self.voided.remove(&entry.hash());
                 self.hashes.push(entry.hash());
                 self.entries.push(entry);
+                self.stood.push(self.standby().map(|(d, _)| d));
                 Ok(())
             }
             Err(e) => {
@@ -630,59 +783,177 @@ impl Chain {
         }
     }
 
-    /// What a different entry at the held position `n` is: a fork only if the steward of
-    /// that place signed it and it passes every check against the chain as it stood there.
-    /// Anything else is refused with its own error, never [`SyncError::ForkedChain`].
+    /// What a different entry at the held position `n` is. Its signer is found and checked
+    /// first, so junk costs one verification and only a signed entry costs a replay: the
+    /// steward of the term of the entry before `n`, or, for a `Takeover`, a device a
+    /// `SetStandby` named, with the next term and the entry before `n` as its `based_on`.
+    /// Then it must pass every check against the chain as it stood there. Signed by the same
+    /// key as the held entry, it is a fork ([`SyncError::ForkedChain`]); an old-steward entry
+    /// and a `Takeover` are a race ([`SyncError::StewardRace`], [`super::takeover::settle_race`]).
+    /// Anything else is refused with its own error.
     ///
-    /// The signature is checked first, against the steward of the term of the entry before
-    /// `n`, so junk costs one verification and only a steward-signed entry costs a replay.
     /// A former steward's key still signs for the positions of its own term: misused after a
     /// handover, it can stop devices by forking its own history, as any steward key can.
     fn conflict(&self, n: usize, entry: Entry) -> SyncError {
-        let term = match n.checked_sub(1).map(|p| read_wire(&self.entries[p].bytes)) {
-            None => 0,
-            Some(Ok(wire)) => wire.term,
-            Some(Err(e)) => return e,
-        };
-        let Some(steward) = usize::try_from(term)
-            .ok()
-            .and_then(|t| self.st.stewards.get(t))
-        else {
-            return bad("a held entry names an unknown term");
-        };
-        let signer = match read_wire(&entry.bytes).and_then(|w| self.signer(&w, *steward)) {
-            Ok(signer) => signer,
-            Err(e) => return e,
-        };
-        if let Err(e) = signer.verify_strict(&entry.bytes, &entry.signature) {
-            return e;
-        }
-        if n == 0 {
-            return SyncError::ForkedChain;
-        }
-        let mut before = match Chain::from_entries(&self.entries[..n], &self.st.stewards[0]) {
-            Ok(chain) => chain,
-            Err(e) => return e,
-        };
-        match before.append(entry) {
-            Ok(()) => SyncError::ForkedChain,
-            Err(SyncError::ForkedChain) => bad("an entry that doesn't follow the one before it"),
+        match self.rival(n, &entry) {
+            Ok(Rival::Fork) => SyncError::ForkedChain,
+            Ok(Rival::Race) => SyncError::StewardRace,
             Err(e) => e,
         }
     }
 
+    fn rival(&self, n: usize, entry: &Entry) -> Result<Rival> {
+        let signer = self.signer_at(n, entry)?;
+        signer.verify_strict(&entry.bytes, &entry.signature)?;
+        let same = signer == self.signer_at(n, &self.entries[n])?;
+        if n == 0 {
+            return Ok(Rival::Fork);
+        }
+        let mut before = Chain::from_stored(&self.entries[..n], &self.st.stewards[0])?;
+        match before.append_entry(entry.clone(), true) {
+            Ok(()) => {}
+            Err(SyncError::ForkedChain) => {
+                return Err(bad("an entry that doesn't follow the one before it"));
+            }
+            Err(e) => return Err(e),
+        }
+        if same {
+            Ok(Rival::Fork)
+        } else if is_takeover(entry) != is_takeover(&self.entries[n]) {
+            Ok(Rival::Race)
+        } else {
+            Err(bad("two entries at one place signed by different keys"))
+        }
+    }
+
+    /// Who must have signed `entry` at the held position `n`, from cheap checks only.
+    fn signer_at(&self, n: usize, entry: &Entry) -> Result<PublicIdentity> {
+        let wire = read_wire(&entry.bytes)?;
+        let term = match n.checked_sub(1) {
+            None => 0,
+            Some(p) => read_wire(&self.entries[p].bytes)?.term,
+        };
+        match &wire.event {
+            Event::Takeover(t) => {
+                let id = parse_device(&t.new_steward)?;
+                let follows = n
+                    .checked_sub(1)
+                    .is_some_and(|p| parse_hash(&t.based_on).ok() == Some(self.hashes[p]));
+                // The backup owner that stood after the entry before `n`.
+                let stood = n.checked_sub(1).and_then(|p| self.stood[p]) == Some(id);
+                if !follows || Some(wire.term) != term.checked_add(1) || !stood {
+                    return Err(bad("a takeover by no backup owner of that place"));
+                }
+                Ok(self.st.devices[&id].keys)
+            }
+            _ => usize::try_from(term)
+                .ok()
+                .and_then(|t| self.st.stewards.get(t))
+                .copied()
+                .ok_or(bad("a held entry names an unknown term")),
+        }
+    }
+
+    /// The cheap checks on an entry at a held position, or just past the head, before any
+    /// replay: it is signed by the key that may sign there. For a `Takeover`, the backup
+    /// owner that stood after the entry before it, at the next term, naming that entry; for
+    /// anything else, the steward of the term before it.
+    pub(crate) fn check_signer(&self, entry: &Entry) -> Result<()> {
+        let n = usize::try_from(read_wire(&entry.bytes)?.n).map_err(|_| bad("bad position"))?;
+        if n == 0 || n > self.entries.len() {
+            return Err(bad(
+                "an entry past this device's head: fetch the chain first",
+            ));
+        }
+        let signer = self.signer_at(n, entry)?;
+        signer.verify_strict(&entry.bytes, &entry.signature)
+    }
+
+    /// Settles a race at one position ([`SyncError::StewardRace`]) between the held entry and
+    /// `entry`, an old-steward entry: see [`super::takeover::follow`] for a `Takeover`. The
+    /// rules decide from signed data and `t_time` (A1.4):
+    ///
+    /// | Case | Winner |
+    /// |---|---|
+    /// | The `Takeover` is co-signed, with reason `lost` | the `Takeover` |
+    /// | The old-steward entry removes the standby's device or member, demotes its member below owner, clears the designation or names another device; or, with reason `offline`, is a `Handover` | the old-steward entry |
+    /// | Else, with no co-signature and reason `offline`, it is signed before the `Takeover`'s time (`t_time`) | the old-steward entry |
+    /// | Else | the `Takeover` |
+    ///
+    /// If `entry` wins, the held branch from that position on is void, and the voided
+    /// entries come back for the device to keep their cutoffs standing
+    /// ([`super::takeover::keep_voided`]).
+    pub(crate) fn settle_race(&mut self, entry: Entry, t_time: i64) -> Result<Race> {
+        if is_takeover(&entry) {
+            return Err(bad(
+                "a takeover is followed only after this device's own 24-hour wait",
+            ));
+        }
+        self.race(entry, t_time)
+    }
+
+    /// `t_time` is when the `Takeover` counts as signed on this device: no earlier than its
+    /// own `signed_at` ([`super::takeover`] makes it later, from this device's first sight).
+    pub(crate) fn race(&mut self, entry: Entry, t_time: i64) -> Result<Race> {
+        let n = usize::try_from(read_wire(&entry.bytes)?.n).map_err(|_| bad("bad position"))?;
+        if n >= self.entries.len() || self.entries[n] == entry {
+            return Err(bad("not a race: nothing else is held at that place"));
+        }
+        if let Rival::Fork = self.rival(n, &entry)? {
+            return Err(SyncError::ForkedChain);
+        }
+        let before = Chain::from_stored(&self.entries[..n], &self.st.stewards[0])?;
+        let held = &self.entries[n];
+        let incoming = is_takeover(&entry);
+        let (t, e) = if incoming {
+            (&entry, held)
+        } else {
+            (held, &entry)
+        };
+        if takeover_wins(&before, t, e, t_time)? != incoming {
+            return Ok(Race::Kept);
+        }
+        let base = n as u64 - 1;
+        let mut next = before;
+        next.append_entry(entry, true)?;
+        let voided = self.entries[n..].to_vec();
+        next.voided = std::mem::take(&mut self.voided);
+        for v in &voided {
+            next.voided.insert(v.hash(), base);
+        }
+        *self = next;
+        Ok(Race::Won { voided, base })
+    }
+
+    /// The chain up to, not including, position `n`: the chain as a claim based on entry
+    /// `n - 1` found it.
+    pub(crate) fn prefix(&self, n: usize) -> Result<Chain> {
+        Chain::from_stored(&self.entries[..n], &self.st.stewards[0])
+    }
+
+    /// For an entry in a branch this device voided, the position of the last entry the
+    /// branches share: a change whose `head` is that entry is judged there (A1.4).
+    pub fn voided_base(&self, hash: &[u8; 32]) -> Option<u64> {
+        self.voided.get(hash).copied()
+    }
+
+    /// Keeps that the entry with this hash was voided, sharing the chain up to `base`: what a
+    /// device restores from its own records after loading the chain.
+    pub fn note_voided(&mut self, hash: [u8; 32], base: u64) {
+        self.voided.insert(hash, base);
+    }
+
     /// Who must have signed `wire`: the steward of the term before it (`steward`), a
-    /// `Handover` included; for a `Takeover`, the standby it names. Device keys never change
-    /// and ids are never reused, so the standby's key is the same at any position; whether it
-    /// may take over is `apply`'s check.
+    /// `Handover` included; for a `Takeover`, the backup owner that stands at the head.
     fn signer(&self, wire: &EntryWire, steward: PublicIdentity) -> Result<PublicIdentity> {
         match &wire.event {
-            Event::Takeover(t) => Ok(self
-                .st
-                .devices
-                .get(&parse_device(&t.new_steward)?)
-                .ok_or(SyncError::UnknownDevice)?
-                .keys),
+            Event::Takeover(t) => {
+                let id = parse_device(&t.new_steward)?;
+                if self.standby().map(|(d, _)| d) != Some(id) {
+                    return Err(bad("a takeover by the backup owner that stands"));
+                }
+                Ok(self.st.devices[&id].keys)
+            }
             _ => Ok(steward),
         }
     }
@@ -697,15 +968,32 @@ impl Chain {
         {
             return Err(bad("an entry names another steward term"));
         }
+        // A `Takeover` comes when the steward is gone, maybe between a removal and its
+        // rotation: the new steward rotates next (A1.3), and the `Takeover` names a new
+        // request mailbox itself.
         if self.st.must_rotate
             && !matches!(
                 wire.event,
-                Event::RemoveDevice(_) | Event::RemoveMember(_) | Event::Rotate(_)
+                Event::RemoveDevice(_)
+                    | Event::RemoveMember(_)
+                    | Event::Rotate(_)
+                    | Event::Takeover(_)
             )
         {
             return Err(bad("a removal is followed by a rotation"));
         }
-        if self.st.must_renew_mailbox && !matches!(wire.event, Event::SetRequestMailbox(_)) {
+        if let Some(old) = self.st.must_remove {
+            let removes = matches!(&wire.event,
+                Event::RemoveDevice(r) if parse_device(&r.device).ok() == Some(old));
+            if !removes {
+                return Err(bad(
+                    "after a takeover from a lost steward, its device is removed first",
+                ));
+            }
+        }
+        if self.st.must_renew_mailbox
+            && !matches!(wire.event, Event::SetRequestMailbox(_) | Event::Takeover(_))
+        {
             return Err(bad(
                 "after a removal and its rotation, the steward names a new request mailbox",
             ));
@@ -723,8 +1011,10 @@ impl Chain {
             (Event::Rotate(r), Some(_)) => self.apply_rotate(r),
             (Event::Checkpoint(c), Some(_)) => self.apply_checkpoint(c),
             (Event::Handover(h), Some(prev)) => self.apply_handover(wire.term, &prev, h),
-            (Event::SetStandby(_) | Event::StandbyStop(_) | Event::Takeover(_), Some(_)) => {
-                Err(bad("this space entry isn't supported yet"))
+            (Event::SetStandby(s), Some(_)) => self.apply_set_standby(s, wire.signed_at),
+            (Event::StandbyStop(s), Some(_)) => parse_hash(&s.claim).map(|_| ()),
+            (Event::Takeover(t), Some(prev)) => {
+                self.apply_takeover(wire.term, &prev, wire.signed_at, t)
             }
             (Event::DismissRemoval(d), Some(_)) => self.apply_dismiss(d),
             (Event::SetRequestMailbox(m), Some(_)) => {
@@ -778,6 +1068,80 @@ impl Chain {
         Ok(())
     }
 
+    /// A1.1: names or clears the backup owner. The standby is a current desktop or Node of
+    /// another owner than the steward's, and agreed: its statement is signed by it, names
+    /// this space, the current steward and itself, and was valid at this entry's `signed_at`.
+    fn apply_set_standby(&mut self, s: &SetStandby, signed_at: i64) -> Result<()> {
+        check_answer(s.answers.as_ref())?;
+        let (Some(standby), Some(statement)) = (&s.standby, &s.statement) else {
+            if s.standby.is_some() || s.statement.is_some() {
+                return Err(bad("a backup owner is named with its statement"));
+            }
+            self.st.standby = None;
+            return Ok(());
+        };
+        let id = parse_device(standby)?;
+        self.check_standby(id, statement, Some(signed_at))?;
+        self.st.standby = Some(Designation {
+            device: id,
+            pos: self.st.at,
+            term: self.st.term,
+        });
+        Ok(())
+    }
+
+    /// Whether `device` may be named the backup owner with `statement` (A1.1): a current
+    /// desktop or Node of another owner than the steward's, whose statement, in canonical
+    /// form, is signed by it and names this space, the current steward and its term, and
+    /// itself, and lives at most 7 days. With `at`, the statement must also be valid then: a `SetStandby`'s
+    /// `signed_at`. The steward's request check runs it without a time.
+    pub fn check_standby(
+        &self,
+        device: DeviceId,
+        statement: &SignedMessage,
+        at: Option<i64>,
+    ) -> Result<()> {
+        let d = self.current_device(device)?;
+        let keys = d.keys;
+        if d.kind == DeviceKind::Phone
+            || self.current_member(d.member)?.role != Role::Owner
+            || d.member == self.steward_member()
+        {
+            return Err(bad(
+                "the backup owner is a desktop or Node of another owner than the steward",
+            ));
+        }
+        let bytes = b64::decode(&statement.bytes).ok_or(bad("bad standby statement"))?;
+        keys.verify_strict(&bytes, &sig64(&statement.signature)?)?;
+        let json = bytes
+            .strip_prefix(STANDBY_LABEL)
+            .ok_or(bad("not a standby statement"))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(json).map_err(|_| bad("unreadable standby statement"))?;
+        if canonical_json(&value).ok().as_deref() != Some(json) {
+            return Err(bad("a standby statement not in canonical JSON"));
+        }
+        let w: StatementWire =
+            serde_json::from_value(value).map_err(|_| bad("unreadable standby statement"))?;
+        let steward = self.st.stewards[self.st.stewards.len() - 1];
+        if w.space != b64::encode(&self.space.0)
+            || w.steward != b64::encode(&steward.to_bytes())
+            || w.standby != b64::encode(&keys.to_bytes())
+            || w.term != self.st.term
+        {
+            return Err(bad(
+                "a standby statement names this space, its steward and the standby",
+            ));
+        }
+        let lifetime = w.expires_at.checked_sub(w.signed_at);
+        if lifetime.is_none_or(|l| l <= 0 || l > MAX_STATEMENT_MS)
+            || at.is_some_and(|t| t < w.signed_at || t > w.expires_at)
+        {
+            return Err(bad("a standby statement valid when the entry was signed"));
+        }
+        Ok(())
+    }
+
     /// Keeps what an answering entry says: the request's hash, and the nonce it applied for
     /// the request's kind and target. An invitation is answered by its `AddMember`.
     fn note_answer(&mut self, event: &Event) -> Result<()> {
@@ -788,6 +1152,7 @@ impl Chain {
             Event::RemoveDevice(r) => (&r.answers, Some(("remove_device", r.device.clone()))),
             Event::RemoveMember(r) => (&r.answers, Some(("remove_member", r.member.clone()))),
             Event::Rotate(r) => (&r.answers, Some(("rotate", String::new()))),
+            Event::SetStandby(s) => (&s.answers, Some(("set_standby", String::new()))),
             _ => return Ok(()),
         };
         let Some(answer) = answer else {
@@ -903,6 +1268,16 @@ impl Chain {
         if let Some(m) = self.st.members.get_mut(&id) {
             m.role = s.role;
         }
+        // A demotion voids a designation for good: being made an owner again doesn't bring
+        // it back (A1.1).
+        if s.role != Role::Owner
+            && self
+                .st
+                .standby
+                .is_some_and(|d| self.st.devices[&d.device].member == id)
+        {
+            self.st.standby = None;
+        }
         self.record(id, Some(s.role), &s.cutoffs)
     }
 
@@ -937,6 +1312,9 @@ impl Chain {
         self.current_device(parse_device(&r.requested_by)?)?;
         if let Some(d) = self.st.devices.get_mut(&id) {
             d.removed = Some(r.last_seq);
+        }
+        if self.st.must_remove == Some(id) {
+            self.st.must_remove = None;
         }
         self.cut(id, r.last_seq, None);
         self.st.must_rotate = true;
@@ -1032,6 +1410,96 @@ impl Chain {
         Ok(())
     }
 
+    /// A1.3: the standby that stands takes over at the claim's `based_on` + 1. It signed the
+    /// entry (checked by [`Chain::append`]) and the claim; the claim names this place, the
+    /// old steward and its designation, and rests on a waiting request that still holds; the
+    /// entry is signed 24 hours to 7 days after the claim; and the request mailbox is new.
+    fn apply_takeover(
+        &mut self,
+        term: u64,
+        prev: &[u8; 32],
+        signed_at: i64,
+        t: &Takeover,
+    ) -> Result<()> {
+        use super::standby;
+        if Some(term) != self.st.term.checked_add(1) {
+            return Err(bad("a takeover raises the term by one"));
+        }
+        if parse_hash(&t.based_on)? != *prev {
+            return Err(bad("a takeover names the entry before it"));
+        }
+        let new = parse_device(&t.new_steward)?;
+        let Some((standby, entry)) = self.standby() else {
+            return Err(bad("a takeover with no backup owner standing"));
+        };
+        if new != standby || parse_hash(&t.standby_entry)? != entry {
+            return Err(bad("a takeover by the backup owner that stands"));
+        }
+        let old = self.st.steward;
+        if parse_device(&t.old_steward)? != old {
+            return Err(bad("a takeover names the steward it replaces"));
+        }
+        let claim = standby::SignedClaim {
+            bytes: b64::decode(&t.claim.bytes).ok_or(bad("bad claim"))?,
+            signature: sig64(&t.claim.signature)?,
+        };
+        let keys = self.st.devices[&new].keys;
+        keys.verify_strict(&claim.bytes, &claim.signature)?;
+        let c = standby::read(&claim.bytes)?;
+        if c.space != self.space
+            || c.signer != new
+            || c.standby_entry != entry
+            || c.based_on != (*prev, self.st.at - 1)
+            || c.old_steward != old
+        {
+            return Err(bad("a takeover's claim names this place"));
+        }
+        standby::waiting_ok(self, &c.waiting, c.signed_at).map_err(SyncError::Protocol)?;
+        // The co-signature, on the chain at `based_on`: this one, before it changes.
+        let cosign = t.cosign.as_ref().map(read_cosign).transpose()?;
+        standby::check_cosign(self, &claim, &c, cosign.as_ref(), None).map_err(
+            |why| match why {
+                standby::Refused::Cosign(why) => bad(why),
+                _ => bad("a takeover whose co-signature doesn't check out"),
+            },
+        )?;
+        if signed_at < c.signed_at.saturating_add(standby::WAIT_MS)
+            || signed_at > c.signed_at.saturating_add(standby::MAX_AGE_MS)
+        {
+            return Err(bad(
+                "a takeover is signed 24 hours to 7 days after its claim",
+            ));
+        }
+        // A co-signer dates its co-signature by its own clock: the takeover comes no sooner
+        // than 24 hours after it, which every device reads from signed data (A1.4).
+        if let Some(cs) = &cosign {
+            let cosigned_at = standby::read_cosign(&cs.bytes)?.signed_at;
+            if signed_at < cosigned_at.saturating_add(standby::WAIT_MS) {
+                return Err(bad(
+                    "a takeover is signed at least 24 hours after its co-signature",
+                ));
+            }
+        }
+        let m = &t.request_mailbox;
+        m.owner()?;
+        if self.st.request_mailbox.as_ref() == Some(m) || self.st.old_request_mailboxes.contains(m)
+        {
+            return Err(bad("a request mailbox is never named twice"));
+        }
+        if let Some(prior) = self.st.request_mailbox.replace(m.clone()) {
+            self.st.old_request_mailboxes.push(prior);
+        }
+        self.st.must_renew_mailbox = false;
+        self.st.steward = new;
+        self.st.stewards.push(keys);
+        self.st.term = term;
+        self.st.standby = None;
+        if c.reason == standby::Reason::Lost {
+            self.st.must_remove = Some(old);
+        }
+        Ok(())
+    }
+
     fn current_member(&self, id: MemberId) -> Result<&Member> {
         self.st
             .members
@@ -1093,6 +1561,20 @@ impl Chain {
     pub fn steward_at_pos(&self, pos: u64) -> Option<DeviceId> {
         let entry = self.entries.get(usize::try_from(pos).ok()?)?;
         Some(self.steward_at(read_wire(&entry.bytes).ok()?.term)?.id())
+    }
+
+    /// The backup owner that stands at the head, with the hash of the `SetStandby` that named
+    /// it (a claim's `standby_entry`): `None` if none was named, or the designation is void
+    /// because its device or member was removed, its member is no longer an owner, or the
+    /// steward changed since (A1.1). An urgent removal against the standby doesn't void it:
+    /// an owner who objects refuses to co-sign the claim ([`super::standby::cosign`]).
+    pub fn standby(&self) -> Option<(DeviceId, [u8; 32])> {
+        let d = self.st.standby?;
+        let device = self.current_device(d.device).ok()?;
+        let owner = self
+            .current_member(device.member)
+            .is_ok_and(|m| m.role == Role::Owner);
+        (owner && d.term == self.st.term).then(|| (d.device, self.hashes[d.pos as usize]))
     }
 
     /// The steward devices that dismissed the mark (or pending removal) whose request has
@@ -1252,6 +1734,89 @@ impl Chain {
     }
 }
 
+/// The space keys `entries` wrapped to `me`: what a device keeps from a voided branch until
+/// everything sealed under them is sealed again under the winning branch's key (A1.4).
+pub fn keys_in(space: &SpaceId, entries: &[Entry], me: &DeviceKeys) -> Result<Vec<GroupKey>> {
+    let mine = |w: &Wrapped| parse_device(&w.device).is_ok_and(|d| d == me.id());
+    let mut out = Vec::new();
+    for entry in entries {
+        let (epoch, w) = match read_wire(&entry.bytes)?.event {
+            Event::AddDevice(a) if mine(&a.key) => (a.epoch, a.key),
+            Event::Rotate(r) => match r.keys.into_iter().find(|w| mine(w)) {
+                Some(w) => (r.epoch, w),
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.push(unwrap(space, epoch, &w, me)?);
+    }
+    Ok(out)
+}
+
+/// Signs `event` as the next entry of `chain`, with no checks: for tests of entries no
+/// honest device writes.
+#[cfg(test)]
+pub(crate) fn sign_for_tests(
+    by: &DeviceKeys,
+    chain: &Chain,
+    term: u64,
+    signed_at: i64,
+    event: Event,
+) -> Entry {
+    let n = chain.entries.len() as u64;
+    sign(
+        by,
+        &chain.space,
+        n,
+        Some(chain.head()),
+        term,
+        signed_at,
+        event,
+    )
+    .unwrap()
+}
+
+/// Whether the `Takeover` `t` beats the old-steward entry `e` at the same position, from
+/// signed data only (A1.4); `before` is the chain both follow.
+fn takeover_wins(before: &Chain, t: &Entry, e: &Entry, t_time: i64) -> Result<bool> {
+    let tw = read_wire(&t.bytes)?;
+    let ew = read_wire(&e.bytes)?;
+    let Event::Takeover(tk) = &tw.event else {
+        return Err(bad("not a takeover"));
+    };
+    let claim = b64::decode(&tk.claim.bytes).ok_or(bad("bad claim"))?;
+    let lost = super::standby::read(&claim)?.reason == super::standby::Reason::Lost;
+    // A third owner agreed with the claim. With reason `lost`, nothing the old key signs at
+    // this place counts; with `offline`, only an entry against the standby does (A1.4).
+    let cosigned = tk.cosign.is_some();
+    if cosigned && lost {
+        return Ok(true);
+    }
+    let standby = parse_device(&tk.new_steward)?;
+    let member = before
+        .device(standby)
+        .ok_or(SyncError::UnknownDevice)?
+        .member;
+    let against = match &ew.event {
+        Event::RemoveDevice(r) => parse_device(&r.device)? == standby,
+        Event::RemoveMember(r) => parse_member(&r.member)? == member,
+        Event::SetRole(s) => parse_member(&s.member)? == member && s.role != Role::Owner,
+        // Clearing the designation or naming another device; naming the same standby again
+        // doesn't stand against it.
+        Event::SetStandby(d) => match &d.standby {
+            None => true,
+            Some(other) => parse_device(other)? != standby,
+        },
+        // A handover replaces the designation's term. With reason `lost` it's the lost key's.
+        Event::Handover(_) => !lost,
+        _ => false,
+    };
+    // With reason `lost`, `E.signed_at` is chosen by the key the claim calls lost; with a
+    // co-signature, no device ranks by a time `E` declares about itself: only an entry
+    // against the standby wins.
+    Ok(!against && (lost || cosigned || ew.signed_at >= t_time.max(tw.signed_at)))
+}
+
 /// The steward's side: writes and signs entries. It holds the current space key and the
 /// clock it stamps entries with.
 pub struct StewardChain {
@@ -1299,6 +1864,68 @@ impl StewardChain {
         Ok(Self { chain, key, clock })
     }
 
+    /// The standby takes over (A1.3): `me` is the standby that stands, the chain's head is
+    /// still the claim's `based_on` (no stop reached it), and 24 hours have passed on this
+    /// device's clock (`now_ms`, also the entry's `signed_at`) since the claim's `signed_at`.
+    /// `mailbox` is the new request mailbox. With reason `lost`, the caller removes the old
+    /// steward device next ([`StewardChain::remove_device`]), then names a new request
+    /// mailbox; in either case it answers the waiting request first, then writes a
+    /// checkpoint (§4.3).
+    pub fn take_over(
+        chain: Chain,
+        me: &DeviceKeys,
+        claim: &super::standby::SignedClaim,
+        cosign: Option<&super::standby::SignedCosign>,
+        mailbox: Mailbox,
+        now_ms: i64,
+        clock: Clock,
+    ) -> Result<(Self, Entry)> {
+        let c = super::standby::read(&claim.bytes)?;
+        let Some((standby, entry)) = chain.standby() else {
+            return Err(bad("no backup owner stands"));
+        };
+        if standby != me.id() || c.signer != me.id() {
+            return Err(bad("this device isn't the backup owner"));
+        }
+        if c.based_on != (chain.head(), chain.head_pos()) {
+            return Err(bad(
+                "the chain moved since the claim: the claim was stopped",
+            ));
+        }
+        if now_ms < c.signed_at.saturating_add(super::standby::WAIT_MS) {
+            return Err(bad("24 hours haven't passed since the claim"));
+        }
+        let key = chain.key_for(me, chain.epoch())?;
+        let event = Event::Takeover(Takeover {
+            new_steward: me.id().to_hex(),
+            old_steward: chain.steward().to_hex(),
+            based_on: b64::encode(&chain.head()),
+            standby_entry: b64::encode(&entry),
+            claim: SignedMessage {
+                bytes: b64::encode(&claim.bytes),
+                signature: b64::encode(&claim.signature),
+            },
+            cosign: cosign.map(|c| SignedMessage {
+                bytes: b64::encode(&c.bytes),
+                signature: b64::encode(&c.signature),
+            }),
+            request_mailbox: mailbox,
+        });
+        let n = chain.entries.len() as u64;
+        let entry = sign(
+            me,
+            &chain.space,
+            n,
+            Some(chain.head()),
+            chain.st.term + 1,
+            now_ms,
+            event,
+        )?;
+        let mut chain = chain;
+        chain.append_entry(entry.clone(), true)?;
+        Ok((Self { chain, key, clock }, entry))
+    }
+
     pub fn chain(&self) -> &Chain {
         &self.chain
     }
@@ -1311,7 +1938,7 @@ impl StewardChain {
     fn push(&mut self, steward: &DeviceKeys, event: Event) -> Result<Entry> {
         let c = &self.chain;
         let term = match event {
-            Event::Handover(_) => c.st.term + 1,
+            Event::Handover(_) | Event::Takeover(_) => c.st.term + 1,
             _ => c.st.term,
         };
         let n = c.entries.len() as u64;
@@ -1522,6 +2149,37 @@ impl StewardChain {
             Event::DismissRemoval(DismissRemoval {
                 targets: marks.iter().map(|h| b64::encode(h)).collect(),
                 reason: reason.to_owned(),
+            }),
+        )
+    }
+
+    /// Names the backup owner (`Some((device, statement))`), or clears it (A1.1).
+    pub fn set_standby(
+        &mut self,
+        steward: &DeviceKeys,
+        standby: Option<(DeviceId, SignedMessage)>,
+        answers: Option<Answer>,
+    ) -> Result<Entry> {
+        let (standby, statement) = match standby {
+            Some((d, s)) => (Some(d.to_hex()), Some(s)),
+            None => (None, None),
+        };
+        self.push(
+            steward,
+            Event::SetStandby(SetStandby {
+                standby,
+                statement,
+                answers,
+            }),
+        )
+    }
+
+    /// Stops a takeover claim (its hash) when the steward has nothing else to write (A1.2).
+    pub fn standby_stop(&mut self, steward: &DeviceKeys, claim: &[u8; 32]) -> Result<Entry> {
+        self.push(
+            steward,
+            Event::StandbyStop(StandbyStop {
+                claim: b64::encode(claim),
             }),
         )
     }

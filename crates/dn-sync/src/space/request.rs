@@ -13,14 +13,15 @@
 //! nonce last applied for this kind and target (otherwise `superseded`); and the signer's
 //! role may ask for it:
 //! - any member may leave, add a device of its own and remove a device of its own;
-//! - owners may invite, remove anyone, change roles and ask for a new key.
+//! - owners may invite, remove anyone, change roles and ask for a new key;
+//! - only the steward's own member may name or clear the backup owner (Amendment A1.1).
 //!
 //! What the chain itself refuses (the steward's own member removed or demoted, a role set to
 //! the one it has) is refused here too, before anything is written. The steward answers with
 //! chain entries that name the request's hash and nonce ([`Answer`]), or with a signed
 //! [`Refusal`] sent to the requester's sync mailbox. The sender resends until one comes.
 
-use super::chain::Answer;
+use super::chain::{Answer, SignedMessage};
 use super::{Chain, Mailbox, MemberId, Role, SpaceId};
 use crate::b64;
 use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
@@ -71,6 +72,11 @@ pub enum Ask {
     },
     /// A new space key. A struct variant, so a field added to it is refused.
     Rotate {},
+    /// Names the backup owner with its signed statement, or clears it (both `None`).
+    SetStandby {
+        standby: Option<String>,
+        statement: Option<SignedMessage>,
+    },
 }
 
 impl Ask {
@@ -84,6 +90,7 @@ impl Ask {
             Ask::RemoveMember { member } => Some(("remove_member", member.clone())),
             Ask::SetRole { member, .. } => Some(("set_role", member.clone())),
             Ask::Rotate {} => Some(("rotate", String::new())),
+            Ask::SetStandby { .. } => Some(("set_standby", String::new())),
         }
     }
 }
@@ -561,6 +568,25 @@ pub(crate) fn allowed(
                 Ok(())
             } else {
                 Err(Refused::NotAllowed)
+            }
+        }
+        // The steward's choice alone: a backup owner can become steward without anyone
+        // else's approval. The chain checks the device and its statement.
+        Ask::SetStandby { standby, statement } => {
+            if Some(member) != steward_member {
+                return Err(Refused::NotAllowed);
+            }
+            match (standby, statement) {
+                (None, None) => Ok(()),
+                (Some(device), Some(statement)) => {
+                    let (id, _) = target_device(device)?;
+                    chain
+                        .check_standby(id, statement, None)
+                        .map_err(|_| Refused::Invalid("that device can't be the backup owner"))
+                }
+                _ => Err(Refused::Invalid(
+                    "a backup owner is named with its statement",
+                )),
             }
         }
     }

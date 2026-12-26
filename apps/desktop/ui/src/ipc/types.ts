@@ -10,6 +10,7 @@ import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
+import type { ThinkingLevel } from "@dn-core/ThinkingLevel";
 import type { FitStatus } from "@dn-core/FitStatus";
 import type { ContentPart } from "@dn-core/ContentPart";
 import type { FinishReason } from "@dn-core/FinishReason";
@@ -369,6 +370,8 @@ export interface ChatSummary {
 export interface ModelSwitched {
   /** "Allow for this chat" answers ended: the UI says so. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because the new model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
 }
 
 export interface TurnStarted {
@@ -379,6 +382,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because this turn's model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
   /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
   edit?: "version" | "replaced";
 }
@@ -474,6 +479,8 @@ export interface Settings {
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
+  /** The note before the first incognito chat was accepted (once). */
+  incognito_intro_seen?: boolean;
   /** Passed through untouched (no screen edits MCP servers yet). */
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
@@ -482,7 +489,11 @@ export interface Settings {
   gemini_region?: Region;
   /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
   answer_token_limit?: number;
+  /** The thinking level a new chat starts with (#1548); missing = Auto. */
+  default_thinking?: ThinkingLevel;
 }
+
+export type { ThinkingLevel };
 
 /** The default of `Settings.answer_token_limit`. */
 export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
@@ -568,6 +579,10 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /** Thinking levels a chat can pick for this model, in menu order; empty: no control. */
+  thinking_levels: ThinkingLevel[];
+  /** The model thinks at its lowest level too (its list has no "off"). */
+  thinking_always_on: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */

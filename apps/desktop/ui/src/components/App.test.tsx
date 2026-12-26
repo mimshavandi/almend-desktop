@@ -16,6 +16,7 @@ import type {
   ChatFile,
   ProjectFile,
   Settings,
+  ThinkingLevel,
   TourState,
   StoredMessage,
   ChatSummary,
@@ -173,6 +174,7 @@ async function chatMenuItem(title: string, item: string) {
 function fakeApi() {
   const launch = { result: null as UpdateCheck | null, mode: "off" as UpdateMode };
   const convs: Conversation[] = [];
+  const discarded: string[] = [];
   const trash: Conversation[] = [];
   const projects: Project[] = [];
   const deletedProjects: Project[] = [];
@@ -208,6 +210,7 @@ function fakeApi() {
   const downloads: string[] = [];
   const pauses: string[] = [];
   const chatSkills = new Map<string, string | null>();
+  const chatThinking = new Map<string, ThinkingLevel | null>();
   const modelCalls: [string, string][] = [];
   const answerSkills: { message_id: string; name: string; label: string }[] = [];
   const localRows: LocalModelRow[] = [
@@ -259,7 +262,7 @@ function fakeApi() {
   const catalog = (): ModelCatalog => ({
     slots: [{ slot_id: "chat", label: "Chat", description: "Answers", capability: "chat" }],
     models: [
-      { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null },
+      { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
     ],
     providers: [{ id: "openai", name: "OpenAI", key: "none" }],
     remote_servers: [],
@@ -384,9 +387,9 @@ function fakeApi() {
       return null;
     },
     listConversations: async () => [...convs],
-    createConversation: async (projectId = null, model = null) => {
+    createConversation: async (projectId = null, model = null, incognito = false) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito, created_at: n, updated_at: n };
       if (model !== null) modelCalls.push([c.id, model]);
       convs.unshift(c);
       msgs.set(c.id, []);
@@ -648,6 +651,14 @@ function fakeApi() {
       if (c) convs.unshift(c);
       return null;
     },
+    discardIncognitoChat: async (cid) => {
+      const i = convs.findIndex((c) => c.id === cid);
+      if (i < 0) throw { code: "not_found", message: `conversation ${cid}` };
+      if (!convs[i]!.incognito) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
+      convs.splice(i, 1);
+      discarded.push(cid);
+      return null;
+    },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
@@ -655,6 +666,11 @@ function fakeApi() {
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], tools: [], source: "builtin" },
     ],
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
+    getChatThinking: async (cid) => chatThinking.get(cid) ?? null,
+    setChatThinking: async (cid, level) => {
+      chatThinking.set(cid, level);
+      return null;
+    },
     listAnswerSkills: async (cid) => answerSkills.filter((a) => msgs.get(cid)?.some((x) => x.id === a.message_id)),
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
@@ -857,6 +873,7 @@ function fakeApi() {
     files,
     created,
     convs,
+    discarded,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
     summaries,
@@ -872,6 +889,7 @@ function fakeApi() {
     reports,
     links,
     chatSkills,
+    chatThinking,
     answerSkills,
   };
 }
@@ -1543,6 +1561,321 @@ describe("App", () => {
     expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
   });
 
+  describe("the thinking level of a chat (#1548)", () => {
+    /** The fixture's catalog: the dev model has levels, another local model has none. */
+    function withLevels(api: Api) {
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models.map((m) => (m.model_ref === "local:dev-fake" ? { ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] } : m)),
+            { model_ref: "local:other", label: "Other", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+            { model_ref: "local:deep", label: "Deep", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: ["medium", "high"] as ThinkingLevel[], thinking_always_on: false },
+          ],
+        };
+      };
+    }
+    async function withDefault(api: Api, level: ThinkingLevel) {
+      await api.updateSettings({ slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false, default_thinking: level });
+    }
+    async function openThinking() {
+      const trigger = await screen.findByRole("button", { name: /^Thinking level, / });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    it("has no control for a model without levels", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: /^Model for this chat:/ });
+      expect(screen.queryByRole("button", { name: /^Thinking level, / })).toBeNull();
+    });
+
+    it("lists Auto and only the model's levels, and saves the pick for the open chat", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openThinking();
+      expect(within(menu).getAllByRole("menuitemradio").map((i) => i.textContent?.split(/(?=[A-Z][a-z]+ )/)[0])).toEqual(["Auto", "Off", "Low", "High"]);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBe("low"));
+      expect(await screen.findByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+    });
+
+    it("shows the level a chat was saved with", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "high");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+    });
+
+    it("drops a level the next model doesn't have, and says so", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      // The engine drops the level in the same step as the switch and says so in the result.
+      api.setChatModel = async (cid) => {
+        chatThinking.set(cid, null);
+        return { grants_reset: false, thinking_dropped: "low" };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByText(/Low thinking isn't available for .*Deep.*Using Auto\./)).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBeNull();
+      expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
+    });
+
+    it("a model that always thinks says why it has no Off", async () => {
+      const { api } = fakeApi();
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: c.models.map((m) => ({ ...m, label: "Anthropic · Claude Opus", thinking_levels: ["low", "high"] as ThinkingLevel[], thinking_always_on: true })),
+        };
+      };
+      render(<App api={api} />);
+      const menu = await openThinking();
+      expect(within(menu).getByText("Claude Opus always thinks, so there is no Off.")).toBeTruthy();
+      expect(within(menu).queryByRole("menuitemradio", { name: /^Off/ })).toBeNull();
+    });
+
+    it("keeps a level the next model also has", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "high");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBe("high");
+    });
+
+    it("a new chat starts from the default, and its own pick is saved when it is made", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "low");
+      render(<App api={api} />);
+      expect(await screen.findByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+      const menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^High/ }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("high"));
+    });
+
+    it("a new chat with the default and no pick of its own gets the default", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "off");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, Off" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("off"));
+    });
+
+    it("Auto picked for a new chat beats the default, on screen and when the chat is made", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "high");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Auto/ }));
+      expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      expect(chatThinking.has("id-1")).toBe(false);
+    });
+
+    it("the button still shows the default after the chat is made with it", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "high");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("high"));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+    });
+
+    it("a switch that fails leaves the level as it was", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      api.setChatModel = async () => {
+        throw { code: "model_unavailable", message: "Nope.", recovery: [] };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByText("Nope.")).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBe("low");
+      expect(screen.queryByText(/isn't available for/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+    });
+
+    it("a turn that dropped the level because the model lacks it says so and goes to Auto", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "high");
+      const send = api.sendMessage;
+      api.sendMessage = async (...args) => ({ ...(await send(...args)), thinking_dropped: "high" as ThinkingLevel });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText(/High thinking isn't available for .*Using Auto\./)).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
+    });
+
+    it("an older failed save doesn't undo a newer pick", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      let failFirst: (e: unknown) => void = () => {};
+      let calls = 0;
+      api.setChatThinking = async (cid, level) => {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise((_, reject) => {
+            failFirst = reject;
+          });
+        }
+        chatThinking.set(cid, level);
+        return null;
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      let menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^High/ }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBe("high"));
+      failFirst({ code: "storage", message: "Disk full.", recovery: [] });
+      expect(await screen.findByText(/Couldn't save the thinking level/)).toBeTruthy();
+      // The newer pick stays on the button and in the chat.
+      expect(screen.getByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBe("high");
+    });
+
+    it("a saved level that can't be read says so and offers Reset to Auto", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      const unreadable = {
+        code: "thinking_unreadable",
+        message: "The thinking level saved for this chat isn't one this version of Almend knows. Reset it to Auto.",
+        recovery: [],
+      };
+      let broken = true;
+      api.getChatThinking = async () => {
+        if (broken) throw unreadable;
+        return null;
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      expect(await screen.findByText(/Reset it to Auto\./)).toBeTruthy();
+      broken = false;
+      fireEvent.click(screen.getByRole("button", { name: "Reset to Auto" }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(/Reset it to Auto\./)).toBeNull());
+      expect(screen.queryByRole("button", { name: "Reset to Auto" })).toBeNull();
+    });
+
+    it("a send that is refused for an unreadable level offers the same reset", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      api.sendMessage = async () => {
+        throw { code: "thinking_unreadable", message: "The thinking level saved for this chat isn't one this version of Almend knows. Reset it to Auto.", recovery: [] };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("button", { name: "Reset to Auto" }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBeNull());
+    });
+
+    it("a model that only thinks or doesn't says Off and On", async () => {
+      const { api } = fakeApi();
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return { ...c, models: c.models.map((m) => ({ ...m, thinking_levels: ["off", "high"] as ThinkingLevel[] })) };
+      };
+      render(<App api={api} />);
+      const menu = await openThinking();
+      expect(within(menu).getAllByRole("menuitemradio").map((i) => i.textContent?.replace(/(Auto|Off|On).*/, "$1"))).toEqual(["Auto", "Off", "On"]);
+      expect(within(menu).queryByText("High")).toBeNull();
+    });
+
+    it("a default the model doesn't have is not used and not shown", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "medium");
+      const sent: string[] = [];
+      const send = api.sendMessage;
+      api.sendMessage = async (id, ...rest) => {
+        sent.push(id);
+        return send(id, ...rest);
+      };
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, Auto" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sent).toEqual(["id-1"]));
+      expect(chatThinking.size).toBe(0);
+    });
+  });
+
   describe("a model per chat (#878)", () => {
     /** The fixture's catalog with another local model and a provider model without a key. */
     function withModels(api: Api, keyed = false) {
@@ -1553,8 +1886,8 @@ describe("App", () => {
           ...c,
           models: [
             ...c.models,
-            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
-            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null },
+            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null, thinking_levels: [], thinking_always_on: false },
           ],
         };
       };
@@ -1976,7 +2309,7 @@ describe("App", () => {
           ...c,
           models: [
             ...c.models,
-            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
           ],
         };
       };
@@ -2153,6 +2486,201 @@ describe("App", () => {
     expect(box.value).toBe("hi");
   });
 
+  describe("Incognito chat", () => {
+    it("asks once what incognito means; Cancel starts nothing, and the answer is remembered", async () => {
+      const { api, convs } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      expect(note.textContent).toMatch(/deleted for good/);
+      expect(note.textContent).toMatch(/still receive what you send/);
+      fireEvent.click(within(note).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(convs).toEqual([]);
+      expect((await api.getSettings()).incognito_intro_seen).not.toBe(true);
+
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      const again = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      // The confirm button is held for a moment against a double click.
+      const start = within(again).getByRole("button", { name: "Start incognito chat" });
+      await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(start);
+      expect(await screen.findByTestId("incognito-banner")).toBeTruthy();
+      // The banner is a named region with its text announced as a status, and the field is ready.
+      const region = screen.getByRole("region", { name: "Incognito chat" });
+      expect(within(region).getByRole("status").textContent).toMatch(/deleted for good/);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Message")));
+      expect(convs.map((c) => c.incognito)).toEqual([true]);
+      expect((await api.getSettings()).incognito_intro_seen).toBe(true);
+      // The row says so to everyone, including a screen reader.
+      expect(within(screen.getByTestId("conversation-item")).getByText("Incognito chat:")).toBeTruthy();
+
+      // The next one starts at once.
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await waitFor(() => expect(convs.length).toBe(2));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("is deleted for good when another chat is opened, and not when it is opened again", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      const plain = await api.createConversation();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const secret = convs.find((c) => c.incognito);
+      expect(secret).toBeDefined();
+      // Opening the same chat again keeps it.
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => b.textContent?.includes("Incognito chat:"))!);
+      expect(discarded).toEqual([]);
+      // Opening another one deletes it, and the banner goes with it.
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => !b.textContent?.includes("Incognito"))!);
+      await waitFor(() => expect(discarded).toEqual([secret!.id]));
+      await waitFor(() => expect(screen.queryByTestId("incognito-banner")).toBeNull());
+      expect(convs.map((c) => c.id)).toEqual([plain.id]);
+    });
+
+    it("starting another incognito chat deletes the one that was open", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const first = convs[0]!.id;
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await waitFor(() => expect(discarded).toEqual([first]));
+      expect(convs.length).toBe(1);
+      expect(convs[0]!.id).not.toBe(first);
+    });
+
+    it("says a deletion that fails again for another reason, and not the same reason twice", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let reason = "The answer is still being stopped.";
+      api.discardIncognitoChat = async () => {
+        throw { code: "busy", message: reason };
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findAllByText(/still being stopped/)).not.toHaveLength(0);
+      reason = "Couldn't delete the chat completely: its files.";
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findAllByText(/completely: its files/)).not.toHaveLength(0);
+    });
+
+    it("is deleted for good when New chat is chosen, and says so if that fails", async () => {
+      const { api, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(discarded.length).toBe(1));
+      expect(screen.queryByTestId("incognito-banner")).toBeNull();
+
+      api.discardIncognitoChat = async () => {
+        throw new Error("The files couldn't be removed");
+      };
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findByText(/Couldn't delete the incognito chat\. .*files couldn't be removed/)).toBeTruthy();
+    });
+
+    it("tries a failed deletion again when another chat is opened, and a chat already gone is no error", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const secret = convs[0]!.id;
+      const real = api.discardIncognitoChat;
+      let fail = true;
+      api.discardIncognitoChat = async (id) => {
+        if (fail) throw { code: "failed", message: "Couldn't delete the chat completely: its files." };
+        return real(id);
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findByText(/Couldn't delete the incognito chat/)).toBeTruthy();
+      expect(discarded).toEqual([]);
+      // Any chat opened afterwards tries again, and a retry that fails again stays quiet.
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(screen.getAllByText(/Couldn't delete the incognito chat/).length).toBeGreaterThan(0));
+      await new Promise((r) => setTimeout(r, 50));
+      const told = screen.getAllByText(/Couldn't delete the incognito chat/).length;
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.getAllByText(/Couldn't delete the incognito chat/).length).toBe(told);
+      fail = false;
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(discarded).toEqual([secret]));
+
+      // One that is gone already (deleted elsewhere) is not an error.
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let asked = 0;
+      api.discardIncognitoChat = async (id) => {
+        asked++;
+        throw { code: "not_found", message: `conversation ${id}` };
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(asked).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      // The reason of the not_found error would be in a toast; there is none.
+      expect(screen.queryByText(/conversation /)).toBeNull();
+      // And it is not asked about again.
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(asked).toBe(1);
+    });
+
+    it("is not deleted when the chat that replaces it fails to load", async () => {
+      const { api, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      await api.createConversation();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let loads = 0;
+      api.listMessages = async () => {
+        loads++;
+        throw new Error("boom");
+      };
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => !b.textContent?.includes("Incognito"))!);
+      await waitFor(() => expect(loads).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(discarded).toEqual([]);
+      expect(screen.getByTestId("incognito-banner")).toBeTruthy();
+    });
+
+    it("has no Move to project in its menu", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      await chatMenu("New chat");
+      const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+      // Pin is there but off, with the reason; Move to project is not offered at all.
+      expect(items).toEqual(["PinIncognito chats can't be pinned", "Rename", "Delete"]);
+    });
+
+    it("Delete in its menu deletes it for good, with no Undo", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      await chatMenuItem("New chat", "Delete");
+      expect(await screen.findByText("Deleted the incognito chat for good")).toBeTruthy();
+      expect(discarded.length).toBe(1);
+      expect(convs).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    });
+  });
+
   it("deletes a chat at once and restores it with undo", async () => {
     const { api } = fakeApi();
     await api.createConversation();
@@ -2185,7 +2713,7 @@ describe("App", () => {
     api.listModels = async () => {
       const c = await list();
       const slot = { slot_id: "embed", label: "Project search", description: "Finds passages by meaning.", capability: "embedding" as const };
-      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null };
+      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, slots: [...c.slots, slot], models: [...c.models, v2] };
     };
     render(<App api={api} />);
@@ -2205,6 +2733,41 @@ describe("App", () => {
     const chosen = screen.getByRole("combobox", { name: "Project search" });
     expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
     expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
+  });
+
+  it("Settings › Models sets the thinking level for new chats from the levels of the New chats model (#1548)", async () => {
+    const { api } = fakeApi();
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        models: c.models.map((m) => ({ ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] })),
+      };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    const row = await screen.findByRole("combobox", { name: "Thinking level for new chats" });
+    expect(row.textContent).toContain("Auto");
+    row.focus();
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Auto", "Off", "Low", "High"]);
+    fireEvent.click(screen.getByRole("option", { name: "Low" }));
+    await waitFor(async () => expect((await api.getSettings()).default_thinking).toBe("low"));
+    // Back to Auto removes the setting.
+    const again = screen.getByRole("combobox", { name: "Thinking level for new chats" });
+    again.focus();
+    fireEvent.keyDown(again, { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: "Auto" }));
+    await waitFor(async () => expect((await api.getSettings()).default_thinking).toBeUndefined());
+  });
+
+  it("Settings › Models has no thinking row when the New chats model has no levels (#1548)", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("Models");
+    await screen.findByText("Model for each task");
+    expect(screen.queryByRole("combobox", { name: "Thinking level for new chats" })).toBeNull();
   });
 
   it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {
@@ -2257,7 +2820,7 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null };
+      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, models: [...c.models, other] };
     };
     render(<App api={api} />);
@@ -2280,8 +2843,8 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null };
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
     };
     render(<App api={api} />);
@@ -2309,7 +2872,7 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
       return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
     };
@@ -2343,6 +2906,8 @@ describe("App", () => {
       capabilities: ["chat" as const],
       available,
       note: available ? null : "Not in this build yet",
+      thinking_levels: [],
+      thinking_always_on: false,
     });
     api.listModels = async () => {
       const c = await list();

@@ -131,6 +131,10 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
+            // The free space of one folder's volume, `statvfs` (#1620): the crate dn-sandbox
+            // and dn-skillscan use; owner's approval, 2026-12-26. Its features are not checked
+            // here: they are reviewed in dn-models' manifest and docs/dependencies.md.
+            "rustix",
             // The adapter catalogue (#589): only as a normal dependency (NORMAL_ONLY).
             "rusqlite",
             "serde",

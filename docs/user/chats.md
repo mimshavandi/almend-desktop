@@ -17,6 +17,12 @@ The name of the model that wrote an answer appears under it once it's finished, 
 
 If an answer stops early, a note says why: it hit the length limit, it reached the maximum number of tool steps, or it reached its token limit (see below).
 
+## Incognito chat
+
+**Incognito chat** in the sidebar starts a chat that is deleted for good when you open another chat or close Almend: its messages, artifacts, attached files and tool history. There is no Undo, and deleting it from its menu is the same. The first time, Almend explains this and asks you to confirm.
+
+While it lasts, an incognito chat doesn't read or add memories, isn't found by search and isn't synced to your other devices, and a banner above it says so. A mark in the sidebar shows which chat it is, and its menu has no Move to project. The model and any tool you use still receive what you send, as in any chat. If Almend stops without closing (a crash), the chat is deleted the next time it starts.
+
 ## Stop everything
 
 **Stop everything** ends all the work Almend is doing at once: every answer in every chat, and every background job. Each answer keeps what it wrote so far. Background jobs are then paused, here and on your Node if it answers, and stay paused until you turn **Pause all background jobs** off in **Settings › Add-ons** or choose **Resume jobs** in the message that tells you what was stopped. It deletes nothing, and downloads, tool servers and sync go on.
@@ -24,6 +30,12 @@ If an answer stops early, a note says why: it hit the length limit, it reached t
 - The button **Stop everything** is in the title bar of a chat, and only while something is running. Its tooltip says what it would stop.
 - On a Mac it is also in the menu bar, **Chat › Stop everything** (⇧⌘.). On Windows and Linux press Ctrl+Shift+.
 - If an answer, or your Node, didn't stop in time, the message says which. With nothing running, it says "Nothing was running." and changes nothing.
+
+## Thinking level
+
+Some models can think before they answer. When the model of a chat can, a **Thinking level** button sits beside the model picker. **Auto** is the default: Almend thinks on questions and not on small edits to an artifact. The other entries are the levels that model has (for example Off, Low, Medium, High); only those are listed. A higher level is slower and, for a model from a provider, uses more tokens.
+
+The level belongs to the chat and applies from the next answer. If you switch the chat to a model that doesn't have the level, the chat goes back to Auto and says so. **Settings › Models › Thinking level for new chats** sets the level a new chat starts with.
 
 ## The limit for one answer
 

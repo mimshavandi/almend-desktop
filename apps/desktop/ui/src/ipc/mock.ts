@@ -31,6 +31,7 @@ import type {
   Conversation,
   SkillInfo,
   ModelCatalog,
+  ThinkingLevel,
   RemoteServerView,
   Settings,
   TourState,
@@ -329,6 +330,7 @@ export function createMockApi(): Api {
   };
   const msgs = new Map<string, StoredMessage[]>();
   const chatSkills = new Map<string, string>();
+  const chatThinking = new Map<string, ThinkingLevel>();
   const answerSkills: AnswerSkill[] = [];
   const skills: SkillInfo[] = [
     {
@@ -639,7 +641,7 @@ export function createMockApi(): Api {
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
-      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null },
+      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: ["off", "low", "medium", "high"], thinking_always_on: false },
       // Downloaded models are choosable, as in the app.
       ...localRows
         .filter((r) => r.state.state === "ready" && r.removing !== true)
@@ -650,6 +652,8 @@ export function createMockApi(): Api {
           capabilities: r.capabilities,
           available: r.fit.status !== "memory_blocked",
           note: null,
+          thinking_levels: [],
+          thinking_always_on: false,
         })),
       ...remotes.flatMap((r) =>
         r.models.map((m) => ({
@@ -659,6 +663,8 @@ export function createMockApi(): Api {
           capabilities: [m.embedding ? ("embedding" as const) : ("chat" as const)],
           available: true,
           note: null,
+          thinking_levels: [],
+          thinking_always_on: false,
         })),
       ),
       ...[...keys].flatMap((p) =>
@@ -669,6 +675,8 @@ export function createMockApi(): Api {
           capabilities: ["chat" as const],
           available: false,
           note: "Provider backend not in this build yet (dn-providers).",
+          thinking_levels: [],
+          thinking_always_on: false,
         })),
       ),
     ],
@@ -1007,9 +1015,9 @@ export function createMockApi(): Api {
     },
     listConversations: async () =>
       convs.filter((c) => !deleted.has(c.id)).sort((x, y) => y.updated_at - x.updated_at),
-    createConversation: async (projectId = null, model = null) => {
+    createConversation: async (projectId = null, model = null, incognito = false) => {
       if (projectId !== null) liveProject(projectId);
-      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito, created_at: now(), updated_at: now() };
       convs.push(c);
       msgs.set(c.id, []);
       return c;
@@ -1499,6 +1507,14 @@ export function createMockApi(): Api {
       deleted.delete(cid);
       return null;
     },
+    discardIncognitoChat: async (cid) => {
+      const c = convs.find((x) => x.id === cid);
+      if (c === undefined) throw { code: "not_found", message: `conversation ${cid}` };
+      if (!c.incognito) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
+      convs.splice(convs.indexOf(c), 1);
+      msgs.delete(cid);
+      return null;
+    },
     listMessages: async (cid) => structuredClone(msgs.get(cid) ?? []),
     getChatSummary: async () => null,
     listSkills: async () => structuredClone(skills),
@@ -1523,6 +1539,12 @@ export function createMockApi(): Api {
       if (skill === null) chatSkills.delete(cid);
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
+      return null;
+    },
+    getChatThinking: async (cid) => chatThinking.get(cid) ?? null,
+    setChatThinking: async (cid, level) => {
+      if (level === null) chatThinking.delete(cid);
+      else chatThinking.set(cid, level);
       return null;
     },
     setChatModel: async (cid, model) => {

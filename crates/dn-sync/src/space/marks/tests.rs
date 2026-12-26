@@ -79,6 +79,8 @@ fn world() -> World {
     conn.execute_batch(MIGRATION).unwrap();
     conn.execute_batch(removal::MIGRATION).unwrap();
     conn.execute_batch(request::MIGRATION).unwrap();
+    conn.execute_batch(crate::space::takeover::MIGRATION)
+        .unwrap();
     let cy_phone = cd.pop().unwrap();
     World {
         steward,
