@@ -347,10 +347,11 @@ function Shell({
   const ready = chatModelReady(catalog, devFake);
   const activeConversation = conversations.find((c) => c.id === chat.conversationId);
   // The open chat answers with its own model (or the pick for a chat not made yet) whatever the Chat slot holds.
+  // Right after the first message the chat is open before the list has it: the pick still stands for it.
   const chatReady = chatModelReady(
     catalog,
     devFake,
-    chat.conversationId === null ? pendingModel : (activeConversation?.model ?? null),
+    activeConversation === undefined ? pendingModel : activeConversation.model,
   );
   const chatProjectId = chat.conversationId === null ? newChatProject : (activeConversation?.project_id ?? null);
   const chatProject = chatProjectId === null ? undefined : projects.find((p) => p.id === chatProjectId);

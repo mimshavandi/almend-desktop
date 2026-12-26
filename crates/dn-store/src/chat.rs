@@ -504,6 +504,15 @@ pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<
     touch(conn, id, "model = ?2", model)
 }
 
+/// Every chat that holds the model `old` holds `new` instead, for a model whose id changed. The chats' times
+/// don't change: nothing happened in them. Returns how many chats were changed.
+pub fn rename_conversation_model(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE store_conversations SET model = ?2 WHERE model = ?1",
+        rusqlite::params![old, new],
+    )?)
+}
+
 fn touch(conn: &Connection, id: Id, set: &str, value: &str) -> Result<()> {
     let n = conn.execute(
         &format!(
@@ -1985,6 +1994,38 @@ mod tests {
             Err(StoreError::NotFound(_))
         ));
         assert_eq!(list_conversations(&c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_models_chats_follow_it_to_its_new_id_without_changing_their_times() {
+        let c = open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "A").unwrap();
+        let b = create_conversation(&c, "B").unwrap();
+        let other = create_conversation(&c, "Other").unwrap();
+        set_conversation_model(&c, a.id, "local:old").unwrap();
+        set_conversation_model(&c, b.id, "local:old").unwrap();
+        set_conversation_model(&c, other.id, "local:keep").unwrap();
+        let before = get_conversation(&c, a.id).unwrap().updated_at;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            2
+        );
+        let a2 = get_conversation(&c, a.id).unwrap();
+        assert_eq!(a2.model.as_deref(), Some("local:new"));
+        assert_eq!(a2.updated_at, before);
+        assert_eq!(
+            get_conversation(&c, b.id).unwrap().model.as_deref(),
+            Some("local:new")
+        );
+        assert_eq!(
+            get_conversation(&c, other.id).unwrap().model.as_deref(),
+            Some("local:keep")
+        );
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            0
+        );
     }
 
     /// #707: Google's Search Suggestions are kept with the answer, given to the UI only as a

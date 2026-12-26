@@ -3340,6 +3340,17 @@ describe("App", () => {
       expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
     });
 
+    it("an id the earlier version saved for the Chat slot and this one doesn't list blocks nothing, and Settings says so", async () => {
+      const OLD = "local:hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M";
+      await open([row("local:qwen3-30b-a3b-q4_k_m", "Qwen3 30B A3B", true), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], OLD, CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      await openSettings("Models");
+      const slot = await screen.findByRole("combobox", { name: "Chat" });
+      expect(slot.textContent).toContain("Model not found");
+      expect(slot.textContent).not.toContain("Not set");
+    });
+
     it("local model only: no notice, and the composer is on", async () => {
       await open([row(LOCAL, "Qwen3 8B", true)], LOCAL, LOCAL);
       await waitFor(() => expect(composer().disabled).toBe(false));
