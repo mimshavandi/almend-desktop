@@ -1278,6 +1278,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 .model-picker:disabled { cursor: default; opacity: 0.6; }
 .model-picker-menu { min-width: 300px; max-width: 380px; }
+/* The thinking level beside it (#1548): the same button, with the level in words so the icon is not alone. */
+.thinking-picker { gap: var(--dn-space-1); }
+.thinking-menu { min-width: 240px; max-width: 340px; }
+.thinking-note { padding: var(--dn-space-1) var(--dn-space-2); }
 .model-picker-group { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-2) var(--dn-space-1); }
 .model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }

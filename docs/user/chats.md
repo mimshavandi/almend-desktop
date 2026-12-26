@@ -31,6 +31,12 @@ While it lasts, an incognito chat doesn't read or add memories, isn't found by s
 - On a Mac it is also in the menu bar, **Chat › Stop everything** (⇧⌘.). On Windows and Linux press Ctrl+Shift+.
 - If an answer, or your Node, didn't stop in time, the message says which. With nothing running, it says "Nothing was running." and changes nothing.
 
+## Thinking level
+
+Some models can think before they answer. When the model of a chat can, a **Thinking level** button sits beside the model picker. **Auto** is the default: Almend thinks on questions and not on small edits to an artifact. The other entries are the levels that model has (for example Off, Low, Medium, High); only those are listed. A higher level is slower and, for a model from a provider, uses more tokens.
+
+The level belongs to the chat and applies from the next answer. If you switch the chat to a model that doesn't have the level, the chat goes back to Auto and says so. **Settings › Models › Thinking level for new chats** sets the level a new chat starts with.
+
 ## The limit for one answer
 
 An answer may add up to **200,000 tokens** to the chat: what it writes plus what its tools return, over all its steps. The chat it started from is not counted. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
