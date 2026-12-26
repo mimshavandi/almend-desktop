@@ -65,6 +65,27 @@ pub struct RenderTicket {
     pub token: String,
 }
 
+/// The time the rate window reads. A test can hold it still, so the count does not depend on
+/// how fast the machine runs the calls.
+mod clock {
+    use std::time::Instant;
+
+    #[cfg(test)]
+    thread_local! {
+        pub static FIXED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(not(test))]
+    pub fn now() -> Instant {
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    pub fn now() -> Instant {
+        FIXED.with(|f| f.get()).unwrap_or_else(Instant::now)
+    }
+}
+
 struct Record {
     token: String,
     webview: String,
@@ -161,7 +182,7 @@ impl Renders {
             .get_mut(render)
             .filter(|r| same(&r.token, token) && r.webview == webview)
             .ok_or_else(|| BridgeError::new("ended", "This artifact was closed or shown again"))?;
-        let now = Instant::now();
+        let now = clock::now();
         if now.duration_since(r.window.0) >= Duration::from_secs(1) {
             r.window = (now, 0);
         }
@@ -1015,9 +1036,16 @@ mod tests {
                 "incognito",
                 "even when allowed"
             );
+            // One window however slow the machine is: the clock stands still for the calls.
+            clock::FIXED.with(|f| f.set(Some(Instant::now())));
             let codes: Vec<&str> = (0..=MAX_CALLS_PER_SECOND)
                 .map(|_| set(st, &r, &t, "k").unwrap_err().code)
                 .collect();
+            clock::FIXED.with(|f| f.set(None));
+            // Refused as incognito until the window is full, then as rate limited.
+            let first = codes.iter().position(|c| *c == "rate_limited").unwrap();
+            assert!(codes[..first].iter().all(|c| *c == "incognito"));
+            assert!(codes[first..].iter().all(|c| *c == "rate_limited"));
             assert_eq!(codes.last(), Some(&"rate_limited"));
         });
     }
