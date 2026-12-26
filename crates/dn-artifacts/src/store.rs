@@ -832,6 +832,11 @@ impl<'c> ArtifactStore<'c> {
                 how,
             } => (start, end, new_str, how),
         };
+        if let Some((count, of)) =
+            crate::matching::repeats_page(&text[..start], &text[end..], &new_str)
+        {
+            return Err(ArtifactError::RepeatsPage { id, count, of });
+        }
         notes.extend(how.note().map(str::to_owned));
         let mut content = String::with_capacity(text.len() - (end - start) + new_str.len());
         content.push_str(&text[..start]);
@@ -2768,6 +2773,77 @@ pub(crate) mod tests {
         assert!(msg.contains("2 times"), "{msg}");
         assert!(msg.contains("1: <title>Weekly plan</title>"), "{msg}");
         assert!(msg.contains("2: <h1>Weekly plan</h1>"), "{msg}");
+    }
+
+    fn page_of(lines: usize) -> String {
+        (0..lines)
+            .map(|i| format!("  const value{i} = compute({i}) + offset;"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn an_update_that_carries_the_whole_page_is_refused_and_changes_nothing() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let page = page_of(40);
+        let id = create(&store, conv, &page);
+        // old_str is one small piece; new_str is the whole corrected page.
+        let err = update(
+            &store,
+            conv,
+            id,
+            "  const value3 = compute(3) + offset;",
+            &page,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ArtifactError::RepeatsPage {
+                    count: 39,
+                    of: 40,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("artifact_rewrite"));
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn an_update_that_reuses_common_lines_is_not_refused() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let page = format!("{}\nfunction old() {{\n  return null;\n}}\n", page_of(30));
+        let id = create(&store, conv, &page);
+        // A new function made of lines the page already has in a few places (braces, a return,
+        // two real lines) and of new ones: seven of ten distinct lines are new.
+        let new = "function added() {\n  const value1 = compute(1) + offset;\n  const value2 = compute(2) + offset;\n  const fresh = load(\"data\");\n  const second = parse(fresh, offset);\n  const third = merge(second, fresh);\n  const total = sum(third, second);\n  return null;\n}\n";
+        let ok = update(
+            &store,
+            conv,
+            id,
+            "function old() {\n  return null;\n}\n",
+            new,
+        )
+        .unwrap();
+        assert_eq!(ok.version.n, 2);
+        assert!(ok.version.content.contains("function added()"));
+        // Replacing a block with a slightly changed copy of itself is an edit, not a repeat.
+        let block = "  const value10 = compute(10) + offset;\n";
+        update(
+            &store,
+            conv,
+            id,
+            block,
+            "  const value10 = compute(10) * offset;\n",
+        )
+        .unwrap();
     }
 
     #[test]

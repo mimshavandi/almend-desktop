@@ -233,6 +233,31 @@ fn quotes(text: &str, old: &str, new: &str) -> Found {
 const NEAR_LINES: usize = 4;
 const NEAR_CHARS: usize = 200;
 
+/// An update whose `new_str` has at least this many distinct lines that are already in the text
+/// outside the replaced span, and at least half of its distinct lines, repeats the page.
+pub(crate) const REPEATS_MIN_LINES: usize = 8;
+
+/// Of `new`'s distinct lines worth comparing (at least 16 characters, at least 6 letters or
+/// digits, so braces, `return;` and rules of dashes never count), how many are already a line of
+/// `before` or `after` (the text on each side of the replaced span), and how many there are.
+/// `Some((repeated, of))` when that is a repeat of the page: [`REPEATS_MIN_LINES`] or more, and
+/// half or more of them. Not tied to a language or an artifact.
+pub(crate) fn repeats_page(before: &str, after: &str, new: &str) -> Option<(usize, usize)> {
+    let worth =
+        |l: &str| l.chars().count() >= 16 && l.chars().filter(|c| c.is_alphanumeric()).count() >= 6;
+    let outside: std::collections::HashSet<&str> = before
+        .lines()
+        .chain(after.lines())
+        .map(str::trim)
+        .filter(|l| worth(l))
+        .collect();
+    let distinct: std::collections::HashSet<&str> =
+        new.lines().map(str::trim).filter(|l| worth(l)).collect();
+    let repeated = distinct.iter().filter(|l| outside.contains(*l)).count();
+    (repeated >= REPEATS_MIN_LINES && repeated * 2 >= distinct.len())
+        .then_some((repeated, distinct.len()))
+}
+
 /// The real lines of `text` that look most like `old`, numbered, for an error message that says
 /// "copy these lines exactly". Empty when nothing shares a word with it.
 pub(crate) fn nearest_lines(text: &str, old: &str) -> String {
@@ -433,5 +458,30 @@ mod tests {
         );
         assert!(!near.contains("1: a"));
         assert_eq!(nearest_lines("abc", "zzz"), "");
+    }
+
+    #[test]
+    fn a_new_str_is_a_repeat_only_when_most_of_its_real_lines_stay_in_the_page() {
+        let before = (0..20)
+            .map(|i| format!("  const value{i} = compute({i});"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let whole = format!("{before}\n  const extra = 1 + 1 + 1;");
+        assert_eq!(repeats_page(&before, "", &whole), Some((20, 21)));
+        // Short lines, braces and rules never count, however many there are.
+        let braces = "}\n".repeat(30) + &"-".repeat(40);
+        assert_eq!(repeats_page(&braces, "", &braces), None);
+        // Seven shared lines are under the minimum.
+        let some = before.lines().take(7).collect::<Vec<_>>().join("\n");
+        assert_eq!(repeats_page(&before, "", &some), None);
+        // Many shared lines among far more new ones are an edit.
+        let mixed = format!(
+            "{some}\n{}",
+            (0..30)
+                .map(|i| format!("  const fresh{i} = build({i}, other);"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert_eq!(repeats_page(&before, "", &mixed), None);
     }
 }

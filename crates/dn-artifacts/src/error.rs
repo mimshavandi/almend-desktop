@@ -71,6 +71,16 @@ pub enum ArtifactError {
         near: String,
     },
 
+    /// `new_str` holds a large share of lines that stay in the page outside `old_str`: applying
+    /// it would put them in twice (the usual mistake: the whole corrected page as `new_str`).
+    #[error(
+        "{count} of the {of} lines in new_str are already in artifact {id} outside old_str, so \
+         they would be there twice and nothing was changed. artifact_update puts new_str in the \
+         place of old_str only: give old_str the part you replace and new_str only its \
+         replacement. To replace the whole page, call artifact_rewrite"
+    )]
+    RepeatsPage { id: Id, count: usize, of: usize },
+
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \
          it into several artifacts"
