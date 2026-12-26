@@ -698,6 +698,10 @@ pub struct ArtifactTools {
     /// The turn's assistant message; versions point at it (provenance, "Made by").
     pub message_id: Id,
     pub sink: Arc<dyn EventSink>,
+    /// Failed `artifact_update` calls in this run, per artifact: after
+    /// [`dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES`] a large artifact may be rewritten.
+    /// A saved write of the artifact starts the count again.
+    pub failed_updates: std::sync::Mutex<std::collections::HashMap<Id, u32>>,
 }
 
 /// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
@@ -961,6 +965,38 @@ impl RunTools {
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
+            if call.name == dn_artifacts::protocol::TOOL_VIEW {
+                // Read-only: the artifact's latest text with line numbers. It carries the
+                // version's origins, so a run that reads what came from outside is tainted.
+                let shown = tauri::async_runtime::spawn_blocking(move || {
+                    let db = state.db().map_err(|e| e.message)?;
+                    Ok::<_, String>(dn_artifacts::execute_view(
+                        &ArtifactStore::new(&db),
+                        conversation_id,
+                        &owned,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+                return Ok(match shown {
+                    Ok(Ok((text, origins))) => capped(
+                        &a.state,
+                        call,
+                        ctx,
+                        ToolOutput::text(text).with_origins(origins),
+                    ),
+                    Ok(Err(e)) => ToolOutput::error(e.to_string()),
+                    Err(e) => {
+                        tracing::warn!("artifact_view failed: {e}");
+                        ToolOutput::error("The artifact couldn't be read. Try again.")
+                    }
+                });
+            }
+            let target = dn_artifacts::protocol::call_artifact_id(call);
+            let failed = target
+                .and_then(|id| a.failed_updates.lock().ok()?.get(&id).copied())
+                .unwrap_or(0);
             // A model-written version takes what the run read (ADR-0022 §2).
             let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
@@ -970,11 +1006,12 @@ impl RunTools {
                 if dn_store::retention::check_writable(&db, &read).is_err() {
                     return Ok(None);
                 }
-                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call_in_run(
                     &ArtifactStore::new(&db),
                     conversation_id,
                     &owned,
                     &OpContext::model(Some(message_id)).with_origins(read),
+                    failed,
                 )))
             })
             .await
@@ -996,6 +1033,20 @@ impl RunTools {
             };
             if let Ok(ap) = &result {
                 a.sink.send(changed(message_id, conversation_id, ap));
+            }
+            // The count of failed updates: a failed match counts, a saved write starts again.
+            if let (Some(id), Ok(mut counts)) = (target, a.failed_updates.lock()) {
+                match &result {
+                    Ok(_) => {
+                        counts.remove(&id);
+                    }
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                        *counts.entry(id).or_insert(0) += 1;
+                    }
+                    Err(_) => {}
+                }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
             let out = if result.is_ok() {

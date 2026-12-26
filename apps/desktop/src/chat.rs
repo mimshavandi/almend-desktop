@@ -738,6 +738,19 @@ fn attached_files_note(
     Ok((!notes.is_empty()).then(|| notes.join("\n\n")))
 }
 
+/// The artifacts this chat already has, with their ids, so a follow-up change reaches for
+/// `artifact_view` and `artifact_update` and not for a second `artifact_create`. None when the
+/// chat has no artifact. Titles are text a model or a person wrote: one line, neutralised.
+fn artifacts_note(db: &dn_store::Connection, conversation_id: Id) -> IpcResult<Option<String>> {
+    let list = dn_artifacts::ArtifactStore::new(db)
+        .list(conversation_id)
+        .map_err(|e| IpcError::new("artifacts", format!("Couldn't read the artifacts: {e}")))?;
+    if list.is_empty() {
+        return Ok(None);
+    }
+    Ok(dn_artifacts::context::artifacts_note(&list))
+}
+
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
 /// conversation, and that conversation with the new input last.
 pub(crate) struct TurnInput {
@@ -800,6 +813,7 @@ fn turn_parts(
     let retrieved =
         crate::knowledge::context_for(db, conversation_id, exclude, &question, search, &documents)?;
     let attached = attached_files_note(db, conversation_id)?;
+    let artifacts = artifacts_note(db, conversation_id)?;
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
     let settings = crate::settings::load(db)?;
@@ -825,6 +839,7 @@ fn turn_parts(
         )
         .chain(project)
         .chain(attached)
+        .chain(artifacts)
         .chain(skill.map(Skill::system_text))
         .collect();
     let kept: Vec<_> = messages
@@ -1041,6 +1056,14 @@ async fn load_backend(
     Ok(backend)
 }
 
+/// Whether the run offers `artifact_view`: the model calls tools, the agent's manifest allows
+/// `artifact.view`, and the chat's skill (which only narrows) allows it too.
+fn view_offered(state: &AppState, mode: ArtifactMode, skill: Option<&Skill>) -> bool {
+    mode == ArtifactMode::Tools
+        && state.agent.manifest.allows_tool("artifact.view")
+        && skill.is_none_or(|s| s.allows("artifact.view"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     state: &Arc<AppState>,
@@ -1057,6 +1080,13 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    // The model reads the source of an artifact's latest write only; the stored chat and what
+    // the person sees keep all of it (ADR-0024 Amendment). Only a run that can call
+    // `artifact_view` is given the pointer in place of the rest: otherwise the source is all
+    // the model has.
+    if view_offered(state, mode, skill.as_deref()) {
+        dn_artifacts::context::leave_out_old_sources(&mut history.history);
+    }
     // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
     let base_origins = base_origins.union(&history.profile_origins);
     let profile_labels = history.profile_labels.clone();
@@ -1157,6 +1187,7 @@ fn start(
             conversation_id,
             message_id,
             sink: Arc::clone(&sink),
+            failed_updates: Default::default(),
         }),
         // In a project chat, or a chat with attached data files (#370).
         data: (mode == ArtifactMode::Tools && (project_id.is_some() || has_chat_files)).then(
@@ -3654,6 +3685,16 @@ mod tests {
             "not_found"
         );
         assert_eq!(crate::artifacts::list(&st, conv.id).unwrap().len(), 1);
+
+        // The next turn's prompt names the artifact and its id, and says how to change it.
+        let note = artifacts_note(&st.db().unwrap(), conv.id).unwrap().unwrap();
+        assert!(note.contains(&format!("id {id}")), "{note}");
+        assert!(note.contains("artifact_view") && note.contains("artifact_update"));
+        assert!(
+            artifacts_note(&st.db().unwrap(), other.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// An answer with `<artifact>` text in it: it must never create anything (no text format).
@@ -4071,6 +4112,20 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         crate::skills::set_chat_skill(&st.db().unwrap(), conv.id, Some("notes")).unwrap();
         (st, conv.id)
+    }
+
+    /// Old sources are left out of the history only for a run that can call `artifact_view`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn old_sources_are_left_out_only_when_view_is_offered() {
+        let rec = Arc::new(Recorder::default());
+        let (narrow, _) = skill_state(rec.clone(), true, &["artifact.create"]);
+        let skill = narrow.skills.get("notes").unwrap();
+        assert!(!view_offered(&narrow, ArtifactMode::Tools, Some(&skill)));
+        assert!(view_offered(&narrow, ArtifactMode::Tools, None));
+        assert!(!view_offered(&narrow, ArtifactMode::Unavailable, None));
+        let (wide, _) = skill_state(rec, true, &["artifact.create", "artifact.view"]);
+        let skill = wide.skills.get("notes").unwrap();
+        assert!(view_offered(&wide, ArtifactMode::Tools, Some(&skill)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

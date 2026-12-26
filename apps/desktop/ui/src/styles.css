@@ -637,6 +637,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-tab:focus-visible, .artifact-tab-close:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: -2px; }
 .artifact-host { min-width: 0; }
+.artifact-keys-hint { margin: 0; padding: var(--dn-space-1) var(--dn-space-3); font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); }
 
 /* ArtifactPermissions (ADR-0024 §4): drawn by the app in the view's slots, outside the frame. */
 .ap-notice { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); background: var(--dn-color-surface-sunken); }
