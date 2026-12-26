@@ -103,7 +103,7 @@ describe("the Gemini key row in Providers", () => {
           <ProviderRow
             api={api}
             catalog={catalog}
-            provider={{ id: "gemini", name: "Google Gemini", key: "none" } as never}
+            provider={{ id: "gemini", name: "Google Gemini", key: "none", models_error: null, models_listing: false } as never}
             onCatalog={() => undefined}
           />
         </ToastProvider>

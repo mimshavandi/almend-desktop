@@ -23,6 +23,8 @@ pub const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_REDIRECTS: usize = 5;
 /// The whole request, redirects included.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// Making the connection, inside [`TIMEOUT`].
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a request failed. `code` and `message` are what the artifact's code gets: the message
 /// names the site (a valid host name) and never anything else the page sent.
@@ -197,6 +199,32 @@ fn answer(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Value {
     })
 }
 
+/// Moves `req` to the redirect's target. Headers meant for one site never go to another, and a
+/// body is never sent to a site the person did not choose for this request: a 307/308 with a
+/// body to another host is refused rather than re-sent.
+fn follow(req: &mut Request, status: StatusCode, next: Url) -> Result<(), NetError> {
+    let moves_host = next.host_str() != req.url.host_str();
+    let keeps_body = !matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+    ) || req.method == Method::HEAD;
+    if moves_host && keeps_body && !req.body.is_empty() {
+        return Err(err(
+            "network",
+            "A redirect would send the request body to another site",
+        ));
+    }
+    if moves_host {
+        req.headers.clear();
+    }
+    req.url = next;
+    if !keeps_body {
+        req.method = Method::GET;
+        req.body.clear();
+    }
+    Ok(())
+}
+
 /// How a request reaches the network: the resolver and the address policy. The app's own are
 /// [`system_resolver`] and [`is_public`]; tests give others.
 #[derive(Clone)]
@@ -258,6 +286,7 @@ impl Net {
                 .referer(false)
                 .pool_max_idle_per_host(0)
                 .user_agent("Almend")
+                .connect_timeout(left.min(CONNECT_TIMEOUT))
                 .timeout(left)
                 .build()
                 .map_err(|_| err("failed", "Couldn't start the request"))?;
@@ -300,18 +329,7 @@ impl Net {
                 let next = req.url.join(loc).map_err(|_| {
                     err("network", "A redirect led somewhere that isn't an address")
                 })?;
-                if next.host_str() != req.url.host_str() {
-                    req.headers.clear(); // headers meant for one site never go to another
-                }
-                req.url = next;
-                if matches!(
-                    status,
-                    StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
-                ) && req.method != Method::HEAD
-                {
-                    req.method = Method::GET;
-                    req.body.clear();
-                }
+                follow(&mut req, status, next)?;
                 continue;
             }
             if resp
@@ -465,6 +483,43 @@ mod tests {
         assert!(
             !hit.load(std::sync::atomic::Ordering::SeqCst),
             "not even resolved"
+        );
+    }
+
+    #[test]
+    fn a_redirect_to_another_site_never_carries_the_body_or_headers() {
+        let post = || {
+            req(
+                json!({"url": "https://a.example.com/", "method": "POST", "body": "secret",
+                "headers": {"X-Api-Key": "k"}}),
+            )
+            .unwrap()
+        };
+        let other = Url::parse("https://b.example.com/x").unwrap();
+        let same = Url::parse("https://a.example.com/y").unwrap();
+        // 307/308 to another host: refused, nothing re-sent.
+        for s in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            assert_eq!(
+                follow(&mut post(), s, other.clone()).unwrap_err().code,
+                "network"
+            );
+        }
+        // 301/302/303 become a GET without the body, headers dropped for the other host.
+        let mut r = post();
+        follow(&mut r, StatusCode::SEE_OTHER, other).unwrap();
+        assert_eq!(
+            (r.method.clone(), r.body.len(), r.headers.len()),
+            (Method::GET, 0, 0)
+        );
+        // Same host, 307: the request is kept whole.
+        let mut r = post();
+        follow(&mut r, StatusCode::TEMPORARY_REDIRECT, same).unwrap();
+        assert_eq!(
+            (r.method.clone(), r.body.len(), r.headers.len()),
+            (Method::POST, 6, 1)
         );
     }
 

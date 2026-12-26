@@ -10,6 +10,7 @@ import type {
   ApprovalPrompt,
   ArtifactDetail,
   ChatEvent,
+  ChatExportResult,
   Conversation,
   ModelCatalog,
   Project,
@@ -265,7 +266,7 @@ function fakeApi() {
     models: [
       { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
     ],
-    providers: [{ id: "openai", name: "OpenAI", key: "none" }],
+    providers: [{ id: "openai", name: "OpenAI", key: "none", models_error: null, models_listing: false }],
     remote_servers: [],
     local_models: localRows,
     key_store: "memory",
@@ -652,6 +653,7 @@ function fakeApi() {
       if (c) convs.unshift(c);
       return null;
     },
+    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false, skipped: 0 }),
     discardIncognitoChat: async (cid) => {
       const i = convs.findIndex((c) => c.id === cid);
       if (i < 0) throw { code: "not_found", message: `conversation ${cid}` };
@@ -783,6 +785,7 @@ function fakeApi() {
     addFreePlanServer: async () => catalog(),
     setGeminiRegion: async () => catalog(),
     checkProviderKey: async () => 0,
+    refreshProviderModels: async () => catalog(),
     modelCheckResult: async () => null,
     modelCheckStart: async () => null,
     modelCheckStop: async () => null,
@@ -825,6 +828,10 @@ function fakeApi() {
     artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false, model: null, model_calls: 0, model_tokens: 0, model_max_calls: 50, model_max_tokens: 50_000 }),
     artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, paused: false, decided_at: "" }),
     artifactResolvePaused: async () => [],
+    artifactSites: async () => [],
+    artifactAddSite: async () => ({ host: "", added_at: "" }),
+    artifactRemoveSite: async () => true,
+    artifactBlockedSites: async () => [],
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "r", token: "t" }),
     artifactRenderClose: async () => null,
@@ -2487,6 +2494,60 @@ describe("App", () => {
     expect(box.value).toBe("hi");
   });
 
+  it("Export chat… saves the chat and says where; closing the folder dialog says nothing", async () => {
+    const { api } = fakeApi();
+    const c = await api.createConversation();
+    const asked: string[] = [];
+    let answer: ChatExportResult = { status: "saved", place: "Documents", made_safe: false, skipped: 0 };
+    api.exportChat = async (id) => {
+      asked.push(id);
+      return answer;
+    };
+    render(<App api={api} />);
+    await chatMenuItem("New chat", "Export chat…");
+    expect(await screen.findByText("Saved “New chat” in Documents")).toBeTruthy();
+    expect(asked).toEqual([c.id]);
+    answer = { status: "cancelled", place: null, made_safe: false, skipped: 0 };
+    await chatMenuItem("New chat", "Export chat…");
+    await waitFor(() => expect(asked.length).toBe(2));
+    expect(screen.queryByText(/Couldn't export/)).toBeNull();
+  });
+
+  it("Export chat… says when a file name was changed, and why an export was refused", async () => {
+    const { api } = fakeApi();
+    await api.createConversation();
+    let answer: ChatExportResult | Error = { status: "saved", place: "Desktop", made_safe: true, skipped: 0 };
+    api.exportChat = async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    render(<App api={api} />);
+    await chatMenuItem("New chat", "Export chat…");
+    expect(await screen.findByText("Saved “New chat” in Desktop. A file name was changed to be safe")).toBeTruthy();
+    answer = new Error("An answer is still being written. Export the chat when it has finished.");
+    await chatMenuItem("New chat", "Export chat…");
+    expect(await screen.findByText(/Couldn't export the chat.*still being written/)).toBeTruthy();
+  });
+
+  it("Export chat… says when artifacts were left out, so nothing is dropped quietly", async () => {
+    const { api } = fakeApi();
+    await api.createConversation();
+    api.exportChat = async () => ({ status: "saved", place: "Desktop", made_safe: false, skipped: 2 });
+    render(<App api={api} />);
+    await chatMenuItem("New chat", "Export chat…");
+    expect(await screen.findByText(/Saved “New chat” in Desktop\. 2 artifacts weren't exported.*chat\.md lists them/)).toBeTruthy();
+  });
+
+  it("an incognito chat's menu has no Export chat…, so no copy on disk outlasts it", async () => {
+    const { api } = fakeApi();
+    await api.createConversation();
+    const [c] = await api.listConversations();
+    c!.incognito = true;
+    render(<App api={api} />);
+    await chatMenu("New chat");
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).not.toContain("Export chat…");
+  });
+
   describe("Incognito chat", () => {
     it("asks once what incognito means; Cancel starts nothing, and the answer is remembered", async () => {
       const { api, convs } = fakeApi();
@@ -2846,7 +2907,7 @@ describe("App", () => {
       const c = await list();
       const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
     };
     render(<App api={api} />);
     await openSettings("Models");
@@ -2875,7 +2936,7 @@ describe("App", () => {
       const c = await list();
       const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
     };
     render(<App api={api} />);
     await openSettings("Models");
@@ -2917,7 +2978,7 @@ describe("App", () => {
         // Chat and Background both open, so each usable model has the menu.
         slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
         models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
-        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const }],
+        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const, models_error: null, models_listing: false }],
       };
     };
     render(<App api={api} />);
@@ -4733,7 +4794,7 @@ describe("Move a chat into or out of a project (#136)", () => {
     render(<App api={api} />);
     const trigger = await openTitleMenu();
     expect(trigger.getAttribute("aria-label")).toBe("Loose chat, chat actions");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to projectWork", "Delete"]);
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to projectWork", "Export chat…", "Delete"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
@@ -4752,12 +4813,12 @@ describe("Move a chat into or out of a project (#136)", () => {
     expect(screen.getByTestId("titlebar-chat-menu").textContent).toBe("Final report");
   });
 
-  it("a new chat can be moved, but not renamed or deleted, from the title", async () => {
+  it("a new chat can be moved, but not renamed, exported or deleted, from the title", async () => {
     const { api, convs } = setup();
     convs.length = 0;
     render(<App api={api} />);
     await openTitleMenu();
-    for (const name of ["Pin", "Rename", "Delete"]) {
+    for (const name of ["Pin", "Rename", "Export chat", "Delete"]) {
       const item = screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
       expect(item.getAttribute("aria-disabled")).toBe("true");
       expect(item.textContent).toContain("Send a message first");
@@ -4874,7 +4935,7 @@ describe("Sidebar chat menu (#166)", () => {
     render(<App api={api} />);
     const trigger = await chatMenu("Draft");
     const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
-    expect(items).toEqual(["Pin", "Rename", "Move to project", "Delete"]);
+    expect(items).toEqual(["Pin", "Rename", "Move to project", "Export chat…", "Delete"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -4951,7 +5012,7 @@ describe("Sidebar chat menu (#166)", () => {
     convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     await chatMenu("Draft");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to project", "Delete"]);
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to project", "Export chat…", "Delete"]);
   });
 });
 

@@ -1107,6 +1107,9 @@ async fn anthropic_list_models() {
     let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
     let m = p.list_models().await.unwrap();
     assert_eq!(m[0].display_name.as_deref(), Some("Claude Sonnet 4.5"));
+    assert_eq!(m[0].context_window, Some(1_000_000));
+    // The retired model isn't listed.
+    assert!(m.iter().all(|m| m.id != "claude-2.1"));
     assert_eq!(srv.requests()[0].path, "/models?limit=1000");
 }
 

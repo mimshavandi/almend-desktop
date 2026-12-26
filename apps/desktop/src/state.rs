@@ -458,6 +458,7 @@ impl AppState {
         // The registry serves the OpenAI-compatible servers saved in settings.
         if let Ok(s) = settings::load(&conn) {
             models.set_remote_servers(&s.remote_servers);
+            models.set_provider_models(&s.provider_models);
         }
         Self {
             db: Mutex::new(conn),
@@ -899,6 +900,7 @@ impl AppState {
         s.validate().map_err(IpcError::invalid)?;
         settings::save(&*self.db()?, s)?;
         self.models.set_remote_servers(&s.remote_servers);
+        self.models.set_provider_models(&s.provider_models);
         Ok(())
     }
 
@@ -1389,6 +1391,7 @@ impl AppState {
                 }
                 if r.is_ok() {
                     self.models.set_remote_servers(&[]);
+                    self.models.set_provider_models(&Default::default());
                 }
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");

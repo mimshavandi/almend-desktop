@@ -1,8 +1,7 @@
 //! How much a remote model reads at once (ADR-0020 §2.1), per model, never guessed.
 //!
-//! - **Anthropic:** its models API isn't asked here, so a small table of published sizes
-//!   ([`PUBLISHED`]), each with its source and the date it was checked. It's kept current by
-//!   hand; a release check flags entries older than [`MAX_AGE_DAYS`] (#352).
+//! - **Anthropic:** `GET models/{id}`, `max_input_tokens`; the table below where the API
+//!   doesn't give it.
 //! - **OpenAI:** its models API doesn't report it, so each chat model's `max_input_tokens`
 //!   from LiteLLM's table at a pinned commit ([`openai_context`]), regenerated at release by
 //!   `scripts/models/openai_context.py`. Nothing is downloaded at build or run time.
@@ -188,8 +187,11 @@ pub(crate) async fn resolve(inner: &Inner, model: &ModelRef) -> ModelLimits {
         return n;
     }
     let found = match inner.cfg.kind {
-        ProviderKind::Anthropic => published(inner.cfg.kind, model_id)
-            .map(|n| ModelLimits::known(n, LimitSource::Published)),
+        ProviderKind::Anthropic => match anthropic(inner, model_id).await {
+            Some(l) => Some(l),
+            None => published(inner.cfg.kind, model_id)
+                .map(|n| ModelLimits::known(n, LimitSource::Published)),
+        },
         ProviderKind::OpenAi => {
             openai_context(model_id).map(|n| ModelLimits::known(n, LimitSource::Published))
         }
@@ -210,6 +212,18 @@ fn provider(n: u64) -> Option<ModelLimits> {
         .ok()
         .filter(|n| *n > 0)
         .map(|n| ModelLimits::known(n, LimitSource::Provider))
+}
+
+/// `GET models/{id}`: `max_input_tokens`, where the API gives it.
+async fn anthropic(inner: &Inner, model_id: &str) -> Option<ModelLimits> {
+    let u = url(&inner.base, &["models", model_id])?;
+    let rb = inner
+        .client
+        .get(u)
+        .header("anthropic-version", crate::anthropic::API_VERSION)
+        .header("x-api-key", inner.key()?);
+    let v = json(rb).await?;
+    provider(v["max_input_tokens"].as_u64()?)
 }
 
 async fn gemini(inner: &Inner, model_id: &str) -> Option<ModelLimits> {

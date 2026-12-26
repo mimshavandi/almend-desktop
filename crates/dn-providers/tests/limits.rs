@@ -201,7 +201,28 @@ async fn gemini_adds_input_and_output_limits() {
 }
 
 #[tokio::test]
-async fn anthropic_and_openai_use_the_published_table_without_a_request() {
+async fn anthropic_reads_max_input_tokens_from_its_api() {
+    let srv = serve(vec![json(serde_json::json!({
+        "type": "model", "id": "claude-new-6", "max_input_tokens": 500000, "max_tokens": 64000
+    }))])
+    .await;
+    let cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic)
+        .with_base_url(&srv.base)
+        .with_key(Secret::new("test-key-redacted"));
+    let a = build(cfg).unwrap();
+    let m = ModelRef::Byok {
+        provider_id: "anthropic".into(),
+        model_id: "claude-new-6".into(),
+    };
+    assert_eq!(
+        a.limits(&m).await,
+        ModelLimits::known(500_000, LimitSource::Provider)
+    );
+    assert_eq!(srv.requests()[0].path, "/models/claude-new-6");
+}
+
+#[tokio::test]
+async fn anthropic_and_openai_use_the_published_table_when_no_api_answers() {
     let cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic)
         .with_base_url("http://127.0.0.1:9")
         .with_key(Secret::new("test-key-redacted"));

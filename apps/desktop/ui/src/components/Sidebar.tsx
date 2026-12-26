@@ -41,6 +41,7 @@ interface Props {
   onNewIncognito: () => void;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
+  onExport: (c: Conversation) => void | Promise<void>;
   /** Moves a chat into a project, or out of one with `null` (with Undo). */
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   /** Renames a chat; rejects with the reason if it couldn't be saved. */
@@ -178,6 +179,7 @@ export function Sidebar(p: Props) {
                     projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                     onOpen={p.onOpen}
                     onDelete={p.onDelete}
+                    onExport={p.onExport}
                     onMove={p.onMove}
                     onRename={p.onRename}
                     onNewProject={p.onNewProject}
@@ -229,6 +231,7 @@ export function Sidebar(p: Props) {
                 projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
                 onDelete={p.onDelete}
+                onExport={p.onExport}
                 onMove={p.onMove}
                 onRename={p.onRename}
                 onNewProject={p.onNewProject}
@@ -294,6 +297,7 @@ function ChatRow({
   projectName,
   onOpen,
   onDelete,
+  onExport,
   onMove,
   onRename,
   onNewProject,
@@ -309,6 +313,7 @@ function ChatRow({
   projectName: string | null;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
+  onExport: (c: Conversation) => void | Promise<void>;
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   onRename: (c: Conversation, title: string) => Promise<void>;
   onNewProject?: ((c: Conversation) => void) | undefined;
@@ -431,6 +436,7 @@ function ChatRow({
           renameField: () => inputRef.current,
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
+          onExport: () => onExport(c),
           onDelete: () => onDelete(c),
           incognito: c.incognito,
           pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },

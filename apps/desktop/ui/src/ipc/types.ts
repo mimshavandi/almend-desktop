@@ -52,6 +52,17 @@ export interface Conversation {
   updated_at: number;
 }
 
+/** What Export chat… did: `cancelled` when the folder dialog was closed. */
+export interface ChatExportResult {
+  status: "saved" | "cancelled";
+  /** The name of the folder the chat's own folder was made in. */
+  place: string | null;
+  /** A file name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
+  /** How many artifacts were left out because a file name couldn't be saved (listed in `chat.md`). */
+  skipped: number;
+}
+
 /** A project: chats, files and standing instructions grouped together (T-PRJ-01). */
 export interface Project {
   id: Id;
@@ -603,6 +614,10 @@ export interface ProviderInfo {
   key: KeyState;
   /** The provider's own terms. */
   terms_url?: string;
+  /** Why listing this provider's models failed, if it did (shown with a retry). */
+  models_error: string | null;
+  /** The key is saved but its models haven't been listed yet. */
+  models_listing: boolean;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -1412,6 +1427,14 @@ export interface ArtifactGrant {
   paused: boolean;
   /** RFC 3339. */
   decided_at: string;
+}
+
+/** One site on an artifact's list (`dn_artifacts::sites::AllowedSite`, ADR-0024 Amendment E). */
+export interface ArtifactSite {
+  /** ASCII (punycode) host name, lower case. */
+  host: string;
+  /** RFC 3339. */
+  added_at: string;
 }
 
 /** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
