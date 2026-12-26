@@ -490,6 +490,10 @@ pub struct ModelOption {
     pub available: bool,
     /// Why it is not available, if it is not.
     pub note: Option<String>,
+    /// The thinking levels a chat can pick for this model, in menu order; empty: no control.
+    pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
+    /// Whether the model thinks at its lowest level too (it lists no `off`).
+    pub thinking_always_on: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -553,8 +557,9 @@ pub struct ModelCatalog {
     /// The model chat uses now: the Chat slot's model when it resolves (#219: never an
     /// automatic pick); `None` otherwise.
     pub chat_model: Option<String>,
-    /// Whether `chat_model` makes tool calls (without them the model can't make artifacts).
-    pub chat_model_tools: bool,
+    /// The `model_ref`s in `models` that make no tool calls (or aren't known to): without
+    /// them a model can't make artifacts. The artifact pane checks the open chat's own model.
+    pub models_without_tools: Vec<String>,
     /// Where local models run on this computer (T-INF-24): shown above the local models, so
     /// running on the processor is a stated mode. `None` when local models are off.
     pub compute: Option<LocalCompute>,
@@ -597,6 +602,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             available: true,
             note: None,
+            thinking_levels: vec![],
+            thinking_always_on: false,
         });
     }
     if let Some(local) = &registry.local {
@@ -609,6 +616,8 @@ pub fn catalog(
                 capabilities: e.capabilities.clone(),
                 available: fits,
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
         }
     }
@@ -626,6 +635,7 @@ pub fn catalog(
             continue;
         }
         for m in p.suggested_models {
+            let levels = dn_providers::thinking_levels(p.kind, m);
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
                 available: true,
@@ -633,6 +643,8 @@ pub fn catalog(
                 model_ref: format!("byok:{}:{m}", p.id),
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
+                thinking_always_on: dn_providers::thinking_always_on(&levels),
+                thinking_levels: levels,
             });
         }
     }
@@ -651,6 +663,8 @@ pub fn catalog(
                 capabilities: vec![remote_capability(m)],
                 available: true,
                 note: None,
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),
@@ -682,6 +696,15 @@ pub fn catalog(
         .as_ref()
         .map(|l| l.rows())
         .unwrap_or_default();
+    let models_without_tools = models
+        .iter()
+        .filter(|m| {
+            m.model_ref
+                .parse()
+                .map_or(true, |r: ModelRef| !registry.supports_tools(&r))
+        })
+        .map(|m| m.model_ref.clone())
+        .collect();
     ModelCatalog {
         slots: SLOTS.iter().filter(|s| s.shown).cloned().collect(),
         models,
@@ -692,7 +715,7 @@ pub fn catalog(
         keychain: keys.status.clone(),
         settings: settings.clone(),
         chat_model: None,
-        chat_model_tools: false,
+        models_without_tools,
         compute: registry
             .local
             .as_ref()
@@ -748,6 +771,46 @@ mod tests {
                 .iter()
                 .any(|p| p.id == "anthropic" && p.key == KeyState::Saved)
         );
+    }
+
+    #[test]
+    fn catalog_models_list_their_thinking_levels() {
+        use dn_core::chat::ThinkingLevel::*;
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        keys.set("gemini", &Secret::new("x")).unwrap();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "box",
+                "http://localhost:11434/v1",
+                vec![rm("qwen3:8b", Some(true), None)],
+            )],
+            ..Default::default()
+        };
+        let reg = ModelRegistry::default();
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        let of = |r: &str| {
+            let m = c.models.iter().find(|m| m.model_ref == r).expect(r);
+            (m.thinking_levels.clone(), m.thinking_always_on)
+        };
+        assert_eq!(
+            of("byok:anthropic:claude-sonnet-5-5"),
+            (vec![Low, Medium, High, Max], true)
+        );
+        assert_eq!(
+            of("byok:gemini:gemini-2.5-flash"),
+            (vec![Off, Low, Medium, High], false)
+        );
+        let remote = c
+            .models
+            .iter()
+            .find(|m| m.source == ModelSource::Remote)
+            .unwrap();
+        assert!(remote.thinking_levels.is_empty() && !remote.thinking_always_on);
+        // Present on every model, also when empty.
+        let json = serde_json::to_value(remote).unwrap();
+        assert_eq!(json["thinking_levels"], serde_json::json!([]));
     }
 
     #[test]
@@ -842,6 +905,32 @@ mod tests {
         assert!(!reg.supports_tools(&"remote:gone:m".parse().unwrap()));
         assert!(reg.supports_tools(&"remote:lan:tools".parse().unwrap()));
         assert!(reg.supports_tools(&"byok:openai:gpt-5".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_catalog_names_the_models_that_make_no_tool_calls() {
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        let reg = ModelRegistry::default();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "lan",
+                "http://192.168.1.2:11434/v1",
+                vec![
+                    rm("tools", Some(true), None),
+                    rm("plain", Some(false), None),
+                ],
+            )],
+            ..Default::default()
+        };
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert!(
+            c.models
+                .iter()
+                .any(|m| m.model_ref.starts_with("byok:anthropic:"))
+        );
+        assert_eq!(c.models_without_tools, vec!["remote:lan:plain".to_string()]);
     }
 
     #[test]

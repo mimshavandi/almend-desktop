@@ -1,11 +1,14 @@
-import { FileSpreadsheet, TriangleAlert, X } from "lucide-react";
+import { FileSpreadsheet, FileText, TriangleAlert, X } from "lucide-react";
 import type { ChatFile } from "../ipc/types";
 import { ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 
 /**
- * Data files attached to a chat (#370; design: ChatAttachments).
+ * Data files and documents (PDF, Word) attached to a chat (#370; design: ChatAttachments).
  * The files belong to the chat, not to one message: sending doesn't clear them.
  */
+
+/** A PDF or Word file: its text is searched for each question, where a table is computed from. */
+export const isDocument = (name: string): boolean => /\.(pdf|docx)$/i.test(name);
 
 /** "676 B", "2.4 KB", "2.4 MB". */
 export function fileSize(bytes: number): string {
@@ -28,8 +31,21 @@ export const MISSING_HELP = "This file can't be read any more. Remove it and att
 export const COPY_HELP = "Almend keeps a copy in this chat. Changes to the original file don't show here.";
 
 /** What a provider gets from the chat's files (approved wording, DS ChatAttachments). */
-export function providerHelp(provider: string): string {
-  return `${provider} gets what the data tools compute from these files to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries.`;
+export function providerHelp(provider: string, files: ChatFile[]): string {
+  const data = files.some((f) => !isDocument(f.name));
+  const documents = files.some((f) => isDocument(f.name));
+  const parts: string[] = [];
+  if (data) {
+    parts.push(
+      `${provider} gets what the data tools compute from the tables to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries.`,
+    );
+  }
+  if (documents) {
+    parts.push(
+      `${provider} gets the passages of the documents that match each question, as text, or the whole text of a short document.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 /** "Files in this chat": the chips, with the copy (and provider) help under the label. */
@@ -57,13 +73,15 @@ export function FileChips({
       </p>
       <p className="chat-files-help" id="chat-files-help">
         {COPY_HELP}
-        {provider !== null && ` ${providerHelp(provider)}`}
+        {provider !== null && files.length > 0 && ` ${providerHelp(provider, files)}`}
       </p>
       <ul className="chat-files-list" aria-labelledby="chat-files-h" aria-describedby="chat-files-help">
         {files.map((f, i) => (
           <li key={f.id} className="chat-file">
             {f.missing ? (
               <TriangleAlert {...ICON} className="chat-file-missing" role="img" aria-label={MISSING_HELP} />
+            ) : isDocument(f.name) ? (
+              <FileText {...ICON} aria-hidden="true" />
             ) : (
               <FileSpreadsheet {...ICON} aria-hidden="true" />
             )}
@@ -91,6 +109,35 @@ export function FileChips({
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** What was left out of an attached document's text, in the engine's words. */
+export function AttachNotes({
+  notes,
+  onDismiss,
+}: {
+  notes: { name: string; note: string }[];
+  onDismiss: () => void;
+}) {
+  if (notes.length === 0) return null;
+  const dismiss = (
+    <IconButton size="sm" label="Dismiss" onClick={onDismiss}>
+      <X {...ICON} aria-hidden="true" />
+    </IconButton>
+  );
+  return (
+    <div className="chat-files-notice" data-testid="attach-notes">
+      <InlineMessage tone="info" action={dismiss}>
+        <ul className="chat-files-skipped">
+          {notes.map((n) => (
+            <li key={`${n.name}:${n.note}`}>
+              {n.name}: {n.note}
+            </li>
+          ))}
+        </ul>
+      </InlineMessage>
     </div>
   );
 }

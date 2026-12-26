@@ -120,7 +120,7 @@ Invitations use ADR-0016 §4.4's **open, one-message invitation mailbox**.
 5. **The inviting device checks who replied:**
    - **With company sign-in:** the proof must pass §10.3, and its (`iss`, `sub`) must equal the invited identity.
    - **Without it:** both devices show a check phrase (a hash of the one-time key and the joiner's keys, like ADR-0014 §2's), and the owner confirms it with the invitee by call or in person. **If the owner skips this, whoever got the link first could join.** The screen says so, and skipping is a separate, deliberate action.
-6. **The steward adds the member.** The inviting device sends a request (§3). The steward writes `AddMember` and `AddDevice`, then delivers a **welcome** to the new device's mailbox: the chain, the latest checkpoint, and every member device's sync mailbox with a grant. The joiner believes the welcome only under the steward identity from the link, or through a `Handover` chain from it.
+6. **The steward adds the member.** The inviting device sends a request (§3). The steward writes `AddMember` and `AddDevice` together and stores them in one transaction, so a crash leaves both or neither, and nothing is left to repair: with neither, the inviting device resends. It then delivers a **welcome** to the new device's mailbox: the chain, the latest checkpoint, and every member device's sync mailbox with a grant. The joiner believes the welcome only under the steward identity from the link, or through a `Handover` chain from it.
 
 **A member's other devices** join through a request from an existing device of that member. It carries the new device's space identity, which the two devices exchanged inside the person's own device group.
 
@@ -609,3 +609,11 @@ The owner accepted every recommendation below.
 7. **The size cap for a blob fetched without asking.** *Decided, as recommended:* 4 GiB by default; owners can change it per space. Bigger files show "‹file› is ‹size›. Download?".
 8. **A separate ADR for big files?** *Decided, as recommended:* yes. A3 sets its limits; the protocol, the NAT choice and any new dependency go there.
 9. **Organisation spaces.** Should an admin be told of a claim, or be able to name the backup owner? *Decided, as recommended:* admins see each `Takeover`, with the claim inside it, in the audit history (§10.4), as they see every chain entry, and naming stays with the steward's person. An admin countersignature is Open question 4.
+
+### A6. Notes from building it (proposed, for the owner)
+These are details the build settled. They narrow Amendment A and change none of its answers.
+
+- **A standby statement also names the steward's term** (A1.1), so it can't be used in a later term of the same steward.
+- **A statement's expiry is checked at the `SetStandby`'s `signed_at`, which the steward sets.** A steward that back-dates the entry could use a lapsed statement within its own term. This rests on an honest steward, which already holds every power in §8; the standby's agreement still can't be made up.
+- **Only the standby that stands, unmarked, is answered about the chain** (A1.2 step 3). A claim from anyone else, including a standby since cleared, demoted or marked, is refused, and no entries are sent back.
+- **A device keeps one claim per standby and term.** A later claim by the same standby replaces the earlier one, and its 24 hours start when it is seen, so sending new claims only makes the standby wait longer.

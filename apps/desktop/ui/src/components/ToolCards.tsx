@@ -25,6 +25,19 @@ const OWN_TOOL_LABELS: Record<string, string> = {
   artifact_guide: "Read the artifact guide",
 };
 
+/** What the status line says while the model writes a call to one of the app's own tools. */
+const OWN_TOOL_DOING: Record<string, string> = {
+  artifact_create: "Writing the artifact",
+  artifact_rewrite: "Rewriting the artifact",
+  artifact_update: "Editing the artifact",
+  artifact_guide: "Reading the artifact guide",
+};
+
+/** "Writing the artifact" for a tool the app knows; for any other, the tool as it is named. */
+export function toolDoing(name: string): string {
+  return OWN_TOOL_DOING[name] ?? `Writing a call to ${toolLabel(name).tool}`;
+}
+
 /** What a card's head says: a plain label for the app's own tools, else the tool as it is. */
 export function toolHead(name: string): { label: string; raw: string | null; server: string | null } {
   const own = OWN_TOOL_LABELS[name];
@@ -78,11 +91,13 @@ export function firstLine(result: string): string {
   return line === "" ? "No message from the tool." : line;
 }
 
+const CUT_OFF_LINE = "Cut off at the model's output limit. It's continuing in smaller steps.";
+
 export function ToolCallCard({
   name,
   args,
   status,
-  result,
+  result: shownResult,
   tries = [],
   failure,
   afterRead,
@@ -104,6 +119,8 @@ export function ToolCallCard({
   /** Opens where a connected server is reconnected, offered when its server couldn't be reached. */
   onReconnect?: (() => void) | undefined;
 }) {
+  // A call the model's output limit cut off says so in plain words, not in the model's text.
+  const result = failure === "cut_off" ? CUT_OFF_LINE : shownResult;
   const retried = tries.length > 0;
   const count = tries.length + 1;
   // A call that failed on every try opens by itself to show why; a single failure doesn't.
@@ -129,8 +146,9 @@ export function ToolCallCard({
   const attemptsId = useId();
   const secs = Math.max(0, Math.round((now - started) / 1000));
   // Declined and refused calls didn't run: they say so instead of "Failed", and offer no Retry.
-  const didntRun = status === "error" && (failure === "declined" || failure === "refused");
-  const failedWord = failure === "declined" ? "Not approved" : failure === "refused" ? "Didn't run" : "Failed";
+  const didntRun = status === "error" && (failure === "declined" || failure === "refused" || failure === "cut_off");
+  const failedWord =
+    failure === "declined" ? "Not approved" : failure === "refused" ? "Didn't run" : failure === "cut_off" ? "Cut off" : "Failed";
   const reconnect = status === "error" && failure === "unreachable" && server !== null ? onReconnect : undefined;
   const retryHere = didntRun ? undefined : onRetry;
   const outcome = status === "running" ? "running" : status === "done" ? "done" : failedWord.toLowerCase();
@@ -373,7 +391,13 @@ export function ApprovalCard({
           <ul className="dn-help">
             {read.map((r) => (
               <li key={`${r.kind}/${r.name}`}>
-                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search"
+                  ? "Web search"
+                  : r.kind === "addon"
+                    ? "Add-on"
+                    : r.kind === "document"
+                      ? "Attached document"
+                      : "Tool server"}
                 {r.kind === "web_search" ? "" : ` · ${r.name}`}
               </li>
             ))}

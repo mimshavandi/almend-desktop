@@ -53,6 +53,9 @@ export function RemoteServersCard({
   const servers = catalog.remote_servers;
   const presets = usePresets(api);
   const [answering, setAnswering] = useState<RemoteServerView | null>(null);
+  // An id, not a copy: the dialog always shows the server as the catalog has it now.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editing = servers.find((r) => r.id === editingId) ?? null;
   const [announce, setAnnounce] = useState("");
   const changeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const returnTo = useRef<HTMLElement | null>(null);
@@ -188,21 +191,19 @@ export function RemoteServersCard({
                 >
                   <List {...ICON} aria-hidden="true" />
                 </IconButton>
-                {s.address.place !== "cloud" && s.forwards !== null && (
-                  <IconButton
-                    size="sm"
-                    label={`Change where ${s.name} answers`}
-                    ref={(el) => {
-                      changeRefs.current[s.id] = el;
-                    }}
-                    onClick={(e) => {
-                      returnTo.current = e.currentTarget;
-                      setAnswering(s);
-                    }}
-                  >
-                    <Settings2 {...ICON} aria-hidden="true" />
-                  </IconButton>
-                )}
+                <IconButton
+                  size="sm"
+                  label={`Settings of ${s.name}`}
+                  ref={(el) => {
+                    changeRefs.current[s.id] = el;
+                  }}
+                  onClick={(e) => {
+                    returnTo.current = e.currentTarget;
+                    setEditingId(s.id);
+                  }}
+                >
+                  <Settings2 {...ICON} aria-hidden="true" />
+                </IconButton>
                 <IconButton
                   size="sm"
                   label={`Refresh ${s.name}`}
@@ -290,7 +291,145 @@ export function RemoteServersCard({
           }}
         />
       )}
+      {editing !== null && (
+        <ServerSettingsDialog
+          server={editing}
+          returnTo={returnTo}
+          onCancel={() => setEditingId(null)}
+          onUpdate={async (name, apiKey, removeKey) => {
+            onCatalog(await api.updateRemoteServer(editing.id, name, apiKey, removeKey));
+          }}
+          onForwards={async (forwards) => {
+            onCatalog(await api.setRemoteServerForwards(editing.id, forwards));
+          }}
+          onDone={(saved) => {
+            setEditingId(null);
+            if (saved) toast({ tone: "success", title: "Settings saved" });
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/**
+ * A server's settings: its name, its key and, for a server on this computer or the network,
+ * whether it passes requests on. A new key is tried on the server before it's saved, and
+ * it goes only to the system keychain. The address can't change: add the other address as a
+ * new server.
+ */
+function ServerSettingsDialog({
+  server: s,
+  returnTo,
+  onCancel,
+  onUpdate,
+  onForwards,
+  onDone,
+}: {
+  server: RemoteServerView;
+  returnTo: RefObject<HTMLElement | null>;
+  onCancel: () => void;
+  onUpdate: (name: string, apiKey: string | null, removeKey: boolean) => Promise<void>;
+  onForwards: (forwards: boolean) => Promise<void>;
+  onDone: (saved: boolean) => void;
+}) {
+  const [name, setName] = useState(s.name);
+  const [apiKey, setApiKey] = useState("");
+  const [removeKey, setRemoveKey] = useState(false);
+  const [forwards, setForwards] = useState<boolean | null>(s.forwards);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const local = s.address.place !== "cloud";
+  // A free plan's server needs its key; any other server works without one.
+  const canRemove = s.key === "saved" && (s.preset ?? null) === null;
+  // Compared with the server as it is now, so after a save that half failed, Save again
+  // sends only what still differs (a key once saved is cleared from the field).
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    let saved = false;
+    try {
+      if (name.trim() !== s.name || apiKey.trim() !== "" || removeKey) {
+        await onUpdate(name, apiKey.trim() === "" ? null : apiKey, removeKey);
+        saved = true;
+        setApiKey("");
+        setRemoveKey(false);
+      }
+      if (local && forwards !== null && forwards !== s.forwards) {
+        await onForwards(forwards);
+        saved = true;
+      }
+      onDone(saved);
+    } catch (e) {
+      setError(saved ? `The name and key are saved, but not the answer. ${errorMessage(e)}` : errorMessage(e));
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => {
+        // A save in progress may already have changed the key: the dialog stays until it ends.
+        if (!o && !saving) onCancel();
+      }}
+      title={`Settings of ${s.name}`}
+      description={s.base_url}
+      size="medium"
+      returnFocusTo={returnTo}
+      testId="server-settings-dialog"
+    >
+      <form
+        className="mcp-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <TextField label="Name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
+        <TextField
+          label="New API key"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={apiKey}
+          disabled={removeKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          help={
+            s.key === "saved"
+              ? "Leave empty to keep the current key. A new key is tried on the server, then saved in your system keychain."
+              : "Optional. It's tried on the server, then saved in your system keychain."
+          }
+        />
+        {canRemove && (
+          <Switch
+            label="Remove the key"
+            description="The server is then used without a key."
+            checked={removeKey}
+            onCheckedChange={(v) => {
+              setRemoveKey(v);
+              if (v) setApiKey("");
+            }}
+          />
+        )}
+        {local && (
+          <ForwardingQuestion
+            value={forwards}
+            onChange={setForwards}
+            namedHost={s.address.named ? hostOf(s.base_url) : null}
+            help="Content from services like Gmail goes to a local server without asking. To a cloud one, only if you've allowed it."
+          />
+        )}
+        {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
+        <div className="mcp-form-actions">
+          <Button variant="ghost" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={saving}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

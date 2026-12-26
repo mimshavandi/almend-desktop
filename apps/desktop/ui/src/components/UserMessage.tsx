@@ -51,13 +51,13 @@ export function forkText(devices: string[]): string {
 }
 
 /** Why the arrows can't be used while an answer is written (wording waits for the owner). */
-const ARROWS_BUSY = "Available when the answer finishes";
+export const ARROWS_BUSY = "Available when the answer finishes";
 
 /**
  * An icon button that can be unavailable and stay focusable (aria-disabled), so focus isn't
  * dropped and its tooltip can say why.
  */
-const Action = forwardRef<
+export const Action = forwardRef<
   HTMLButtonElement,
   {
     label: string;

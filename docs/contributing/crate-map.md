@@ -41,7 +41,8 @@ apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses d
 | `dn-agent` | The model-driven tool-use loop (`run_loop`), skill and agent manifests, the prompt registry, the `ToolExecutor` trait. Talks to models only through `ChatModel` and to tools only through `ToolExecutor`. | `dn-core` |
 | `dn-runtime` | The context assembler every model call goes through (fixed slot order, token budgets, drop log) and compaction. | `dn-agent`, `dn-core` |
 | `dn-tools` | The MCP client (stdio and Streamable HTTP), the capability layer with risk tiers, the approval gate, the side-effect ledger, OAuth for remote servers, in-process tools, tool-result caps. | `dn-agent`, `dn-core`, `dn-jobs`, `dn-models`, `dn-sandbox`, `dn-secrets`, `dn-store` |
-| `dn-sandbox` | Runs a skill's script, or a local tool server, in a fresh OS sandbox. | none |
+| `dn-netguard` | The one list of network addresses the app refuses to reach on a model's or page's say-so (`check_public`). | none |
+| `dn-sandbox` | Runs a skill's script, or a local tool server, in a fresh OS sandbox. | `dn-netguard` |
 | `dn-skillscan` | Static scanner for skills and tool definitions. Reads local files only. | none |
 
 ## Features that store or compute
@@ -53,7 +54,7 @@ apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses d
 | `dn-memory` | The memory store: items with scope, trust and sources, the pending queue, purge by source. | `dn-agent`, `dn-core`, `dn-knowledge`, `dn-store` |
 | `dn-data` | Tabular files (CSV, XLSX, XLS, ODS) to a computed fact sheet the model quotes. | `dn-core` |
 | `dn-blocks` | Inline blocks (chart, KPI, table and others) as A2UI data, checked against a schema generated from the catalogue. No other crate depends on it yet. | none |
-| `dn-web` | Web search providers and the local page fetcher with a private-network guard. No other crate depends on it yet. | none |
+| `dn-web` | Web search providers and the local page fetcher with a private-network guard (address rules shared with `dn-sandbox` through `dn-netguard`), and the page outline. `dn-tools` builds the `web.fetch` tool on it. | none |
 | `dn-outlook` | Read-only Outlook mail and calendar through Microsoft Graph, as in-process tools. No other crate depends on it yet. | `dn-agent`, `dn-core`, `dn-tools` |
 | `dn-jobs` | Background jobs: scheduler, missed runs, held approvals, run history. Used by the app and the Node. | `dn-core`, `dn-plugin-api`, `dn-store` |
 | `dn-addons` | The add-on host's parts shared by the app and the Node: ownership and consent tables, loading guards. | `dn-core`, `dn-jobs`, `dn-plugin-api`, `dn-secrets`, `dn-store`, `dn-sync` |

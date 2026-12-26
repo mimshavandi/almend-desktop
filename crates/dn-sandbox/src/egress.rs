@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -114,52 +114,7 @@ impl AllowList {
 
 /// Whether the proxy may connect to `ip`: only public unicast addresses.
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| ipv4_compatible(v6)) {
-            Some(v4) => public_v4(v4),
-            None => public_v6(v6),
-        },
-    }
-}
-
-/// The IPv4 address in a (deprecated) IPv4-compatible `::a.b.c.d`; `::` and `::1` aren't.
-fn ipv4_compatible(ip: Ipv6Addr) -> Option<Ipv4Addr> {
-    let seg = ip.segments();
-    (seg[..6] == [0; 6] && !ip.is_unspecified() && !ip.is_loopback()).then(|| {
-        let [.., a, b, c, d] = ip.octets();
-        Ipv4Addr::new(a, b, c, d)
-    })
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    !(ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local() // 169.254/16, the cloud metadata address included
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || a == 0
-        || (a == 100 && (64..128).contains(&b)) // carrier-grade NAT
-        || (a == 192 && b == 0 && ip.octets()[2] == 0) // IETF protocol assignments
-        || (a == 198 && (b == 18 || b == 19)) // benchmarking, often routed internally
-        || a >= 240) // reserved
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    let seg = ip.segments();
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg[0] & 0xfe00) == 0xfc00 // unique local
-        || (seg[0] & 0xffc0) == 0xfe80 // link local
-        || (seg[0] & 0xffc0) == 0xfec0 // site local (deprecated)
-        || seg[0] == 0x2002 // 6to4, which embeds any IPv4 address
-        || (seg[0] == 0x2001 && seg[1] == 0x0000) // Teredo
-        || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
-        || (seg[0] == 0x0064 && seg[1] == 0xff9b)) // NAT64 (64:ff9b::/32, so 64:ff9b:1::/48 too)
+    dn_netguard::check_public(ip).is_ok()
 }
 
 /// A refused connection, for the server's row and its log.
