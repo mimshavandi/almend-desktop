@@ -111,6 +111,8 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<Props> = {}) 
     onNotNow: () => events.push("not now"),
     modelLine: (ref) => (ref === null ? null : { name: "Acme · big", provider: "Acme" }),
     onReload: () => events.push("reload"),
+    onAnswered: () => {},
+    onAnswerable: () => {},
     ...over,
   };
   const r = render(
@@ -172,11 +174,42 @@ describe("ArtifactPermissions", () => {
             onNotNow={() => {}}
             modelLine={() => null}
             onReload={() => {}}
+            onAnswered={() => {}}
+            onAnswerable={() => {}}
           />
         </ToastProvider>
       </TooltipProvider>,
     );
     await waitFor(() => expect(calls.filter((c) => c === "read")).toHaveLength(2));
+  });
+
+  it("says a notice is answerable only while one is on screen", async () => {
+    const seen: boolean[] = [];
+    const onAnswerable = (open: boolean) => seen.push(open);
+    // The ask is on screen.
+    const first = setup(fake().api, { onAnswerable });
+    await within(first.noticeSlot).findByRole("region", { name: "What this artifact asks for" });
+    expect(seen.at(-1)).toBe(true);
+    cleanup();
+    // After "Not now" the notice is folded: nothing to answer, so held calls are let go.
+    seen.length = 0;
+    const folded = setup(fake().api, { onAnswerable, notNow: true });
+    await within(folded.noticeSlot).findByTestId("artifact-permissions-folded");
+    expect(seen.at(-1)).toBe(false);
+    cleanup();
+    // An older version with a paused answer shows only "open the newest": nothing to answer.
+    seen.length = 0;
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
+    const older = setup(fake({ grants: [paused] }).api, { asks: ["model"], newest: false, onAnswerable });
+    await within(older.noticeSlot).findByRole("region", { name: "Permissions are paused" });
+    expect(seen.at(-1)).toBe(false);
+    expect(seen).not.toContain(true);
+    cleanup();
+    // The newest version asks to keep: answerable.
+    seen.length = 0;
+    const newest = setup(fake({ grants: [paused] }).api, { asks: ["model"], newest: true, onAnswerable });
+    await within(newest.noticeSlot).findByRole("region", { name: "This artifact changed" });
+    expect(seen.at(-1)).toBe(true);
   });
 
   it("offers no Keep on a version that isn't the newest", async () => {
@@ -344,6 +377,8 @@ describe("ArtifactPermissions", () => {
             openRequest={request}
             menuTrigger={trigger}
             onSummary={() => {}}
+            onAnswered={() => {}}
+            onAnswerable={() => {}}
           />
         </>
       );

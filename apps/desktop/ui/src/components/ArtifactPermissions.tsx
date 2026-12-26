@@ -160,6 +160,10 @@ export interface ArtifactPermissionsProps {
   onNotNow: () => void;
   /** Show the artifact again, so it starts with what was allowed or turned off. */
   onReload: () => void;
+  /** An answer was saved: a call the artifact made while the prompt was open can go on. */
+  onAnswered: () => void;
+  /** Whether a notice the person can answer is on screen (the ask, or "Keep its permissions?"). */
+  onAnswerable: (open: boolean) => void;
 }
 
 export function ArtifactPermissions(p: ArtifactPermissionsProps) {
@@ -172,7 +176,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const [announce, setAnnounce] = useState("");
   const foldOpener = useRef<HTMLButtonElement>(null);
   const [returnTo, setReturnTo] = useState<RefObject<HTMLButtonElement | null>>(p.menuTrigger);
-  const { api, conversationId, artifactId, openRequest, menuTrigger, onSummary } = p;
+  const { api, conversationId, artifactId, openRequest, menuTrigger, onSummary, onAnswered } = p;
   // Sites (Amendment E): the list, what the page asked for that isn't on it, and the second step.
   const [sites, setSites] = useState<ArtifactSite[]>([]);
   const [blocked, setBlocked] = useState<string[]>([]);
@@ -184,11 +188,24 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const refresh = useCallback(async () => {
     try {
       setPerms(await api.artifactPermissions(conversationId, artifactId));
+      onAnswered();
     } catch (e) {
       setPerms(null);
       toast({ tone: "error", title: errorMessage(e) });
     }
-  }, [api, conversationId, artifactId, toast]);
+  }, [api, conversationId, artifactId, toast, onAnswered]);
+
+  const answerable =
+    perms !== null &&
+    !perms.incognito &&
+    p.asks.length > 0 &&
+    ((!p.notNow && p.asks.some((c) => !perms.grants.some((g) => g.capability === c))) ||
+      (p.newest && perms.grants.some((g) => g.paused)));
+  const { onAnswerable } = p;
+  useEffect(() => {
+    onAnswerable(answerable);
+    return () => onAnswerable(false);
+  }, [answerable, onAnswerable]);
 
   const asksAnything = p.asks.length > 0;
   // Read again when the shown version changes: a model's new version pauses grants, and the
@@ -265,11 +282,10 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       await api.artifactSetGrant(conversationId, artifactId, c, allowed);
       setSaveFailed(false);
       setAnnounce(`${allowed ? "Allowed" : "Not allowed"}: ${text(c).name}`);
+      // Show the page again first: a call held for the old render must end with it, not run.
+      if (allowed) p.onReload();
       await refresh();
-      if (allowed) {
-        toast({ tone: "success", title: "Allowed for this artifact." });
-        p.onReload();
-      }
+      if (allowed) toast({ tone: "success", title: "Allowed for this artifact." });
     } catch {
       setSaveFailed(true);
     } finally {
@@ -313,8 +329,8 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       await api.artifactResolvePaused(conversationId, artifactId, p.version, keep);
       setSaveFailed(false);
       setAnnounce(keep ? "Permissions kept." : "Permissions turned off.");
-      await refresh();
       p.onReload();
+      await refresh();
     } catch (e) {
       await refresh();
       toast({ tone: "error", title: errorMessage(e) });
@@ -326,9 +342,9 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const allowFromDialog = async (c: ArtifactCapability) => {
     try {
       await api.artifactSetGrant(conversationId, artifactId, c, true);
+      p.onReload();
       await refresh();
       toast({ tone: "success", title: "Allowed for this artifact." });
-      p.onReload();
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
     }

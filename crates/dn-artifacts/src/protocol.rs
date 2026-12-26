@@ -107,7 +107,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. A React artifact that should remember things between visits \
     asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
-    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
+    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB; each call returns a promise, so `await` it). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
     One call carries at most 24,000 characters in all; a larger page is made as several files, written one per call. \
     An artifact that should ask the person's own AI model questions asks for \
     `capabilities: [\"model\"]` and uses `await window.almend.model.complete(messages, { max_tokens })`, \
@@ -571,7 +571,13 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 )));
             }
             check_title(title.trim())?;
-            let (content, files) = match (args.get("content"), args.get("files")) {
+            // An empty string is not content: a model that gives `files` often writes
+            // `"content": ""` beside them. It means "none", and says nothing the other
+            // argument contradicts, so it is read as absent.
+            let content_arg = args
+                .get("content")
+                .filter(|c| c.as_str().is_none_or(|s| !s.is_empty()));
+            let (content, files) = match (content_arg, args.get("files")) {
                 _ if artifact_type == ArtifactType::Doc => (doc_arg(args, tool)?, Vec::new()),
                 (Some(_), Some(_)) => {
                     return Err(bad("give either `content` or `files`, not both".into()));
@@ -1139,6 +1145,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rw.version.n, 3);
+    }
+
+    #[test]
+    fn an_empty_content_beside_files_is_no_content() {
+        let files = json!([{"path": "index.tsx", "content": "export default () => null;"}]);
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type": "react", "title": "T", "content": "", "files": files}),
+        ))
+        .unwrap();
+        assert!(
+            matches!(op, ArtifactOp::Create { files, content, .. } if files.len() == 1 && content.is_empty())
+        );
+        // Real content beside files is still the either/or error.
+        let both = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type": "react", "title": "T", "content": "x", "files": files}),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(both.contains("either `content` or `files`"), "{both}");
     }
 
     #[test]
