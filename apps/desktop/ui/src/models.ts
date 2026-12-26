@@ -56,13 +56,28 @@ export function chatModelsAvailable(catalog: ModelCatalog | null): boolean {
   return catalog?.models.some((m) => m.available && m.capabilities.includes("chat")) ?? false;
 }
 
-/** Whether a message can be sent right now (composer "Connect a model" state otherwise). */
-export function chatModelReady(catalog: ModelCatalog | null, devFake: boolean): boolean {
-  if (catalog !== null && catalog.chat_model !== null) return true;
-  const ref = chatModel(catalog, devFake);
-  if (ref === null) return false;
+/** A model that can answer now: its row is available; the development stand-in only where it is turned on. */
+function modelUsable(catalog: ModelCatalog | null, ref: string, devFake: boolean): boolean {
   if (ref === "local:dev-fake") return devFake;
   return catalog?.models.some((m) => m.model_ref === ref && m.available) ?? false;
+}
+
+/**
+ * Whether a message can be sent right now (composer "Connect a model" state otherwise): the model the chat has
+ * of its own (`own`: the open chat's, or the pick for a chat not made yet), else the Chat slot's. A chat's own
+ * model answers whatever the Chat slot holds.
+ */
+export function chatModelReady(catalog: ModelCatalog | null, devFake: boolean, own: string | null = null): boolean {
+  if (own !== null && own !== "" && modelUsable(catalog, own, devFake)) return true;
+  if (catalog !== null && catalog.chat_model !== null) return true;
+  const ref = chatModel(catalog, devFake);
+  return ref !== null && modelUsable(catalog, ref, devFake);
+}
+
+/** The Chat slot holds a model that is available now (so "Choose a model for Chat" has nothing to fix). */
+export function chatSlotUsable(catalog: ModelCatalog | null): boolean {
+  const slot = catalog?.settings.slots["chat"] ?? "";
+  return slot !== "" && (catalog?.models.some((m) => m.model_ref === slot && m.available) ?? false);
 }
 
 /** A model's name for "Made by <model>": "Qwen3 8B", "claude-sonnet-5-5 (Anthropic)". */

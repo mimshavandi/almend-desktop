@@ -2260,6 +2260,47 @@ pub(crate) mod tests {
         conn
     }
 
+    #[test]
+    fn a_created_artifact_is_listed_and_names_its_message_after_the_database_is_reopened() {
+        let path = std::env::temp_dir().join(format!("almend-artifacts-{}.db", Id::new()));
+        let (conv, message) = (Id::new(), Id::new());
+        let id;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            for m in migrations() {
+                conn.execute_batch(m).unwrap();
+            }
+            let store = ArtifactStore::new(&conn);
+            let made = store
+                .apply(
+                    conv,
+                    &ArtifactOp::Create {
+                        design: None,
+                        capabilities: Vec::new(),
+                        files: Vec::new(),
+                        artifact_type: ArtifactType::Html,
+                        title: "Snake".into(),
+                        content: "<p>a</p>".into(),
+                    },
+                    &OpContext::model(Some(message)),
+                )
+                .unwrap();
+            id = made.artifact_id;
+        }
+        // A new process: a new connection, no migrations run again.
+        let conn = Connection::open(&path).unwrap();
+        let store = ArtifactStore::new(&conn);
+        let list = store.list(conv).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id, list[0].latest_n), (id, 1));
+        assert!(store.exists_in(id, conv).unwrap());
+        let a = store.get(id).unwrap();
+        assert_eq!(a.versions[0].message_id, Some(message));
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
     fn create(store: &ArtifactStore<'_>, conv: Id, content: &str) -> Id {
         store
             .apply(

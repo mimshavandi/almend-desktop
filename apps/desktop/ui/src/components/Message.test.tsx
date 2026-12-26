@@ -45,6 +45,7 @@ function show(
   artifacts: ArtifactCardInfo[] = [],
   isLast = false,
   onChangeLimit: (() => void) | undefined = undefined,
+  chat: { known?: ArtifactCardInfo[]; problems?: Record<string, string> } = {},
 ) {
   return render(
     <ToastProvider>
@@ -61,6 +62,8 @@ function show(
           live={[]}
           results={new Map(results)}
           artifacts={artifacts}
+          known={chat.known}
+          problems={chat.problems}
           onOpenArtifact={() => {}}
           newChat={undefined}
           onChangeLimit={onChangeLimit}
@@ -166,6 +169,33 @@ describe("a step with nothing to show", () => {
     );
     expect(article().matches(":empty")).toBe(false);
     expect(screen.getByTestId("artifact-card")).toBeTruthy();
+  });
+
+  it("shows the card of an artifact a call made even when no version names this message (a chat saved by an older build)", () => {
+    show(
+      msg({}, [call("c1")]),
+      [["c1", { text: JSON.stringify({ ok: true, id: "a1", title: "Pomodoro timer", version: 1 }), isError: false }]],
+      [],
+      false,
+      undefined,
+      { known: [A1] },
+    );
+    expect(order()).toEqual(["artifact-card"]);
+    expect(screen.getByRole("button", { name: "Open Pomodoro timer" })).toBeTruthy();
+  });
+
+  it("says so when an artifact a call made cannot be loaded, and keeps the call's own card", () => {
+    show(
+      msg({}, [call("c1")]),
+      [["c1", { text: JSON.stringify({ ok: true, id: "a1" }), isError: false }]],
+      [],
+      false,
+      undefined,
+      { problems: { a1: "“Pomodoro timer” couldn't be loaded. Its file is missing." } },
+    );
+    expect(screen.getByText(/couldn't be loaded\. Its file is missing/)).toBeTruthy();
+    expect(order()).toEqual(["tool-call-card"]);
+    expect(screen.queryByTestId("artifact-card")).toBeNull();
   });
 
   it("is hidden by the stylesheet only when empty", () => {
