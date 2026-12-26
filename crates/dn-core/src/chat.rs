@@ -58,6 +58,31 @@ pub struct ChatMessage {
     /// model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_suggestions: Option<String>,
+    /// What the provider that wrote this assistant turn needs back on the same turn's
+    /// continuation (Anthropic's signed thinking blocks). In memory only: never stored,
+    /// exported or serialized, and read only by the provider and model that made it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub provider_state: Option<ProviderState>,
+}
+
+/// See [`ChatMessage::provider_state`].
+#[derive(Clone, Default, PartialEq)]
+pub struct ProviderState {
+    pub provider_id: String,
+    pub model_id: String,
+    pub data: serde_json::Value,
+}
+
+/// Redacted: the provider, the model and the size of the data, never the data itself.
+impl std::fmt::Debug for ProviderState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderState")
+            .field("provider_id", &self.provider_id)
+            .field("model_id", &self.model_id)
+            .field("data_bytes", &self.data.to_string().len())
+            .finish()
+    }
 }
 
 /// The largest [`ChatMessage::search_suggestions`] kept (64 KiB); a larger one is refused.
@@ -72,6 +97,7 @@ impl ChatMessage {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         }
     }
 }
@@ -255,6 +281,10 @@ pub struct Usage {
     /// analysis channel). 0 when there was none, or when the backend doesn't report it.
     #[serde(default)]
     pub reasoning_tokens: u32,
+    /// The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
+    /// say it. `None`: the model has no levels, or the backend doesn't report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl Usage {
@@ -267,6 +297,9 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
+        // A run's level is the highest any of its calls was sent with (a continuation
+        // that couldn't think doesn't lower it).
+        self.thinking = self.thinking.max(o.thinking);
     }
 }
 
@@ -304,6 +337,13 @@ pub enum StreamEvent {
     /// [`ChatMessage::search_suggestions`].
     SearchSuggestions {
         html: String,
+    },
+    /// The [`ChatMessage::provider_state`] of this assistant turn. Its content is never
+    /// serialized.
+    ProviderState {
+        #[serde(skip)]
+        #[cfg_attr(feature = "ts", ts(skip))]
+        state: ProviderState,
     },
     Done {
         finish_reason: FinishReason,
@@ -376,6 +416,58 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_state_never_leaves_memory() {
+        let state = super::ProviderState {
+            provider_id: "anthropic".into(),
+            model_id: "m".into(),
+            data: serde_json::json!([{"type": "thinking", "thinking": "secret plan"}]),
+        };
+        let ev = super::StreamEvent::ProviderState {
+            state: state.clone(),
+        };
+        assert_eq!(
+            serde_json::to_string(&ev).unwrap(),
+            r#"{"type":"provider_state"}"#
+        );
+        let mut m = super::ChatMessage::text(super::Role::Assistant, "hi");
+        m.provider_state = Some(state);
+        assert!(!serde_json::to_string(&m).unwrap().contains("secret"));
+        let debug = format!("{m:?}");
+        assert!(
+            !debug.contains("secret") && debug.contains("data_bytes"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn usage_without_a_thinking_level_still_reads_and_writes_the_same() {
+        let old = r#"{"input_tokens":5,"output_tokens":7,"cached_input_tokens":0,"cache_write_tokens":0,"draft_tokens":0,"draft_accepted_tokens":0,"reasoning_tokens":0}"#;
+        let u: super::Usage = serde_json::from_str(old).unwrap();
+        assert_eq!(u.thinking, None);
+        assert_eq!(serde_json::to_string(&u).unwrap(), old);
+        let with = super::Usage {
+            thinking: Some(super::ThinkingLevel::High),
+            ..u
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn a_run_keeps_the_highest_thinking_level_of_its_calls() {
+        use super::{ThinkingLevel::*, Usage};
+        let mut run = Usage::default();
+        for l in [Some(High), Some(Off), None] {
+            run.add(&Usage {
+                thinking: l,
+                ..Usage::default()
+            });
+        }
+        assert_eq!(run.thinking, Some(High));
+    }
+
     #[test]
     fn thinking_level_is_optional_and_lowercase() {
         let r: super::ChatRequest = serde_json::from_value(serde_json::json!({

@@ -206,6 +206,19 @@ import type { SandboxIssue } from "../types";
     true,
   );
 
+  // A page that listens for key presses only hears them once the frame has focus, which a click
+  // gives it. Tell the host once, so the pane can say so; artifact code can forge this message,
+  // which at most shows a one-line hint. The listener itself is not touched.
+  const nativeAdd = EventTarget.prototype.addEventListener;
+  let keysSaid = false;
+  EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: unknown[]): void {
+    if (!keysSaid && (type === "keydown" || type === "keyup" || type === "keypress")) {
+      keysSaid = true;
+      post({ type: "keys" });
+    }
+    return (nativeAdd as (...a: unknown[]) => void).call(this, type, ...rest);
+  } as typeof EventTarget.prototype.addEventListener;
+
   window.addEventListener("load", () => {
     if (document.body) new ResizeObserver(schedule).observe(document.body);
     schedule();

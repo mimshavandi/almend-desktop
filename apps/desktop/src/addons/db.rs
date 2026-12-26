@@ -213,6 +213,14 @@ fn with_db<T>(
         return f(&mut lock(&h)).map_err(|e| e.message);
     }
     let plugin = PluginId::new(name).map_err(|e| e.message)?;
+    // The lock "Delete all" takes to set `deleted` is held for the whole call: without it a
+    // sweep that read the key before the deletion could open the file after it was removed,
+    // and make an empty one that nothing reports.
+    // `f` runs under it, so it must never reach `handle` (it takes the same lock): the sweeps' closures only use the `AddonDb` they are given.
+    let _opening = lock(&state.addons.dbs.opening);
+    if state.addons.dbs.deleted.load(Ordering::SeqCst) {
+        return Err("the add-on's data was deleted; it starts again when Almend restarts".into());
+    }
     let p = path(state, &plugin).map_err(|e| e.message)?;
     let key = adb::existing_key(&*state.keys.store, &plugin)?;
     let mut db = AddonDb::open_for_host(&p, &key).map_err(|e| e.message)?;
@@ -346,6 +354,12 @@ pub fn delete_every(state: &AppState) -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn hold_opening(state: &AppState) -> MutexGuard<'_, ()> {
     lock(&state.addons.dbs.opening)
+}
+
+/// Marks the databases deleted, as "Delete all" does before it removes the files (tests).
+#[cfg(test)]
+pub(crate) fn mark_deleted(state: &AppState) {
+    state.addons.dbs.deleted.store(true, Ordering::SeqCst);
 }
 
 /// Closes every open add-on database, as a restart would (tests).

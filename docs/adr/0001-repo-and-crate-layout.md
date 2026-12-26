@@ -2,7 +2,7 @@
 
 > **Name (2026-11-28):** the product is now called **Almend**. ADRs keep the wording they had when they were written.
 
-**Status:** Proposed · **Date:** 2026-11-24 (amended 2026-11-26: `dn-jobs`; 2026-11-27: `dn-web`, `dn-licence` (ADR-0014 §9a); 2026-11-28: `dn-runtime`, ADR-0020; `dn-data`; `dn-memory`, ADR-0020 §4; `dn-sandbox`, ADR-0021; 2026-11-29: `dn-outlook`; 2026-12-12: `dn-node`) · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 (amended 2026-11-26: `dn-jobs`; 2026-11-27: `dn-web`, `dn-licence` (ADR-0014 §9a); 2026-11-28: `dn-runtime`, ADR-0020; `dn-data`; `dn-memory`, ADR-0020 §4; `dn-sandbox`, ADR-0021; 2026-11-29: `dn-outlook`; 2026-12-12: `dn-node`; 2026-12-19: `dn-docs`) · **Deciders:** project owner
 
 
 > **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
@@ -32,6 +32,7 @@ Two repos, one Cargo workspace each:
      dn-jobs        background-job scheduler, missed-run evaluation (dn-plugin-api's rules), held-approvals queue, run history; used by the app and the Node
      dn-node        the Almend Node engine: the device group, sync, background jobs and the licence check, run by `dn node` and by the desktop app (ADR-0014, ADR-0025; moved out of `dn` with the owner's delegation, 2026-12-12)
      dn-data        tabular files (CSV, XLSX, XLS, ODS) to a computed fact sheet; the model quotes it and never calculates (#366)
+     dn-docs        the text of PDF and Word (DOCX) files attached to a chat: size, page and time limits, damaged and scanned files refused with a reason, no images read; the app searches that text for each question
      dn-web         web search providers (the user's own keys or SearXNG) and the local page fetcher: private-network guard, robots.txt, extraction to markdown; no Almend proxy (#369)
      dn-outlook     Outlook mail and calendar through Microsoft Graph for personal accounts with the person's own Entra app: a GET-only client and in-process read tools (#475; added with the owner's approval, 2026-11-29)
      dn-memory      the memory store: items with scope, trust and sources, the pending queue, purge by source (ADR-0020 §4; added with the owner's approval, 2026-11-28)
