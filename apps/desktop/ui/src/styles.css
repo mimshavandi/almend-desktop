@@ -674,7 +674,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-pane-body:has(.artifact-host--fill:not([hidden])) { overflow: hidden; }
 .artifact-host--fill:not([hidden]) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .artifact-host--fill .dn-av { flex: 1 1 auto; min-height: 0; }
-.artifact-host--fill .dn-av-body { flex: 1 1 auto; min-height: 240px; }
+.artifact-host--fill .dn-av-body { flex: 1 1 auto; min-height: 120px; }
 .dn-artifact-webview { position: absolute; inset: 0; background: var(--dn-color-surface); }
 .dn-artifact-webview:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: -2px; }
 .artifact-card {

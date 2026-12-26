@@ -110,7 +110,7 @@ const CSS = `
 .dn-av-error ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); max-height: 8em; overflow: auto; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .dn-av-body { position: relative; background: var(--dn-color-surface); }
 .dn-av-fill { flex: 1 1 auto; min-height: 0; }
-.dn-av-fill .dn-av-body { flex: 1 1 auto; min-height: 240px; }
+.dn-av-fill .dn-av-body { flex: 1 1 auto; min-height: 120px; }
 .dn-av-fill .dn-artifact-frame { position: absolute; inset: 0; }
 .dn-av-skeleton { position: absolute; inset: 0; padding: var(--dn-space-4); display: grid; gap: var(--dn-space-3); align-content: start; background: var(--dn-color-surface); }
 .dn-av-skeleton span { display: block; height: var(--dn-space-3); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); }
