@@ -26,13 +26,45 @@ pub(crate) async fn blocking<T: Send + 'static>(
     state: &AppStateRef<'_>,
     f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
 ) -> IpcResult<T> {
-    let st = Arc::clone(state.inner());
+    blocking_on(state.inner(), f).await
+}
+
+/// [`blocking`] for work that holds the state itself (a task that outlives the command).
+pub(crate) async fn blocking_on<T: Send + 'static>(
+    st: &Arc<AppState>,
+    f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
+) -> IpcResult<T> {
+    let st = Arc::clone(st);
     tauri::async_runtime::spawn_blocking(move || f(&st))
         .await
         .map_err(|e| {
             tracing::warn!("blocking task failed: {e}");
             IpcError::new("internal", "Something went wrong. Try again.")
         })?
+}
+
+/// What the chat learns about an inline block (ADR-0034): the one component that passed, or
+/// why it did not. The UI draws only a component that came back here.
+#[derive(Debug, Serialize)]
+pub struct BlockCheck {
+    pub component: Option<serde_json::Value>,
+    pub problems: Vec<String>,
+}
+
+/// Checks the argument of one `show_block` call against the catalog. The same check ran when
+/// the model made the call; it runs again so the window never trusts what it was handed.
+#[tauri::command]
+pub fn block_check(arguments: serde_json::Value) -> BlockCheck {
+    match dn_blocks::check_value(&arguments) {
+        Ok(b) => BlockCheck {
+            component: Some(b.component),
+            problems: vec![],
+        },
+        Err(problems) => BlockCheck {
+            component: None,
+            problems,
+        },
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -517,6 +549,31 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// The thinking level chosen for a chat, or `null` (Auto, or the default for new chats).
+#[tauri::command]
+pub async fn get_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::read(&*s.db()?, conversation_id)
+    })
+    .await
+}
+
+/// Picks the thinking level for a chat (`null` = none chosen). It applies from the next answer.
+#[tauri::command]
+pub async fn set_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    level: Option<dn_core::chat::ThinkingLevel>,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::choose(s, conversation_id, level)
+    })
+    .await
+}
+
 /// Gives a chat another model (#878); the Chat slot stays as it is.
 #[tauri::command]
 pub async fn set_chat_model(
@@ -579,6 +636,28 @@ pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -
     .await
 }
 
+/// Deletes an incognito chat for good, with everything it kept: no Undo, nothing left to
+/// restore. Any other chat is refused. Run when the person leaves the chat or deletes it.
+#[tauri::command]
+pub async fn discard_incognito_chat(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
+    state.inner().discard_incognito(conversation_id).await?;
+    crate::knowledge::chat_changed(conversation_id);
+    Ok(())
+}
+
+/// The blocks of a chat that were already used, so a reloaded chat still shows them as sent.
+#[tauri::command]
+pub async fn list_block_sends(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Vec<crate::blocks::SentBlock>> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::blocks::sent_blocks(&db, conversation_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_messages(
     state: AppStateRef<'_>,
@@ -626,14 +705,36 @@ pub async fn send_message(
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
 }
 
+/// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
+/// the typed values. What is sent is built from the stored block, never from the window.
+#[tauri::command]
+pub async fn send_block_action(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    call_id: String,
+    action: crate::blocks::BlockAction,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_block(s, conversation_id, message_id, &call_id, &action, sink)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn regenerate(
     state: AppStateRef<'_>,
     conversation_id: Id,
+    model: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> IpcResult<TurnStarted> {
     let sink = channel_sink(on_event);
-    blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
+    blocking(&state, move |s| {
+        chat::regenerate(s, conversation_id, model.as_deref(), sink)
+    })
+    .await
 }
 
 /// Edits a sent message and answers it again (ADR-0007 Amendment A).
@@ -705,6 +806,26 @@ pub async fn stop_everything_watch(
     Ok(())
 }
 
+/// The page's subscription to the menu's **Close Window** (macOS, ⌘W): each message asks what
+/// ⌘W does now. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn close_window_watch(
+    requests: State<'_, crate::menu::CloseRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// Closes the window the page is in: what ⌘W does when no artifact tab has the focus.
+#[tauri::command]
+pub async fn close_window(window: tauri::WebviewWindow) -> IpcResult<()> {
+    window.close().map_err(|e| {
+        tracing::warn!("closing the window failed: {e}");
+        IpcError::new("window", "Couldn't close the window.")
+    })
+}
+
 /// What Stop everything would stop now, for its button.
 #[tauri::command]
 pub async fn stop_everything_running(
@@ -768,11 +889,11 @@ pub(crate) fn fill_empty_slots(
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
     let settings = fill_empty_slots(s, settings.clone(), check)?;
     let mut c = models::catalog(&s.models, s.keys.description, check, &settings);
-    let resolved = s.agent.resolve_model(&settings, &s.models, check).ok();
-    c.chat_model_tools = resolved
-        .as_ref()
-        .is_some_and(|m| s.models.supports_tools(m));
-    c.chat_model = resolved.map(|m| m.to_string());
+    c.chat_model = s
+        .agent
+        .resolve_model(&settings, &s.models, check)
+        .ok()
+        .map(|m| m.to_string());
     Ok(c)
 }
 
@@ -796,6 +917,7 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Ok(c) => c,
         Err(_) => Arc::new(KeyCheck::checking()),
     };
+    first_listings(state.inner(), &check).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
@@ -810,7 +932,37 @@ pub async fn check_keys(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
     })
     .await?;
     let check = crate::secrets::answer(pending).await;
+    first_listings(state.inner(), &check).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
+}
+
+/// Starts the first listing of each provider whose key is saved but that has no list yet (a
+/// key saved before lists came from the provider, or whose listing failed), at most once per
+/// launch, all providers at once. The catalog waits for them no longer than [`LIST_WAIT`]:
+/// a listing still running then finishes in the background, and the catalog says it's
+/// still listing until the next load.
+async fn first_listings(st: &Arc<AppState>, check: &KeyCheck) {
+    let running: Vec<_> = models::PROVIDERS
+        .iter()
+        .filter(|p| check.saved(p.id) && st.models.start_first_listing(p.id))
+        .map(|p| {
+            let st = Arc::clone(st);
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = list_provider_models(&st, p.id, false).await {
+                    tracing::warn!("listing {}'s models: {}", p.id, e.message);
+                }
+            })
+        })
+        .collect();
+    if running.is_empty() {
+        return;
+    }
+    let all = async {
+        for r in running {
+            let _ = r.await;
+        }
+    };
+    let _ = tokio::time::timeout(LIST_WAIT, all).await;
 }
 
 fn known_provider(provider_id: &str) -> IpcResult<()> {
@@ -832,13 +984,17 @@ pub async fn set_provider_key(
             "Paste the key as one line without spaces.",
         ));
     }
+    let id = provider_id.clone();
     blocking(&state, move |s| {
-        region_given(&provider_id, &s.settings()?)?;
-        s.keys.set(&provider_id, &Secret::new(key))?;
-        s.models.invalidate(&provider_id);
-        catalog(s)
+        region_given(&id, &s.settings()?)?;
+        s.keys.set(&id, &Secret::new(key))?;
+        s.models.invalidate(&id);
+        s.models.listing_started(&id);
+        Ok(())
     })
-    .await
+    .await?;
+    list_provider_models(state.inner(), &provider_id, true).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
@@ -891,6 +1047,123 @@ pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> 
         e => IpcError::new("provider_failed", e.to_string()),
     })?;
     Ok(list.len())
+}
+
+/// How long listing a provider's models may take before it counts as failed.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest listing error shown in a provider's row, in characters.
+const MAX_LISTING_ERROR: usize = 300;
+
+/// Lists `provider_id`'s chat models with the saved key and keeps them in settings. A
+/// failure is recorded for the Models screen (shown with a retry). After a refresh with the
+/// same key the last list stays; after a new key (`key_changed`) the old key's list is
+/// removed, since it belongs to the other key.
+async fn list_provider_models(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+) -> IpcResult<()> {
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    list_with(
+        st,
+        provider_id,
+        key_changed,
+        LISTING_WAIT,
+        move |key| async move {
+            dn_providers::build(dn_providers::ProviderConfig::new(&id, def.kind).with_key(key))?
+                .list_models()
+                .await
+        },
+    )
+    .await
+}
+
+/// [`list_provider_models`] with the listing call passed in (tests give it failures).
+async fn list_with<F, Fut>(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+    wait: std::time::Duration,
+    fetch: F,
+) -> IpcResult<()>
+where
+    F: FnOnce(Secret) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<dn_providers::ModelInfo>, dn_core::CoreError>>,
+{
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    let key = blocking_on(st, move |s| Ok(s.keys.get(&id)?)).await?;
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let listed = match tokio::time::timeout(wait, fetch(key)).await {
+        Err(_) => Err(format!("{} didn't answer in time.", def.name)),
+        // The user message only: the developer one can name hosts. Neither holds the key
+        // or a request body (`dn_providers::http`).
+        Ok(Err(dn_core::CoreError::ModelUnavailable { user_message, .. })) => Err(user_message),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(list)) => Ok(dn_providers::listing::chat_models(def.kind, list)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()),
+    };
+    let id = provider_id.to_string();
+    let name = def.name;
+    blocking_on(st, move |s| {
+        match listed {
+            Ok(ids) => {
+                let mut settings = s.settings()?;
+                settings.provider_models.insert(id.clone(), ids);
+                s.save_settings(&settings)?;
+                s.models.set_listing_error(&id, None);
+            }
+            Err(e) => {
+                if key_changed {
+                    let mut settings = s.settings()?;
+                    if settings.provider_models.remove(&id).is_some() {
+                        s.save_settings(&settings)?;
+                    }
+                }
+                s.models.set_listing_error(
+                    &id,
+                    Some(shown_error(&format!("Couldn't list {name}'s models: {e}"))),
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `e` fit for a row: control characters become spaces and it's cut to
+/// [`MAX_LISTING_ERROR`] characters.
+fn shown_error(e: &str) -> String {
+    let clean: String = e
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= MAX_LISTING_ERROR {
+        return clean;
+    }
+    let mut cut: String = clean.chars().take(MAX_LISTING_ERROR - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Lists a provider's models again (Settings › Models "Refresh", and the retry after a
+/// failure).
+#[tauri::command]
+pub async fn refresh_provider_models(
+    state: AppStateRef<'_>,
+    provider_id: String,
+) -> IpcResult<ModelCatalog> {
+    known_provider(&provider_id)?;
+    list_provider_models(state.inner(), &provider_id, false).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Removes the key from the key store at once. It is held in memory for
@@ -992,6 +1265,8 @@ pub struct ActivityView {
     pub unrecorded: u64,
     /// Calls whose outcome is unknown, waiting for the person's answer.
     pub waiting: u32,
+    /// Counts of everything the filter matches, not only the rows shown.
+    pub summary: crate::activity_export::Summary,
 }
 
 #[derive(Serialize)]
@@ -1006,24 +1281,50 @@ fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
     crate::agent::model_error(dn_core::CoreError::from(e))
 }
 
-const ACTIVITY_PAGE: usize = 50;
+/// The latest calls shown on screen; the rest is in the exported file.
+const ACTIVITY_PAGE: usize = 10;
+
+/// `filter` with the chats whose title matches its search: the search also matches the
+/// title, which only the app knows.
+fn with_chat_ids(
+    s: &AppState,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<dn_tools::activity::Filter> {
+    filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+        Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+            .into_iter()
+            .filter(|c| c.title.to_lowercase().contains(&t))
+            .map(|c| c.id.to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(filter)
+}
+
+/// The chat's title when the caller was a chat that still exists.
+fn chat_title_of(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Option<String> {
+    match who {
+        dn_tools::activity::Who::Chat { id: Some(id) } => {
+            serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                .ok()
+                .and_then(|id| store::get_conversation(db, id).ok())
+                .map(|c| c.title)
+        }
+        _ => None,
+    }
+}
 
 #[tauri::command]
 pub async fn list_activity(
     state: AppStateRef<'_>,
-    mut filter: dn_tools::activity::Filter,
+    filter: dn_tools::activity::Filter,
 ) -> IpcResult<ActivityView> {
     blocking(&state, move |s| {
         let exec = tools_executor(s)?;
-        // The search also matches the chat's title, which only the app knows.
-        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
-            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
-                .into_iter()
-                .filter(|c| c.title.to_lowercase().contains(&t))
-                .map(|c| c.id.to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
+        let filter = with_chat_ids(s, filter)?;
+        let mut summary = crate::activity_export::Summary::default();
+        exec.activity_for_each(&filter, |e| summary.add(e))
+            .map_err(activity_error)?;
         let mut entries = exec
             .activity_list(&filter, ACTIVITY_PAGE + 1)
             .map_err(activity_error)?;
@@ -1033,15 +1334,7 @@ pub async fn list_activity(
         let entries = entries
             .into_iter()
             .map(|entry| {
-                let chat_title = match &entry.who {
-                    dn_tools::activity::Who::Chat { id: Some(id) } => {
-                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
-                            .ok()
-                            .and_then(|id| store::get_conversation(&db, id).ok())
-                            .map(|c| c.title)
-                    }
-                    _ => None,
-                };
+                let chat_title = chat_title_of(&db, &entry.who);
                 ActivityRow { entry, chat_title }
             })
             .collect();
@@ -1051,9 +1344,59 @@ pub async fn list_activity(
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
             waiting: exec.waiting_count().map_err(activity_error)?,
+            summary: summary.finish(),
         })
     })
     .await
+}
+
+/// "Export activity log": every call the filter matches, as a file the person places
+/// (JSON Lines). `None` when they cancelled.
+#[tauri::command]
+pub async fn export_activity(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+    filter: dn_tools::activity::Filter,
+) -> IpcResult<Option<String>> {
+    let text = blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        let filter = with_chat_ids(s, filter)?;
+        let mut rows = Vec::new();
+        exec.activity_for_each(&filter, |e| rows.push(e.clone()))
+            .map_err(activity_error)?;
+        let db = s.db()?;
+        let mut text = String::new();
+        for e in &rows {
+            text.push_str(&crate::activity_export::line(
+                e,
+                chat_title_of(&db, &e.who).as_deref(),
+            ));
+            text.push('\n');
+        }
+        Ok(text)
+    })
+    .await?;
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export activity log",
+        "almend-activity.jsonl",
+        "JSON Lines",
+        &["jsonl"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
+        tracing::warn!("activity export: {e}");
+        IpcError::new(
+            "io",
+            "Couldn't save the file. Choose another place and try again.",
+        )
+    })?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
@@ -1219,6 +1562,60 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// The Artifacts library page: every artifact of every chat, one filtered and sorted page at a
+/// time. The rows carry no contents and no markup.
+#[tauri::command]
+pub async fn list_all_artifacts(
+    state: AppStateRef<'_>,
+    query: Option<crate::artifact_library::LibraryQuery>,
+) -> IpcResult<crate::artifact_library::LibraryPage> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::artifact_library::page(&db, &query.unwrap_or_default())
+    })
+    .await
+}
+
+/// The person's own name for an artifact.
+#[tauri::command]
+pub async fn rename_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: String,
+) -> IpcResult<dn_artifacts::ArtifactSummary> {
+    blocking(&state, move |s| {
+        crate::artifacts::rename(s, conversation_id, artifact_id, &title)
+    })
+    .await
+}
+
+/// Deletes an artifact with Undo: hidden at once, gone for good at the next start.
+#[tauri::command]
+pub async fn delete_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::delete(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Undo for [`delete_artifact`].
+#[tauri::command]
+pub async fn restore_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::restore(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// An artifact's permissions, for the pane (ADR-0024 §4).
 #[tauri::command]
 pub async fn artifact_permissions(
@@ -1243,6 +1640,48 @@ pub async fn artifact_set_grant(
 ) -> IpcResult<dn_artifacts::Grant> {
     blocking(&state, move |s| {
         crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// An artifact's allowed sites (ADR-0024 Amendment E).
+#[tauri::command]
+pub async fn artifact_sites(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<Vec<dn_artifacts::sites::AllowedSite>> {
+    blocking(&state, move |s| {
+        crate::artifacts::sites(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Adds a site, after the pane's second step (`understood`). Main webview only.
+#[tauri::command]
+pub async fn artifact_add_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    site: String,
+    understood: bool,
+) -> IpcResult<dn_artifacts::sites::AllowedSite> {
+    blocking(&state, move |s| {
+        crate::artifacts::add_site(s, conversation_id, artifact_id, &site, understood)
+    })
+    .await
+}
+
+/// Removes a site; it stops at once.
+#[tauri::command]
+pub async fn artifact_remove_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    host: String,
+) -> IpcResult<bool> {
+    blocking(&state, move |s| {
+        crate::artifacts::remove_site(s, conversation_id, artifact_id, &host)
     })
     .await
 }
@@ -2116,10 +2555,139 @@ mod tests {
     use super::*;
     use dn_core::Id;
 
+    fn listed_state(list: &[&str]) -> Arc<AppState> {
+        let st = Arc::new(AppState::in_memory().unwrap());
+        st.keys.set("openai", &Secret::new("x")).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings.provider_models.insert(
+            "openai".into(),
+            list.iter().map(|m| m.to_string()).collect(),
+        );
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    fn info(id: &str) -> dn_providers::ModelInfo {
+        dn_providers::ModelInfo {
+            id: id.into(),
+            display_name: None,
+            context_window: None,
+            methods: vec![],
+            tool_calls: None,
+            embedding: None,
+            runs_remotely: None,
+            thinking_levels: vec![],
+        }
+    }
+
+    fn rejected(user: &str) -> dn_core::CoreError {
+        dn_core::CoreError::ModelUnavailable {
+            user_message: user.into(),
+            developer_message: "openai: HTTP 401, request req_1".into(),
+            recovery: vec![],
+        }
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+    fn row_error(st: &AppState) -> Option<String> {
+        let c = catalog(st).unwrap();
+        c.providers
+            .into_iter()
+            .find(|p| p.id == "openai")
+            .unwrap()
+            .models_error
+    }
+
+    /// A refresh that fails (401, network, timeout) shows why in the row and keeps the
+    /// list, which belongs to the same key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_refresh_shows_why_and_keeps_the_same_keys_list() {
+        let cases: Vec<(dn_core::CoreError, &str)> = vec![
+            (
+                rejected("The API key for openai was rejected. Add a valid key."),
+                "Couldn't list OpenAI's models: The API key for openai was rejected. Add a valid key.",
+            ),
+            (
+                rejected("Couldn't reach openai. Check your connection or the endpoint URL."),
+                "Couldn't list OpenAI's models: Couldn't reach openai. Check your connection or the endpoint URL.",
+            ),
+        ];
+        for (err, shown) in cases {
+            let st = listed_state(&["gpt-5.2"]);
+            list_with(&st, "openai", false, WAIT, |_| async { Err(err) })
+                .await
+                .unwrap();
+            assert_eq!(row_error(&st).as_deref(), Some(shown));
+            assert_eq!(
+                st.settings().unwrap().provider_models["openai"],
+                ["gpt-5.2"]
+            );
+        }
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", false, WAIT, |_| std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(
+            row_error(&st).as_deref(),
+            Some("Couldn't list OpenAI's models: OpenAI didn't answer in time.")
+        );
+        // A later success clears the error and replaces the list.
+        list_with(&st, "openai", false, WAIT, |_| async {
+            Ok(vec![info("gpt-6"), info("whisper-1")])
+        })
+        .await
+        .unwrap();
+        assert_eq!(row_error(&st), None);
+        assert_eq!(st.settings().unwrap().provider_models["openai"], ["gpt-6"]);
+    }
+
+    /// A new key that fails to list doesn't leave the old key's models selectable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_key_that_fails_to_list_removes_the_old_keys_list() {
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", true, WAIT, |_| async {
+            Err(rejected(
+                "The API key for openai was rejected. Add a valid key.",
+            ))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !st.settings()
+                .unwrap()
+                .provider_models
+                .contains_key("openai")
+        );
+        let c = catalog(&st).unwrap();
+        assert!(
+            !c.models
+                .iter()
+                .any(|m| m.model_ref == "byok:openai:gpt-5.2")
+        );
+        assert!(row_error(&st).is_some());
+    }
+
+    /// A long or multi-line error from a provider is cut to fit its row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listing_error_is_bounded() {
+        let st = listed_state(&[]);
+        let long = format!("bad\nline {}", "x".repeat(1000));
+        list_with(&st, "openai", false, WAIT, |_| async move {
+            Err(rejected(&long))
+        })
+        .await
+        .unwrap();
+        let e = row_error(&st).unwrap();
+        assert_eq!(e.chars().count(), MAX_LISTING_ERROR);
+        assert!(e.ends_with('…') && !e.contains('\n'));
+    }
+
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {
             recommended: None,
             effective_context: None,
+            sampling: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "o/r".into(),
@@ -2300,7 +2868,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a For teams or trial licence in
+/// Makes this computer the Node, if the licence file's text is an Almend Mesh or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(

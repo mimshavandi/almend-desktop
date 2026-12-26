@@ -253,6 +253,8 @@ pub struct Executor {
     /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
     /// failed; saved again on the next read and at the start of the next turn.
     unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// What each chat read, as hashes of runs of words (#514).
+    read_text: crate::outbound::ReadText,
     /// How long one call of an add-on's in-process tool may run before it is stopped.
     in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
@@ -381,6 +383,23 @@ enum ResultWrite {
 enum Target {
     Mcp(Arc<McpClient>),
     InProcess(Arc<dyn InProcessTool>),
+}
+
+/// The `server_id` of the app's own tools in the activity list.
+pub const BUILTIN_SERVER: &str = "built-in";
+
+/// A call of one of the app's own tools, to list ([`Executor::record_builtin_activity`]).
+pub struct BuiltinCall {
+    pub conversation_id: Option<String>,
+    /// The tool's name, as the model calls it.
+    pub tool: String,
+    /// What the list shows.
+    pub title: String,
+    pub sensitive: bool,
+    pub arguments: serde_json::Value,
+    pub failed: bool,
+    pub origins: dn_core::origin::Origins,
+    pub epoch: u64,
 }
 
 /// How many times a retryable ledger write is tried when SQLite says busy.
@@ -615,6 +634,7 @@ impl Executor {
         Self {
             clients: RwLock::default(),
             unsaved_reads: Mutex::default(),
+            read_text: Default::default(),
             in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
@@ -912,7 +932,7 @@ impl Executor {
     /// tier, and for an add-on tool also the tier it declared, whichever is higher. Its
     /// handler's `Host` follows the declared tier, so a user who lowers the tool's tier
     /// doesn't let a lower-tier handler reach that access through it.
-    fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
+    pub(crate) fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
         let declared = cap
             .server_id
             .strip_prefix("plugin:")
@@ -1311,6 +1331,78 @@ impl Executor {
         })
     }
 
+    /// The arguments against the tool's `input_schema` (null counts as no arguments). A
+    /// mismatch, or a schema that can't be checked, refuses the call with a message for the
+    /// model that names the places (the values are the model's own).
+    fn check_arguments(cap: &McpCapability, args: &serde_json::Value) -> Result<(), ToolError> {
+        use crate::schema_check::{Refused, check};
+        let none = serde_json::json!({});
+        let args = if args.is_null() { &none } else { args };
+        let id = &cap.spec.id;
+        match check(&cap.spec.input_schema, args) {
+            Ok(()) => Ok(()),
+            Err(Refused::Mismatch(problems)) => {
+                let msg = format!(
+                    "the arguments don't match the tool's schema: {}",
+                    problems.join("; ")
+                );
+                Err(ToolError::new(id, ToolErrorKind::InvalidInput, &msg).with_model_message(msg))
+            }
+            Err(Refused::Unusable { plain, detail }) => {
+                let who = format!("`{}` of the server `{}`", cap.tool_name, cap.server_id);
+                Err(ToolError::new(
+                    id,
+                    ToolErrorKind::InvalidInput,
+                    format!("the input schema of {who} can't be checked: {detail}"),
+                )
+                .with_model_message(format!(
+                    "The tool {who} wasn't called, because {plain}, so its input can't be checked."
+                ))
+                .with_person_message(format!(
+                    "Didn't call {who}: {plain}, so Almend can't check what it's sent."
+                )))
+            }
+        }
+    }
+
+    /// `structuredContent` against the tool's `output_schema`, when it declared one and
+    /// returned any. What doesn't match is not used: the model reads an error. The call ran,
+    /// so a write's outcome is unknown, as after a timeout.
+    fn check_result(cap: &McpCapability, out: &McpCallOutput) -> Result<(), ToolError> {
+        use crate::schema_check::{Refused, check};
+        let (Some(schema), Some(value)) = (&cap.spec.output_schema, &out.structured_content) else {
+            if cap.spec.output_schema.is_some() {
+                // The server promised a shape and sent none: nothing to check, and the person
+                // and the model get the text as before; the developer is told.
+                tracing::warn!(
+                    capability = ?cap.spec.id,
+                    "the tool declares an outputSchema but returned no structuredContent"
+                );
+            }
+            return Ok(());
+        };
+        let why = match check(schema, value) {
+            Ok(()) => return Ok(()),
+            Err(Refused::Mismatch(problems)) => {
+                format!(
+                    "its result doesn't match its output schema: {}",
+                    problems.join("; ")
+                )
+            }
+            Err(Refused::Unusable { detail, .. }) => {
+                format!("its output schema can't be checked: {detail}")
+            }
+        };
+        let e = ToolError::new(&cap.spec.id, ToolErrorKind::ToolFailed, why).with_model_message(
+            "The tool's result didn't match what it declares, so it wasn't used.",
+        );
+        Err(if cap.spec.risk == RiskTier::Read {
+            e
+        } else {
+            e.maybe_executed()
+        })
+    }
+
     fn not_found(name: &str) -> ToolError {
         ToolError::new(
             name,
@@ -1597,6 +1689,59 @@ impl Executor {
             .queue(&id, conversation, epoch, activity_write(entry, tag, key));
     }
 
+    /// The epoch a call starts in, for [`Self::record_builtin_activity`]: a delete since then
+    /// drops the row.
+    pub fn activity_epoch(&self) -> u64 {
+        self.activity.epoch()
+    }
+
+    /// Adds a call of one of the app's own tools (an artifact, a chart, a contrast check,
+    /// a data file, a chat search) to the activity list, as a tool server's call is listed.
+    /// Like [`Self::record_activity`] it never fails the call. A tool that handles the
+    /// person's own content is `sensitive`: its row keeps only a fingerprint of the arguments
+    /// unless the person keeps full text.
+    pub fn record_builtin_activity(&self, call: BuiltinCall) {
+        let key = if call.sensitive {
+            self.activity_key(true)
+        } else {
+            None
+        };
+        let (outcome, reason) = if call.failed {
+            (
+                activity::Outcome::Failed,
+                Some("The tool reported an error".to_owned()),
+            )
+        } else {
+            (activity::Outcome::Done, None)
+        };
+        let entry = activity::NewEntry {
+            capability_id: call.tool.clone(),
+            title: call.title,
+            server_id: BUILTIN_SERVER.to_owned(),
+            risk: Some(if call.sensitive {
+                RiskTier::Sensitive
+            } else {
+                RiskTier::Read
+            }),
+            who: activity::Who::Chat {
+                id: call.conversation_id.clone(),
+            },
+            approval: None,
+            outcome,
+            reason,
+            arguments: call.arguments,
+            origins: call.origins,
+            via_device: None,
+            ledger_key: None,
+        };
+        self.activity.queue(
+            &call.tool,
+            call.conversation_id,
+            call.epoch,
+            activity_write(entry, None, key),
+        );
+    }
+
     /// Where activity rows are written: a connection of its own, which never waits inside
     /// SQLite (its busy waits are the writer's retries, not the call path's or the ledger's).
     /// Without one, rows are counted unrecorded. Once.
@@ -1733,6 +1878,18 @@ impl Executor {
         );
     }
 
+    /// A document was attached to the chat: its text is third-party text, so the chat's later
+    /// calls ask like after any outside content, for good (ADR-0033 §3.5).
+    pub fn note_document_read(&self, scope: &str, name: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::Document,
+                name: name.into(),
+            },
+        );
+    }
+
     /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
     /// record is an error: the caller must not run the chat's calls on standing choices.
     pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
@@ -1744,9 +1901,32 @@ impl Executor {
         Ok(())
     }
 
+    /// `to` has read what `from` read: text found in another chat carries its outside reads
+    /// with it (ADR-0033 §3.5). Returns whether `from` had read any.
+    pub fn carry_reads(&self, from: &str, to: &str) -> Result<bool, CoreError> {
+        self.load_reads(from)?;
+        let sources = self.gate.reads(from);
+        for s in &sources {
+            self.note_read(to, s.clone());
+        }
+        Ok(!sources.is_empty())
+    }
+
+    /// Remembers outside text the chat has, such as a document's (as hashes, in memory
+    /// only), so a call that copies a run of it asks, however short its arguments.
+    pub fn remember_read_text(&self, scope: &str, text: &str) {
+        self.read_text.remember(scope, text);
+    }
+
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
+    }
+
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
+        self.read_text.forget_all();
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1754,11 +1934,28 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
-    /// What the chat read from outside before this call, when that makes a call of `risk`
-    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
-    /// its own scope and its own rules (ADR-0013).
-    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
-        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+    /// Whether what the chat read from outside makes `call` ask again (see `read_before`).
+    pub(crate) fn would_ask_after_reads(
+        &self,
+        ctx: &CallContext,
+        risk: RiskTier,
+        call: &ToolCall,
+    ) -> bool {
+        !self.read_before(ctx, risk, call).is_empty()
+    }
+
+    /// What the chat read from outside before this call, when that makes the call ask again:
+    /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
+    /// could carry that content or a secret out (#514). An add-on's call has its own scope
+    /// and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier, call: &ToolCall) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat
+            && (risk > RiskTier::LowWrite
+                || (risk == RiskTier::Read
+                    && (crate::outbound::may_carry_data_out(&call.arguments)
+                        || self.read_text.is_saturated(&ctx.scope())
+                        || self.read_text.repeats_in(&ctx.scope(), &call.arguments))))
+        {
             self.gate.reads(&ctx.scope())
         } else {
             Vec::new()
@@ -1773,11 +1970,10 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        approval_required: bool,
+        read: Vec<ReadSource>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1789,7 +1985,7 @@ impl Executor {
             policy,
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
-            approval_required,
+            approval_required: cap.spec.approval_required,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -1868,11 +2064,14 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // What the chat read that makes this call ask again, worked out once: what it read
+        // while a card was open doesn't change why this call was asked.
+        let read_before = self.read_before(ctx, cap.spec.risk, call);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
             job_auto
-                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                || (read_before.is_empty()
                     && self
                         .gate
                         .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
@@ -1906,6 +2105,10 @@ impl Executor {
                 ));
             }
         }
+
+        // The arguments must fit the schema the server declared, before anything is asked of
+        // the person or sent (#1245).
+        Self::check_arguments(&cap, &call.arguments)?;
 
         let is_write = cap.spec.risk != RiskTier::Read;
         // A write's key holds a keyed hash of its idempotency value and its arguments are
@@ -2023,11 +2226,9 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
-                // Read before the card opens: what the chat read while it was open doesn't
-                // change why this call was asked.
-                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
+                let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(ctx, &cap, call, policy, read_before, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2239,6 +2440,12 @@ impl Executor {
         };
 
         let result = result.and_then(|out| {
+            if !out.is_error {
+                Self::check_result(&cap, &out)?;
+            }
+            Ok(out)
+        });
+        let result = result.and_then(|out| {
             if out.is_error && !out.origins.is_empty() {
                 // Its text may hold a connected service's content: an error carries no
                 // origins, so it doesn't carry the text either (ADR-0022 §5).
@@ -2284,11 +2491,25 @@ impl Executor {
         if ctx.origin == CallOrigin::Chat
             && result.as_ref().map_or_else(
                 |e| e.kind == ToolErrorKind::ToolFailed,
-                |o| !o.text().is_empty() || o.structured_content.is_some(),
+                |o| !o.read_text().is_empty() || o.structured_content.is_some(),
             )
         {
             let source = self.read_source_of(&cap);
             self.note_read(&scope, source);
+            match &result {
+                Ok(o) => {
+                    self.read_text.remember(&scope, &o.read_text());
+                    if let Some(v) = &o.structured_content {
+                        self.read_text.remember_value(&scope, v);
+                    }
+                }
+                // A server's error text reaches the model too.
+                Err(e) => {
+                    if let Some(m) = &e.model_message {
+                        self.read_text.remember(&scope, m);
+                    }
+                }
+            }
         }
         result.map(|output| ToolOutcome {
             capability_id: id,
@@ -2326,6 +2547,7 @@ impl Executor {
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         self.gate.forget_reads(&scope);
+        self.read_text.forget(&scope);
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2579,6 +2801,34 @@ impl Executor {
             activity::list(c, filter, limit)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
+    }
+
+    /// Calls `each` on every row `filter` matches, newest first, a page at a time (the lock
+    /// is let go between pages). For a summary and an export; `filter.before_id` is ignored.
+    pub fn activity_for_each(
+        &self,
+        filter: &activity::Filter,
+        each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        self.activity_pages(filter, 500, each)
+    }
+
+    fn activity_pages(
+        &self,
+        filter: &activity::Filter,
+        page_size: usize,
+        mut each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        let mut f = filter.clone();
+        f.before_id = None;
+        loop {
+            let page = self.activity_list(&f, page_size)?;
+            page.iter().for_each(&mut each);
+            match page.last() {
+                Some(last) if page.len() == page_size => f.before_id = Some(last.id),
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Copies a page of a paired Node's activity rows (#940): see
@@ -3356,6 +3606,66 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An export or a summary reads every matching row, a page at a time, newest first.
+    #[test]
+    fn every_row_is_visited_across_pages_newest_first() {
+        let (exec, _other, dir) = setup_with_writer();
+        for n in 0..5 {
+            exec.write_activity_for_test(activity_entry(&format!("row{n}")));
+        }
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let mut seen = Vec::new();
+        exec.activity_pages(&activity::Filter::default(), 2, |e| {
+            seen.push(e.capability_id.clone())
+        })
+        .unwrap();
+        assert_eq!(seen, ["row4", "row3", "row2", "row1", "row0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app's own tools are listed under "built-in"; one that handles the person's own
+    /// content keeps no text of what it was given (the fingerprint rule of a sensitive tool).
+    #[test]
+    fn a_built_in_tool_call_is_listed_and_a_sensitive_one_keeps_no_text() {
+        let (exec, _other, dir) = setup_with_writer();
+        let call = |tool: &str, sensitive, failed| BuiltinCall {
+            conversation_id: Some("chat-1".into()),
+            tool: tool.into(),
+            title: tool.into(),
+            sensitive,
+            arguments: serde_json::json!({"text": "private words"}),
+            failed,
+            origins: dn_core::origin::Origins::new(),
+            epoch: exec.activity_epoch(),
+        };
+        exec.record_builtin_activity(call("contrast_check", false, false));
+        exec.record_builtin_activity(call("artifact_create", true, true));
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        let rows: Vec<(String, String, String, String, Option<String>)> = reader
+            .prepare(
+                "SELECT capability_id, server_id, risk, result, arguments
+                 FROM tool_activity ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, BUILTIN_SERVER);
+        assert_eq!(rows[0].3, "done");
+        assert!(rows[0].4.as_deref().unwrap().contains("private words"));
+        assert_eq!(
+            (rows[1].2.as_str(), rows[1].3.as_str()),
+            ("Sensitive", "failed")
+        );
+        assert_eq!(rows[1].4, None, "no text of a sensitive call's arguments");
         let _ = std::fs::remove_dir_all(dir);
     }
 

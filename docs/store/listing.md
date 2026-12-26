@@ -36,10 +36,10 @@ These wait until they ship in the build being listed: nothing at the moment.
 
 | Field | Value | Who decides |
 |---|---|---|
-| `copyright` | Copyright © 2026 DigiNote, Inc. Licensed under the Apache License 2.0. | Set (owner) |
+| `copyright` | Copyright © 2026 Mahdi Shavandi. Licensed under the PolyForm Shield License 1.0.0. | Set (owner) |
 | `category` | Productivity | Set |
 | `homepage` | https://github.com/mimshavandi/almend-desktop | Placeholder until the owner supplies a product URL |
-| `publisher` | DigiNote, Inc. | Set (owner). Must match the Partner Center publisher for MSIX |
+| `publisher` | Mahdi Shavandi | Set (owner). Must match the Partner Center publisher for MSIX |
 | Support contact | hello@almend.ai | Set (owner). Listing field only; not in `tauri.conf.json` |
 | Privacy policy URL | https://almend.ai/privacy | Set (owner). Listing field only; live once published |
 | Accessibility statement URL | https://almend.ai/accessibility | Set (owner). Listing field only; live once published |

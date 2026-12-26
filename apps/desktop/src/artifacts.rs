@@ -259,7 +259,7 @@ pub struct ArtifactView {
     pub versions: Vec<VersionView>,
 }
 
-fn store_error(e: ArtifactError) -> IpcError {
+pub(crate) fn store_error(e: ArtifactError) -> IpcError {
     match e {
         ArtifactError::NotFound { .. }
         | ArtifactError::NotInChat { .. }
@@ -419,6 +419,69 @@ pub fn resolve_paused(
     .map_err(store_error)
 }
 
+// ---- sites (ADR-0024 Amendment E)
+
+/// The artifact's allowed sites. Blocking.
+pub fn sites(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<Vec<dn_artifacts::sites::AllowedSite>> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::sites::Sites::new(&db)
+        .list(artifact_id)
+        .map_err(store_error)
+}
+
+/// Adds the site the person typed, after they have been told what it means (`understood`: the
+/// pane's second step). Only for an artifact a version of which asks to reach sites, and never
+/// in an incognito chat. A model-written version does not undo its pause: this changes the
+/// list, not the answer. Blocking.
+pub fn add_site(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    input: &str,
+    understood: bool,
+) -> IpcResult<dn_artifacts::sites::AllowedSite> {
+    use dn_core::artifact::ArtifactCapability::Network;
+    if !understood {
+        return Err(IpcError::invalid("Say what this site is for first."));
+    }
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't reach sites in an incognito chat.",
+        ));
+    }
+    if !a.versions.iter().any(|v| v.capabilities.contains(&Network)) {
+        return Err(IpcError::invalid("This artifact doesn't ask for that."));
+    }
+    let site =
+        dn_artifacts::sites::normalize(input).map_err(|e| IpcError::invalid(e.to_string()))?;
+    dn_artifacts::sites::Sites::new(&db)
+        .add(artifact_id, &site)
+        .map_err(store_error)
+}
+
+/// Takes a site off the list; it stops at once (the bridge asks the list for every hop).
+/// Blocking.
+pub fn remove_site(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    host: &str,
+) -> IpcResult<bool> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::sites::Sites::new(&db)
+        .remove(artifact_id, host)
+        .map_err(store_error)
+}
+
 /// Clear storage: everything the artifact stored, and the origins it held. Its open render
 /// can't use storage after this; the pane shows it again. Blocking.
 pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
@@ -441,6 +504,13 @@ pub fn list(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ArtifactSumm
 pub fn get(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<ArtifactView> {
     let db = state.db()?;
     let store = ArtifactStore::new(&db);
+    // A deleted artifact (in its Undo period) is told apart, so the chat's card can say so.
+    if store.is_removed(artifact_id).map_err(store_error)? {
+        return Err(IpcError::new(
+            "artifact_deleted",
+            "This artifact was deleted.",
+        ));
+    }
     if !store
         .exists_in(artifact_id, conversation_id)
         .map_err(store_error)?
@@ -497,6 +567,35 @@ pub fn rollback(
     get(state, conversation_id, artifact_id)
 }
 
+/// The person's own name for an artifact (the library's Rename). Blocking.
+pub fn rename(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: &str,
+) -> IpcResult<ArtifactSummary> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .rename(conversation_id, artifact_id, title)
+        .map_err(store_error)
+}
+
+/// Hides an artifact until the next start (the library's Delete, with Undo). Blocking.
+pub fn delete(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .remove(conversation_id, artifact_id)
+        .map_err(store_error)
+}
+
+/// Undo for [`delete`]. Blocking.
+pub fn restore(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .restore(conversation_id, artifact_id)
+        .map_err(store_error)
+}
+
 // ---- the model side
 
 /// Whether the model in this run can make artifacts. Chosen once per run from the registry.
@@ -524,6 +623,9 @@ impl ArtifactMode {
 pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if tool == dn_tools::contrast::TOOL_NAME {
         return Some(dn_tools::contrast::CAPABILITY_ID.into());
+    }
+    if tool == crate::blocks::TOOL_NAME {
+        return Some(crate::blocks::CAPABILITY_ID.into());
     }
     if let Some(c) = crate::data_tools::capability_id(tool) {
         return Some(c.into());
@@ -560,11 +662,15 @@ pub struct RunTools {
     /// Offer `contrast_check` (#365): a pure function, so it runs without approval and
     /// writes nothing. See [`contrast_offered`].
     pub contrast: bool,
+    /// Offer `show_block` (ADR-0034): a pure check; the block is drawn from the stored call.
+    pub blocks: bool,
     /// `None` outside a project, or for a model without tool calls.
     pub data: Option<crate::data_tools::DataTools>,
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+    /// Where this run's calls of the tools above are listed as activity. `None` in tests.
+    pub activity: Option<Arc<dn_tools::Executor>>,
 }
 
 /// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
@@ -655,6 +761,10 @@ pub struct ArtifactTools {
     /// The turn's assistant message; versions point at it (provenance, "Made by").
     pub message_id: Id,
     pub sink: Arc<dyn EventSink>,
+    /// Failed `artifact_update` calls in this run, per artifact: after
+    /// [`dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES`] a large artifact may be rewritten.
+    /// A saved write of the artifact starts the count again.
+    pub failed_updates: std::sync::Mutex<std::collections::HashMap<Id, u32>>,
 }
 
 /// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
@@ -675,6 +785,25 @@ fn guide_output(
         Ok(text) => ToolOutput::text(text),
         Err(message) => ToolOutput::error(message),
     }
+}
+
+/// The guide a model that runs on this computer gets in its turn, chosen by the rules in
+/// `dn_artifacts::guidance` from the person's request: such a model skips `artifact_guide`,
+/// so the short guide it needs is read for it. `None` when the request needs none, or the
+/// guide isn't in the library (the model can still ask `artifact_guide` for what there is).
+pub fn preloaded_guide(
+    skills: &crate::skills::Library,
+    request: &str,
+    chat_has_artifact: bool,
+) -> Option<String> {
+    use dn_artifacts::guidance;
+    let name = guidance::guide_for(guidance::classify(request, chat_has_artifact))?;
+    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
+        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    } else {
+        skills.guide(name, true).ok()?
+    };
+    Some(guidance::preload_text(name, &text))
 }
 
 impl ArtifactTools {
@@ -709,6 +838,9 @@ impl RunTools {
         if self.contrast {
             v.push(dn_tools::contrast::tool_spec());
         }
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
+        }
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
@@ -725,6 +857,20 @@ impl ToolExecutor for RunTools {
         self.own_specs().iter().any(|s| s.name == name)
     }
 
+    /// Only the connected tools: the app's own tools (artifacts, data, chat search) keep
+    /// their order.
+    fn is_read_only(&self, name: &str) -> bool {
+        !self.is_own_tool(name) && self.base.is_read_only(name)
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.base.may_ask(call, ctx)
+    }
+
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.base.server_of(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let mut v = self.base.tools();
         if let Some(a) = &self.artifacts {
@@ -738,6 +884,11 @@ impl ToolExecutor for RunTools {
         if self.contrast {
             v.retain(|s| s.name != dn_tools::contrast::TOOL_NAME);
             v.push(dn_tools::contrast::tool_spec());
+        }
+        // Only the built-in one, and only when offered.
+        v.retain(|s| s.name != crate::blocks::TOOL_NAME);
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
         }
         // Never from another executor: only the built-in one, and only when offered.
         v.retain(|s| s.name != crate::chat_search::TOOL_NAME);
@@ -760,7 +911,10 @@ impl ToolExecutor for RunTools {
                 ctx.origins = ctx.origins.union(&g.read());
             }
             let ctx = &ctx;
-            let out = self.execute_inner(call, ctx).await?;
+            let epoch = self.activity.as_ref().map(|e| e.activity_epoch());
+            let result = self.execute_inner(call, ctx).await;
+            self.record_activity(call, ctx, epoch, &result);
+            let out = result?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),
                 None => out,
@@ -769,13 +923,60 @@ impl ToolExecutor for RunTools {
     }
 }
 
+/// How the activity list names one of the app's own tools, and whether it handles the
+/// person's own content (then its row keeps only a fingerprint of what it was given).
+fn builtin_listing(name: &str) -> (&'static str, bool) {
+    match name {
+        n if n == dn_tools::contrast::TOOL_NAME => ("Contrast check", false),
+        n if n == crate::blocks::TOOL_NAME => ("Show a chart or block", true),
+        n if n == crate::chat_search::TOOL_NAME => ("Search earlier chats", true),
+        n if crate::data_tools::is_data_tool(n) => ("Read a data file", true),
+        _ => ("Make or change an artifact", true),
+    }
+}
+
 impl RunTools {
+    /// Lists a call of one of the app's own tools in the activity list, as a tool server's
+    /// call is listed. It never fails the call.
+    fn record_activity(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        epoch: Option<u64>,
+        result: &Result<ToolOutput, CoreError>,
+    ) {
+        let (Some(exec), Some(epoch)) = (&self.activity, epoch) else {
+            return;
+        };
+        // An incognito chat leaves nothing behind, not even the fact that a tool ran.
+        if ctx.incognito || !self.is_own_tool(&call.name) {
+            return;
+        }
+        let (title, sensitive) = builtin_listing(&call.name);
+        exec.record_builtin_activity(dn_tools::BuiltinCall {
+            conversation_id: ctx.conversation_id.map(|c| c.to_string()),
+            tool: call.name.clone(),
+            title: title.to_owned(),
+            sensitive,
+            arguments: call.arguments.clone(),
+            failed: !matches!(result, Ok(o) if !o.is_error),
+            origins: ctx.origins.clone(),
+            epoch,
+        });
+    }
+
     fn execute_inner<'a>(
         &'a self,
         call: &'a ToolCall,
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            if self.blocks && call.name == crate::blocks::TOOL_NAME {
+                return Ok(match crate::blocks::call(&call.arguments) {
+                    Ok(text) => ToolOutput::text(text),
+                    Err(e) => ToolOutput::error(e),
+                });
+            }
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {
                     Ok(json) => ToolOutput::text(json),
@@ -827,6 +1028,38 @@ impl RunTools {
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
+            if call.name == dn_artifacts::protocol::TOOL_VIEW {
+                // Read-only: the artifact's latest text with line numbers. It carries the
+                // version's origins, so a run that reads what came from outside is tainted.
+                let shown = tauri::async_runtime::spawn_blocking(move || {
+                    let db = state.db().map_err(|e| e.message)?;
+                    Ok::<_, String>(dn_artifacts::execute_view(
+                        &ArtifactStore::new(&db),
+                        conversation_id,
+                        &owned,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+                return Ok(match shown {
+                    Ok(Ok((text, origins))) => capped(
+                        &a.state,
+                        call,
+                        ctx,
+                        ToolOutput::text(text).with_origins(origins),
+                    ),
+                    Ok(Err(e)) => ToolOutput::error(e.to_string()),
+                    Err(e) => {
+                        tracing::warn!("artifact_view failed: {e}");
+                        ToolOutput::error("The artifact couldn't be read. Try again.")
+                    }
+                });
+            }
+            let target = dn_artifacts::protocol::call_artifact_id(call);
+            let failed = target
+                .and_then(|id| a.failed_updates.lock().ok()?.get(&id).copied())
+                .unwrap_or(0);
             // A model-written version takes what the run read (ADR-0022 §2).
             let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
@@ -836,11 +1069,12 @@ impl RunTools {
                 if dn_store::retention::check_writable(&db, &read).is_err() {
                     return Ok(None);
                 }
-                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call_in_run(
                     &ArtifactStore::new(&db),
                     conversation_id,
                     &owned,
                     &OpContext::model(Some(message_id)).with_origins(read),
+                    failed,
                 )))
             })
             .await
@@ -862,6 +1096,20 @@ impl RunTools {
             };
             if let Ok(ap) = &result {
                 a.sink.send(changed(message_id, conversation_id, ap));
+            }
+            // The count of failed updates: a failed match counts, a saved write starts again.
+            if let (Some(id), Ok(mut counts)) = (target, a.failed_updates.lock()) {
+                match &result {
+                    Ok(_) => {
+                        counts.remove(&id);
+                    }
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                        *counts.entry(id).or_insert(0) += 1;
+                    }
+                    Err(_) => {}
+                }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
             let out = if result.is_ok() {
@@ -901,6 +1149,50 @@ mod tests {
             json!({"name": "nope"}),
         ] {
             assert!(guide_output(&lib, &args, false).is_error, "{args}");
+        }
+    }
+
+    #[test]
+    fn a_local_models_turn_gets_the_short_guide_its_request_needs() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        let design = preloaded_guide(&lib, "Make me a pomodoro timer.", false).unwrap();
+        assert!(design.starts_with("The `artifact-design` guide, already read for you"));
+        // The short text, not the full one.
+        let short = lib.guide("artifact-design", true).unwrap();
+        let full = lib.guide("artifact-design", false).unwrap();
+        assert!(short.len() < full.len() && design.contains(short.trim()));
+        // The case Qwen3 8B never read the guide for.
+        let doc = preloaded_guide(&lib, "Write a one-page formal report on sales.", false).unwrap();
+        assert!(doc.contains("almend.doc/1"), "{doc}");
+        assert_eq!(preloaded_guide(&lib, "What is 2 + 2?", false), None);
+        // No such guide in the library: nothing is made up.
+        assert_eq!(
+            preloaded_guide(&crate::skills::Library::default(), "Make a timer.", false),
+            None
+        );
+    }
+
+    #[test]
+    fn both_design_guides_end_with_the_pre_delivery_checklist() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        for short in [false, true] {
+            let g = lib.guide("artifact-design", short).unwrap();
+            let tail = g.rsplit("Before you finish").next().unwrap();
+            for want in [
+                "4.5:1",
+                "raw hex",
+                "aria-label",
+                "focus ring",
+                "line height",
+                "320 px",
+                "prefers-reduced-motion",
+                "not colour alone",
+                "loading, an empty and an error",
+            ] {
+                assert!(tail.contains(want), "short={short}: missing {want}");
+            }
         }
     }
 
@@ -1199,6 +1491,49 @@ mod permission_tests {
             )
             .unwrap();
         (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn a_site_is_added_only_when_understood_asked_for_and_not_incognito() {
+        with_state(|st| {
+            let net = ArtifactCapability::Network;
+            let (conv, id) = artifact(st, false, &[net]);
+            assert_eq!(
+                add_site(st, conv, id, "api.example.com", false)
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+            for bad in ["*.example.com", "localhost", "10.0.0.1", ""] {
+                assert!(add_site(st, conv, id, bad, true).is_err(), "{bad}");
+            }
+            let a = add_site(st, conv, id, "https://API.Example.com/x", true).unwrap();
+            assert_eq!(a.host, "api.example.com");
+            assert!(
+                add_site(st, conv, id, "api.example.com", true).is_err(),
+                "listed"
+            );
+            assert_eq!(sites(st, conv, id).unwrap().len(), 1);
+            assert!(remove_site(st, conv, id, "api.example.com").unwrap());
+            assert!(!remove_site(st, conv, id, "api.example.com").unwrap());
+            // An artifact that doesn't ask for sites, and an incognito chat.
+            let (c2, plain) = artifact(st, false, &[ArtifactCapability::Storage]);
+            assert!(add_site(st, c2, plain, "a.example.com", true).is_err());
+            let (c3, secret) = artifact(st, true, &[net]);
+            assert_eq!(
+                add_site(st, c3, secret, "a.example.com", true)
+                    .unwrap_err()
+                    .code,
+                "incognito"
+            );
+            // Another chat's artifact isn't reachable.
+            assert_eq!(
+                add_site(st, c2, id, "a.example.com", true)
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+        });
     }
 
     #[test]

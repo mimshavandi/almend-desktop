@@ -172,12 +172,18 @@ pub struct External {
     pub path: PathBuf,
     pub origin: ModelOrigin,
     pub card_url: String,
+    /// The file's SHA-256 when it is known without reading the file (the download's manifest,
+    /// the cache's blob name); `None` when it isn't.
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LocalModelRow {
     pub id: String,
     pub origin: ModelOrigin,
+    /// On Almend's list: a catalogue model, including a catalogue file found on this computer
+    /// (#1641). `false` for any other Hub download or cache file ("Not on list").
+    pub on_list: bool,
     /// Hub and cache models: where the file is.
     pub location: Option<String>,
     pub model_ref: String,
@@ -484,6 +490,10 @@ pub fn hub_downloads(models_dir: &Path) -> Vec<External> {
                 path: d.path,
                 origin: ModelOrigin::Hub,
                 card_url: m.card_url.clone(),
+                sha256: match m.files.as_slice() {
+                    [f] => f.sha256.clone(),
+                    _ => None,
+                },
             })
         })
         .collect()
@@ -507,8 +517,41 @@ pub fn cache_models(found: &[dn_models::cache::CachedModel]) -> Vec<External> {
             path: c.path.clone(),
             origin: ModelOrigin::HfCache,
             card_url: format!("https://huggingface.co/{}", c.repo),
+            sha256: match c.variant.files.as_slice() {
+                [f] => f.sha256.clone(),
+                _ => None,
+            },
         })
         .collect()
+}
+
+/// A found file that is exactly a catalogue entry (same repo and file name, case-insensitive,
+/// and the same SHA-256 once that is known) becomes that catalogue model, used where it is
+/// (#1641): its name, settings and no "Not on list". A file with the entry's name but another
+/// SHA-256 stays an unlisted external, with the reason in its notes.
+fn adopt(catalog: &Catalog, x: External) -> External {
+    let (repo, file) = dedupe_key(&x);
+    let Some(e) = catalog
+        .models
+        .iter()
+        .find(|e| e.repo.to_ascii_lowercase() == repo && e.file.to_ascii_lowercase() == file)
+    else {
+        return x;
+    };
+    match &x.sha256 {
+        Some(sha) if !e.sha256.is_empty() && !sha.eq_ignore_ascii_case(&e.sha256) => {
+            let mut x = x;
+            x.entry.notes = format!(
+                "This file has the name of {} on Almend's list, but not its SHA-256, so it is a different file and isn't treated as that model.",
+                e.name
+            );
+            x
+        }
+        _ => External {
+            entry: e.clone(),
+            ..x
+        },
+    }
 }
 
 /// What makes two listings the same model file: repo and file name (case-insensitive).
@@ -544,6 +587,7 @@ fn external_entry(
     CatalogEntry {
         recommended: None,
         effective_context: None,
+        sampling: None,
         quant: dn_models::hub::quant_label(&variant).unwrap_or_default(),
         id,
         name,
@@ -687,6 +731,20 @@ pub fn load_options(
             prompt_cache
         },
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
+    }
+}
+
+/// The catalogue's sampling settings for the engine (#1364).
+fn model_sampling(m: dn_models::ModelSampling) -> dn_inference::ModelSampling {
+    let one = |s: dn_models::Sampling| dn_inference::Sampling {
+        temperature: s.temperature,
+        top_p: s.top_p,
+        top_k: s.top_k,
+        min_p: s.min_p,
+    };
+    dn_inference::ModelSampling {
+        default: one(m.default),
+        thinking: m.thinking.map(one),
     }
 }
 
@@ -930,10 +988,9 @@ impl<B: InferenceBackend> LocalModels<B> {
     }
 
     pub fn find(&self, id: &str) -> Option<CatalogEntry> {
-        self.catalog
-            .get(id)
-            .cloned()
-            .or_else(|| self.external(id).map(|x| x.entry))
+        self.external(id)
+            .map(|x| x.entry)
+            .or_else(|| self.catalog.get(id).cloned())
     }
 
     /// Replaces the external models (Hub downloads, cache files): each is ready, with an
@@ -986,7 +1043,13 @@ impl<B: InferenceBackend> LocalModels<B> {
             // Only models that went away are removed, and before the updates, so a row that
             // is still there is never dropped.
             for id in gone {
-                sink(LocalModelEvent::Removed { id });
+                // A catalogue model whose found file went away stays in the list.
+                match self.catalog.get(&id) {
+                    Some(e) => sink(LocalModelEvent::Changed {
+                        row: Box::new(self.row(e)),
+                    }),
+                    None => sink(LocalModelEvent::Removed { id }),
+                }
             }
             for row in rows
                 .into_iter()
@@ -1011,13 +1074,16 @@ impl<B: InferenceBackend> LocalModels<B> {
             .catalog
             .models
             .iter()
-            .filter(|e| self.is_ready(&e.id))
+            // A catalogue model that is ready because its file was found (adopted) is not a
+            // second copy: its file is listed again below (#1641).
+            .filter(|e| self.is_ready(&e.id) && !self.is_external(&e.id))
             .map(|e| (e.repo.to_ascii_lowercase(), e.file.to_ascii_lowercase()))
             .collect();
         let list = hub_downloads(&self.dir)
             .into_iter()
             .chain(cache_models(&cached))
             .filter(|x| seen.insert(dedupe_key(x)))
+            .map(|x| adopt(&self.catalog, x))
             .collect();
         self.set_externals(list);
     }
@@ -1036,7 +1102,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         let mut state = lock(&self.state);
         let mut fits = lock(&self.fits);
         for e in &self.catalog.models {
-            if !e.has_plain_file_name() {
+            if !e.has_plain_file_name() || self.is_external(&e.id) {
                 continue;
             }
             let p = self.path(e);
@@ -1112,6 +1178,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         LocalModelRow {
             id: e.id.clone(),
             origin: ext.as_ref().map_or(ModelOrigin::Catalog, |x| x.origin),
+            on_list: self.catalog.get(&e.id).is_some(),
             location: ext.as_ref().map(|x| x.path.display().to_string()),
             model_ref: format!("local:{}", e.id),
             name: e.name.clone(),
@@ -1221,8 +1288,24 @@ impl<B: InferenceBackend> LocalModels<B> {
 
     /// The catalogue followed by the external models.
     pub fn entries(&self) -> Vec<CatalogEntry> {
-        let mut v = self.catalog.models.clone();
-        v.extend(lock(&self.externals).iter().map(|x| x.entry.clone()));
+        // A found catalogue file is the catalogue's own entry, listed once (#1641); its entry
+        // is the external's, which carries what its file says (no chat template, say).
+        let ext = lock(&self.externals);
+        let mut v: Vec<CatalogEntry> = self
+            .catalog
+            .models
+            .iter()
+            .map(|e| {
+                ext.iter()
+                    .find(|x| x.entry.id == e.id)
+                    .map_or_else(|| e.clone(), |x| x.entry.clone())
+            })
+            .collect();
+        v.extend(
+            ext.iter()
+                .filter(|x| self.catalog.get(&x.entry.id).is_none())
+                .map(|x| x.entry.clone()),
+        );
         v
     }
 
@@ -1928,7 +2011,8 @@ impl<B: InferenceBackend> LocalModels<B> {
             if !e.has_plain_file_name() {
                 continue;
             }
-            let p = self.path(e);
+            // The models folder's own file, never an adopted external's path (#1641).
+            let p = self.dir.join(&e.file);
             for suffix in [".part", ".sha256", ".lock"] {
                 out.push(suffixed(&p, suffix));
             }
@@ -2086,9 +2170,10 @@ impl<B: InferenceBackend> LocalModels<B> {
         Ok(())
     }
 
-    /// The `ChatModel` for `local:<id>`: loads the file on first use. Switching models drops
-    /// the app's reference to the previous one; it is unloaded as soon as no reply uses it.
-    pub async fn chat_model(&self, id: &str) -> Result<Arc<dyn ChatModel>, CoreError> {
+    /// The cheap checks before a chat model loads, with no I/O: the id is known, the model
+    /// chats, is downloaded and fits this computer. A turn runs them before it reserves the
+    /// chat, so a model that can't load is refused before anything is written (#944).
+    pub fn preflight_chat(&self, id: &str) -> Result<CatalogEntry, CoreError> {
         let e = self.find(id).ok_or_else(|| CoreError::ModelUnavailable {
             user_message: format!("`local:{id}` isn't a model this app knows."),
             developer_message: format!("unknown catalogue id {id}"),
@@ -2129,8 +2214,36 @@ impl<B: InferenceBackend> LocalModels<B> {
                 }],
             });
         }
+        Ok(e)
+    }
+
+    /// The `ChatModel` for `local:<id>`: loads the file on first use. Switching models drops
+    /// the app's reference to the previous one; it is unloaded as soon as no reply uses it.
+    pub async fn chat_model(&self, id: &str) -> Result<Arc<dyn ChatModel>, CoreError> {
+        self.chat_model_unless(id, &AtomicBool::new(false)).await
+    }
+
+    /// [`Self::chat_model`] for a turn the person can stop. The weights can't be read
+    /// part-way, so when `abandoned` is set (Stop) or the app is closing, the model is not
+    /// started if it hasn't begun, and is unloaded again if the read finishes afterwards:
+    /// a stopped load never leaves its weights in memory.
+    pub async fn chat_model_unless(
+        &self,
+        id: &str,
+        abandoned: &AtomicBool,
+    ) -> Result<Arc<dyn ChatModel>, CoreError> {
+        let e = self.preflight_chat(id)?;
         let mut loaded = self.loaded.lock().await;
         self.check_open()?;
+        // Stopped while waiting behind another load: don't start this one.
+        let stopped = || CoreError::ModelUnavailable {
+            user_message: "Stopped before the model loaded.".into(),
+            developer_message: format!("load {id} abandoned"),
+            recovery: vec![],
+        };
+        if abandoned.load(Ordering::SeqCst) {
+            return Err(stopped());
+        }
         if let Some((cur, m)) = loaded.as_ref()
             && cur == id
         {
@@ -2154,6 +2267,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 .await
                 .unwrap_or_default()
         };
+        opts.sampling = e.sampling.map(model_sampling);
         checked.confirm_load(&mut opts)?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
@@ -2165,7 +2279,18 @@ impl<B: InferenceBackend> LocalModels<B> {
                     slot_id: "primary".into(),
                 }],
             })?;
-        let m = Arc::new(Resident::new(m));
+        let m = Resident::new(m);
+        // Stopped, or the app began closing, while the weights were being read: free them now
+        // rather than keep a model nobody is waiting for (and that exit would wait on).
+        if abandoned.load(Ordering::SeqCst) {
+            m.unload_now().await;
+            return Err(stopped());
+        }
+        if let Err(closing) = self.check_open() {
+            m.unload_now().await;
+            return Err(closing);
+        }
+        let m = Arc::new(m);
         *loaded = Some((id.to_string(), Arc::clone(&m)));
         let m: Arc<dyn ChatModel> = m;
         Ok(m)
@@ -2288,6 +2413,7 @@ mod tests {
         CatalogEntry {
             recommended: None,
             effective_context: None,
+            sampling: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "org/repo".into(),
@@ -2582,6 +2708,7 @@ mod tests {
             ..Default::default()
         };
         let template = dn_core::chat::ChatRequest {
+            thinking: None,
             model: "local:qwen3-8b-q4_k_m".parse().unwrap(),
             messages: vec![],
             tools: vec![],
@@ -3000,8 +3127,12 @@ mod tests {
         lm.rows()[0].state.clone()
     }
 
+    /// How many 5 ms polls a wait gets: 20 s, so a busy machine doesn't fail a test that a
+    /// quiet one passes in a few milliseconds.
+    const POLLS: u32 = 4000;
+
     async fn until(mut f: impl FnMut() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if f() {
                 return;
             }
@@ -3202,7 +3333,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn remove_deletes_only_what_demios_wrote_and_unloads_the_model() {
+    async fn remove_deletes_only_what_almend_wrote_and_unloads_the_model() {
         let (d, rec, mut lm) = two_ready_models();
         lm.set_owns_dir(true);
         std::fs::write(d.0.join("a.gguf.chat_template.jinja"), "{{ x }}").unwrap();
@@ -3267,6 +3398,7 @@ mod tests {
             path: cached.clone(),
             origin: ModelOrigin::HfCache,
             card_url: String::new(),
+            sha256: None,
         }]);
         let row = lm
             .rows()
@@ -3599,7 +3731,7 @@ mod tests {
         lm.unload_all().await;
         assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e"]);
         drop(chat);
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if lock(&rec.0).len() == 4 {
                 break;
             }
@@ -3643,7 +3775,7 @@ mod tests {
         lm.close().await;
         assert_eq!(*lock(&rec.0), ["load e"], "still held by the run");
         drop(running);
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if lock(&rec.0).len() == 2 {
                 break;
             }
@@ -3660,6 +3792,123 @@ mod tests {
         assert!(closed(lm.chat_model("a").await.map(drop)));
         assert!(closed(lm.embedding_model("e").await.map(drop)));
         assert_eq!(lock(&rec.0).len(), 2, "nothing was loaded after close");
+    }
+
+    /// A backend whose weight read takes a while, so a load can be stopped half way.
+    struct Slow(Recorder, std::time::Duration);
+
+    impl InferenceBackend for Slow {
+        fn name(&self) -> &'static str {
+            "slow"
+        }
+        fn capabilities(&self) -> BackendCaps {
+            BackendCaps::default()
+        }
+        async fn load(
+            &self,
+            spec: &ModelSpec,
+            opts: &LoadOptions,
+        ) -> dn_inference::Result<ModelHandle> {
+            tokio::time::sleep(self.1).await;
+            self.0.load(spec, opts).await
+        }
+        async fn chat(
+            &self,
+            h: &ModelHandle,
+            r: dn_core::chat::ChatRequest,
+        ) -> dn_inference::Result<TokenStream> {
+            self.0.chat(h, r).await
+        }
+        async fn embed(
+            &self,
+            h: &ModelHandle,
+            t: &[String],
+        ) -> dn_inference::Result<Vec<Vec<f32>>> {
+            self.0.embed(h, t).await
+        }
+        async fn unload(&self, h: ModelHandle) -> dn_inference::Result<()> {
+            self.0.unload(h).await
+        }
+    }
+
+    fn slow_models(ms: u64) -> (Dir, Arc<Slow>, Arc<LocalModels<Slow>>) {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-slow-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        for id in ["a", "b"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
+        }
+        let n = tiny_gguf().len() as u64;
+        let backend = Arc::new(Slow(
+            Recorder::default(),
+            std::time::Duration::from_millis(ms),
+        ));
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![entry("a", n, "aa"), entry("b", n, "aa")],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&backend),
+        );
+        (dir, backend, Arc::new(lm))
+    }
+
+    fn events(b: &Slow) -> Vec<String> {
+        lock(&(b.0).0).clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_load_stopped_half_way_is_unloaded_when_it_finishes_and_the_next_model_loads() {
+        let (_d, backend, lm) = slow_models(300);
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let load = {
+            let (lm, abandoned) = (Arc::clone(&lm), Arc::clone(&abandoned));
+            tokio::spawn(async move { lm.chat_model_unless("a", &abandoned).await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        abandoned.store(true, Ordering::SeqCst);
+        assert!(
+            load.await.unwrap().is_err(),
+            "a stopped load gives nothing back"
+        );
+        assert_eq!(
+            events(&backend),
+            ["load a", "unload a"],
+            "its weights are freed"
+        );
+        // Another chat's model is not stuck behind it, and nothing stays resident for "a".
+        drop(lm.chat_model("b").await.unwrap());
+        assert_eq!(events(&backend), ["load a", "unload a", "load b"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_turn_queued_behind_a_load_never_starts_its_own() {
+        let (_d, backend, lm) = slow_models(300);
+        let first = {
+            let lm = Arc::clone(&lm);
+            tokio::spawn(async move { lm.chat_model("a").await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let stopped = AtomicBool::new(true);
+        assert!(lm.chat_model_unless("b", &stopped).await.is_err());
+        first.await.unwrap().unwrap();
+        assert_eq!(events(&backend), ["load a"], "b was never read");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_load_that_finishes_after_the_app_began_closing_is_unloaded() {
+        let (_d, backend, lm) = slow_models(300);
+        let load = {
+            let lm = Arc::clone(&lm);
+            tokio::spawn(async move { lm.chat_model("a").await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lm.closed.store(true, Ordering::SeqCst);
+        assert!(load.await.unwrap().is_err());
+        assert_eq!(events(&backend), ["load a", "unload a"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4004,6 +4253,218 @@ mod tests {
         assert!(lm.chat_model(&row.id).await.is_err());
     }
 
+    /// A manager whose catalogue has one model that is not downloaded: `org/Tiny-GGUF`,
+    /// `Tiny-Q4_K_M.gguf`, with `sha` (#1641).
+    fn lm_with_catalogue_file(sha: &str) -> (Dir, Arc<Recorder>, LocalModels<Recorder>) {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-found-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut e = entry("tiny-q4_k_m", 0, sha);
+        e.name = "Tiny".into();
+        e.repo = "org/Tiny-GGUF".into();
+        e.file = "Tiny-Q4_K_M.gguf".into();
+        let rec = Arc::new(Recorder::default());
+        let mut lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![e],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&rec),
+        );
+        lm.set_owns_dir(true);
+        (dir, rec, lm)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hub_download_of_a_catalogue_file_is_that_catalogue_model() {
+        let (d, rec, lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        let path = fake_hub_download(&d.0, "ORG/tiny-gguf", "tiny-q4_k_m.GGUF", &tiny_gguf());
+        lm.refresh_externals();
+        let rows = lm.rows();
+        // Listed once, as the catalogue's own entry, used where it is, with no "Not on list".
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.id, "tiny-q4_k_m");
+        assert_eq!(row.name, "Tiny");
+        assert!(row.on_list);
+        assert_eq!(row.origin, ModelOrigin::Hub);
+        assert_eq!(row.state, DownloadState::Ready);
+        assert_eq!(
+            row.location.as_deref(),
+            Some(path.display().to_string().as_str())
+        );
+        assert_eq!(lm.ready().len(), 1);
+        drop(lm.chat_model("tiny-q4_k_m").await.unwrap());
+        assert!(lock(&rec.0).iter().any(|l| l.starts_with("load ")));
+        // A later scan (after a removal elsewhere, say) keeps it ready.
+        lm.scan();
+        assert!(lm.is_ready("tiny-q4_k_m"));
+    }
+
+    #[test]
+    fn a_cache_file_of_a_catalogue_file_is_listed_by_name_and_checked_by_sha_once_known() {
+        let (_d, _rec, lm) = lm_with_catalogue_file(&"cd".repeat(32));
+        let cached = |sha: Option<String>, file: &str| {
+            let dir = std::env::temp_dir().join(format!("dn-hfc-{}", dn_core::Id::new()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(file);
+            std::fs::write(&path, tiny_gguf()).unwrap();
+            cache_models(&[dn_models::cache::CachedModel {
+                repo: "org/tiny-gguf".into(),
+                revision: "d".repeat(40),
+                refs: vec![],
+                variant: dn_models::hub::GgufVariant {
+                    name: "Tiny-Q4_K_M".into(),
+                    quant: Some("Q4_K_M".into()),
+                    kind: dn_models::hub::VariantKind::Model,
+                    files: vec![dn_models::hub::RepoFile {
+                        path: file.into(),
+                        size: 7,
+                        sha256: sha,
+                    }],
+                    total_size: 7,
+                },
+                path,
+            }])
+        };
+        // The SHA-256 isn't known (a link into a store): listed by repo and file name.
+        let unknown = adopt(&lm.catalog, cached(None, "tiny-q4_k_m.gguf").remove(0));
+        assert_eq!(unknown.entry.id, "tiny-q4_k_m");
+        assert_eq!(unknown.origin, ModelOrigin::HfCache);
+        // Known and equal (any case): listed.
+        let same = adopt(
+            &lm.catalog,
+            cached(Some("CD".repeat(32)), "Tiny-Q4_K_M.gguf").remove(0),
+        );
+        assert_eq!(same.entry.id, "tiny-q4_k_m");
+        assert_eq!(same.entry.name, "Tiny");
+        // Known and different: the same name is a different file, unlisted, with the reason.
+        let other = adopt(
+            &lm.catalog,
+            cached(Some("ef".repeat(32)), "Tiny-Q4_K_M.gguf").remove(0),
+        );
+        assert_eq!(other.entry.id, "hfcache/org/tiny-gguf/Tiny-Q4_K_M");
+        assert!(
+            other.entry.notes.contains("not its SHA-256"),
+            "{}",
+            other.entry.notes
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_same_name_file_with_another_sha_and_other_files_stay_not_on_list() {
+        let (d, _rec, lm) = lm_with_catalogue_file(&"cd".repeat(32));
+        // fake_hub_download's manifest says "ab" × 32, not the catalogue's "cd" × 32.
+        fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", &tiny_gguf());
+        fake_hub_download(&d.0, "org/Other-GGUF", "Other-Q4_K_M.gguf", &tiny_gguf());
+        lm.refresh_externals();
+        let rows = lm.rows();
+        assert_eq!(rows.len(), 3, "the catalogue's model and two files");
+        let catalogue = rows.iter().find(|r| r.id == "tiny-q4_k_m").unwrap();
+        assert!(catalogue.on_list);
+        assert_eq!(catalogue.state, DownloadState::NotDownloaded);
+        let same_name = rows
+            .iter()
+            .find(|r| r.id == "hf/org/Tiny-GGUF/Tiny-Q4_K_M")
+            .unwrap();
+        assert!(!same_name.on_list);
+        assert!(same_name.notes.contains("not its SHA-256"));
+        let other = rows
+            .iter()
+            .find(|r| r.id == "hf/org/Other-GGUF/Other-Q4_K_M")
+            .unwrap();
+        assert!(!other.on_list);
+    }
+
+    #[test]
+    fn the_catalogues_own_download_is_not_listed_twice_and_a_vanished_file_keeps_the_row() {
+        let (d, _rec, lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        let events = recording(&lm);
+        let path = fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", &tiny_gguf());
+        lm.refresh_externals();
+        assert_eq!(lm.rows().len(), 1);
+        // The file goes: the catalogue row stays, not downloaded, and is never "removed".
+        std::fs::remove_file(&path).unwrap();
+        lm.refresh_externals();
+        let rows = lm.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, DownloadState::NotDownloaded);
+        assert!(rows[0].origin == ModelOrigin::Catalog && rows[0].location.is_none());
+        let evs = lock(&events);
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, LocalModelEvent::Removed { id } if id == "tiny-q4_k_m")),
+            "{evs:?}"
+        );
+    }
+
+    #[test]
+    fn an_adopted_file_stays_listed_through_repeated_refreshes() {
+        let (d, _rec, lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", &tiny_gguf());
+        for _ in 0..3 {
+            lm.refresh_externals();
+            let rows = lm.rows();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].state, DownloadState::Ready);
+            assert!(rows[0].on_list && rows[0].location.is_some());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delete_all_never_deletes_a_cache_file_that_is_a_catalogue_model() {
+        let (d, _rec, mut lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        lm.set_owns_dir(false);
+        let cache = Dir(std::env::temp_dir().join(format!("dn-hfcache-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&cache.0).unwrap();
+        let file = cache.0.join("Tiny-Q4_K_M.gguf");
+        std::fs::write(&file, tiny_gguf()).unwrap();
+        lm.set_externals(
+            cache_models(&[dn_models::cache::CachedModel {
+                repo: "org/Tiny-GGUF".into(),
+                revision: "d".repeat(40),
+                refs: vec![],
+                variant: dn_models::hub::GgufVariant {
+                    name: "Tiny-Q4_K_M".into(),
+                    quant: Some("Q4_K_M".into()),
+                    kind: dn_models::hub::VariantKind::Model,
+                    files: vec![],
+                    total_size: 7,
+                },
+                path: file.clone(),
+            }])
+            .into_iter()
+            .map(|x| adopt(&lm.catalog, x))
+            .collect(),
+        );
+        assert!(lm.is_ready("tiny-q4_k_m"));
+        let _ = lm.delete_all().await;
+        assert!(file.exists(), "the user's cache is never changed");
+        drop(d);
+    }
+
+    #[test]
+    fn an_adopted_file_without_a_chat_template_is_not_a_chat_model() {
+        use dn_models::gguf::write::{V, gguf};
+        let (d, _rec, lm) = lm_with_catalogue_file(&"ab".repeat(32));
+        let bytes = gguf(
+            &[("general.architecture", V::Str("llama"))],
+            &[("blk.0.attn_q.weight", &[8, 8], 0, 64)],
+        );
+        fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", &bytes);
+        lm.refresh_externals();
+        let rows = lm.rows();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].capabilities.is_empty(),
+            "{:?}",
+            rows[0].capabilities
+        );
+        assert!(lm.ready().is_empty() || !lm.ready()[0].capabilities.contains(&Capability::Chat));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_without_a_chat_template_is_not_a_chat_model() {
         use dn_models::gguf::write::{V, gguf};
@@ -4098,7 +4559,7 @@ mod tests {
     /// nomic-embed-text v2 MoE is loaded at its 512-token training context, and a chunk
     /// longer than that is embedded (cut), not an error:
     /// `DN_TEST_EMBED_GGUF=.../nomic-embed-text-v2-moe.Q5_K_M.gguf cargo test -p
-    /// demios-desktop --lib long_chunk -- --ignored`.
+    /// almend-desktop --lib long_chunk -- --ignored`.
     #[tokio::test]
     #[ignore = "needs DN_TEST_EMBED_GGUF"]
     async fn a_long_chunk_embeds_at_the_training_context() {

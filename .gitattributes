@@ -33,3 +33,10 @@ apps/desktop/models/denylist.json.sig -text
 apps/desktop/models/denylist.json.test-sig -text
 apps/desktop/models/denylist.pub -text
 apps/desktop/models/test-key.pub -text
+
+# The artifact kit is built into a library pinned by SHA-256 (lib.lock.json): same bytes on every OS.
+ui/artifact-sandbox/kit/** text eol=lf
+
+# Guide texts are counted in characters (the short ones have a limit) and read by models: keep LF
+# on a Windows checkout, where CRLF would add a character per line.
+skills/library/**/*.md text eol=lf

@@ -20,17 +20,19 @@ pub mod gen_ai;
 pub mod manifest;
 pub mod prompt;
 pub mod schema;
+pub mod stop_note;
 pub mod tool;
 pub mod tool_search;
 
 pub use agent_loop::{
-    AgentEvent, Built, LoopConfig, MODEL_FAILED_PREFIX, PassThrough, RequestBuilder, RunOutcome,
-    TOKEN_LIMIT_PREFIX, observe_event, run_loop, run_loop_with, token_limit_note,
+    AgentEvent, Built, LoopConfig, PassThrough, RequestBuilder, RunOutcome, observe_event,
+    run_loop, run_loop_with,
 };
 pub use cancel::CancelToken;
 pub use chat_skill::ChatSkill;
 pub use dn_core::run::{RunMeter, RunResult, StopReason};
 pub use manifest::{AgentManifest, ManifestError, SkillKind, SkillManifest, tool_name};
 pub use prompt::{Prompt, PromptError, PromptRegistry};
+pub use stop_note::StopNote;
 pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 pub use tool_search::{SEARCH_TOOL, SearchingTools};

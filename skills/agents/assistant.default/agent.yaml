@@ -16,8 +16,13 @@ tools:
   - artifact.create
   - artifact.update
   - artifact.rewrite
+  # Read-only: an artifact's latest version with line numbers, so a change can be an update.
+  - artifact.view
   # Built in: a WCAG contrast ratio worked out in code; offered only with a skill that names it.
   - contrast.check
+  # Built in (ADR-0034): shows one inline block (chart, KPI, table, status, list, progress bar,
+  # button or form) in an answer; checks it and changes nothing.
+  - blocks.show
   # Fact sheets and computed figures for a project's CSV and spreadsheet files (#366); read-only.
   - data.profile
   - data.aggregate

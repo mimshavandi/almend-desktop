@@ -58,6 +58,31 @@ pub struct ChatMessage {
     /// model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_suggestions: Option<String>,
+    /// What the provider that wrote this assistant turn needs back on the same turn's
+    /// continuation (Anthropic's signed thinking blocks). In memory only: never stored,
+    /// exported or serialized, and read only by the provider and model that made it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub provider_state: Option<ProviderState>,
+}
+
+/// See [`ChatMessage::provider_state`].
+#[derive(Clone, Default, PartialEq)]
+pub struct ProviderState {
+    pub provider_id: String,
+    pub model_id: String,
+    pub data: serde_json::Value,
+}
+
+/// Redacted: the provider, the model and the size of the data, never the data itself.
+impl std::fmt::Debug for ProviderState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderState")
+            .field("provider_id", &self.provider_id)
+            .field("model_id", &self.model_id)
+            .field("data_bytes", &self.data.to_string().len())
+            .finish()
+    }
 }
 
 /// The largest [`ChatMessage::search_suggestions`] kept (64 KiB); a larger one is refused.
@@ -72,6 +97,7 @@ impl ChatMessage {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         }
     }
 }
@@ -80,7 +106,7 @@ impl ChatMessage {
 /// OpenAI's search models, Gemini's grounding.
 ///
 /// **Untrusted.** `title` and `cited_text` come from web pages, and the provider already
-/// put the search results into the model's context without passing Demios' untrusted-text
+/// put the search results into the model's context without passing the earlier codebase's untrusted-text
 /// format. When either is shown, or given to a model again, it goes through
 /// [`crate::untrusted::block`]; `url` is shown as text and opened only through the app's
 /// link confirmation.
@@ -132,7 +158,7 @@ pub fn flat_schema(schema: &serde_json::Value) -> serde_json::Value {
     out
 }
 
-/// Whether the model should think before answering (port of Demios's caller-tagged policy).
+/// Whether the model should think before answering (port of the earlier codebase's caller-tagged policy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -145,6 +171,21 @@ pub enum Reasoning {
     /// the output limit with it. A backend with effort levels asks for its lowest.
     Low,
     Off,
+}
+
+/// How hard a model thinks, as the person picks it per chat (ADR-0003: one request type
+/// for every backend). Each backend lists the levels it really sends for a model; a level
+/// outside that list is refused, never changed quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Max,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +222,10 @@ pub struct ChatRequest {
     /// The provider's own web search, when the person chose it (#369). `None`: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_web_search: Option<NativeWebSearch>,
+    /// The thinking level the person chose for this chat. `Some` is used as it is, over
+    /// `reasoning` and any caller policy. `None`: `reasoning` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 /// An adapter on a [`ChatRequest`] (#589).
@@ -236,6 +281,10 @@ pub struct Usage {
     /// analysis channel). 0 when there was none, or when the backend doesn't report it.
     #[serde(default)]
     pub reasoning_tokens: u32,
+    /// The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
+    /// say it. `None`: the model has no levels, or the backend doesn't report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl Usage {
@@ -248,6 +297,9 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
+        // A run's level is the highest any of its calls was sent with (a continuation
+        // that couldn't think doesn't lower it).
+        self.thinking = self.thinking.max(o.thinking);
     }
 }
 
@@ -286,6 +338,13 @@ pub enum StreamEvent {
     SearchSuggestions {
         html: String,
     },
+    /// The [`ChatMessage::provider_state`] of this assistant turn. Its content is never
+    /// serialized.
+    ProviderState {
+        #[serde(skip)]
+        #[cfg_attr(feature = "ts", ts(skip))]
+        state: ProviderState,
+    },
     Done {
         finish_reason: FinishReason,
         usage: Usage,
@@ -306,7 +365,7 @@ pub enum LimitSource {
     Loaded,
     /// The provider or server reported it for this model.
     Provider,
-    /// Demios' table of published sizes.
+    /// the earlier codebase's table of published sizes.
     Published,
     /// The person set it for this model.
     User,
@@ -357,6 +416,80 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_state_never_leaves_memory() {
+        let state = super::ProviderState {
+            provider_id: "anthropic".into(),
+            model_id: "m".into(),
+            data: serde_json::json!([{"type": "thinking", "thinking": "secret plan"}]),
+        };
+        let ev = super::StreamEvent::ProviderState {
+            state: state.clone(),
+        };
+        assert_eq!(
+            serde_json::to_string(&ev).unwrap(),
+            r#"{"type":"provider_state"}"#
+        );
+        let mut m = super::ChatMessage::text(super::Role::Assistant, "hi");
+        m.provider_state = Some(state);
+        assert!(!serde_json::to_string(&m).unwrap().contains("secret"));
+        let debug = format!("{m:?}");
+        assert!(
+            !debug.contains("secret") && debug.contains("data_bytes"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn usage_without_a_thinking_level_still_reads_and_writes_the_same() {
+        let old = r#"{"input_tokens":5,"output_tokens":7,"cached_input_tokens":0,"cache_write_tokens":0,"draft_tokens":0,"draft_accepted_tokens":0,"reasoning_tokens":0}"#;
+        let u: super::Usage = serde_json::from_str(old).unwrap();
+        assert_eq!(u.thinking, None);
+        assert_eq!(serde_json::to_string(&u).unwrap(), old);
+        let with = super::Usage {
+            thinking: Some(super::ThinkingLevel::High),
+            ..u
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn a_run_keeps_the_highest_thinking_level_of_its_calls() {
+        use super::{ThinkingLevel::*, Usage};
+        let mut run = Usage::default();
+        for l in [Some(High), Some(Off), None] {
+            run.add(&Usage {
+                thinking: l,
+                ..Usage::default()
+            });
+        }
+        assert_eq!(run.thinking, Some(High));
+    }
+
+    #[test]
+    fn thinking_level_is_optional_and_lowercase() {
+        let r: super::ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:m", "messages": [], "caller": "chat.reply"
+        }))
+        .unwrap();
+        assert_eq!(r.thinking, None);
+        assert!(serde_json::to_value(&r).unwrap().get("thinking").is_none());
+        let l: super::ThinkingLevel = serde_json::from_value(serde_json::json!("max")).unwrap();
+        assert_eq!(l, super::ThinkingLevel::Max);
+        // An unknown level is refused, never read as some other level.
+        assert!(
+            serde_json::from_value::<super::ThinkingLevel>(serde_json::json!("xhigh")).is_err()
+        );
+        assert!(
+            serde_json::from_value::<super::ChatRequest>(serde_json::json!({
+                "model": "local:m", "messages": [], "caller": "chat.reply", "thinking": "turbo"
+            }))
+            .is_err()
+        );
+    }
+
     #[test]
     fn flat_schema_drops_the_alternatives_and_keeps_the_rest() {
         let s = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}},

@@ -3,7 +3,8 @@
   "bundle": {
     "externalBin": [
       "binaries/dn-sandbox-launch",
-      "binaries/almend-whisper"
+      "binaries/almend-whisper",
+      "binaries/almend-docs"
     ],
     "linux": {
       "deb": {

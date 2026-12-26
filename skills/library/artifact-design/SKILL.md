@@ -1,7 +1,9 @@
 ---
 name: artifact-design
 description: "How to design any interactive page you write as an artifact: layout, states, keyboard use, contrast, safe text."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
+  - contrast.check
 license: Apache-2.0
 ---
 Read this once before you write a `react` or `html` artifact. If the page is a list, tracker, table, dashboard, form or plan, also call `artifact_guide` for that kind, when there is one.
@@ -16,8 +18,9 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 - It reflows at 320 px wide without sideways scrolling. Use `max-width` and wrapping, not fixed widths.
 
 **Colour and themes.**
-- The page works in light and in dark. Set `color-scheme: light dark` and use the system colours (`Canvas`, `CanvasText`, `GrayText`, `AccentColor`) rather than fixed hex values for text and backgrounds. The app's design tokens (`--dn-*`) are not available inside artifacts: do not use `var(--dn-…)`.
+- The page works in light and in dark, and looks like the app. In an `html` or `react` artifact the app's design tokens are already defined as CSS variables, and they switch with light and dark by themselves: use them for every colour, space, corner and font instead of fixed values. Colour: `--dn-color-bg`, `-surface`, `-surface-sunken`, `-border`, `-border-strong`, `-text`, `-text-muted`, `-text-subtle`, `-accent`, `-accent-hover`, `-accent-soft`, `-accent-text`, `-text-on-accent`, `-danger`, `-success`, `-warning` (each `-soft` too), `-focus`. Space: `--dn-space-1` to `-6`, `-8`, `-10`, `-12`, `-16`. Corners: `--dn-radius-sm`, `-md`, `-lg`, `-xl`, `-full`. Type: `--dn-font-sans`, `--dn-font-mono`, `--dn-text-xs` to `-2xl`, `--dn-weight-regular`, `-medium`, `-semibold`. Depth: `--dn-shadow-1` to `-3`. Put the page's look in its own style file (a multi-file React artifact), so a restyle rewrites only that file. Other `--dn-` names do not exist.
 - Never state a contrast ratio you worked out yourself. If a colour pair is a choice you made (a badge, a chart colour), keep text at least 4.5:1 (large text 3:1) and borders and icons at least 3:1 against what is next to them.
+- If you set a button's background, set its text colour too.
 - Colour is never the only signal. An error has words and an icon, not only red.
 
 **Every part that can be empty, slow or fail has a designed state.**
@@ -30,6 +33,7 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 **Keyboard and screen readers.**
 - Everything you can click can be reached with Tab and used with Enter or Space. Use real `<button>`, `<input>`, `<label>` and `<a>`; do not put click handlers on a `<div>`.
 - Every input has a visible `<label>`. Every icon-only button has an `aria-label`.
+- Up to three or four actions in a row: use text buttons. More than that: use icon buttons (a small inline SVG, or lucide-react in React), each with `type="button"`, a `title` (the tooltip) and an `aria-label` with the same words, and keep the one main action as a text button. An icon button with no `title` and `aria-label` is not allowed.
 - Keep the focus ring visible. After you delete or add something, keep the focus on something that still exists.
 - Targets are at least 24 × 24 px (44 × 44 px for touch).
 - Announce changes that matter (an item added, a save failed) in a `role="status"` region.
@@ -38,6 +42,13 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 - Stored values, file contents and model answers can hold anything. Show them as text in React (`{value}`). Never `dangerouslySetInnerHTML`, never `innerHTML`, never build HTML by joining strings.
 - Parse stored JSON defensively: if it is missing or the wrong shape, start empty instead of crashing.
 
-**What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` do not work in the sandbox, and a page that names one is refused: use `window.almend.storage`. There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
+**What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB; every call returns a promise, so `await` it), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` do not work in the sandbox, and a page that names one is refused: use `window.almend.storage`. There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
 
-**Before you finish, check the page against this list:** it works without a mouse; it has an empty, a loading and an error state; its changes are saved; it looks right in dark; no text is cut off at 320 px; nothing from storage is shown as HTML.
+**Before you finish, check the page against this list:**
+- It works without a mouse; its changes are saved; it looks right in dark; nothing from storage is shown as HTML.
+- Text contrast at least 4.5:1; use the tokens, never raw hex.
+- Every icon-only button has an `aria-label`; the focus ring stays visible.
+- Body text 16 px with line height about 1.5; no sideways scrolling at 320 px.
+- Animation stops under `prefers-reduced-motion`.
+- A chart has labels or patterns and a legend, not colour alone.
+- Anything that loads has a loading, an empty and an error state.

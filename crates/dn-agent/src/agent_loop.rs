@@ -3,13 +3,18 @@
 //!
 //! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
 //! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
-//!   times in one run: that call doesn't run, and the run stops;
+//!   times in one run: that call doesn't run, and the run stops. The call before it doesn't run
+//!   either, but the model gets a result that steers it to something else instead;
+//! - a tool that creates (its name has "create") asked for [`LoopConfig::max_near_identical_calls`]
+//!   times with the same short arguments and only the text it writes differing: that call doesn't
+//!   run, and the run stops. Edits, rewrites and writes to one place are never counted;
 //! - [`LoopConfig::max_tool_error_streak`] tool calls in a row came back as errors;
 //! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::gen_ai;
-use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
+use crate::stop_note::{StopNote, minutes};
+use crate::{BoxFuture, CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
     StreamEvent, ToolCall, Usage,
@@ -31,13 +36,22 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// The thinking level the person chose for the chat: sent as it is, over `reasoning` and
+    /// `low_after_tools`. `None`: `reasoning` decides.
+    pub thinking: Option<dn_core::chat::ThinkingLevel>,
     /// Once a step of this run has called a tool whose name starts with one of these, the
     /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
     /// the level never changes.
     pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
-    /// Stop when the same tool call is asked for this many times in one run (#513).
+    /// Stop when the same tool call is asked for this many times in one run (#513). The call
+    /// before the last one is not run and answered with a steer, so the model gets one chance.
     pub max_identical_calls: u32,
+    /// Stop when a tool that creates (its name has "create") is called this many times in one
+    /// run with the same arguments apart from the text it writes: a model making "Meal Plan"
+    /// again and again, each page a little different, is stuck as much as one repeating itself
+    /// exactly. Edits and writes to one place are not counted: their text is the progress.
+    pub max_near_identical_calls: u32,
     /// Stop after this many tool calls in a row came back as errors (#513).
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
@@ -56,32 +70,22 @@ pub struct LoopConfig {
 
 /// The default for [`LoopConfig::max_identical_calls`].
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
-/// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
-/// shows its Choose model and Try again buttons for a note that starts with it (design
-/// ToolCallCard, approved 2026-12-17).
-pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
-
-/// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
-/// for a message whose note starts with it (design StopEverything).
-pub const TOKEN_LIMIT_PREFIX: &str = "This answer stopped at its limit of ";
-
-/// The note for [`StopReason::TokenLimit`]: "This answer stopped at its limit of 200,000
-/// tokens."
-pub fn token_limit_note(limit: u64) -> String {
-    let digits = limit.to_string();
-    let mut grouped = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    format!("{TOKEN_LIMIT_PREFIX}{grouped} tokens.")
-}
-
+/// The default for [`LoopConfig::max_near_identical_calls`].
+pub const MAX_NEAR_IDENTICAL_CALLS: u32 = 4;
+/// A text argument longer than this (characters) is the "content" of a call, not what names it.
+const LONG_TEXT_CHARS: usize = 200;
+/// Argument names that carry what a call writes, however short it is.
+const CONTENT_KEYS: [&str; 7] = [
+    "content", "text", "body", "doc", "files", "new_str", "old_str",
+];
 /// What a streamed piece of text is counted as while its step has not reported its usage
 /// yet: one token for every four bytes.
 const BYTES_PER_TOKEN: u64 = 4;
+/// What one image in a tool result counts against the answer limit. The bytes aren't in the
+/// message, so this is a flat figure: about what a large image costs on the hosted providers
+/// (Anthropic's documented maximum is about 1,600 tokens an image; OpenAI's high detail is
+/// 765 for 1024×1024).
+const IMAGE_TOKENS: u64 = 1_600;
 
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
@@ -96,9 +100,11 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             max_total_tokens: None,
@@ -116,9 +122,11 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            thinking: None,
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             max_total_tokens: None,
@@ -181,22 +189,17 @@ pub struct RunOutcome {
     pub result: RunResult,
     /// Text of the last assistant turn.
     pub final_text: String,
-    /// For a stuck stop ([`StopReason::RepeatedCall`], [`StopReason::ToolErrors`],
-    /// [`StopReason::TimeLimit`]): why, in plain words, for the person.
-    pub stop_note: Option<String>,
+    /// For a stop the person should be told about (a stuck cap, a limit, an output that was
+    /// cut off): why, in plain words (see [`StopNote`]).
+    pub stop_note: Option<StopNote>,
 }
 
-/// Why a step ended on the length limit, in plain words, and what the person can do. A
-/// call the model was still writing never runs (earlier steps may have changed things).
-pub fn length_note(dropped_call: bool) -> String {
-    let what = if dropped_call {
-        "The model ran out of room while it was still writing a tool call (an artifact, for \
-         example), so that call didn't run."
-    } else {
-        "The model ran out of room before it finished its answer."
-    };
-    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
-}
+/// What the model is told for each tool call it was still writing when it hit its output
+/// limit. The call never runs (its arguments are cut off, and earlier steps may have changed
+/// things), and the model is asked to continue in smaller calls.
+const LENGTH_CALL: &str = "Not run: your reply hit its output limit while this call was being \
+    written, so the call was cut off. Split the work into smaller calls (one section or one \
+    change per call) and continue.";
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
@@ -379,20 +382,18 @@ async fn run(
     // Stuck caps (#513).
     let deadline = cfg.time_limit.map(|d| tokio::time::Instant::now() + d);
     let time_up = || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
-    let time_note = || {
-        format!(
-            "Stopped: this request reached its time limit of {}. What was done so far is kept.",
-            minutes(cfg.time_limit.unwrap_or_default())
-        )
+    let time_note = || StopNote::TimeLimit {
+        minutes: minutes(cfg.time_limit.unwrap_or_default()),
     };
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
+    let mut near_counts: std::collections::HashMap<(String, String), u32> =
+        std::collections::HashMap::new();
     let mut error_streak = 0u32;
-    // Tokens the finished steps added to the chat (#1252): their output, and the prompt's
-    // growth since the step before (what the tools returned). `last_total` is the step
-    // before's input and output, which the next prompt contains.
+    // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
+    // as it is added to the run. Not inferred from prompt growth, which a trimmed context
+    // or reasoning left out of the next prompt would hide.
     let mut spent: u64 = 0;
-    let mut last_total: Option<u64> = None;
     let token_limit = cfg.max_total_tokens;
     // Set once a step of this run has called one of `cfg.low_after_tools`.
     let mut low_now = false;
@@ -418,7 +419,7 @@ async fn run(
             && spent >= limit
         {
             let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
-            o.stop_note = Some(token_limit_note(limit));
+            o.stop_note = Some(StopNote::TokenLimit { limit });
             return Ok(o);
         }
         meter.step();
@@ -426,6 +427,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
+            thinking: cfg.thinking,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,
@@ -467,15 +469,14 @@ async fn run(
         let mut web_citations = Vec::new();
         let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
+        // What the provider needs back on this turn's continuation (in memory only).
+        let mut provider_state = None;
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
-        // What this step has used before it reports its own usage: the prompt as built, and
-        // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
-        let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
-        let grown = last_total.map_or(0, |t| step_input.saturating_sub(t));
+        // What this step has written before it reports its own usage: the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
         let mut streamed: u64 = 0;
         // The size of the tool call being written, and of the ones written before it.
         let (mut calls_before, mut call_now) = (0u64, 0u64);
@@ -532,6 +533,7 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
                 }
@@ -560,18 +562,10 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    let (input, output) = if u.input_tokens == 0 && u.output_tokens == 0 {
-                        // A server that reports no usage: what the step is known to have used,
-                        // so the limit still adds up over steps.
-                        (
-                            step_input,
-                            (streamed + calls_before + call_now) / BYTES_PER_TOKEN,
-                        )
-                    } else {
-                        (u64::from(u.input_tokens), u64::from(u.output_tokens))
-                    };
-                    spent += output + last_total.map_or(0, |t| input.saturating_sub(t));
-                    last_total = Some(input + output);
+                    // What the step is known to have written, unless the server reports more: a
+                    // server that reports no output (or no usage at all) still counts.
+                    spent += u64::from(u.output_tokens)
+                        .max((streamed + calls_before + call_now) / BYTES_PER_TOKEN);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -583,7 +577,7 @@ async fn run(
             // loop inside one answer is stopped without waiting for the step to end.
             if !got_done
                 && let Some(limit) = token_limit
-                && spent + grown + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
+                && spent + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
             {
                 over_limit = true;
                 break;
@@ -596,7 +590,9 @@ async fn run(
                 messages.push(ChatMessage::text(Role::Assistant, text.clone()));
             }
             let mut o = outcome(messages, meter, StopReason::TokenLimit, text, &last);
-            o.stop_note = Some(token_limit_note(token_limit.unwrap_or_default()));
+            o.stop_note = Some(StopNote::TokenLimit {
+                limit: token_limit.unwrap_or_default(),
+            });
             return Ok(o);
         }
         if cancelled || timed_out {
@@ -624,12 +620,15 @@ async fn run(
                 }],
             });
         }
-        let mut dropped_call = false;
-        if finish == FinishReason::Length {
-            // Out of tokens: tool calls may be half-formed, so they never run (and are not
-            // kept, so history has no calls without results).
-            dropped_call = !calls.is_empty();
-            calls.clear();
+        // Out of tokens in the middle of a tool call: the call is half-formed, so it never
+        // runs. It stays in history with its arguments emptied (the cut-off ones may not even
+        // be valid JSON) and gets a result that tells the model, so the model can go on in
+        // smaller calls; the step limit bounds how often it can do this.
+        let cut_off = finish == FinishReason::Length && !calls.is_empty();
+        if cut_off {
+            for c in &mut calls {
+                c.arguments = serde_json::json!({});
+            }
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
         // tool ledgers key on (run_id, call.id): make them unique within the run. The
@@ -660,7 +659,28 @@ async fn run(
             tool_call_id: None,
             web_citations,
             search_suggestions,
+            provider_state,
         });
+        if cut_off {
+            // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
+            for call in &calls {
+                let output = ToolOutput {
+                    failure: Some(ToolFailure::CutOff),
+                    ..ToolOutput::error(LENGTH_CALL)
+                };
+                on_event(AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                });
+                on_event(AgentEvent::ToolCallFinished {
+                    step,
+                    call_id: call.id.clone(),
+                    output: output.clone(),
+                });
+                messages.push(tool_message(call, &output));
+            }
+            continue;
+        }
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
                 StopReason::Length
@@ -669,7 +689,7 @@ async fn run(
             };
             let mut o = outcome(messages, meter, stop, final_text, &last);
             if stop == StopReason::Length {
-                o.stop_note = Some(length_note(dropped_call));
+                o.stop_note = Some(StopNote::Length);
             }
             return Ok(o);
         }
@@ -683,7 +703,7 @@ async fn run(
                 "Not run: the answer reached its token limit.",
             );
             let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
-            o.stop_note = Some(token_limit_note(limit));
+            o.stop_note = Some(StopNote::TokenLimit { limit });
             return Ok(o);
         }
         low_now |= calls.iter().any(|c| {
@@ -702,7 +722,57 @@ async fn run(
             incognito: cfg.incognito,
             origins: Default::default(),
         };
+        // The repeat counters decide, before anything runs, which of the calls may run: a stop
+        // at call `j` leaves the calls before it to run, as before, and not the rest.
+        type Stop = (usize, StopNote, &'static str);
+        let mut stop: Option<Stop> = None;
+        // The calls that get a steer in place of a result; each is answered in its turn.
+        let mut steered = vec![false; calls.len()];
         for (i, call) in calls.iter().enumerate() {
+            let seen = call_counts
+                .entry((call.name.clone(), canonical(&call.arguments)))
+                .or_insert(0);
+            *seen += 1;
+            // The call before the stopping one: it doesn't run, and the model is told why and
+            // what to do instead. Only if it repeats again does the run stop.
+            if *seen >= 2 && *seen + 1 == cfg.max_identical_calls {
+                steered[i] = true;
+                continue;
+            }
+            if *seen >= cfg.max_identical_calls {
+                let n = *seen;
+                stop = Some((
+                    i,
+                    StopNote::repeated_call(&call.name, n),
+                    "Not run: the same call was already made in this request.",
+                ));
+                break;
+            }
+            // The same call but for its long text: only when there is something left to name it.
+            // Only for tools that make something new: an edit, a rewrite or a write to the same
+            // place (an id, a path) is progress when its text differs.
+            if call.name.contains("create")
+                && let Some(near) = near_key(&call.arguments)
+            {
+                let seen = near_counts.entry((call.name.clone(), near)).or_insert(0);
+                *seen += 1;
+                if *seen >= cfg.max_near_identical_calls {
+                    let n = *seen;
+                    stop = Some((
+                        i,
+                        StopNote::repeated_create(&call.name, n),
+                        "Not run: nearly the same call was already made in this request.",
+                    ));
+                    break;
+                }
+            }
+        }
+        let runnable = stop.as_ref().map_or(calls.len(), |s| s.0);
+        // The first call whose failure made the streak reach its cap: (its name, the streak,
+        // whether every failure so far was the app's own tool).
+        let mut streak_hit: Option<(String, u32, bool)> = None;
+        let mut i = 0;
+        while i < runnable {
             if time_up() {
                 not_run(
                     &mut messages,
@@ -713,120 +783,218 @@ async fn run(
                 o.stop_note = Some(time_note());
                 return Ok(o);
             }
-            let seen = call_counts
-                .entry((call.name.clone(), canonical(&call.arguments)))
-                .or_insert(0);
-            *seen += 1;
-            if *seen >= cfg.max_identical_calls {
-                let n = *seen;
-                not_run(
-                    &mut messages,
-                    &calls[i..],
-                    "Not run: the same call was already made in this request.",
-                );
-                let mut o = outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
-                o.stop_note = Some(format!(
-                    "Stopped: the model asked for {} with the same input {n} times in this \
-                     request, so it seems stuck. Try asking in another way.",
-                    shown_name(&call.name)
+            if steered[i] {
+                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
+                messages.push(tool_message(
+                    &calls[i],
+                    &ToolOutput::text(repeat_steer(&calls[i].name, can_view)),
                 ));
-                return Ok(o);
+                i += 1;
+                continue;
             }
-            on_event(AgentEvent::ToolCallStarted {
-                step,
-                call: call.clone(),
-            });
-            let tool_span = tracing::info_span!(
-                "execute_tool",
-                gen_ai.operation.name = gen_ai::OP_EXECUTE_TOOL,
-                gen_ai.tool.name = %call.name,
-                gen_ai.tool.call.id = %call.id,
-                caller = %cfg.caller,
-                step,
-                is_error = tracing::field::Empty,
-                "error.type" = tracing::field::Empty,
-            );
-            let result = async {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                    r = tools.execute(call, &ctx) => r,
+            // A call that only reads runs at the same time as the read-only calls right after
+            // it. Anything else runs alone, in order: a write waits for the calls before it.
+            // At most MAX_PARALLEL_READS together, and one call to each server at a time (a
+            // stdio server often answers one request at a time, and a queued call's timeout
+            // would start early).
+            let mut k = i + 1;
+            // Whether a call asks is judged now, from what the chat had read before this group:
+            // what one call of the group reads counts only for the calls after the group.
+            let groupable = |at: usize| {
+                !steered[at]
+                    && tools.is_read_only(&calls[at].name)
+                    && !tools.may_ask(&calls[at], &ctx)
+            };
+            if groupable(i) {
+                let mut servers: Vec<String> =
+                    tools.server_of(&calls[i].name).into_iter().collect();
+                while k < runnable && k - i < MAX_PARALLEL_READS && groupable(k) {
+                    if let Some(server) = tools.server_of(&calls[k].name) {
+                        if servers.contains(&server) {
+                            break;
+                        }
+                        servers.push(server);
+                    }
+                    k += 1;
                 }
             }
-            .instrument(tool_span.clone())
-            .await;
-            match &result {
-                Ok(o) => {
-                    tool_span.record("is_error", o.is_error);
-                }
-                // Not the error's text: a tool's detail (a server's stderr, its error text)
-                // can quote what it read (ADR-0022 §5).
-                Err(e) => {
-                    tool_span.record(gen_ai::ERROR_TYPE, error_kind(e));
-                    tracing::warn!(
-                    parent: &tool_span,
-                    error = error_kind(e),
-                    "tool call ended the run"
+            for call in &calls[i..k] {
+                on_event(AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                });
+            }
+            let runs: Vec<BoxFuture<'_, Ran>> = calls[i..k]
+                .iter()
+                .map(|call| {
+                    let tool_span = tracing::info_span!(
+                        "execute_tool",
+                        gen_ai.operation.name = gen_ai::OP_EXECUTE_TOOL,
+                        gen_ai.tool.name = %call.name,
+                        gen_ai.tool.call.id = %call.id,
+                        caller = %cfg.caller,
+                        step,
+                        is_error = tracing::field::Empty,
+                        "error.type" = tracing::field::Empty,
                     );
+                    let (tools, ctx, cancel) = (&tools, &ctx, &cancel);
+                    // A read can be cut off by the time limit; a write never is (its outcome
+                    // would be unknown).
+                    let bounded = tools.is_read_only(&call.name);
+                    let run: BoxFuture<'_, Ran> = Box::pin(
+                        async move {
+                            let result = tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => Err(CoreError::Cancelled),
+                                _ = until(if bounded { deadline } else { None }) => {
+                                    return Ran::TimedOut;
+                                }
+                                r = tools.execute(call, ctx) => r,
+                            };
+                            match &result {
+                                Ok(o) => {
+                                    tracing::Span::current().record("is_error", o.is_error);
+                                }
+                                // Not the error's text: a tool's detail (a server's stderr, its
+                                // error text) can quote what it read (ADR-0022 §5).
+                                Err(e) => {
+                                    tracing::Span::current()
+                                        .record(gen_ai::ERROR_TYPE, error_kind(e));
+                                    tracing::warn!(
+                                        error = error_kind(e),
+                                        "tool call ended the run"
+                                    );
+                                }
+                            }
+                            Ran::Done(result)
+                        }
+                        .instrument(tool_span),
+                    );
+                    run
+                })
+                .collect();
+            // A result is shown as its call finishes, not after the slowest of the group.
+            let mut shown = vec![false; k - i];
+            let results = join_each(runs, |offset, ran| {
+                if let Ran::Done(Ok(o)) = ran {
+                    shown[offset] = true;
+                    on_event(AgentEvent::ToolCallFinished {
+                        step,
+                        call_id: calls[i + offset].id.clone(),
+                        output: o.clone(),
+                    });
                 }
-            }
-            let output = match result {
-                Ok(o) => o,
-                Err(CoreError::Cancelled) => {
-                    // Close the turn: every call gets a result so history stays valid.
-                    for c in &calls[i..] {
-                        messages.push(tool_message(
-                            c,
-                            &ToolOutput::error("Cancelled by the user."),
+            })
+            .await;
+            let mut timed_out = false;
+            for (offset, ran) in results.into_iter().enumerate() {
+                let idx = i + offset;
+                let call = &calls[idx];
+                // Closes the cards of the group's calls from `idx` that got no result.
+                let close_cards = |why: &str, on_event: &mut dyn FnMut(AgentEvent)| {
+                    for (o, c) in calls[idx..k].iter().enumerate() {
+                        if !shown[idx - i + o] {
+                            on_event(AgentEvent::ToolCallFinished {
+                                step,
+                                call_id: c.id.clone(),
+                                output: ToolOutput::error(why),
+                            });
+                        }
+                    }
+                };
+                let result = match ran {
+                    Ran::TimedOut => {
+                        timed_out = true;
+                        let why = "Not run: the time limit was reached.";
+                        messages.push(tool_message(call, &ToolOutput::error(why)));
+                        on_event(AgentEvent::ToolCallFinished {
+                            step,
+                            call_id: call.id.clone(),
+                            output: ToolOutput::error(why),
+                        });
+                        continue;
+                    }
+                    Ran::Done(r) => r,
+                };
+                let output = match result {
+                    Ok(o) => o,
+                    Err(CoreError::Cancelled) => {
+                        // Close the turn: every call gets a result so history stays valid.
+                        for c in &calls[idx..] {
+                            messages.push(tool_message(
+                                c,
+                                &ToolOutput::error("Cancelled by the user."),
+                            ));
+                        }
+                        close_cards("Cancelled by the user.", &mut *on_event);
+                        return Ok(outcome(
+                            messages,
+                            meter,
+                            StopReason::Cancelled,
+                            final_text,
+                            &last,
                         ));
                     }
-                    return Ok(outcome(
-                        messages,
-                        meter,
-                        StopReason::Cancelled,
-                        final_text,
-                        &last,
-                    ));
+                    Err(e) => {
+                        // The calls after it started too: every one gets a result and its
+                        // card is closed, so history and the screen stay whole.
+                        for c in &calls[idx..] {
+                            messages.push(tool_message(
+                                c,
+                                &ToolOutput::error("Not run: a tool call before it failed to run."),
+                            ));
+                        }
+                        close_cards(
+                            "Not run: a tool call before it failed to run.",
+                            &mut *on_event,
+                        );
+                        return Err(e);
+                    }
+                };
+                let msg = tool_message(call, &output);
+                spent += result_tokens(&msg);
+                messages.push(msg);
+                let failed = output.is_error;
+                if failed {
+                    if error_streak == 0 {
+                        streak_own = true;
+                    }
+                    streak_own &= tools.is_own_tool(&call.name);
+                    error_streak += 1;
+                } else {
+                    error_streak = 0;
                 }
-                Err(e) => return Err(e),
-            };
-            messages.push(tool_message(call, &output));
-            let failed = output.is_error;
-            on_event(AgentEvent::ToolCallFinished {
-                step,
-                call_id: call.id.clone(),
-                output,
-            });
-            if failed {
-                if error_streak == 0 {
-                    streak_own = true;
+                if error_streak >= cfg.max_tool_error_streak && streak_hit.is_none() {
+                    streak_hit = Some((call.name.clone(), error_streak, streak_own));
                 }
-                streak_own &= tools.is_own_tool(&call.name);
-                error_streak += 1;
-            } else {
-                error_streak = 0;
             }
-            if error_streak >= cfg.max_tool_error_streak {
+            if timed_out {
                 not_run(
                     &mut messages,
-                    &calls[i + 1..],
-                    "Not run: the request stopped.",
+                    &calls[k..],
+                    "Not run: the time limit was reached.",
                 );
+                let mut o = outcome(messages, meter, StopReason::TimeLimit, final_text, &last);
+                o.stop_note = Some(time_note());
+                return Ok(o);
+            }
+            if let Some((name, streak, own)) = streak_hit {
+                not_run(&mut messages, &calls[k..], "Not run: the request stopped.");
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
-                o.stop_note = Some(if streak_own {
-                    format!(
-                        "{MODEL_FAILED_PREFIX}{error_streak} tries in a row. A larger model may \
-                         do better: choose another model and try again."
-                    )
+                o.stop_note = Some(if own {
+                    StopNote::ModelFailed { tries: streak }
                 } else {
-                    format!(
-                        "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
-                         Check the tool, then try again.",
-                        shown_name(&call.name)
-                    )
+                    StopNote::tool_errors(streak, &name)
                 });
                 return Ok(o);
             }
+            i = k;
+        }
+        if let Some((at, note, why)) = stop {
+            not_run(&mut messages, &calls[at..], why);
+            let mut o = outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
+            o.stop_note = Some(note);
+            return Ok(o);
         }
     }
     Ok(outcome(
@@ -836,6 +1004,48 @@ async fn run(
         final_text,
         &last,
     ))
+}
+
+/// The most read-only calls of one step that run at the same time.
+const MAX_PARALLEL_READS: usize = 6;
+
+/// How a call of a group ended.
+enum Ran {
+    Done(Result<ToolOutput, CoreError>),
+    /// A read the time limit cut off.
+    TimedOut,
+}
+
+/// Runs `futures` together, calls `each` with an output when its future finishes, and returns
+/// the outputs in the order the futures were given.
+async fn join_each<'a, T>(
+    futures: Vec<BoxFuture<'a, T>>,
+    mut each: impl FnMut(usize, &T),
+) -> Vec<T> {
+    let mut pending: Vec<Option<BoxFuture<'a, T>>> = futures.into_iter().map(Some).collect();
+    let mut done: Vec<Option<T>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (i, (slot, out)) in pending.iter_mut().zip(done.iter_mut()).enumerate() {
+            if let Some(f) = slot {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(v) => {
+                        each(i, &v);
+                        *out = Some(v);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
 }
 
 /// What a model stream's next wait ended with.
@@ -860,6 +1070,21 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
     }
 }
 
+/// What a repeated call gets back instead of running (the result of the first one is
+/// unchanged): steers the model to something different. An artifact tool points at reading
+/// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
+fn repeat_steer(tool: &str, can_view: bool) -> String {
+    if tool.starts_with("artifact_") && can_view {
+        "Not run: an identical call was already made and its result is unchanged. Read the \
+         artifact with artifact_view and make a smaller change."
+            .into()
+    } else {
+        "Not run: an identical call was already made. Don't repeat it: use its result, or try a \
+         different call."
+            .into()
+    }
+}
+
 /// The arguments as text with every object's keys in order, so the same input compares equal
 /// however the model ordered it.
 fn canonical(v: &serde_json::Value) -> String {
@@ -881,20 +1106,42 @@ fn canonical(v: &serde_json::Value) -> String {
     sorted(v).to_string()
 }
 
-/// A tool name as the stop note shows it: the model chose it, so it's cut to a short line.
-fn shown_name(name: &str) -> String {
-    let one_line: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    format!("“{one_line}”")
-}
-
-/// A duration in whole minutes, at least one: "10 minutes", "1 minute".
-fn minutes(d: std::time::Duration) -> String {
-    let m = (d.as_secs() / 60).max(1);
-    if m == 1 {
-        "1 minute".into()
-    } else {
-        format!("{m} minutes")
+/// The arguments with every long text taken out, as [`canonical`] text; `None` when no such
+/// text is there (the exact-repeat check covers that call) or nothing short remains to name it.
+fn near_key(v: &serde_json::Value) -> Option<String> {
+    fn strip(v: &serde_json::Value, cut: &mut bool) -> serde_json::Value {
+        match v {
+            serde_json::Value::String(s) if s.chars().count() > LONG_TEXT_CHARS => {
+                *cut = true;
+                serde_json::Value::Null
+            }
+            serde_json::Value::Object(m) => serde_json::Value::Object(
+                m.iter().map(|(k, x)| (k.clone(), strip(x, cut))).collect(),
+            ),
+            serde_json::Value::Array(a) => {
+                serde_json::Value::Array(a.iter().map(|x| strip(x, cut)).collect())
+            }
+            other => other.clone(),
+        }
     }
+    fn has_short_text(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(_) => true,
+            serde_json::Value::Object(m) => m.values().any(has_short_text),
+            serde_json::Value::Array(a) => a.iter().any(has_short_text),
+            _ => false,
+        }
+    }
+    let mut cut = false;
+    let mut stripped = strip(v, &mut cut);
+    if let serde_json::Value::Object(m) = &mut stripped {
+        for k in CONTENT_KEYS {
+            if m.remove(k).is_some() {
+                cut = true;
+            }
+        }
+    }
+    (cut && has_short_text(&stripped)).then(|| canonical(&stripped))
 }
 
 fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
@@ -915,7 +1162,20 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         tool_call_id: Some(call.id.clone()),
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     }
+}
+
+/// What a tool result adds to the answer: its text at `BYTES_PER_TOKEN`, and `IMAGE_TOKENS`
+/// for each image.
+fn result_tokens(m: &ChatMessage) -> u64 {
+    m.content
+        .iter()
+        .map(|p| match p {
+            ContentPart::Text { text } => text.len() as u64 / BYTES_PER_TOKEN,
+            ContentPart::Image { .. } => IMAGE_TOKENS,
+        })
+        .sum()
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {

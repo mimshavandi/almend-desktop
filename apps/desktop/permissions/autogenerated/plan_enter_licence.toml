@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plan-enter-licence"
+description = "Enables the plan_enter_licence command without any pre-configured scope."
+commands.allow = ["plan_enter_licence"]
+
+[[permission]]
+identifier = "deny-plan-enter-licence"
+description = "Denies the plan_enter_licence command without any pre-configured scope."
+commands.deny = ["plan_enter_licence"]

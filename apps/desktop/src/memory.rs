@@ -56,6 +56,8 @@ pub struct ScopeView {
 pub struct MemoryOverview {
     pub enabled: bool,
     pub remember_automatically: bool,
+    /// Chats with a pay-per-use model may read answers for things to remember.
+    pub from_paid_models: bool,
     /// Everywhere first, then each project by name.
     pub scopes: Vec<ScopeView>,
 }
@@ -233,6 +235,7 @@ pub fn overview(state: &AppState) -> IpcResult<MemoryOverview> {
     Ok(MemoryOverview {
         enabled: s.enabled,
         remember_automatically: s.remember_automatically,
+        from_paid_models: crate::settings::load(&db)?.memory_from_paid_models,
         scopes: page_scopes(&db)?
             .into_iter()
             .map(|(k, label)| ScopeView {
@@ -338,9 +341,15 @@ pub fn set_settings(
     state: &AppState,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     {
         let db = state.db()?;
+        let mut app = crate::settings::load(&db)?;
+        if app.memory_from_paid_models != from_paid_models {
+            app.memory_from_paid_models = from_paid_models;
+            crate::settings::save(&db, &app)?;
+        }
         let old = mem::settings(&db, &Scope::Account)?;
         mem::set_settings(
             &db,
@@ -570,23 +579,10 @@ pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
         }
     }
     Ok(serde_json::json!({
-        "format": "demios.memories.v1",
+        "format": "almend.memories.v1",
         "items": items,
         "entities": entities,
     }))
-}
-
-/// The export holds the person's memories: readable by them only, where the system allows.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(path)?.write_all(bytes)
 }
 
 // ---- commands
@@ -601,9 +597,10 @@ pub async fn set_memory_settings(
     state: AppStateRef<'_>,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     blocking(&state, move |s| {
-        set_settings(s, enabled, remember_automatically)
+        set_settings(s, enabled, remember_automatically, from_paid_models)
     })
     .await
 }
@@ -684,33 +681,22 @@ pub async fn export_memories(
     window: tauri::Window,
     state: AppStateRef<'_>,
 ) -> IpcResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
     let json = blocking(&state, |s| export_json(s)).await?;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title("Export memories")
-        .set_file_name("almend-memories.json")
-        .add_filter("JSON", &["json"])
-        .set_parent(&window)
-        .save_file(move |picked| {
-            let _ = tx.send(picked);
-        });
-    let picked = rx.await.map_err(|_| {
-        IpcError::new(
-            "internal",
-            "The save dialog closed unexpectedly. Try again.",
-        )
-    })?;
-    let Some(path) = picked else {
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export memories",
+        "almend-memories.json",
+        "JSON",
+        &["json"],
+    )
+    .await?
+    else {
         return Ok(None);
     };
-    let path = path
-        .into_path()
-        .map_err(|_| IpcError::invalid("That isn't a place on this computer."))?;
     let text = serde_json::to_string_pretty(&json)
         .map_err(|_| IpcError::new("internal", "Couldn't write the export."))?;
-    write_private(&path, text.as_bytes()).map_err(|e| {
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
         tracing::warn!("memory export: {e}");
         IpcError::new(
             "io",
@@ -822,7 +808,7 @@ mod tests {
         assert!(restore(&st, token).is_err(), "once");
         assert_eq!(list(&st, &MemoryFilter::default()).unwrap().total, 2);
 
-        set_settings(&st, false, false).unwrap();
+        set_settings(&st, false, false, false).unwrap();
         assert_eq!(
             add(&st, input("x", "account")).unwrap_err().code,
             "memory_off"

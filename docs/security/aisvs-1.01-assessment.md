@@ -118,7 +118,7 @@ Almend has a strong structural defence against injected instructions (one quotin
 | v1.01-C3.3.1 | Rollouts with automated rollback triggers | Not applicable | ADR-0003, ADR-0011 | No server-side deployment. A new model is used only when the user picks it. |
 | v1.01-C3.3.2 | Rollback restores complete model state | Not applicable | same | Pinned revisions and files stay on disk until the user deletes them; there is no deployment to roll back. App updates are signed (`docs/releasing.md:81-106`) but are not model state. |
 | v1.01-C3.3.3 | Parallel model versions use isolated runtime state | Not applicable | `docs/adr/0032-inference-queue.md` | One in-process scheduler per person; loaded models do not share mutable state across users. No multi-version serving. |
-| v1.01-C3.4.1 | AI runtime components not shared across dev/test/prod | Not applicable | `docs/adr/0014-demios-node.md` | One user's own machine or own Node; no environments. |
+| v1.01-C3.4.1 | AI runtime components not shared across dev/test/prod | Not applicable | `docs/adr/0014-almend-node.md` | One user's own machine or own Node; no environments. |
 | v1.01-C3.4.2 | Training/fine-tuning environments isolated from production | Not applicable | none | No training or fine-tuning. |
 | v1.01-C3.5.1 | Models used in RLHF are versioned and integrity-verified | Not applicable | none | No RLHF. |
 

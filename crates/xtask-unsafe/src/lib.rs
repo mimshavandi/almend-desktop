@@ -59,6 +59,8 @@ use std::str::FromStr;
 pub const MOBILE: &str = "crates/dn-mobile";
 pub const SANDBOX: &str = "crates/dn-sandbox";
 pub const MODELS: &str = "crates/dn-models";
+/// The address list dn-sandbox depends on; kept free of dependencies.
+pub const NETGUARD: &str = "crates/dn-netguard";
 pub const GUARDED: [&str; 3] = [MOBILE, SANDBOX, MODELS];
 pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
@@ -71,6 +73,7 @@ const WINDOWS_SYS_FEATURES: [(&str, &[&str]); 2] = [
         SANDBOX,
         &[
             "Win32_Foundation",
+            "Win32_System_IO",
             "Win32_System_JobObjects",
             "Win32_System_Threading",
         ],
@@ -108,6 +111,9 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
     (
         SANDBOX,
         &[
+            // dn-netguard: the address list, internal, no unsafe code and no dependencies
+            // (checked below); the lead reviewed it in.
+            "dn-netguard",
             "landlock",
             "rustix",
             "seccompiler",
@@ -125,6 +131,10 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
+            // The free space of one folder's volume, `statvfs` (#1620): the crate dn-sandbox
+            // and dn-skillscan use; owner's approval, 2026-12-26. Its features are not checked
+            // here: they are reviewed in dn-models' manifest and docs/dependencies.md.
+            "rustix",
             // The adapter catalogue (#589): only as a normal dependency (NORMAL_ONLY).
             "rusqlite",
             "serde",
@@ -1034,6 +1044,26 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
         && !(b.as_str() == Some("build.rs") || b.as_bool() == Some(false))
     {
         found.push(format!("{file}: build = {b} must be \"build.rs\" or false"));
+    }
+    if rel == NETGUARD {
+        // Reviewed into dn-sandbox's dependencies on these terms: nothing else may come in
+        // through it unreviewed.
+        for (where_, table) in dependency_tables(&doc) {
+            for name in table.keys() {
+                found.push(format!(
+                    "{file}: [{where_}] {name}: dn-netguard stays dependency-free (dn-sandbox depends on it)"
+                ));
+            }
+        }
+        let inherits = lints
+            .and_then(|l| l.get("workspace"))
+            .and_then(|w| w.as_bool())
+            == Some(true);
+        if !inherits {
+            found.push(format!(
+                "{file}: must take `[lints] workspace = true` (the workspace forbids unsafe code)"
+            ));
+        }
     }
     if GUARDED.contains(&rel) {
         // `[lints.rust]` exactly `unsafe_code = "deny"`: no second spelling (`unsafe-code`)

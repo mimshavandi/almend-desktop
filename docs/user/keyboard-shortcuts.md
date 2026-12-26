@@ -5,6 +5,7 @@ On Windows and Linux, use Ctrl where macOS uses ⌘.
 | Action | macOS | Windows and Linux |
 |---|---|---|
 | New chat | ⌘N | Ctrl+N |
+| Search chats and projects | ⌘K | Ctrl+K |
 | Open Settings | ⌘, | Ctrl+, |
 | Stop the answer | ⌘. | Ctrl+. |
 | Stop everything: every answer and background job | ⇧⌘. | Ctrl+Shift+. |
@@ -26,7 +27,11 @@ The card ignores keys pressed in the first half second after it appears, so a ke
 
 ## In the artifact pane
 
-Press Esc to close the pane, also while the artifact has focus. From inside an artifact, the shortcuts for a new chat, Settings and the sidebar still work; to stop an answer or copy the last one, click into the chat first. See [Artifacts](artifacts.md).
+Press Esc to close the pane, also while the artifact has focus. From inside an artifact, the shortcuts for a new chat, Search, Settings and the sidebar still work; to stop an answer or copy the last one, click into the chat first. See [Artifacts](artifacts.md).
+
+## In search
+
+Type to find chats and projects by their titles and names (message text isn't searched). Up and Down move through the results, Enter opens the one selected, and Esc closes. With nothing typed it lists your latest chats.
 
 ## In Settings
 

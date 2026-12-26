@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discard-incognito-chat"
+description = "Enables the discard_incognito_chat command without any pre-configured scope."
+commands.allow = ["discard_incognito_chat"]
+
+[[permission]]
+identifier = "deny-discard-incognito-chat"
+description = "Denies the discard_incognito_chat command without any pre-configured scope."
+commands.deny = ["discard_incognito_chat"]

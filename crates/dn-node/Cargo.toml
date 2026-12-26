@@ -18,6 +18,10 @@ dn-sync.workspace = true
 dn-relay = { path = "../dn-relay", version = "0.1.0", features = ["client"] }
 # The Node's licence check (ADR-0014 §9a, #377).
 dn-licence.workspace = true
+# The licence service's client (ADR-0041 §4): already in the tree through dn-relay's client.
+reqwest.workspace = true
+url = "2"
+thiserror.workspace = true
 dn-jobs.workspace = true
 dn-plugin-api.workspace = true
 dn-addons.workspace = true

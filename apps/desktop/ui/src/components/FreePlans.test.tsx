@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import { createMockApi } from "../ipc/mock";
 import type { ModelCatalog } from "../ipc/types";
-import { FreePlansCard, hostsLine } from "./FreePlans";
+import { FreePlansChooser, hostsLine } from "./FreePlans";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -20,7 +20,7 @@ async function setup() {
   const view = render(
     <TooltipProvider>
       <ToastProvider>
-        <FreePlansCard api={api} catalog={catalog} onCatalog={(c: ModelCatalog) => (catalog = c)} />
+        <FreePlansChooser api={api} catalog={catalog} onCatalog={(c: ModelCatalog) => (catalog = c)} />
       </ToastProvider>
     </TooltipProvider>,
   );
@@ -28,7 +28,7 @@ async function setup() {
   return { api: api as Api, spies, view };
 }
 
-describe("FreePlansCard", () => {
+describe("FreePlansChooser", () => {
   it("lists the presets with their data use before any key, Gemini last", async () => {
     await setup();
     const radios = screen.getAllByRole("radio");
@@ -103,7 +103,7 @@ describe("the Gemini key row in Providers", () => {
           <ProviderRow
             api={api}
             catalog={catalog}
-            provider={{ id: "gemini", name: "Google Gemini", key: "none" } as never}
+            provider={{ id: "gemini", name: "Google Gemini", key: "none", models_error: null, models_listing: false } as never}
             onCatalog={() => undefined}
           />
         </ToastProvider>

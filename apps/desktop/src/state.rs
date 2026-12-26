@@ -92,6 +92,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
     vec![
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
+        MigrationSet::new("app_chat_thinking", crate::chat_thinking::migrations()),
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
         MigrationSet::new("tool_result", dn_tools::results::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
@@ -214,6 +215,11 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Every reserved run by token, until it ends: unlike `running`, Stop does not remove it, so
+    /// deleting an incognito chat can wait for a stopped run that is still storing its text.
+    alive: Mutex<HashMap<u64, Id>>,
+    /// Chats being deleted for good: no answer can start in them.
+    discarding: Mutex<HashMap<Id, u32>>,
     /// Model calls that belong to no chat (an artifact's), so Stop everything can end them.
     side_calls: Mutex<HashMap<u64, CancelToken>>,
     /// Set while Stop everything runs, so a second one is refused (#1252).
@@ -243,6 +249,8 @@ pub struct AppState {
     data_dir: Option<std::path::PathBuf>,
     /// The sandbox launcher to use; the one next to this program unless a test sets another.
     sandbox_launcher: Option<std::path::PathBuf>,
+    /// Reads the documents attached to chats, in a helper process (#1190).
+    pub docs: dn_docs::Client,
     /// The sandbox for local tool servers (ADR-0021 Amendment A), checked on first use.
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
@@ -267,6 +275,9 @@ pub struct AppState {
     /// dn-jobs' own connection to the app database (its scheduler and held calls). `None`
     /// in tests that don't use jobs.
     pub jobs_db: Option<Arc<Mutex<Connection>>>,
+    /// The connection of the memory pass that reads a finished answer for things to
+    /// remember: its own, so a model call never holds the main one. `None` in most tests.
+    pub memory_db: Option<Arc<Mutex<Connection>>>,
     /// How the main database was opened (ADR-0038); set by `open`. A state made around an
     /// in-memory connection says what is true of a database that was never encrypted.
     pub(crate) protection: crate::data_key::Protection,
@@ -329,6 +340,49 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Removes what the app keeps for chats that have no row any more (not even a deleted one):
+/// their artifacts and attached files. Run at start, before sync, so no chat that is still on
+/// its way in is touched. Best effort: what fails is logged and tried again at the next start.
+///
+/// This deletes for good, so it rests on facts that tests hold: an artifact and an attached file
+/// always name a chat (the columns are NOT NULL; nothing is standalone), a chat in the trash
+/// still has its row (and so keeps its data), artifacts and chat files are never written by sync
+/// or an import ahead of their chat's row, and the folder swept holds chat folders only. If any
+/// of those changes (artifacts in a space or a library, children arriving before the chat), limit
+/// this to chats recorded as incognito before it is used again.
+fn forget_orphaned_chats(
+    conn: &Connection,
+    executor: Option<&dn_tools::Executor>,
+    chat_files: Option<&std::path::Path>,
+) {
+    let mut ids = match dn_artifacts::ArtifactStore::new(conn).conversation_ids() {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("could not look for artifacts of deleted chats: {e}");
+            vec![]
+        }
+    };
+    match crate::chat_files::conversation_ids(conn, chat_files) {
+        Ok(more) => {
+            for id in more {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        Err(e) => tracing::warn!("could not look for files of deleted chats: {e}"),
+    }
+    for id in ids {
+        match store::conversation_exists(conn, id) {
+            Ok(false) => {
+                forget_chat_data(conn, executor, chat_files, id);
+            }
+            Ok(true) => {}
+            Err(e) => tracing::warn!("could not check a chat's data against its chat: {e}"),
+        }
+    }
+}
+
 /// Removes what the app keeps for a chat outside dn-store's tables: its artifacts, its
 /// skill, its knowledge citations, its tool history (unknown writes stay until resolved)
 /// and its "allow for this chat" grants. Keeps going after a failure and returns the parts
@@ -351,6 +405,10 @@ fn forget_chat_data(
     if let Err(e) = crate::skills::forget_chat(conn, id) {
         tracing::warn!("could not forget the skill of a deleted chat: {e}");
         failed.push("its skill");
+    }
+    if let Err(e) = crate::chat_thinking::forget_chat(conn, id) {
+        tracing::warn!("could not forget the thinking level of a deleted chat: {e}");
+        failed.push("its thinking level");
     }
     if let Err(e) = crate::runs::forget_chat(conn, id) {
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
@@ -400,6 +458,7 @@ impl AppState {
         // The registry serves the OpenAI-compatible servers saved in settings.
         if let Ok(s) = settings::load(&conn) {
             models.set_remote_servers(&s.remote_servers);
+            models.set_provider_models(&s.provider_models);
         }
         Self {
             db: Mutex::new(conn),
@@ -417,6 +476,8 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            alive: Mutex::new(HashMap::new()),
+            discarding: Mutex::new(HashMap::new()),
             side_calls: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
             refusing: std::sync::atomic::AtomicBool::new(false),
@@ -431,6 +492,7 @@ impl AppState {
             local_servers: crate::mcp::local_servers_allowed(),
             data_dir: None,
             sandbox_launcher: crate::sandbox::launcher_path(),
+            docs: crate::docs_reader::client(),
             sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
             node: Default::default(),
@@ -442,6 +504,7 @@ impl AppState {
             chat_files: None,
             addons: Default::default(),
             jobs_db: None,
+            memory_db: None,
             protection: crate::data_key::Protection::Plain(
                 crate::data_key::PlainWhy::NotYetEncrypted,
             ),
@@ -531,6 +594,10 @@ impl AppState {
             tracing::info!("marked {n} interrupted answer(s) as cancelled");
         }
         store::purge_deleted(&conn, dn_store::now_ms())?;
+        // Artifacts deleted from the library in an earlier session (their Undo is over).
+        if let Err(e) = dn_artifacts::ArtifactStore::new(&conn).purge_removed() {
+            tracing::warn!("could not delete the artifacts removed earlier: {e}");
+        }
         // Then projects and project files deleted earlier (their chats went just above).
         let project_files = path.parent().map(|d| d.join(crate::projects::FILES_DIR));
         let chat_files = path.parent().map(|d| d.join(crate::chat_files::FILES_DIR));
@@ -586,9 +653,45 @@ impl AppState {
         for (id, _) in &tombstones {
             forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), *id);
         }
+        // And what a chat that no longer exists left anywhere else (a deletion that stopped
+        // half-way, or a run that wrote after it): artifacts and attached files with no chat.
+        forget_orphaned_chats(&conn, Some(&executor), chat_files.as_deref());
         // Content from connected services (ADR-0022): revocations again, then the age sweep.
         let mut conn = conn;
         let saved = settings::load(&conn)?;
+        // The built-in web tools (#369). Search needs a SearXNG address in the settings
+        // (`web_search_url`); without one there is no search tool. If a tool can't be
+        // registered, the log says so.
+        {
+            let search: Option<Arc<dyn dn_web::search::SearchProvider>> = match saved
+                .web_search_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            {
+                None => None,
+                Some(url) => match dn_web::search::client()
+                    .and_then(|c| dn_web::search::Searxng::new(c, url))
+                {
+                    Ok(p) => Some(Arc::new(p)),
+                    Err(e) => {
+                        tracing::warn!("web search isn't available: {e}");
+                        None
+                    }
+                },
+            };
+            match dn_web::Fetcher::new(dn_web::FetcherConfig::default()) {
+                Ok(fetcher) => {
+                    if let Err(e) = executor.add_plugin(
+                        dn_tools::web::WEB_PLUGIN,
+                        dn_tools::web::web_tools(Arc::new(fetcher), search),
+                    ) {
+                        tracing::warn!("the web tools aren't available: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("the web tools aren't available: {e}"),
+            }
+        }
         let n = crate::origins::on_start(&mut conn, &saved)?;
         if n > 0 {
             tracing::info!("removed {n} item(s) of content from connected services");
@@ -621,6 +724,10 @@ impl AppState {
         state.chat_files = chat_files;
         state.data_dir = path.parent().map(std::path::Path::to_path_buf);
         state.jobs_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
+            path,
+            key.as_ref(),
+        )?)));
+        state.memory_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
             path,
             key.as_ref(),
         )?)));
@@ -723,6 +830,37 @@ impl AppState {
         &self.db
     }
 
+    /// After a first start that brought the earlier app's data over: copies the keys that are
+    /// named in that data (tool servers and their sign-ins, remote servers). See
+    /// [`crate::old_install`].
+    pub(crate) fn bring_over_later_keys(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<(), crate::old_install::MoveError> {
+        use dn_secrets::SecretId;
+        let fail = |e: &str| crate::old_install::MoveError(e.to_owned());
+        let settings = self.settings().map_err(|e| fail(&e.message))?;
+        let mut ids: Vec<SecretId> = settings
+            .remote_servers
+            .iter()
+            .map(|r| SecretId::provider(r.key_id()))
+            .collect();
+        let mut mcp = mcp_secret_ids(&settings.mcp_servers);
+        mcp.extend(
+            settings::known_mcp_secret_ids(&*self.db().map_err(|e| fail(&e.message))?)
+                .map_err(|e| fail(&e.to_string()))?,
+        );
+        mcp.sort();
+        mcp.dedup();
+        ids.extend(mcp.into_iter().map(SecretId::mcp));
+        crate::old_install::bring_over_later_keys(
+            dir,
+            &dn_secrets::KeyringStore::new(crate::old_install::OLD_APP_ID),
+            self.keys.store.as_ref(),
+            &ids,
+        )
+    }
+
     /// The folder the app keeps its data in, or `None` for an in-memory state.
     pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
         self.data_dir.as_deref()
@@ -762,6 +900,7 @@ impl AppState {
         s.validate().map_err(IpcError::invalid)?;
         settings::save(&*self.db()?, s)?;
         self.models.set_remote_servers(&s.remote_servers);
+        self.models.set_provider_models(&s.provider_models);
         Ok(())
     }
 
@@ -808,8 +947,14 @@ impl AppState {
                 "An answer is already streaming in this chat.",
             ));
         }
+        // Checked under the same lock `discard_incognito` cancels under, after it has marked the
+        // chat: an answer is either seen by the deletion or refused here.
+        if lock(&self.discarding).contains_key(&conversation_id) {
+            return Err(IpcError::new("busy", "This chat is being deleted."));
+        }
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let cancel = CancelToken::new();
+        lock(&self.alive).insert(token, conversation_id);
         running.insert(
             conversation_id,
             Running {
@@ -828,13 +973,16 @@ impl AppState {
 
     /// Frees the slot if it still belongs to `token`.
     pub fn release(&self, conversation_id: Id, token: u64) {
-        let mut running = lock(&self.running);
-        if running
-            .get(&conversation_id)
-            .is_some_and(|r| r.token == token)
         {
-            running.remove(&conversation_id);
+            let mut running = lock(&self.running);
+            if running
+                .get(&conversation_id)
+                .is_some_and(|r| r.token == token)
+            {
+                running.remove(&conversation_id);
+            }
         }
+        lock(&self.alive).remove(&token);
     }
 
     /// Stops the running answer. The slot is freed at once so a new message can be sent;
@@ -1193,6 +1341,11 @@ impl AppState {
                 failed.push("sync data");
             }
         }
+        // A purchase still waiting for its payment (Settings › Plan).
+        if let Err(e) = self.keys.store.delete(&crate::plan::claim_id()) {
+            tracing::warn!("could not delete the waiting purchase: {e}");
+            keys_ok = false;
+        }
         // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
@@ -1228,6 +1381,7 @@ impl AppState {
                 let r = store::delete_all(&db)
                     .and_then(|()| settings::delete_all(&db))
                     .and_then(|()| crate::skills::delete_all(&db))
+                    .and_then(|()| crate::chat_thinking::delete_all(&db))
                     .and_then(|()| crate::runs::delete_all(&db))
                     .and_then(|()| crate::chat_files::delete_all(&db, self.chat_files_root()));
                 let artifacts = dn_artifacts::ArtifactStore::new(&db).delete_all();
@@ -1237,6 +1391,7 @@ impl AppState {
                 }
                 if r.is_ok() {
                     self.models.set_remote_servers(&[]);
+                    self.models.set_provider_models(&Default::default());
                 }
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");
@@ -1305,6 +1460,200 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// Deletes one incognito chat for good, with everything the app keeps for it: its messages,
+    /// artifacts, attached files, tool history, sources and grants. A running answer is stopped
+    /// and waited for first, so nothing is written after. Anything but an incognito chat is
+    /// refused and left whole. When a part can't be removed the chat itself stays (the next start
+    /// deletes it again), and the error names the parts. Blocking apart from the wait.
+    pub async fn discard_incognito(self: &Arc<Self>, conversation_id: Id) -> IpcResult<()> {
+        self.discard_incognito_waiting(conversation_id, Duration::from_secs(10))
+            .await
+    }
+
+    async fn discard_incognito_waiting(
+        self: &Arc<Self>,
+        conversation_id: Id,
+        wait: Duration,
+    ) -> IpcResult<()> {
+        let this = Arc::clone(self);
+        // Found even when the chat was deleted and is waiting for its purge: it is still here,
+        // with what it kept, until something removes it.
+        let is_incognito = tauri::async_runtime::spawn_blocking(move || {
+            Ok::<_, IpcError>(store::is_incognito_chat(&*this.db()?, conversation_id)?)
+        })
+        .await
+        .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??;
+        if !is_incognito {
+            return Err(IpcError::invalid(
+                "Only an incognito chat is deleted this way.",
+            ));
+        }
+        // No answer can start in the chat from here on (`reserve` refuses it), and the ones
+        // running, stopped by Stop earlier or not, are waited for until they have stored their
+        // last write, so nothing is written after the rows are gone.
+        self.mark_discarding(&[conversation_id]);
+        let result = self.discard_marked(conversation_id, wait).await;
+        self.unmark_discarding(&[conversation_id]);
+        result
+    }
+
+    async fn discard_marked(
+        self: &Arc<Self>,
+        conversation_id: Id,
+        wait: Duration,
+    ) -> IpcResult<()> {
+        if !self.stop_chat_and_wait(conversation_id, wait).await {
+            return Err(IpcError::new(
+                "busy",
+                "The answer is still being stopped. Try again in a moment.",
+            ));
+        }
+        let this = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            let failed = this.forget_purged_chat(conversation_id);
+            if !failed.is_empty() {
+                return Err(IpcError::new(
+                    "failed",
+                    format!(
+                        "Couldn't delete the chat completely: {}. It is deleted again the next time Almend starts.",
+                        failed.join(", ")
+                    ),
+                ));
+            }
+            let db = this.db()?;
+            store::purge_incognito_chat(&db, conversation_id)?;
+            dn_store::checkpoint(&db);
+            Ok(())
+        })
+        .await
+        .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))?
+    }
+
+    /// At quit: deletes every incognito chat left, as [`Self::discard_incognito`] does. Quitting
+    /// never stalls: the whole of it (the database, the runs that are ending, the deletions)
+    /// gets three seconds, and a chat not removed in time stays for the next start.
+    /// Blocking.
+    pub fn discard_incognito_at_exit(&self) {
+        self.discard_incognito_within(Duration::from_secs(3));
+    }
+
+    fn discard_incognito_within(&self, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let ids: Vec<Id> = match self.db_within(left()) {
+            Ok(Some(db)) => match store::incognito_chat_ids(&db) {
+                Ok(ids) => ids,
+                Err(e) => {
+                    tracing::warn!("could not list the incognito chats at quit: {e}");
+                    return;
+                }
+            },
+            Ok(None) => {
+                tracing::warn!(
+                    "the database stayed busy at quit; incognito chats are deleted at the next start"
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+        if ids.is_empty() {
+            return;
+        }
+        // No answer starts in them from here on; the ones running are stopped and waited for
+        // until they have stored their last write, so none lands after its chat is gone.
+        self.mark_discarding(&ids);
+        for id in &ids {
+            self.stop(*id);
+        }
+        while ids.iter().any(|id| self.has_live_run(*id)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // One hold of the database for all of it: what is left is local deletes.
+        match self.db_within(left()) {
+            Ok(Some(db)) => {
+                let mut purged = false;
+                for id in &ids {
+                    if Instant::now() >= deadline {
+                        tracing::warn!("quit ran out of time; the other incognito chats stay");
+                        break;
+                    }
+                    if self.has_live_run(*id) {
+                        tracing::warn!("an answer was still ending at quit; its chat stays");
+                        continue;
+                    }
+                    self.forget_grants_model(*id);
+                    let failed = forget_chat_data(
+                        &db,
+                        self.executor.as_deref(),
+                        self.chat_files_root(),
+                        *id,
+                    );
+                    if !failed.is_empty() {
+                        continue;
+                    }
+                    match store::purge_incognito_chat(&db, *id) {
+                        Ok(_) => purged = true,
+                        Err(e) => tracing::warn!("could not delete an incognito chat at quit: {e}"),
+                    }
+                }
+                // One checkpoint for all of them, and only if there is time: it can wait for
+                // readers on other connections.
+                if purged && Instant::now() < deadline {
+                    dn_store::checkpoint(&db);
+                }
+            }
+            Ok(None) => tracing::warn!(
+                "the database stayed busy at quit; incognito chats are deleted at the next start"
+            ),
+            Err(_) => {}
+        }
+        self.unmark_discarding(&ids);
+    }
+
+    /// Marks chats as being deleted (no answer starts in them). Counted, so two deletions of one
+    /// chat that overlap don't clear each other's mark.
+    fn mark_discarding(&self, ids: &[Id]) {
+        let mut marks = lock(&self.discarding);
+        for id in ids {
+            *marks.entry(*id).or_insert(0) += 1;
+        }
+    }
+
+    fn unmark_discarding(&self, ids: &[Id]) {
+        let mut marks = lock(&self.discarding);
+        for id in ids {
+            if let Some(n) = marks.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    marks.remove(id);
+                }
+            }
+        }
+    }
+
+    /// Whether a run reserved for the chat has not ended: its slot is taken, or it was stopped
+    /// (which frees the slot at once) and is still storing what it wrote.
+    fn has_live_run(&self, conversation_id: Id) -> bool {
+        lock(&self.running).contains_key(&conversation_id)
+            || lock(&self.alive).values().any(|c| *c == conversation_id)
+    }
+
+    /// Cancels the chat's running answer, if any, and waits (up to `timeout`) until it has
+    /// ended. Returns false when it hadn't ended by then.
+    async fn stop_chat_and_wait(&self, conversation_id: Id, timeout: Duration) -> bool {
+        if let Some(r) = lock(&self.running).get(&conversation_id) {
+            r.cancel.cancel();
+        }
+        let deadline = Instant::now() + timeout;
+        while self.has_live_run(conversation_id) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
     }
 
     /// The chat's grants end with it: so does the model they were given under (#878).
@@ -2118,6 +2467,12 @@ mod tests {
                     )
                     .unwrap();
                     crate::skills::set_chat_skill(&c, conv, Some("summarize")).unwrap();
+                    crate::chat_thinking::set_chat_thinking(
+                        &c,
+                        conv,
+                        Some(dn_core::chat::ThinkingLevel::High),
+                    )
+                    .unwrap();
                 }
                 (gone.id, kept.id)
             };
@@ -2134,6 +2489,12 @@ mod tests {
             assert_eq!(arts.list(kept).unwrap().len(), 1);
             assert_eq!(crate::skills::chat_skill(&c, gone).unwrap(), None);
             assert!(crate::skills::chat_skill(&c, kept).unwrap().is_some());
+            assert_eq!(crate::chat_thinking::chat_thinking(&c, gone).unwrap(), None);
+            assert!(
+                crate::chat_thinking::chat_thinking(&c, kept)
+                    .unwrap()
+                    .is_some()
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2186,6 +2547,373 @@ mod tests {
                     .unwrap()
                     .is_empty(),
                 "and its chat-search entry"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stopped_run_still_storing_holds_the_deletion_and_no_answer_starts_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-run-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let chat = st.create_conversation_with(None, true).unwrap();
+            let (token, _cancel) = st.reserve(chat.id).unwrap().into_parts();
+            // The Stop button frees the slot at once; the run is still storing its text.
+            assert!(st.stop(chat.id));
+            assert!(!st.is_generating(chat.id));
+            let (st2, id) = (Arc::clone(&st), chat.id);
+            let deleting = tokio::spawn(async move { st2.discard_incognito(id).await });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !deleting.is_finished(),
+                "the deletion must wait for the run"
+            );
+            assert_eq!(st.reserve(chat.id).err().unwrap().code, "busy");
+            assert!(store::get_conversation(&st.db().unwrap(), chat.id).is_ok());
+            // The run ends: now the chat goes.
+            st.release(chat.id, token);
+            deleting.await.unwrap().unwrap();
+            assert!(store::get_conversation(&st.db().unwrap(), chat.id).is_err());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An incognito chat with a message and an artifact in it.
+    fn secret_chat_with_an_artifact(st: &AppState) -> Id {
+        let chat = st.create_conversation_with(None, true).unwrap();
+        let db = st.db().unwrap();
+        store::add_message(
+            &db,
+            chat.id,
+            store::NewMessage::user_text("party at Lisbon"),
+        )
+        .unwrap();
+        dn_artifacts::ArtifactStore::new(&db)
+            .create(
+                chat.id,
+                &dn_core::artifact::ArtifactType::Html,
+                "Invite",
+                "<p>party</p>",
+                &[],
+                &[],
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        chat.id
+    }
+
+    fn artifacts_of(st: &AppState, chat: Id) -> usize {
+        dn_artifacts::ArtifactStore::new(&st.db().unwrap())
+            .list(chat)
+            .unwrap()
+            .len()
+    }
+
+    #[test]
+    fn quit_does_not_wait_for_a_busy_database_and_the_chat_stays_for_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("dn-app-quit-busy-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = secret_chat_with_an_artifact(&st);
+            let held = st.db().unwrap();
+            let started = Instant::now();
+            st.discard_incognito_within(Duration::from_millis(150));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "quit must not hang"
+            );
+            drop(held);
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_ok());
+            assert_eq!(artifacts_of(&st, chat), 1);
+            // Not busy: it goes.
+            st.discard_incognito_within(Duration::from_secs(3));
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_err());
+            assert_eq!(artifacts_of(&st, chat), 0);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quit_waits_for_a_streaming_answer_to_end_and_keeps_the_chat_if_it_does_not() {
+        let dir = std::env::temp_dir().join(format!("dn-app-quit-run-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = secret_chat_with_an_artifact(&st);
+            let (token, _cancel) = st.reserve(chat).unwrap().into_parts();
+            // The answer doesn't end in time: nothing of the chat is deleted under it.
+            st.discard_incognito_within(Duration::from_millis(150));
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_ok());
+            assert_eq!(artifacts_of(&st, chat), 1);
+            // It ends while quit waits: then the chat goes, with its artifact.
+            let (st2, ended) = (Arc::clone(&st), chat);
+            let run = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                st2.release(ended, token);
+            });
+            st.discard_incognito_within(Duration::from_secs(5));
+            run.join().unwrap();
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_err());
+            assert_eq!(artifacts_of(&st, chat), 0);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_deleted_incognito_chat_still_waiting_for_its_purge_is_discarded_too() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-soft-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = secret_chat_with_an_artifact(&st);
+            store::delete_conversation(&st.db().unwrap(), chat).unwrap();
+            st.discard_incognito(chat).await.unwrap();
+            assert!(
+                store::incognito_chat_ids(&st.db().unwrap())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(artifacts_of(&st, chat), 0);
+            // A chat with no row at all is not found (the page counts that as deleted).
+            let err = st.discard_incognito(chat).await.unwrap_err();
+            assert_eq!(err.code, "not_found");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_deletions_of_one_chat_do_not_clear_each_others_mark() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-marks-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = st.create_conversation_with(None, true).unwrap().id;
+            st.mark_discarding(&[chat]);
+            st.mark_discarding(&[chat]);
+            st.unmark_discarding(&[chat]);
+            assert_eq!(st.reserve(chat).err().unwrap().code, "busy");
+            st.unmark_discarding(&[chat]);
+            assert!(st.reserve(chat).is_ok());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_removed_keeps_the_chat_and_says_which() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-fail-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = secret_chat_with_an_artifact(&st);
+            st.db()
+                .unwrap()
+                .execute_batch("DROP TABLE app_chat_files")
+                .unwrap();
+            let err = st.discard_incognito(chat).await.unwrap_err();
+            assert_eq!(err.code, "failed");
+            assert!(err.message.contains("attached files"), "{}", err.message);
+            // The chat and its messages stay (the next start deletes it again).
+            let db = st.db().unwrap();
+            assert!(store::get_conversation(&db, chat).is_ok());
+            assert_eq!(store::list_messages(&db, chat).unwrap().len(), 1);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stopped_run_that_never_ends_leaves_the_chat_and_reports_busy() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-busy-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = secret_chat_with_an_artifact(&st);
+            let (token, _cancel) = st.reserve(chat).unwrap().into_parts();
+            let err = st
+                .discard_incognito_waiting(chat, Duration::from_millis(100))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "busy");
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_ok());
+            // The deletion lets go of the chat: once the run has ended, it can be tried again.
+            st.release(chat, token);
+            st.discard_incognito(chat).await.unwrap();
+            assert!(store::get_conversation(&st.db().unwrap(), chat).is_err());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_up_removes_artifacts_of_chats_that_no_longer_exist_and_only_those() {
+        let dir = std::env::temp_dir().join(format!("dn-app-orphans-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let (gone, kept) = {
+            let c = dn_store::open(&path, &migration_sets()).unwrap();
+            let gone = store::create_conversation(&c, "gone").unwrap().id;
+            let kept = store::create_conversation(&c, "kept").unwrap().id;
+            let arts = dn_artifacts::ArtifactStore::new(&c);
+            for chat in [gone, kept] {
+                arts.create(
+                    chat,
+                    &dn_core::artifact::ArtifactType::Html,
+                    "Doc",
+                    "<p>x</p>",
+                    &[],
+                    &[],
+                    &dn_artifacts::OpContext::model(None),
+                )
+                .unwrap();
+            }
+            // The chat's row is gone, its artifact is not (a deletion that stopped half-way).
+            c.execute(
+                "DELETE FROM store_conversations WHERE id = ?1",
+                [gone.to_string()],
+            )
+            .unwrap();
+            (gone, kept)
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            assert_eq!(artifacts_of(&st, gone), 0);
+            assert_eq!(artifacts_of(&st, kept), 1);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_removes_attached_files_and_stray_folders_of_chats_that_no_longer_exist() {
+        let dir = std::env::temp_dir().join(format!("dn-app-orphan-files-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let root = st.chat_files_root().unwrap().to_path_buf();
+            let (gone, kept) = (
+                st.create_conversation().unwrap().id,
+                st.create_conversation().unwrap().id,
+            );
+            let csv = dir.join("t.csv");
+            std::fs::write(&csv, b"a\n1\n").unwrap();
+            for chat in [gone, kept] {
+                crate::chat_files::add(&st, chat, std::slice::from_ref(&csv)).unwrap();
+            }
+            // A folder whose rows were deleted but whose copies were not.
+            let stray = Id::new();
+            std::fs::create_dir_all(root.join(stray.to_string())).unwrap();
+            std::fs::write(root.join(stray.to_string()).join("copy"), b"x").unwrap();
+            st.db()
+                .unwrap()
+                .execute(
+                    "DELETE FROM store_conversations WHERE id = ?1",
+                    [gone.to_string()],
+                )
+                .unwrap();
+            forget_orphaned_chats(&st.db().unwrap(), None, Some(&root));
+            let db = st.db().unwrap();
+            assert!(crate::chat_files::list(&db, gone).unwrap().is_empty());
+            assert!(!root.join(gone.to_string()).exists());
+            assert!(!root.join(stray.to_string()).exists());
+            assert_eq!(crate::chat_files::list(&db, kept).unwrap().len(), 1);
+            assert!(root.join(kept.to_string()).exists());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_keeps_what_belongs_to_a_chat_in_the_trash_or_in_a_project() {
+        let dir = std::env::temp_dir().join(format!("dn-app-orphan-keep-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let root = st.chat_files_root().unwrap().to_path_buf();
+            let trashed = secret_chat_with_an_artifact(&st);
+            let project = dn_store::project::create_project(&st.db().unwrap(), "P")
+                .unwrap()
+                .id;
+            let in_project = st.create_conversation_in(Some(project)).unwrap().id;
+            // Files can't be attached in an incognito chat, so the trashed chat with files is
+            // an ordinary one.
+            let trashed_with_files = st.create_conversation().unwrap().id;
+            let csv = dir.join("t.csv");
+            std::fs::write(&csv, b"a\n1\n").unwrap();
+            for chat in [trashed_with_files, in_project] {
+                crate::chat_files::add(&st, chat, std::slice::from_ref(&csv)).unwrap();
+            }
+            for chat in [trashed, trashed_with_files] {
+                store::delete_conversation(&st.db().unwrap(), chat).unwrap();
+            }
+            forget_orphaned_chats(&st.db().unwrap(), None, Some(&root));
+            // Deleted chats wait in the trash with everything they have; nothing is touched.
+            assert_eq!(artifacts_of(&st, trashed), 1);
+            let db = st.db().unwrap();
+            assert_eq!(
+                crate::chat_files::list(&db, trashed_with_files)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(crate::chat_files::list(&db, in_project).unwrap().len(), 1);
+            assert!(root.join(trashed_with_files.to_string()).exists());
+            assert!(root.join(in_project.to_string()).exists());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn leaving_deletes_an_incognito_chat_with_what_it_kept_and_never_another_chat() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let secret = st.create_conversation_with(None, true).unwrap();
+            let other_secret = st.create_conversation_with(None, true).unwrap();
+            let kept = st.create_conversation_with(None, false).unwrap();
+            {
+                let db = st.db().unwrap();
+                let arts = dn_artifacts::ArtifactStore::new(&db);
+                let ctx = dn_artifacts::OpContext::model(None);
+                let html = dn_core::artifact::ArtifactType::Html;
+                for conv in [secret.id, other_secret.id, kept.id] {
+                    store::add_message(&db, conv, store::NewMessage::user_text("party at Lisbon"))
+                        .unwrap();
+                    arts.create(conv, &html, "Invite", "<p>party</p>", &[], &[], &ctx)
+                        .unwrap();
+                }
+            }
+            // Any other chat is refused and stays whole.
+            let err = st.discard_incognito(kept.id).await.unwrap_err();
+            assert_eq!(err.code, "invalid_input");
+            {
+                let db = st.db().unwrap();
+                assert!(store::get_conversation(&db, kept.id).is_ok());
+                assert_eq!(store::list_messages(&db, kept.id).unwrap().len(), 1);
+            }
+            // An incognito chat goes with its messages and artifacts; the other one stays.
+            st.discard_incognito(secret.id).await.unwrap();
+            {
+                let db = st.db().unwrap();
+                assert!(store::get_conversation(&db, secret.id).is_err());
+                let arts = dn_artifacts::ArtifactStore::new(&db);
+                assert!(arts.list(secret.id).unwrap().is_empty());
+                assert_eq!(arts.list(other_secret.id).unwrap().len(), 1);
+                assert_eq!(arts.list(kept.id).unwrap().len(), 1);
+            }
+            // A chat that is gone can't be discarded again.
+            assert!(st.discard_incognito(secret.id).await.is_err());
+            // At quit every incognito chat left goes, and no other.
+            st.discard_incognito_at_exit();
+            let db = st.db().unwrap();
+            assert!(store::get_conversation(&db, other_secret.id).is_err());
+            assert!(store::get_conversation(&db, kept.id).is_ok());
+            assert!(
+                dn_artifacts::ArtifactStore::new(&db)
+                    .list(other_secret.id)
+                    .unwrap()
+                    .is_empty()
             );
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2733,6 +3461,10 @@ mod tests {
             let (tx_busy, busy) = std::sync::mpsc::channel();
             *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
             exec.set_activity_busy_handler_for_test(tell_busy);
+            // The row's retry budget (5 s from when it is queued) is not what this test
+            // measures: a loaded runner can starve the writer thread past it, and the row is
+            // then counted unrecorded, as it should be (#1410).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             for i in 0..CALLS {
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
@@ -2753,8 +3485,15 @@ mod tests {
             *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
             // The lock was let go within each row's budget: all written, none counted.
+            // Written or counted, never lost; then, with the long budget, all written.
+            let unrecorded = exec.activity_unrecorded() as i64;
+            assert_eq!(
+                written + unrecorded,
+                CALLS as i64,
+                "written {written}, unrecorded {unrecorded}"
+            );
             assert_eq!(written, CALLS as i64);
-            assert_eq!(exec.activity_unrecorded(), 0);
+            assert_eq!(unrecorded, 0);
             let probes: i64 = st
                 .db()
                 .unwrap()

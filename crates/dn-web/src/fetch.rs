@@ -9,7 +9,7 @@
 //! - **Caps:** a total time limit, and a size limit enforced while the body streams in (a
 //!   larger page is refused, never cut silently). Only text types the extractor reads are
 //!   accepted: HTML, XHTML, plain text and markdown.
-//! - **Etiquette:** an honest user agent naming Demios, and per host at most
+//! - **Etiquette:** an honest user agent naming Almend, and per host at most
 //!   [`FetcherConfig::per_host_concurrent`] requests at once and one start per
 //!   [`FetcherConfig::per_host_interval`].
 //!
@@ -24,7 +24,7 @@ use std::time::Duration;
 /// The fetcher's limits.
 #[derive(Clone, Debug)]
 pub struct FetcherConfig {
-    /// Sent with every request: names Demios and where to read about it.
+    /// Sent with every request: names Almend and where to read about it.
     pub user_agent: String,
     /// The most time one fetch may take, redirects and body included.
     pub timeout: Duration,

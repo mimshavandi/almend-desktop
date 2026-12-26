@@ -1,7 +1,7 @@
 //! The signed, offline licence file (ADR-0013 §6, ADR-0014 §9a).
 //!
 //! A licence is a small JSON file: who it's for, what it includes, what kind it is and when
-//! it ends, signed with Ed25519 by Demios. This crate reads and checks it on the device.
+//! it ends, signed with Ed25519 by Almend. This crate reads and checks it on the device.
 //! There is no network code here: nothing is sent anywhere, at any time.
 //!
 //! # The file (format 1)
@@ -31,6 +31,13 @@
 //! - Unknown fields are refused, in the envelope and in the payload. A newer format is
 //!   refused with a message, never half-read.
 //!
+//! # Format 2 (ADR-0041)
+//!
+//! A licence from the licence service is signed by a short-lived issuing key, and carries that
+//! key's certificate in `cert`, signed by a root key in [`TRUSTED`]. [`verify`] checks the
+//! chain, the certificate's dates and caps, and [`REVOKED_KEYS`]; withdrawals a device has
+//! learned are checked with [`Withdrawals::check`]. See [`chain`].
+//!
 //! # Time
 //!
 //! The caller passes the time, and keeps the latest time it has seen. A clock that went back
@@ -42,12 +49,21 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The file format this version reads and writes.
+pub mod chain;
+
+pub use chain::{
+    CertBody, IssuingKey, ListError, REVOKED_KEYS, RevocationBody, WithdrawalBody, Withdrawals,
+};
+
+/// The format of a licence signed by a root key.
 pub const FORMAT: u32 = 1;
+
+/// The format of a licence signed by an issuing key, with its certificate (ADR-0041 §3).
+pub const FORMAT_CERTIFIED: u32 = 2;
 
 /// Signed in front of the canonical payload, so a licence signature is never valid for
 /// anything else the same key might sign.
-pub const SIGNING_LABEL: &[u8] = b"demios-licence/1\n";
+pub const SIGNING_LABEL: &[u8] = b"almend-licence/1\n";
 
 /// The entitlement for the Almend Node (`dn node run`, `dn node pair`).
 pub const NODE: &str = "node";
@@ -67,8 +83,9 @@ pub struct PublicKey {
     pub ed25519: [u8; 32],
 }
 
-/// The keys this build trusts. Only the public halves: the signing keys stay with the owner,
-/// outside every repository (#377).
+/// The root keys this build trusts. Only the public halves: the signing keys stay with the
+/// owner, offline, outside every repository (#377). A root signs licences itself (format 1)
+/// or certifies issuing keys (format 2, ADR-0041).
 pub const TRUSTED: &[PublicKey] = &[PublicKey {
     id: "2026-1",
     ed25519: [
@@ -79,14 +96,14 @@ pub const TRUSTED: &[PublicKey] = &[PublicKey {
 }];
 
 /// What a licence is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// A time-limited trial.
     Trial,
     /// A founding-member licence.
     Founding,
-    /// A For teams licence. The name `pro` stays in signed licence files, so they still read.
+    /// An Almend Mesh licence. The name `pro` stays in signed licence files, so they still read.
     Pro,
     /// A hand-signed licence for the alpha.
     Alpha,
@@ -103,7 +120,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
-    /// Demios's id for this licence, for a refresh the person asks for.
+    /// Almend's id for this licence, for a refresh the person asks for.
     pub issue_id: String,
     /// Who it is for, shown as plain text.
     pub licensee: String,
@@ -122,6 +139,8 @@ pub struct Payload {
 pub struct Licence {
     /// The id of the key that signed it.
     pub key: String,
+    /// The issuing key's id for a format 2 licence; `None` when a root signed it.
+    pub issuing_key: Option<String>,
     pub payload: Payload,
 }
 
@@ -131,6 +150,9 @@ pub struct Licence {
 struct Envelope {
     format: u32,
     key: String,
+    /// The issuing key's certificate, in format 2 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cert: Option<Value>,
     payload: Value,
     signature: String,
 }
@@ -150,40 +172,80 @@ pub enum LicenceError {
     /// licence was made.
     #[error("this computer's clock is behind. Check your computer's date and time")]
     ClockBehind,
+    /// The issuing key's certificate in a format 2 file doesn't check out.
+    #[error("the certificate of the key that signed it isn't valid ({0})")]
+    Certificate(String),
+    /// The issuing key wasn't allowed to sign this licence.
+    #[error("the key that signed it wasn't allowed to ({0})")]
+    NotCovered(String),
+    /// Withdrawn (a refund, a replacement) or signed by a revoked issuing key.
+    #[error(
+        "it was withdrawn, for example after a refund or a replacement. Restore your purchase to get your current licence"
+    )]
+    Withdrawn,
 }
 
-/// Reads `file` and checks its signature with `keys` (normally [`TRUSTED`]). The dates are
-/// checked separately, by [`Licence::status`].
+/// [`verify`], then [`Withdrawals::check`]: the whole check of ADR-0041 §3, for every caller
+/// that holds a withdrawal list (the Node does).
+pub fn verify_with(
+    file: &[u8],
+    keys: &[PublicKey],
+    withdrawals: &Withdrawals,
+) -> Result<Licence, LicenceError> {
+    let licence = verify(file, keys)?;
+    withdrawals.check(&licence)?;
+    Ok(licence)
+}
+
+/// Reads `file` and checks its signature with `keys` (normally [`TRUSTED`]), and for format 2
+/// the certificate, its caps and [`REVOKED_KEYS`]. It doesn't know withdrawals a device has
+/// learned: use [`verify_with`] where a list is kept. The dates are checked separately, by
+/// [`Licence::status`].
 pub fn verify(file: &[u8], keys: &[PublicKey]) -> Result<Licence, LicenceError> {
     if file.len() > MAX_FILE_BYTES {
         return Err(damaged("too large"));
     }
     let envelope: Envelope = serde_json::from_slice(file).map_err(|e| damaged(&format!("{e}")))?;
-    if envelope.format != FORMAT {
-        return Err(if envelope.format > FORMAT {
-            LicenceError::NewerFormat(envelope.format)
-        } else {
-            damaged("unknown format")
-        });
-    }
-    let key = keys
-        .iter()
-        .find(|k| k.id == envelope.key)
-        .ok_or_else(|| LicenceError::UnknownKey(envelope.key.clone()))?;
-    let signature = hex(&envelope.signature).ok_or(LicenceError::Signature)?;
-    if signature.len() != 64 {
-        return Err(LicenceError::Signature);
-    }
-    let mut signed = SIGNING_LABEL.to_vec();
-    canonical(&envelope.payload, &mut signed)?;
-    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, key.ed25519)
-        .verify(&signed, &signature)
-        .map_err(|_| LicenceError::Signature)?;
+    let issuer = match (envelope.format, &envelope.cert) {
+        (FORMAT, None) => None,
+        (FORMAT_CERTIFIED, Some(cert)) => {
+            let issuer = chain::verify_cert(cert, keys)?;
+            if issuer.id != envelope.key {
+                return Err(LicenceError::Certificate(
+                    "it belongs to another key".to_owned(),
+                ));
+            }
+            Some(issuer)
+        }
+        (FORMAT, Some(_)) => return Err(damaged("a certificate in a format 1 file")),
+        (FORMAT_CERTIFIED, None) => return Err(damaged("no certificate")),
+        (f, _) if f > FORMAT_CERTIFIED => return Err(LicenceError::NewerFormat(f)),
+        _ => return Err(damaged("unknown format")),
+    };
+    let public = match &issuer {
+        Some(i) => i.ed25519,
+        None => {
+            keys.iter()
+                .find(|k| k.id == envelope.key)
+                .ok_or_else(|| LicenceError::UnknownKey(envelope.key.clone()))?
+                .ed25519
+        }
+    };
+    chain::check_signature(
+        SIGNING_LABEL,
+        &envelope.payload,
+        &envelope.signature,
+        &public,
+    )?;
     let payload: Payload =
         serde_json::from_value(envelope.payload).map_err(|e| damaged(&format!("{e}")))?;
+    if let Some(i) = &issuer {
+        i.covers(payload.kind, payload.issued_at, payload.expires_at)?;
+    }
     validate(&payload)?;
     Ok(Licence {
         key: envelope.key,
+        issuing_key: issuer.map(|i| i.id),
         payload,
     })
 }
@@ -204,12 +266,46 @@ pub fn write_file(payload: &Payload, key: &str, signature: &[u8]) -> Result<Stri
     if signature.len() != 64 {
         return Err(LicenceError::Signature);
     }
-    let envelope = Envelope {
+    envelope_text(Envelope {
         format: FORMAT,
         key: key.to_owned(),
+        cert: None,
         payload: serde_json::to_value(payload).map_err(|e| damaged(&format!("{e}")))?,
-        signature: signature.iter().map(|b| format!("{b:02x}")).collect(),
-    };
+        signature: chain::to_hex(signature),
+    })
+}
+
+/// The format 2 licence file for `payload`, signed by the issuing key that `cert` (its
+/// certificate's text) certifies, with the 64-byte `signature` over [`signing_bytes`]. For the
+/// licence service; the app never signs. The certificate is not checked here: [`verify`] does
+/// that, and the service checks its own file before it hands it out.
+pub fn write_certified_file(
+    payload: &Payload,
+    cert: &str,
+    signature: &[u8],
+) -> Result<String, LicenceError> {
+    validate(payload)?;
+    if signature.len() != 64 {
+        return Err(LicenceError::Signature);
+    }
+    let cert: Value =
+        serde_json::from_str(cert).map_err(|e| LicenceError::Certificate(format!("{e}")))?;
+    let key = cert
+        .get("body")
+        .and_then(|b| b.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| LicenceError::Certificate("no key id".to_owned()))?
+        .to_owned();
+    envelope_text(Envelope {
+        format: FORMAT_CERTIFIED,
+        key,
+        cert: Some(cert),
+        payload: serde_json::to_value(payload).map_err(|e| damaged(&format!("{e}")))?,
+        signature: chain::to_hex(signature),
+    })
+}
+
+fn envelope_text(envelope: Envelope) -> Result<String, LicenceError> {
     let mut text = serde_json::to_string_pretty(&envelope).map_err(|e| damaged(&format!("{e}")))?;
     text.push('\n');
     Ok(text)
@@ -376,5 +472,7 @@ fn hex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod tests;
