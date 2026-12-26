@@ -73,6 +73,7 @@ const COMMANDS: &[&str] = &[
     "set_chat_thinking",
     "set_chat_model",
     "restore_conversation",
+    "discard_incognito_chat",
     "list_projects",
     "create_project",
     "update_project",

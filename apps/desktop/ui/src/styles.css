@@ -317,6 +317,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 /* ---------- chat ---------- */
 .main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--dn-color-bg); }
 .approval-elsewhere { padding: var(--dn-space-2) var(--dn-space-6) 0; }
+.incognito-banner { padding: var(--dn-space-2) var(--dn-space-6) 0; }
 .chat { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 .messages { overflow-y: auto; padding: var(--dn-space-6) var(--dn-space-6) var(--dn-space-4); }
 .column { max-width: var(--dn-chat-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: var(--dn-space-5); }
@@ -932,6 +933,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- project home, Projects page, pins (#1141) ---------- */
 .conv-tag { margin-left: var(--dn-space-1); font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 .conv-open .conv-title { overflow: hidden; text-overflow: ellipsis; }
+.conv-incognito { vertical-align: -0.15em; margin-right: var(--dn-space-1); }
 .group-empty .linklike {
   background: none; border: 0; padding: 0; cursor: pointer; font: inherit;
   color: var(--dn-color-accent-text); text-decoration: underline; text-underline-offset: 2px;
