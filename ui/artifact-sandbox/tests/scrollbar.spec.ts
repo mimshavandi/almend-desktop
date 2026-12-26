@@ -13,13 +13,31 @@ const kinds: unknown[] = [{ kind: "html" }, { kind: "react" }, { kind: "svg" }, 
 const rule = (html: string): string => /<style id="dn-scrollbar">([^<]*)<\/style>/.exec(html)?.[1] ?? "";
 
 test("every kind of document carries the scroll bar colour from the token, in both themes", () => {
-  for (const type of kinds) {
+  const paper = (type: unknown): boolean => !["html", "react"].includes((type as { kind: string }).kind);
+  for (const type of kinds.filter((k) => !paper(k))) {
     const sys = rule(build(type, "x", rt, { nonce: "n" }));
     expect(sys, JSON.stringify(type)).toContain(`scrollbar-color:${tokens.color.light.scrollbar} transparent`);
     expect(sys, JSON.stringify(type)).toContain(`@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${tokens.color.dark.scrollbar} transparent}}`);
     expect(rule(build(type, "x", rt, { nonce: "n", theme: "dark" }))).toBe(`:where(:root){scrollbar-color:${tokens.color.dark.scrollbar} transparent}`);
     expect(rule(build(type, "x", rt, { nonce: "n", theme: "light" }))).toBe(`:where(:root){scrollbar-color:${tokens.color.light.scrollbar} transparent}`);
   }
+});
+
+test("a typed (paper) document keeps the light scroll bar in a dark app", () => {
+  for (const type of kinds.filter((k) => !["html", "react"].includes((k as { kind: string }).kind))) {
+    for (const theme of [undefined, "dark", "light"]) {
+      expect(rule(build(type, "x", rt, { nonce: "n", ...(theme && { theme }) })), JSON.stringify(type)).toBe(`:where(:root){scrollbar-color:${tokens.color.light.scrollbar} transparent}`);
+    }
+  }
+});
+
+test("with no page CSS the root carries the token colour (engines that support it)", async ({ page }) => {
+  await openDemo(page);
+  test.skip(!(await page.evaluate(() => CSS.supports("scrollbar-color", "red blue"))), "no scrollbar-color in this engine");
+  await show(page, { kind: "html" }, `<p id="p">x</p>`);
+  await expect(frame(page).locator("#p")).toBeAttached();
+  const c = await frame(page).locator("html").evaluate((e) => getComputedStyle(e).scrollbarColor);
+  expect(c).toMatch(/^rgb\(\d+, \d+, \d+\) (rgba\(0, 0, 0, 0\)|transparent)$/);
 });
 
 test("it exposes no new variable to the page (the exposed set is fixed)", () => {
