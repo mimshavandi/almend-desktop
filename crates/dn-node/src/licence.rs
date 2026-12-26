@@ -291,8 +291,10 @@ pub enum SubscriptionState {
 /// What the licence service answers to a refresh.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RefreshAnswer {
-    /// The newest licence file for the subscription.
-    pub licence: String,
+    /// The newest licence file for the subscription. None for a refunded or withdrawn licence
+    /// that hasn't ended: the service doesn't hand those out again.
+    #[serde(default)]
+    pub licence: Option<String>,
     /// The withdrawal list, as JSON.
     pub withdrawals: serde_json::Value,
     pub state: SubscriptionState,
@@ -404,13 +406,28 @@ fn keep_refresh(
     store
         .set(&subscription_id(), &Secret::new(facts))
         .map_err(|e| format!("couldn't keep the subscription's state in the secret store: {e}"))?;
+    let Some(licence) = answer.licence.as_deref() else {
+        // Only a refunded or withdrawn licence comes without a file, and it has ended.
+        if answer.state != SubscriptionState::Ended {
+            return Err(
+                "The list of withdrawn licences was updated, but the licence service sent no \
+                 licence for a subscription that hasn't ended."
+                    .into(),
+            );
+        }
+        return Ok(
+            "The list of withdrawn licences and the subscription's state were updated. The \
+             licence service sent no licence."
+                .into(),
+        );
+    };
     let current = store
         .get(&licence_id())
         .map_err(|e| format!("the secret store couldn't be read ({e})"))?;
-    if current.as_ref().map(|t| t.expose().trim()) == Some(answer.licence.trim()) {
+    if current.as_ref().map(|t| t.expose().trim()) == Some(licence.trim()) {
         return Ok("The licence is up to date.".into());
     }
-    keep_checked(store, keys, &answer.licence, now, recorded).map_err(|e| {
+    keep_checked(store, keys, licence, now, recorded).map_err(|e| {
         format!("The list of withdrawn licences and the subscription's state were updated. {e}")
     })
 }
@@ -887,7 +904,7 @@ mod tests {
 
     fn answer(licence: &str, withdrawn: &[&str]) -> RefreshAnswer {
         RefreshAnswer {
-            licence: licence.to_owned(),
+            licence: Some(licence.to_owned()),
             withdrawals: test_key::withdrawals(withdrawn, T0),
             state: SubscriptionState::Active,
             renews_at: Some(T0 + 300 * DAY),
@@ -905,6 +922,44 @@ mod tests {
         let err = add(&store, test_key::keys(), &trial, T0, None).unwrap_err();
         assert!(err.contains("before the licence in use"), "{err}");
         assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), year);
+    }
+
+    /// A refund answered with no file: the list still arrives, and the licence in use stops.
+    #[test]
+    fn a_refresh_without_a_licence_still_brings_the_withdrawals() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        let ended = RefreshAnswer {
+            licence: None,
+            state: SubscriptionState::Ended,
+            renews_at: None,
+            ..answer(&file, &["P-1"])
+        };
+        let parsed: RefreshAnswer = serde_json::from_value(serde_json::json!({
+            "withdrawals": ended.withdrawals, "state": "ended"
+        }))
+        .unwrap();
+        assert_eq!(parsed, ended);
+        let said = apply_refresh(&store, test_key::keys(), &parsed, T0 + DAY, None).unwrap();
+        assert!(said.ends_with("sent no licence."), "{said}");
+        assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), file);
+        let status = check(&store, test_key::keys(), T0 + DAY, None);
+        assert!(
+            matches!(&status, Status::Unusable { reason } if reason.contains("withdrawn")),
+            "{status:?}"
+        );
+        assert_eq!(
+            subscription(&store).unwrap().unwrap().state,
+            SubscriptionState::Ended
+        );
+        // No file for a subscription that hasn't ended is an error, not a refresh.
+        let odd = RefreshAnswer {
+            licence: None,
+            ..answer(&file, &[])
+        };
+        let err = apply_refresh(&store, test_key::keys(), &odd, T0 + DAY, None).unwrap_err();
+        assert!(err.contains("sent no licence"), "{err}");
     }
 
     #[test]
