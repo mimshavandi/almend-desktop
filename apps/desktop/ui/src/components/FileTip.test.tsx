@@ -29,8 +29,9 @@ describe("FileTip as a button (Settings, the download list)", () => {
   it("opens its tooltip on a click (Enter or Space) and closes it on Esc, leaving focus on the button", async () => {
     render(tip());
     const b = screen.getByRole("button", { name: /About this file/ });
+    // Tab focus opens it already; Enter (a click without a pointer) must keep it open, not close it.
     b.focus();
-    // A real Enter on a button is a click; a keyboard focus alone also opens it.
+    await screen.findByRole("tooltip");
     fireEvent.click(b);
     const t = await screen.findByRole("tooltip");
     expect(t.textContent).toContain("GGUF · Q4_K_M (4-bit, medium)");
@@ -59,6 +60,30 @@ describe("FileTip in a menu row", () => {
     fireEvent.click(icon);
     expect(onPick).not.toHaveBeenCalled();
     expect((await screen.findByRole("tooltip")).textContent).toContain("File size");
+  });
+
+  it("does not open a row's tooltip because the pointer moved over it, and Esc closes the tooltip before the menu", async () => {
+    const onMenuKey = vi.fn();
+    render(
+      <div role="menu" onKeyDown={onMenuKey}>
+        <div role="menuitemradio" aria-checked="false" tabIndex={0} aria-describedby="t4" data-testid="row">
+          Qwen3 30B A3B
+          <FileTip kind="menu" id="t4" label="" details={details} />
+        </div>
+      </div>,
+    );
+    const row = screen.getByTestId("row");
+    fireEvent.pointerMove(row);
+    row.focus();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    row.blur();
+    // The arrow keys then open it, and Esc closes only the tooltip.
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    row.focus();
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    fireEvent.keyDown(document.activeElement ?? row, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("opens the row's tooltip after the keyboard rests on the row for a moment", async () => {

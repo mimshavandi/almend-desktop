@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FitView } from "./ipc/types";
-import { compareSentence, describeQuant, detailsText, fileDetails, plainLabels, runsOn, type FileCopy } from "./modelFiles";
+import { compareSentence, describeQuant, detailsText, fileDetails, idPart, plainLabels, runsOn, type FileCopy } from "./modelFiles";
 
 const GB = 1e9;
 const f = (id: string, group: string, quant: string, gb: number): FileCopy => ({ id, group, quant, size: gb * GB });
@@ -113,5 +113,14 @@ describe("fileDetails", () => {
     const d = fileDetails({ name: "x", quant: "", size: 2 * GB, paramsB: null, fit: null, compute: null, compare: "The largest copy of this model here." });
     expect(d.lines).toEqual([["File size", "2.0 GB"]]);
     expect(detailsText(d)).toBe("File size 2.0 GB. The largest copy of this model here.");
+  });
+});
+
+describe("idPart", () => {
+  it("keeps letters and digits, encodes the rest, and never gives two strings one id", () => {
+    expect(idPart("abc123")).toBe("abc123");
+    expect(idPart("a b")).toBe("a_20_b");
+    expect(idPart("local:hf/a/b_c")).not.toBe(idPart("local:hf/a/b-c"));
+    expect(idPart("a-b")).not.toBe(idPart("a_2d_b"));
   });
 });

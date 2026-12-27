@@ -21,9 +21,10 @@ function catalog(): ModelCatalog {
   return {
     models: [m("hf/q4"), m("hf/iq4"), m("hf/gemma")],
     local_models: [
-      file("hf/q4", "Qwen/Qwen3-30B-A3B-GGUF", "Q4_K_M", 18.6e9, 30.5),
-      file("hf/iq4", "unsloth/Qwen3-30B-A3B-GGUF", "IQ4_XS", 16.5e9, 30.5),
-      file("hf/gemma", "unsloth/gemma-3-4b-it-GGUF", "Q8_0", 4.1e9, 4),
+      // Files found on this computer have no parameter count (0): grouped by name, and no bits per weight.
+      file("hf/q4", "Qwen/Qwen3-30B-A3B-GGUF", "Q4_K_M", 18.6e9, 0),
+      file("hf/iq4", "unsloth/Qwen3-30B-A3B-GGUF", "IQ4_XS", 16.5e9, 0),
+      file("hf/gemma", "unsloth/gemma-3-4b-it-GGUF", "Q8_0", 4.1e9, 0),
     ],
     compute: { mode: "shared_gpu", name: "Apple M3 Max", backend: "Metal", description: "" },
     providers: [],
@@ -43,7 +44,7 @@ describe("the model menu's rows for files on this computer", () => {
     expect(iq4.file?.plain).toBe("Smaller · uses about 2 GB less memory");
     // One copy: no plain line, but the details are there.
     expect(gemma.file?.plain).toBeNull();
-    expect(gemma.file?.details.lines.map(([k]) => k)).toEqual(["Format", "Bits per weight", "File size", "Memory needed", "Runs on"]);
+    expect(gemma.file?.details.lines.map(([k]) => k)).toEqual(["Format", "File size", "Memory needed", "Runs on"]);
     expect(iq4.file?.details.title).toBe("Qwen3-30B-A3B · IQ4_XS");
     expect(iq4.file?.details.compare).toBe("A smaller copy of the same model: a little less exact, about 2 GB lighter.");
   });

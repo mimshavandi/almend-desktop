@@ -50,6 +50,11 @@ export function FileTip({
   const [open, setOpen] = useState(false);
   const [rowFocused, setRowFocused] = useState(false);
   const anchor = useRef<HTMLElement | null>(null);
+  // Whether the last thing the person did was press a key: Radix also focuses a row the pointer moves over, and
+  // that must not open a tooltip by itself.
+  const keyboard = useRef(true);
+  // A button that was open when it was pressed with a pointer: pressing it again closes it (touch).
+  const openAtPress = useRef(false);
 
   // In a menu the row is what has focus: its tooltip follows the arrow keys, after a pause.
   useEffect(() => {
@@ -57,9 +62,17 @@ export function FileTip({
     const row = anchor.current?.closest<HTMLElement>('[role^="menuitem"]');
     if (row === null || row === undefined) return;
     let timer: number | undefined;
+    const key = () => {
+      keyboard.current = true;
+    };
+    const pointer = () => {
+      keyboard.current = false;
+    };
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("pointermove", pointer, true);
     const on = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setRowFocused(true), FOCUS_DELAY_MS);
+      if (keyboard.current) timer = window.setTimeout(() => setRowFocused(true), FOCUS_DELAY_MS);
     };
     const off = () => {
       window.clearTimeout(timer);
@@ -70,6 +83,8 @@ export function FileTip({
     if (document.activeElement === row) on();
     return () => {
       window.clearTimeout(timer);
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("pointermove", pointer, true);
       row.removeEventListener("focus", on);
       row.removeEventListener("blur", off);
     };
@@ -82,7 +97,18 @@ export function FileTip({
   );
   const content = (
     <RTooltip.Portal>
-      <RTooltip.Content className="mf-tip" side={kind === "menu" ? "right" : "bottom"} align="start" sideOffset={8} collisionPadding={8}>
+      <RTooltip.Content
+        className="mf-tip"
+        side={kind === "menu" ? "right" : "bottom"}
+        align="start"
+        sideOffset={8}
+        collisionPadding={8}
+        // Esc closes the tooltip first, and the menu on the next press.
+        onEscapeKeyDown={() => {
+          setOpen(false);
+          setRowFocused(false);
+        }}
+      >
         <Body details={details} />
       </RTooltip.Content>
     </RTooltip.Portal>
@@ -99,8 +125,16 @@ export function FileTip({
               className="mf-info"
               aria-label={label}
               aria-describedby={id}
-              // Radix closes on the press; the click then keeps it open.
-              onClick={() => setOpen(true)}
+              onPointerDown={() => {
+                openAtPress.current = open;
+              }}
+              // Enter and Space open it (also when keyboard focus already did); a second tap with a pointer closes it.
+              // Radix would close it on every click, so its own handler is told not to.
+              onClick={(e) => {
+                e.preventDefault();
+                setOpen(e.detail > 0 && openAtPress.current ? false : true);
+                openAtPress.current = false;
+              }}
               data-testid="file-info"
             >
               <Info {...ICON} aria-hidden="true" />

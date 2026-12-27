@@ -18,7 +18,7 @@ import {
   type LocalCompute,
   type ModelTraits,
 } from "../ipc/types";
-import { compareSentence, fileDetails, plainLabels } from "../modelFiles";
+import { compareSentence, fileDetails, idPart, plainLabels } from "../modelFiles";
 import { FileTip } from "./FileTip";
 import { FIT, FitReason, RecommendedBadge, SMALL, formatBytes } from "./LocalModels";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
@@ -386,7 +386,7 @@ function RepoDetail({
                         </span>
                         <FileTip
                           kind="button"
-                          id={`${nameId}-details`}
+                          id={`${idPart(nameId)}-details`}
                           label={`About this file: ${shortRepo} ${v.quant ?? v.name}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
                           details={fileDetails({
                             name: shortRepo,
@@ -395,7 +395,7 @@ function RepoDetail({
                             paramsB: view.params_b,
                             fit: v.fit,
                             compute,
-                            compare: compareSentence({ id: v.name, group: view.id, quant: v.quant ?? "", size: v.total_size }, offered),
+                            compare: compareSentence({ id: v.name, group: repo, quant: v.quant ?? "", size: v.total_size }, offered),
                           })}
                         />
                       </span>

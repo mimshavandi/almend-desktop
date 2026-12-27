@@ -463,4 +463,27 @@ describe("On this device: how a file differs from the other copies of its model 
     fireEvent.click(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" }));
     expect((await screen.findByRole("tooltip")).textContent).toContain("GGUF · IQ4_XS (4-bit, extra small)");
   });
+  it("compares only the copies that are on this computer: a model still to download or being removed is not one of them", async () => {
+    const rows = [
+      copy("q4", "Q4_K_M", 18.6e9),
+      copy("iq4", "IQ4_XS", 16.5e9),
+      { ...copy("q8", "Q8_0", 32e9), state: { state: "not_downloaded" } as DownloadState },
+    ];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("Best quality · 18.6 GB");
+    const buttons = screen.getAllByRole("button", { name: /^About this file: Qwen3 30B A3B/ });
+    // The Q8_0 (not downloaded) is not compared: no label, and nothing claims it is about the same size as a copy here.
+    const q8 = buttons.find((b) => b.getAttribute("aria-label") === "About this file: Qwen3 30B A3B")!;
+    fireEvent.click(q8);
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of this model here");
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of the same model");
+  });
 });

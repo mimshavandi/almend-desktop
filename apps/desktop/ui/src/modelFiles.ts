@@ -157,3 +157,9 @@ export function fileDetails(o: {
 export function detailsText(d: FileDetails): string {
   return [...d.lines.map(([k, v]) => `${k} ${v}.`), ...(d.compare === null ? [] : [d.compare])].join(" ");
 }
+
+/** A string as a part of an element id: letters and digits stay, every other character becomes `_` and its code, so two
+ * different strings never share an id and a space can't split an `aria-describedby` in two. */
+export function idPart(s: string): string {
+  return Array.from(s, (c) => (/^[a-zA-Z0-9]$/.test(c) ? c : `_${c.codePointAt(0)!.toString(16)}_`)).join("");
+}

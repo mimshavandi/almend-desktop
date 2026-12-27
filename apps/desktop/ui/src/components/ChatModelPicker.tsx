@@ -11,7 +11,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide
 import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
 import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, goneModelName, modelMaker, providerName, uploadLine } from "../models";
-import { compareSentence, fileDetails, plainLabels, type FileCopy, type FileDetails } from "../modelFiles";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy, type FileDetails } from "../modelFiles";
 import { FileTip } from "./FileTip";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
@@ -392,7 +392,7 @@ export function ChatModelPicker({
     const spoken = [o.label, o.file?.plain, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
       .filter((x) => x !== undefined && x !== null)
       .join(", ");
-    const tipId = `${listId}-file-${o.ref.replace(/[^a-zA-Z0-9]/g, "-")}`;
+    const tipId = `${listId}-file-${idPart(o.ref)}`;
     return (
       <RMenu.RadioItem
         key={o.ref}
@@ -662,8 +662,8 @@ export function ChatModelPicker({
             <RMenu.Separator className="dn-menu-sep" />
             {model !== null && current?.o.available === true && !(searching && matches.length === 0) && (
               <>
-                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, current.o.label), current.o.label)}
-                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, current.o.label), current.o.label)}
+                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, displayName(model, catalog)), displayName(model, catalog))}
+                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, displayName(model, catalog)), displayName(model, catalog))}
                 {cloudProvider !== null && model !== backgroundModel && (
                   <p id={cloudId} className="dn-help model-picker-note">
                     Background jobs would send what they read to {cloudProvider}.

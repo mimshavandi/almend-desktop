@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
-import { compareSentence, fileDetails, plainLabels, type FileCopy } from "../modelFiles";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy } from "../modelFiles";
 import { FileTip } from "./FileTip";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
@@ -362,7 +362,7 @@ const shownName = (r: LocalModelRow) => (r.origin === "hf_cache" && !r.on_list ?
 /** The copies of a model on this computer, to compare with each other: the files that are ready, per model and size class. */
 export function fileCopies(rows: LocalModelRow[]): FileCopy[] {
   return rows
-    .filter((r) => r.state.state === "ready" && r.built_in !== true)
+    .filter((r) => r.state.state === "ready" && r.removing !== true && r.built_in !== true)
     .map((r) => ({ id: r.id, group: `${shownName(r)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }));
 }
 
@@ -494,7 +494,7 @@ function LocalModelRowView({
             <span>{[plain, formatBytes(row.size)].filter((x) => x !== undefined).join(" · ")}</span>
             <FileTip
               kind="button"
-              id={`${nameId}-details`}
+              id={`${idPart(nameId)}-details`}
               label={`About this file: ${shownName(row)}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
               details={fileDetails({
                 name: shownName(row),
@@ -503,7 +503,8 @@ function LocalModelRowView({
                 paramsB: row.params_b > 0 ? row.params_b : null,
                 fit: row.fit,
                 compute,
-                compare: compareSentence(file, copies),
+                // Only a copy that is compared in the list has a sentence about it.
+                compare: copies.some((c) => c.id === row.id) ? compareSentence(file, copies) : null,
               })}
             />
           </span>
