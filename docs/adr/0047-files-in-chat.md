@@ -1,4 +1,4 @@
-# ADR-0046: Files in the chat: a request for a file gives a file card with Download, made from typed data
+# ADR-0047: Files in the chat: a request for a file gives a file card with Download, made from typed data
 
 **Status:** Proposed · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Extends:** [ADR-0024](0024-artifacts-target-architecture.md) Amendment A (the typed documents and their writers), [ADR-0034](0034-inline-blocks-a2ui.md) (a card that is data in a message, drawn from a tool call) · **Follows:** [ADR-0013](0013-plugin-api.md) §5 (purge and "Delete all"), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0038](0038-local-data-encryption.md) · **Issue:** #1771
 
