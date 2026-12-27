@@ -403,6 +403,62 @@ impl<B: InferenceBackend> Drop for ResidentEmbedding<B> {
 /// `None` for a model from elsewhere).
 type EmbeddingSlot<B> = (String, Arc<ResidentEmbedding<B>>, Option<String>);
 
+/// A loaded chat model, for the Performance tab (#1694).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LoadedChatModel {
+    pub id: String,
+    pub name: String,
+    pub quant: Option<String>,
+    /// The model file's size, which the weights take in memory (an estimate: part may sit
+    /// in a memory-mapped file or on the GPU).
+    pub weights_bytes: u64,
+    /// The attention cache at the loaded context and cache type, as the fit estimator counts
+    /// it (an estimate). 0: not known (the file's header could not be read).
+    pub kv_bytes: u64,
+    pub n_ctx: u32,
+    /// `gpu` (all on the graphics card or shared graphics), `cpu` (no graphics device) or
+    /// `split` (some layers or experts in RAM). From the load options.
+    pub placement: String,
+    pub last_used_unix_ms: u64,
+    /// A reply is being written with it.
+    pub in_use: bool,
+}
+
+/// Why [`LocalModels::unload_chat`] left the model loaded. The `Display` text is for the person.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UnloadError {
+    #[error("That model isn't loaded.")]
+    NotLoaded,
+    #[error("{name} is answering. Stop the answer or wait for it to finish, then unload it.")]
+    Busy { name: String },
+}
+
+struct LoadedMeta {
+    id: String,
+    name: String,
+    quant: Option<String>,
+    weights_bytes: u64,
+    kv_bytes: u64,
+    n_ctx: u32,
+    placement: &'static str,
+    last_used_unix_ms: u64,
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The devices llama.cpp sees, with their total and free memory in bytes.
+pub fn gpu_devices() -> Result<Vec<dn_inference::llamacpp::DeviceInfo>, CoreError> {
+    LlamaCppBackend::devices().map_err(|e| CoreError::ModelUnavailable {
+        user_message: "The computer's graphics devices couldn't be listed.".into(),
+        developer_message: format!("list devices: {e}"),
+        recovery: vec![],
+    })
+}
+
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
     catalog: Catalog,
@@ -427,6 +483,9 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     closed: AtomicBool,
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
+    /// What the loaded chat model was loaded with, for [`Self::loaded_chat_models`]. Only
+    /// read together with `loaded`: an entry whose id isn't the loaded one is stale.
+    loaded_meta: Mutex<Option<LoadedMeta>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
     /// the chat model, with the SHA-256 of its file (see [`Self::embedding_model`]).
     embedding: tokio::sync::Mutex<Option<EmbeddingSlot<B>>>,
@@ -971,6 +1030,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             owns_dir: false,
             closed: AtomicBool::new(false),
             loaded: tokio::sync::Mutex::new(None),
+            loaded_meta: Mutex::new(None),
             embedding: tokio::sync::Mutex::new(None),
             externals: Mutex::new(Vec::new()),
             renamed: Mutex::new(HashMap::new()),
@@ -2314,6 +2374,9 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some((cur, m)) = loaded.as_ref()
             && cur == id
         {
+            if let Some(meta) = lock(&self.loaded_meta).as_mut().filter(|m| m.id == id) {
+                meta.last_used_unix_ms = unix_ms();
+            }
             let m: Arc<dyn ChatModel> = m.clone();
             return Ok(m);
         }
@@ -2336,6 +2399,40 @@ impl<B: InferenceBackend> LocalModels<B> {
         };
         opts.sampling = e.sampling.map(model_sampling);
         checked.confirm_load(&mut opts)?;
+        let kv_bytes = {
+            let (path, n_ctx, kv) = (path.clone(), opts.n_ctx, opts.kv_cache);
+            tauri::async_runtime::spawn_blocking(move || {
+                let g = Gguf::open(&path).ok()?;
+                // The estimator knows two cache types; the app loads with those.
+                let kv = match kv {
+                    KvCacheQuant::F16 => dn_models::fit::KvType::F16,
+                    KvCacheQuant::Q8_0 => dn_models::fit::KvType::Q8_0,
+                    _ => return None,
+                };
+                Some(ModelFootprint::from_gguf(&g).kv_bytes(n_ctx?, kv))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+        };
+        let placement = if opts.gpu_layers.is_some() || opts.moe_offload != MoeOffload::None {
+            "split"
+        } else if matches!(self.machine().memory, dn_models::fit::MemoryKind::CpuOnly) {
+            "cpu"
+        } else {
+            "gpu"
+        };
+        let meta = LoadedMeta {
+            id: id.to_string(),
+            name: e.name.clone(),
+            quant: Some(e.quant.clone()).filter(|q| !q.is_empty()),
+            weights_bytes: e.size,
+            kv_bytes,
+            n_ctx: opts.n_ctx.unwrap_or(0),
+            placement,
+            last_used_unix_ms: unix_ms(),
+        };
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
             .map_err(|err| CoreError::ModelUnavailable {
@@ -2359,8 +2456,62 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         let m = Arc::new(m);
         *loaded = Some((id.to_string(), Arc::clone(&m)));
+        *lock(&self.loaded_meta) = Some(meta);
         let m: Arc<dyn ChatModel> = m;
         Ok(m)
+    }
+
+    /// Unloads the chat model `id` now, to free its memory. The next message to it loads it
+    /// again as for a first use. Not while a reply is being written with it, and not while
+    /// a model is loading (both give `Busy`).
+    pub async fn unload_chat(&self, id: &str) -> Result<(), UnloadError> {
+        let mut loaded = self.loaded.try_lock().map_err(|_| UnloadError::Busy {
+            name: "A model".into(),
+        })?;
+        let Some((cur, m)) = loaded.take() else {
+            return Err(UnloadError::NotLoaded);
+        };
+        if cur != id {
+            *loaded = Some((cur, m));
+            return Err(UnloadError::NotLoaded);
+        }
+        match Arc::try_unwrap(m) {
+            Ok(idle) => {
+                idle.unload_now().await;
+                Ok(())
+            }
+            Err(in_use) => {
+                let name = lock(&self.loaded_meta)
+                    .as_ref()
+                    .filter(|m| m.id == cur)
+                    .map_or_else(|| "The model".to_string(), |m| m.name.clone());
+                *loaded = Some((cur, in_use));
+                Err(UnloadError::Busy { name })
+            }
+        }
+    }
+
+    /// The chat models held in memory now (at most one today), for the Performance tab.
+    pub async fn loaded_chat_models(&self) -> Vec<LoadedChatModel> {
+        let loaded = self.loaded.lock().await;
+        let Some((id, m)) = loaded.as_ref() else {
+            return vec![];
+        };
+        let meta = lock(&self.loaded_meta);
+        let Some(meta) = meta.as_ref().filter(|m| &m.id == id) else {
+            return vec![];
+        };
+        vec![LoadedChatModel {
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            quant: meta.quant.clone(),
+            weights_bytes: meta.weights_bytes,
+            kv_bytes: meta.kv_bytes,
+            n_ctx: meta.n_ctx,
+            placement: meta.placement.into(),
+            last_used_unix_ms: meta.last_used_unix_ms,
+            in_use: Arc::strong_count(m) > 1,
+        }]
     }
 
     /// The embedding model `local:<id>` for knowledge search (#116): loaded on first use and
@@ -4036,6 +4187,47 @@ mod tests {
         drop(lm.chat_model("a").await.unwrap());
         drop(lm.chat_model("b").await.unwrap());
         assert_eq!(*lock(&rec.0), ["load a", "unload a", "load b"]);
+    }
+
+    // ---- #1694: what is loaded, and unloading it
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_loaded_chat_model_is_listed_and_in_use_while_a_reply_holds_it() {
+        let (_d, _rec, lm) = two_ready_models();
+        assert!(lm.loaded_chat_models().await.is_empty());
+        let held = lm.chat_model("a").await.unwrap();
+        let list = lm.loaded_chat_models().await;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "a");
+        assert!(list[0].in_use);
+        assert!(list[0].last_used_unix_ms > 0);
+        drop(held);
+        assert!(!lm.loaded_chat_models().await[0].in_use);
+        drop(lm.chat_model("b").await.unwrap());
+        let list = lm.loaded_chat_models().await;
+        assert_eq!(
+            list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["b"]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unloading_frees_an_idle_model_and_refuses_a_busy_or_absent_one() {
+        let (_d, rec, lm) = two_ready_models();
+        assert_eq!(lm.unload_chat("a").await, Err(UnloadError::NotLoaded));
+        let held = lm.chat_model("a").await.unwrap();
+        let busy = lm.unload_chat("a").await.unwrap_err();
+        assert!(matches!(busy, UnloadError::Busy { .. }), "{busy:?}");
+        assert!(busy.to_string().contains("answering"), "{busy}");
+        assert_eq!(lm.unload_chat("b").await, Err(UnloadError::NotLoaded));
+        assert_eq!(*lock(&rec.0), ["load a"]);
+        drop(held);
+        lm.unload_chat("a").await.unwrap();
+        assert_eq!(*lock(&rec.0), ["load a", "unload a"]);
+        assert!(lm.loaded_chat_models().await.is_empty());
+        // The next message loads it again, as for a first use.
+        drop(lm.chat_model("a").await.unwrap());
+        assert_eq!(*lock(&rec.0), ["load a", "unload a", "load a"]);
     }
 
     // ---- #448: tests never reach the person's real models folder
