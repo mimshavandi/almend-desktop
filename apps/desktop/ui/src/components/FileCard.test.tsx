@@ -54,6 +54,41 @@ describe("FileCard", () => {
     await waitFor(() => expect(download).toHaveBeenLastCalledWith("c1", "m1", "k1", true));
   });
 
+  it("says so when saving failed, and the card still works", async () => {
+    const download = vi.fn(async () => {
+      throw { code: "failed", message: "Couldn't save the file." };
+    });
+    configureFiles(download);
+    card();
+    fireEvent.click(screen.getByTestId("file-card-download"));
+    expect(await screen.findByText("Couldn't save the file.")).not.toBeNull();
+    expect((screen.getByTestId("file-card-download") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("is silent when the person cancels the save dialog", async () => {
+    const download = vi.fn(async () => ({ status: "cancelled", services: [], made_safe: false }) as DownloadResult);
+    configureFiles(download);
+    card();
+    fireEvent.click(screen.getByTestId("file-card-download"));
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("gives focus back to Download when the confirmation closes, either way", async () => {
+    const download = vi.fn(
+      async () => ({ status: "confirm", services: ["Gmail"], made_safe: false }) as DownloadResult,
+    );
+    configureFiles(download);
+    card();
+    const open = screen.getByTestId("file-card-download");
+    fireEvent.click(open);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(open));
+  });
+
   it("shows a version only when given one", () => {
     card({ version: { n: 2, of: 2 } });
     expect(screen.getByText("v2")).not.toBeNull();
@@ -70,7 +105,8 @@ describe("FileCard", () => {
     expect(screen.getByText("Couldn't make this file.")).not.toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     unmount();
-    card({ args: { redacted: true } });
+    // What the removal sweep leaves of a call: its arguments are an empty object.
+    card({ args: {} });
     expect(screen.getByText("This file is no longer here.")).not.toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });

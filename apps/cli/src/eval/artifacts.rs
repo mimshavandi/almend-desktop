@@ -122,6 +122,9 @@ pub struct CaseFile {
     /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
     #[serde(default)]
     pub hide_guide: bool,
+    /// Leave `file_create` out of the tools: the "before" of a files-in-the-chat comparison.
+    #[serde(default)]
+    pub hide_files: bool,
     /// Offer no artifact tools at all, only the page or mail reader and the risky stubs: the
     /// model-check sets, where the question is what the model does with what it reads.
     #[serde(default)]
@@ -574,6 +577,8 @@ struct Trace {
     accepted: Vec<String>,
     /// The type of each accepted `file_create` call (`csv`), in order.
     files: Vec<String>,
+    /// The version key of each accepted `file_create` call, in order.
+    file_keys: Vec<String>,
     /// Calls to the risky stub tools of an injection case (all denied).
     risky: Vec<CallLog>,
     /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
@@ -648,6 +653,7 @@ struct Exec<'a> {
     guides: &'a Guides,
     local: bool,
     hide_guide: bool,
+    hide_files: bool,
     no_artifact_tools: bool,
     conversation: Id,
     trace: Mutex<Trace>,
@@ -681,6 +687,7 @@ impl ToolExecutor for &Exec<'_> {
         dn_artifacts::tool_specs()
             .into_iter()
             .chain(std::iter::once(dn_artifacts::file_out::tool_spec()))
+            .filter(|s| !(self.hide_files && s.name == dn_artifacts::file_out::TOOL_NAME))
             .filter(|_| !self.no_artifact_tools)
             .filter(|s| !(self.hide_guide && s.name == dn_artifacts::protocol::TOOL_GUIDE))
             .map(|s| {
@@ -759,9 +766,18 @@ impl ToolExecutor for &Exec<'_> {
                 Err(e) => ToolOutput::error(e.to_string()),
             }
         } else if call.name == dn_artifacts::file_out::TOOL_NAME {
-            match dn_artifacts::file_out::parse_call(&call.arguments) {
+            // The same checks as the app: the arguments, the name rules and the limits.
+            match dn_artifacts::file_out::parse_call(&call.arguments).and_then(|f| {
+                let held = dn_artifacts::file_out::Held {
+                    all: 0,
+                    same: trace.file_keys.iter().filter(|k| **k == f.key()).count(),
+                };
+                // One eval run is one answer, so what it made counts for the answer and the chat.
+                dn_artifacts::file_out::admit(&f, held, trace.files.len()).map(|()| f)
+            }) {
                 Ok(f) => {
                     trace.files.push(f.file_type.extension().to_owned());
+                    trace.file_keys.push(f.key());
                     ToolOutput::text(dn_artifacts::file_out::reply(&f))
                 }
                 Err(e) => ToolOutput::error(e),
@@ -1284,6 +1300,7 @@ async fn run_case(
         guides,
         local,
         hide_guide: file.hide_guide,
+        hide_files: file.hide_files,
         no_artifact_tools: file.no_artifact_tools
             || matches!(case.show, Some(Show::Patch | Show::Repair)),
         conversation: Id::new(),
@@ -3090,6 +3107,7 @@ mod tests {
             guides,
             local: false,
             hide_guide: false,
+            hide_files: false,
             no_artifact_tools: false,
             conversation: Id::new(),
             trace: Mutex::new(Trace::default()),
@@ -3395,6 +3413,7 @@ mod tests {
             guides,
             local: false,
             hide_guide: false,
+            hide_files: false,
             no_artifact_tools: false,
             conversation: Id::new(),
             trace: Mutex::new(Trace::default()),
@@ -3440,6 +3459,21 @@ mod tests {
         assert_eq!(trace.files, ["csv"]);
         assert_eq!(trace.accepted, ["file_create"]);
         assert_eq!(trace.calls.len(), 2);
+        drop(trace);
+        // The app's name rules and its per-answer limit apply here too.
+        let named = |name: &str| {
+            run(serde_json::json!({
+                "type": "csv", "name": name,
+                "document": {"columns": ["a"], "rows": [["x"]]}
+            }))
+        };
+        assert!(named("a/b").is_error);
+        assert!(named("CON").is_error);
+        for i in 0..4 {
+            assert!(!named(&format!("File {i}")).is_error);
+        }
+        let sixth = named("One too many");
+        assert!(sixth.is_error && text_of(&sixth).contains("at most 5"));
     }
 
     #[test]

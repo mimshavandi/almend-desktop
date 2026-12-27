@@ -48,33 +48,36 @@ pub fn tool_spec() -> ToolSpec {
     file_out::tool_spec()
 }
 
-/// The key two calls share when they are versions of one file: the name and type, compared
-/// without case (a file system may not tell `Budget` from `budget`).
-fn key(c: &file_out::FileCall) -> String {
-    c.file_name().to_lowercase()
-}
-
-/// The stored files of a chat: how many in all, and how many carry `name`'s key.
+/// The stored files of a chat: how many in all, and how many carry `wanted`'s key. A call
+/// counts only if its tool answer was a success, as in the card's version numbers: a refused
+/// call made no file and takes none of the budget.
 fn counts(
     db: &dn_store::Connection,
     conversation_id: Id,
     wanted: &str,
-) -> Result<(usize, usize), String> {
+) -> Result<file_out::Held, String> {
+    use dn_store::chat::MessageStatus;
     let messages = dn_store::chat::list_messages(db, conversation_id).map_err(|e| e.to_string())?;
-    let (mut all, mut same) = (0, 0);
+    let worked: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role == dn_core::chat::Role::Tool)
+        .filter(|m| m.status != MessageStatus::Error && m.error.is_none())
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    let mut held = file_out::Held::default();
     for call in messages
         .iter()
         .flat_map(|m| m.tool_calls.iter())
-        .filter(|c| c.name == TOOL_NAME)
+        .filter(|c| c.name == TOOL_NAME && worked.contains(c.id.as_str()))
     {
         if let Ok(f) = file_out::parse_call(&call.arguments) {
-            all += 1;
-            if key(&f) == wanted {
-                same += 1;
+            held.all += 1;
+            if f.key() == wanted {
+                held.same += 1;
             }
         }
     }
-    Ok((all, same))
+    Ok(held)
 }
 
 impl FileTools {
@@ -84,23 +87,9 @@ impl FileTools {
             Ok(p) => p,
             Err(e) => return ToolOutput::error(e),
         };
-        // The same name rules as every save; the extension is ours.
-        if save_name(&parsed.file_name()).is_err() {
-            return ToolOutput::error(format!(
-                "The file name isn't allowed. Use letters, digits, spaces and - _ . ( ) only, \
-                 no leading or trailing dot or space, and no more than {} characters.",
-                file_out::MAX_STEM_CHARS
-            ));
-        }
-        if self.made.load(Ordering::SeqCst) >= file_out::MAX_PER_ANSWER {
-            return ToolOutput::error(format!(
-                "An answer makes at most {} files. Tell the person which ones are left to ask for.",
-                file_out::MAX_PER_ANSWER
-            ));
-        }
         let state = Arc::clone(&self.state);
         let conversation_id = self.conversation_id;
-        let wanted = key(&parsed);
+        let wanted = parsed.key();
         let stored = tauri::async_runtime::spawn_blocking(move || {
             let db = state.db().map_err(|e| e.message)?;
             counts(&db, conversation_id, &wanted)
@@ -108,27 +97,39 @@ impl FileTools {
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r);
-        let (all, same) = match stored {
+        let held = match stored {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("file_create: counting a chat's files failed: {e}");
                 return ToolOutput::error("The file couldn't be made. Try again.");
             }
         };
-        let made = self.made.load(Ordering::SeqCst);
-        if all + made >= file_out::MAX_PER_CHAT {
+        if let Err(e) = file_out::admit(&parsed, held, self.made.load(Ordering::SeqCst)) {
+            return ToolOutput::error(e);
+        }
+        // Reserve a place in this answer in one step, so calls that run together cannot
+        // pass the limit between the check and the count.
+        let reserved = {
+            let mut n = self.made.load(Ordering::SeqCst);
+            loop {
+                if n >= file_out::MAX_PER_ANSWER {
+                    break false;
+                }
+                match self
+                    .made
+                    .compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) => break true,
+                    Err(now) => n = now,
+                }
+            }
+        };
+        if !reserved {
             return ToolOutput::error(format!(
-                "This chat already holds {} files, the most there can be. Say so to the person.",
-                file_out::MAX_PER_CHAT
+                "An answer makes at most {} files. Tell the person which ones are left to ask for.",
+                file_out::MAX_PER_ANSWER
             ));
         }
-        if same >= file_out::MAX_VERSIONS {
-            return ToolOutput::error(format!(
-                "This file already has {} versions, the most there can be. Use another name.",
-                file_out::MAX_VERSIONS
-            ));
-        }
-        self.made.fetch_add(1, Ordering::SeqCst);
         ToolOutput::text(file_out::reply(&parsed))
     }
 }
@@ -258,9 +259,15 @@ mod tests {
             .collect()
     }
 
-    /// An assistant message in `conv` that made `calls`.
+    /// An assistant message in `conv` that made `calls`, each answered with success.
     fn answer(st: &AppState, conv: Id, calls: Vec<ToolCall>) -> Id {
+        answer_refusing(st, conv, calls, &[])
+    }
+
+    /// As [`answer`], but the calls named in `refused` got an error as their answer.
+    fn answer_refusing(st: &AppState, conv: Id, calls: Vec<ToolCall>, refused: &[&str]) -> Id {
         let db = st.db().unwrap();
+        let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
         let mut m = NewMessage::user_text("");
         m.role = Role::Assistant;
         m.content = vec![];
@@ -280,6 +287,14 @@ mod tests {
             },
         )
         .unwrap();
+        for id in ids {
+            let mut r = NewMessage::tool_result(id.clone(), "answer");
+            if refused.contains(&id.as_str()) {
+                r.status = MessageStatus::Error;
+                r.error = Some("tool_failure:invalid".into());
+            }
+            store::add_message(&db, conv, r).unwrap();
+        }
         m.id
     }
 
@@ -295,7 +310,7 @@ mod tests {
     fn two_names_that_differ_in_case_are_one_file() {
         let a = file_out::parse_call(&call("1", "Budget").arguments).unwrap();
         let b = file_out::parse_call(&call("2", "budget").arguments).unwrap();
-        assert_eq!(key(&a), key(&b));
+        assert_eq!(a.key(), b.key());
     }
 
     #[test]
@@ -396,13 +411,99 @@ mod tests {
         let settings = st.settings().unwrap();
         let conv = st.create_conversation().unwrap();
         let mut c = call("k1", "Budget");
-        c.arguments = json!({"redacted": true});
+        c.arguments = json!({});
         let id = answer(&st, conv.id, vec![c]);
         let db = st.db().unwrap();
         let e = plan(&db, &settings, conv.id, id, "k1").unwrap_err();
         assert_eq!(
             (e.code, e.message),
             ("not_found", "This file is no longer here.".to_string())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_call_takes_none_of_the_budget() {
+        let st = Arc::new(AppState::in_memory().unwrap());
+        let conv = st.create_conversation().unwrap();
+        // Twenty calls of one name, all refused: the next one is still made.
+        let calls: Vec<_> = (0..file_out::MAX_VERSIONS)
+            .map(|i| call(&format!("r{i}"), "Budget"))
+            .collect();
+        let refused: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
+        let refused: Vec<&str> = refused.iter().map(String::as_str).collect();
+        answer_refusing(&st, conv.id, calls, &refused);
+        let out = tools(&st, conv.id).execute(&call("n", "Budget")).await;
+        assert!(!out.is_error, "{out:?}");
+        // And a call with no answer at all (it never ran) is not a file either.
+        let db = st.db().unwrap();
+        let held = counts(&db, conv.id, "budget.csv").unwrap();
+        assert_eq!(held, file_out::Held::default());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calls_that_run_together_cannot_pass_the_answer_limit() {
+        let st = Arc::new(AppState::in_memory().unwrap());
+        let conv = st.create_conversation().unwrap();
+        let t = Arc::new(tools(&st, conv.id));
+        let runs: Vec<_> = (0..12)
+            .map(|i| {
+                let t = Arc::clone(&t);
+                tokio::spawn(async move { t.execute(&call("c", &format!("f{i}"))).await })
+            })
+            .collect();
+        let mut made = 0;
+        for r in runs {
+            if !r.await.unwrap().is_error {
+                made += 1;
+            }
+        }
+        assert_eq!(made, file_out::MAX_PER_ANSWER);
+    }
+
+    #[test]
+    fn names_with_accents_and_other_scripts_save_and_look_alikes_do_not() {
+        for ok in ["Café budget", "Übersicht 2026", "費用 十二月", "Бюджет"] {
+            let c = file_out::parse_call(&call("1", ok).arguments).unwrap();
+            assert!(save_name(&c.file_name()).is_ok(), "{ok}");
+        }
+        // A name with a zero-width joiner, a right-to-left mark or a full-width slash is refused.
+        for bad in ["a\u{200d}b", "a\u{200f}b", "a\u{ff0f}b", "a\u{202e}vsc"] {
+            let parsed = file_out::parse_call(&call("1", bad).arguments);
+            let refused = match parsed {
+                Err(_) => true,
+                Ok(c) => save_name(&c.file_name()).is_err(),
+            };
+            assert!(refused, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_real_removal_sweep_leaves_a_call_the_card_calls_gone() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = AppState::in_memory().unwrap();
+        let settings = st.settings().unwrap();
+        let conv = st.create_conversation().unwrap();
+        let id = answer(&st, conv.id, vec![call("k1", "Budget")]);
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        {
+            let db = st.db().unwrap();
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            store::add_message_origins(&db, id, &Origins::one(gmail.clone(), stamp)).unwrap();
+        }
+        {
+            let mut db = st.db().unwrap();
+            dn_store::retention::revoke_and_remove(&mut db, &gmail, crate::origins::REMOVERS)
+                .unwrap();
+        }
+        let db = st.db().unwrap();
+        let m = store::get_message(&db, id).unwrap();
+        assert!(m.redacted);
+        // The shape the card reads: the call is kept, its arguments are an empty object.
+        assert_eq!(m.tool_calls[0].arguments, json!({}));
+        assert!(file_out::parse_call(&m.tool_calls[0].arguments).is_err());
+        assert_eq!(
+            plan(&db, &settings, conv.id, id, "k1").unwrap_err().code,
+            "not_found"
         );
     }
 }

@@ -4,7 +4,7 @@
 // which builds it again from the stored call and saves it where the person picks.
 
 import { Download, FileX, LoaderCircle, Table2, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { DownloadResult, Id, StoredMessage } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ICON, IconButton } from "./primitives";
@@ -79,6 +79,7 @@ export function FileCard({
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState<string[] | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const file = fileOf(args);
   const shown: FileState =
     state === "running" ? "generating" : state === "error" ? "failed" : file === null ? "missing" : "ready";
@@ -86,6 +87,7 @@ export function FileCard({
 
   const save = async (confirmed: boolean) => {
     if (download === null) throw new Error("configureFiles was not called");
+    if (busy) return;
     setBusy(true);
     try {
       const r = await download(conversationId, messageId, callId, confirmed);
@@ -122,7 +124,9 @@ export function FileCard({
       {(shown === "ready" || shown === "generating") && (
         <IconButton
           label={`Download ${name}`}
-          disabled={shown === "generating" || busy}
+          ref={button}
+          disabled={shown === "generating"}
+          aria-busy={busy || undefined}
           onClick={() => void save(false)}
           data-testid="file-card-download"
         >
@@ -134,6 +138,7 @@ export function FileCard({
         onOpenChange={(o) => !o && setAsking(null)}
         title={`Download ${name}?`}
         confirmLabel="Download"
+        returnFocusTo={button}
         confirmVariant="primary"
         onConfirm={() => {
           setAsking(null);

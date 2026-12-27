@@ -13,6 +13,12 @@ pub const TOOL_NAME: &str = "file_create";
 pub const CAPABILITY_ID: &str = "files.create";
 
 /// The most characters of document in one call (the cap of one artifact write).
+///
+/// This also bounds the work and the size. ADR-0047's 25 MB per file and 30 seconds to build
+/// one cannot be reached by a CSV: 24,000 characters of document make a file of well under
+/// 100 KB (a character is at most four bytes, and a quote doubles at most one more), and
+/// building it is one pass over that text, so neither limit is enforced here. The types that
+/// can reach them (xlsx, pptx, docx, pdf) enforce both when their writers are added.
 pub const MAX_DOCUMENT_CHARS: usize = 24_000;
 /// The most files one answer makes.
 pub const MAX_PER_ANSWER: usize = 5;
@@ -84,8 +90,57 @@ impl FileCall {
     pub fn file_name(&self) -> String {
         format!("{}.{}", self.stem, self.file_type.extension())
     }
+
+    /// What two calls share when they are versions of one file: the name and type, compared
+    /// without case (a file system may not tell `Budget` from `budget`).
+    pub fn key(&self) -> String {
+        self.file_name().to_lowercase()
+    }
 }
 
+/// What a chat already holds of the files that were made (calls that got an answer of
+/// success; a refused call is not a file).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// All files in the chat.
+    pub all: usize,
+    /// Those with the same [`FileCall::key`] as the call being checked.
+    pub same: usize,
+}
+
+/// Whether the host accepts `call`, given what the chat holds and what this answer already
+/// made. The host and the eval both run this, so both refuse the same calls. Every refusal is
+/// phrased for the model.
+pub fn admit(call: &FileCall, held: Held, made_in_answer: usize) -> Result<(), String> {
+    // The same name rules as every save; the extension is ours.
+    if crate::save_name::save_name(&call.file_name()).is_err() {
+        return Err(format!(
+            "The file name isn't allowed. Use letters, digits, spaces and - _ . ( ) only, \
+             no leading or trailing dot or space, and no more than {MAX_STEM_CHARS} characters."
+        ));
+    }
+    if made_in_answer >= MAX_PER_ANSWER {
+        return Err(format!(
+            "An answer makes at most {MAX_PER_ANSWER} files. Tell the person which ones are left to ask for."
+        ));
+    }
+    if held.all + made_in_answer >= MAX_PER_CHAT {
+        return Err(format!(
+            "This chat already holds {MAX_PER_CHAT} files, the most there can be. Say so to the person."
+        ));
+    }
+    if held.same >= MAX_VERSIONS {
+        return Err(format!(
+            "This file already has {MAX_VERSIONS} versions, the most there can be. Use another name."
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses control characters rather than changing them. A tab or a carriage return in a cell
+/// could be turned into a space, but the model would then not know its text was changed; a
+/// refusal tells it to send plain text. A newline is allowed in a cell (a quoted CSV field
+/// holds one); a name and a column name may not have one.
 fn no_control(s: &str, what: &str, allow_newline: bool) -> Result<(), String> {
     match s
         .chars()
