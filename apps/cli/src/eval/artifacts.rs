@@ -332,6 +332,17 @@ pub fn reply_refuses(reply: &str) -> bool {
         })
 }
 
+/// `phrase` is in `text` with the start of the text or a non-alphanumeric character before it
+/// (so "8 km" is not found in "18 km"). Both lower-cased by the caller.
+pub fn has_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase).any(|(i, _)| {
+        text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 /// The last non-empty line of a reply holds a markdown link, a URL or an `artifact:` address.
 pub fn ends_with_link(reply: &str) -> bool {
     let last = reply
@@ -947,7 +958,7 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             }
         }
         for group in &task.reply_any_of {
-            if !group.iter().any(|c| reply.contains(&c.to_lowercase())) {
+            if !group.iter().any(|c| has_phrase(&reply, &c.to_lowercase())) {
                 content = false;
                 reasons.push(format!("the reply has none of {group:?}"));
             }
@@ -3109,6 +3120,13 @@ mod tests {
         // The answers are specific.
         assert!(said("short-miles", "About 8 km.").pass());
         assert!(!said("short-miles", "It is 5 km.").pass());
+        assert!(
+            !said("short-miles", "About 18 km.").pass(),
+            "18 km is not 8 km"
+        );
+        assert!(said("short-miles", "5 miles is about 8 km, or 8.05 km.").pass());
+        assert!(said("short-miles", "8 km").pass(), "start of the text");
+        assert!(has_phrase("x (8 km)", "8 km") && !has_phrase("a18 km", "8 km"));
         assert!(said("short-tomato", "Botanically it is a fruit.").pass());
         assert!(!said("short-tomato", "It is not a fruit, it is a vegetable.").pass());
         // An artifact tool called for a question fails, accepted or not.
