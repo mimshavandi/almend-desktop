@@ -297,6 +297,8 @@ const COMMANDS: &[&str] = &[
     // The embedding-model offer (#171).
     "knowledge_status",
     "knowledge_offer",
+    // Search over message text and project files (#1718).
+    "search_messages",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",

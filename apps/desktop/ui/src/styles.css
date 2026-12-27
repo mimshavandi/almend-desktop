@@ -1417,7 +1417,32 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .ss-item.is-sel .ss-ctx { color: inherit; }
 .ss-more { font-size: var(--dn-text-sm); }
 .ss-none { padding: var(--dn-space-3) var(--dn-space-2); }
-.ss-foot { margin: 0; }
+.ss-foot { margin: 0; display: flex; justify-content: space-between; gap: var(--dn-space-3); }
+.ss-status { min-height: var(--dn-space-4); padding: 0 var(--dn-space-1); }
+.ss-group-note { font-weight: var(--dn-weight-regular); }
+/* A message or a file: a snippet of two lines with the match marked, then who, where, when. */
+.ss-two { align-items: flex-start; padding-block: var(--dn-space-2); }
+.ss-two > svg { margin-top: var(--dn-space-1); }
+.ss-body { flex: 1; min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
+.ss-snip { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ss-snip mark { background: var(--dn-color-warning-soft); color: inherit; border-radius: var(--dn-radius-sm); padding: 0 calc(var(--dn-space-1) / 2); font-weight: var(--dn-weight-medium); }
+.ss-item.is-sel .ss-snip mark { background: var(--dn-color-surface-raised); color: var(--dn-color-accent-text); }
+.ss-sub-line { white-space: normal; overflow-wrap: anywhere; }
+.ss-skel { display: flex; gap: var(--dn-space-3); align-items: flex-start; padding: var(--dn-space-2); }
+.ss-skel i { display: block; background: var(--dn-color-surface-sunken); border-radius: var(--dn-radius-sm); }
+.ss-skel-icon { width: var(--dn-space-4); height: var(--dn-space-4); flex: none; }
+.ss-skel-lines { display: grid; gap: var(--dn-space-2); flex: 1; }
+.ss-skel-lines i { height: var(--dn-space-3); }
+.ss-skel-lines i:first-child { width: 88%; }
+.ss-skel-lines i:last-child { width: 55%; }
+.ss-fail { display: flex; align-items: center; gap: var(--dn-space-2); justify-content: space-between; padding: var(--dn-space-2); border-radius: var(--dn-radius-md); background: var(--dn-color-warning-soft); font-size: var(--dn-text-sm); }
+/* The message Search opened a chat at (design MessageSearch): a band with an accent bar, the found words marked. */
+.msg[data-found] { background: var(--dn-color-warning-soft); border-inline-start: var(--dn-space-1) solid var(--dn-color-accent); border-radius: var(--dn-radius-md); padding: var(--dn-space-2) var(--dn-space-3); }
+::highlight(search-found) { background-color: var(--dn-color-warning); color: inherit; }
+.found-pill-wrap { position: sticky; bottom: var(--dn-space-3); display: flex; justify-content: center; margin-top: var(--dn-space-3); pointer-events: none; }
+.found-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: 80%; padding: var(--dn-space-1) var(--dn-space-1) var(--dn-space-1) var(--dn-space-3); border-radius: var(--dn-radius-full); background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border-strong); box-shadow: var(--dn-shadow-2); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
+.found-pill > svg { color: var(--dn-color-text-muted); flex: none; }
+.found-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- the Artifacts library (ArtifactsPage) */
 .library { max-width: calc(var(--dn-space-16) * 14); }

@@ -1,0 +1,41 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { FOUND_HIGHLIGHT, markWords } from "./foundMarks";
+
+const g = globalThis as unknown as { CSS?: { highlights?: unknown }; Highlight?: unknown };
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  delete g.CSS;
+  delete g.Highlight;
+});
+
+describe("markWords", () => {
+  it("marks the words in the message's text, with accents and capitals ignored, and removes the marks", () => {
+    const set = new Map<string, unknown>();
+    g.CSS = { highlights: { set: (k: string, v: unknown) => set.set(k, v), delete: (k: string) => set.delete(k) } };
+    g.Highlight = class {
+      ranges: Range[];
+      constructor(...r: Range[]) {
+        this.ranges = r;
+      }
+    };
+    document.body.innerHTML = "<article><p>Un <b>Café</b> à Lisbonne, un autre café</p></article>";
+    const article = document.querySelector("article") as HTMLElement;
+    const off = markWords(article, ["cafe"]);
+    const made = set.get(FOUND_HIGHLIGHT) as { ranges: Range[] };
+    expect(made.ranges.map((r) => r.toString())).toEqual(["Café", "café"]);
+    // The text is as it was: nothing added to the message.
+    expect(article.innerHTML).toBe("<p>Un <b>Café</b> à Lisbonne, un autre café</p>");
+    off();
+    expect(set.has(FOUND_HIGHLIGHT)).toBe(false);
+  });
+
+  it("marks nothing where the browser has no highlight registry, and for no words", () => {
+    document.body.innerHTML = "<article>tomato</article>";
+    const article = document.querySelector("article") as HTMLElement;
+    expect(() => markWords(article, ["tomato"])()).not.toThrow();
+    g.CSS = { highlights: { set: () => {}, delete: () => {} } };
+    g.Highlight = class {};
+    expect(() => markWords(article, [])()).not.toThrow();
+  });
+});

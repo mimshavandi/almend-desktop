@@ -24,6 +24,7 @@ import type {
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
+  MessageSearchResult,
   MessageSources,
   AppInfo,
   BlockAction,
@@ -452,6 +453,8 @@ interface Commands {
   message_sources: { args: { messageId: Id }; ret: MessageSources | null };
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
   knowledge_offer: { args: { accept: boolean }; ret: null };
+  // Search over message text and project files (message_search.rs, #1718).
+  search_messages: { args: { query: string }; ret: MessageSearchResult };
 }
 
 /** Where the artifact webview goes, in this webview's CSS pixels. */
@@ -495,6 +498,8 @@ export const api = {
   knowledgeStatus: () => call("knowledge_status", {}),
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
+  /** Message text and project files that match what was typed in Search. */
+  searchMessages: (query: string) => call("search_messages", { query }),
   appInfo: () => call("app_info", {}),
   /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
   blockCheck: (args: unknown) => call("block_check", { arguments: args }),

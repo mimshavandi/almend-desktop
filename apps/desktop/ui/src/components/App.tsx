@@ -334,6 +334,8 @@ function Shell({
   const [artifactProblems, setArtifactProblems] = useState<Record<Id, string>>({});
   const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // Search opened a chat at a message (#1718): the chat shows it highlighted until dismissed.
+  const [foundMessage, setFoundMessage] = useState<{ chat: Id; message: Id; query: string } | null>(null);
   // The artifact tabs that are open, per chat, in the order they were opened (this session only).
   const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
   const tabsByChatRef = useRef(tabsByChat);
@@ -720,6 +722,7 @@ function Shell({
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
+      setFoundMessage((f) => (f !== null && f.chat === id ? f : null));
       void refreshUnknowns(id);
       openIdRef.current = id;
       setOpenArtifact(null);
@@ -2006,8 +2009,13 @@ function Shell({
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
+        searchMessages={api.searchMessages}
         // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
         onOpenChat={(id) => void open(id)}
+        onOpenMessage={(chat, message, query) => {
+          setFoundMessage({ chat, message, query });
+          void open(chat);
+        }}
         onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
@@ -2161,6 +2169,12 @@ function Shell({
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
+            found={foundMessage}
+            onFoundClear={() => setFoundMessage(null)}
+            onFoundGone={() => {
+              setFoundMessage(null);
+              toast({ tone: "info", title: "That message is no longer in the chat" });
+            }}
             loading={loadingMessages}
             ready={chatReady}
             catalog={catalog}
