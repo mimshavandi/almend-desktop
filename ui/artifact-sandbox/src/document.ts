@@ -139,7 +139,7 @@ body { padding: 0; }
 `;
 
 // An svg document the viewer does not take (more than one drawing, or text around it) stays a centred page.
-const SVG_CSS = `#root { display: flex; flex-direction: column; align-items: center; padding: 16px; } #root > svg { max-width: 100%; height: auto; }`;
+const SVG_CSS = `#root { display: flex; flex-direction: column; align-items: center; padding: var(--dn-space-4); } #root > svg { max-width: 100%; height: auto; }`;
 
 const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; } body > svg { max-width: 100%; height: auto; }`;
 
