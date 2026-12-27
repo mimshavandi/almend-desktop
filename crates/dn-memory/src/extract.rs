@@ -334,17 +334,24 @@ pub fn quote_span(quote: &str, source: &str) -> Option<std::ops::Range<usize>> {
 }
 
 /// The comparison form of [`quote_found`], with where each of its characters came from in
-/// `s` (character offsets). A base character and the combining marks after it are folded
-/// together, so NFKC can compose them.
+/// `s` (character offsets). A character and everything after it that NFKC may compose with
+/// it (combining marks, Hangul vowel and final jamo) are folded together. Lowercasing is
+/// per character, then a capital sigma at the end of a word becomes final sigma (ς), as
+/// `str::to_lowercase` does for the whole text.
 fn norm(s: &str) -> (Vec<char>, Vec<std::ops::Range<usize>>) {
-    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    use unicode_normalization::{
+        IsNormalized, UnicodeNormalization, char::is_combining_mark, is_nfkc_quick,
+    };
+    let composes =
+        |c: char| is_combining_mark(c) || is_nfkc_quick(std::iter::once(c)) == IsNormalized::Maybe;
     let chars: Vec<char> = s.chars().collect();
     let (mut out, mut at) = (Vec::new(), Vec::<std::ops::Range<usize>>::new());
     let mut space: Option<std::ops::Range<usize>> = None;
+    let mut sigmas = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let mut j = i + 1;
-        while j < chars.len() && is_combining_mark(chars[j]) {
+        while j < chars.len() && composes(chars[j]) {
             j += 1;
         }
         let group: String = chars[i..j].iter().collect();
@@ -369,12 +376,23 @@ fn norm(s: &str) -> (Vec<char>, Vec<std::ops::Range<usize>>) {
                 out.push(' ');
                 at.push(r);
             }
+            if c == '\u{03A3}' {
+                sigmas.push(out.len());
+            }
             for l in c.to_lowercase() {
                 out.push(l);
                 at.push(i..j);
             }
         }
         i = j;
+    }
+    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
+    for k in sigmas {
+        let before = out[..k].iter().rev().find(|&&c| !is_combining_mark(c));
+        let after = out[k + 1..].iter().find(|&&c| !is_combining_mark(c));
+        if letter(before) && !letter(after) {
+            out[k] = '\u{03C2}';
+        }
     }
     (out, at)
 }
@@ -540,8 +558,12 @@ async fn run_part(
                         .source_ids
                         .iter()
                         .filter_map(|sid| by_id.get(sid.as_str()))
-                        .find_map(|e| Some((e.message_id.clone(), quote_span(q, &e.text)?)))
-                        .map(|(id, span)| (id, q.to_owned(), span));
+                        .find_map(|e| {
+                            let span = quote_span(q, &e.text)?;
+                            // The words as written in the message, not as the model gave them.
+                            let words = e.text.chars().skip(span.start).take(span.len()).collect();
+                            Some((e.message_id.clone(), words, span))
+                        });
                     if quoted.is_none() {
                         bad = Some(format!("quote not found in {}", c.source_ids.join(", ")));
                     }
@@ -1470,7 +1492,8 @@ mod tests {
     #[tokio::test]
     async fn a_stored_memory_keeps_its_quote_on_the_message_it_was_found_in() {
         let c = db();
-        let reply = r#"{"candidates":[{"kind":"person","subject":"sister","text":"Sister lives in Graz","source_ids":["E1","E2"],"quote":"my sister lives in Graz","third_party":false,"from":null}]}"#;
+        // The model's quote differs in case and spacing; the words as written are kept.
+        let reply = r#"{"candidates":[{"kind":"person","subject":"sister","text":"Sister lives in Graz","source_ids":["E1","E2"],"quote":"MY sister  lives in graz","third_party":false,"from":null}]}"#;
         let m = Scripted::new(&[reply]);
         let excerpts = vec![
             ex("m1", Who::User, "I always fly from Hamburg."),
@@ -1501,5 +1524,77 @@ mod tests {
         let sources = &exported["items"][0]["sources"];
         assert_eq!(sources[1]["quote"]["text"], "my sister lives in Graz");
         assert_eq!(sources[0]["quote"], serde_json::Value::Null);
+
+        // Undo after a delete brings the quote back, through the copy the app holds.
+        let deleted = store::delete(&c, &r.added[0].id).unwrap();
+        let held: store::Deleted =
+            serde_json::from_str(&serde_json::to_string(&deleted).unwrap()).unwrap();
+        store::restore(&c, &held, |_| true).unwrap();
+        let back = store::detail(&c, &r.added[0].id).unwrap().unwrap();
+        assert_eq!(back.sources, d.sources);
+        assert_eq!(store::export(&c).unwrap(), exported);
+    }
+
+    #[tokio::test]
+    async fn a_quote_row_missing_a_column_reads_as_no_quote_kept() {
+        let c = db();
+        let reply = one(r#""I always fly from Hamburg""#, "E1");
+        let m = Scripted::new(&[reply.as_str()]);
+        let excerpts = vec![ex("m1", Who::User, "I always fly from Hamburg.")];
+        let r = extract(&c, &chat(false), &excerpts, &uses(&m, "x", false), None)
+            .await
+            .unwrap();
+        let id = &r.added[0].id;
+        for column in ["quote", "quote_start", "quote_end"] {
+            c.execute(
+                &format!("UPDATE memory_sources SET {column} = NULL WHERE item_id = ?1"),
+                [id],
+            )
+            .unwrap();
+            let d = store::detail(&c, id).unwrap().unwrap();
+            assert_eq!(d.sources[0].quote, None, "{column}");
+            assert!(store::export(&c).is_ok(), "{column}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_candidate_whose_quote_isnt_found_stores_nothing() {
+        let c = db();
+        let reply = one(r#""I fly from Hamburg every week""#, "E1");
+        let m = Scripted::new(&[reply.as_str()]);
+        let excerpts = vec![ex("m1", Who::User, "I always fly from Hamburg.")];
+        let r = extract(&c, &chat(false), &excerpts, &uses(&m, "x", false), None)
+            .await
+            .unwrap();
+        assert!(r.added.is_empty());
+        for table in ["memory_items", "memory_sources", "memory_fts"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn a_capital_sigma_at_a_word_end_matches_final_sigma() {
+        let s = "Ζω στην οδος μας τωρα.";
+        assert!(quote_found("ΣΤΗΝ ΟΔΟΣ ΜΑΣ", s));
+        assert_eq!(
+            at(s, quote_span("ΣΤΗΝ ΟΔΟΣ ΜΑΣ", s).unwrap()),
+            "στην οδος μας"
+        );
+        // And the other way: a medial capital stays σ.
+        assert!(quote_found("στην οδος μας", "ΖΩ ΣΤΗΝ ΟΔΟΣ ΜΑΣ ΤΩΡΑ"));
+    }
+
+    #[test]
+    fn decomposed_hangul_matches_the_composed_syllables() {
+        use unicode_normalization::UnicodeNormalization;
+        let s: String = "저는 서울에 살고 있어요".nfd().collect();
+        let span = quote_span("서울에 살고 있어요", &s).unwrap();
+        let words: String = at(&s, span).nfc().collect();
+        assert_eq!(words, "서울에 살고 있어요");
+        let q: String = "서울에 살고 있어요".nfd().collect();
+        assert!(quote_found(&q, "저는 서울에 살고 있어요"));
     }
 }

@@ -595,16 +595,10 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
     )?;
     let sources = st
         .query_map([id], |r| {
+            // A quote missing its text or an offset is treated as none kept.
             let quote = match (r.get(5)?, r.get(6)?, r.get(7)?) {
                 (Some(text), Some(start), Some(end)) => Some(Quote { text, start, end }),
-                (None, None, None) => None,
-                _ => {
-                    return Err(rusqlite::Error::FromSqlConversionFailure(
-                        5,
-                        rusqlite::types::Type::Null,
-                        "a source's quote is missing its text or offsets".into(),
-                    ));
-                }
+                _ => None,
             };
             Ok(Source {
                 kind: conv(SourceKind::parse(&r.get::<_, String>(0)?))?,
