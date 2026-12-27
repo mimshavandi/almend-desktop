@@ -377,6 +377,10 @@ function fakeApi() {
       reports.push([kind, messageId ?? null]);
       return null;
     },
+    performanceMachine: async () => ({ chip: "", cores_logical: 8, cores_physical: 8, memory_bytes: 16 * 2 ** 30, unified_memory: false, system: "", disk_free_bytes: null }),
+    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
+    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
+    performanceStop: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,
@@ -706,6 +710,12 @@ function fakeApi() {
       if (c) c.title = text;
       const sk = chatSkills.get(cid);
       return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
+    },
+    sendRepairMessage: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
+    saveArtifactRepair: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
     },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
@@ -5375,10 +5385,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Activity", "Skills", "Memory", "Devices", "Plan", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Activity", "Performance", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -5416,6 +5426,7 @@ describe("Settings sections (#174)", () => {
         "Voice",
         "Tools",
         "Activity",
+        "Performance",
         "Skills",
         "Memory",
         "Devices",
