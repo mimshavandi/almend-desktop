@@ -48,9 +48,12 @@ export function overlayOver(box: Box, root: ParentNode = document): boolean {
 /**
  * Calls `onChange` (at most once per animation frame) whenever the page may have changed in a
  * way that moves the pane or opens or closes an overlay: DOM changes anywhere (overlays mount,
- * the sidebar or pane toggles), window resizes and scrolling in any scroll container.
+ * the sidebar or pane toggles), a change of any text or attribute (a label that gets longer,
+ * a row that wraps), window resizes, scrolling in any scroll container, a web font arriving,
+ * and, when `el` is given, a size change of it or of any element above it: a row above `el`
+ * that grows moves `el` without resizing it, and no DOM change tells of that.
  */
-export function watchLayout(onChange: () => void): () => void {
+export function watchLayout(onChange: () => void, el?: HTMLElement): () => void {
   let frame = 0;
   const schedule = (): void => {
     if (frame !== 0) return;
@@ -60,7 +63,11 @@ export function watchLayout(onChange: () => void): () => void {
     });
   };
   const mo = new MutationObserver(schedule);
-  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "data-state", "open"] });
+  mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+  const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+  for (let e: Element | null = el ?? null; e !== null; e = e.parentElement) ro?.observe(e);
+  const fonts = document.fonts;
+  fonts?.addEventListener?.("loadingdone", schedule);
   window.addEventListener("resize", schedule);
   document.addEventListener("scroll", schedule, true);
   // Overlay enter and exit animations change position without a DOM change.
@@ -69,6 +76,8 @@ export function watchLayout(onChange: () => void): () => void {
   schedule();
   return () => {
     mo.disconnect();
+    ro?.disconnect();
+    fonts?.removeEventListener?.("loadingdone", schedule);
     window.removeEventListener("resize", schedule);
     document.removeEventListener("scroll", schedule, true);
     document.removeEventListener("animationend", schedule, true);

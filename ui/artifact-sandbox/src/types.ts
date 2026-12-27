@@ -8,7 +8,8 @@ export type ArtifactType =
   | { kind: "mermaid" }
   | { kind: "markdown" }
   | { kind: "code"; language: string }
-  | { kind: "doc" };
+  | { kind: "doc" }
+  | { kind: "slides" };
 
 export type ArtifactKind = ArtifactType["kind"];
 

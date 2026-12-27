@@ -21,7 +21,8 @@ Whether a model fits (below) is worked out for that graphics card or memory.
 
 Each row shows:
 
-- The model's name, its size and quality version (quantisation, such as Q4_K_M) and its download size.
+- The model's name and its size. When you have more than one copy of a model, each says how it differs from the others: **Best quality** for the largest, **Smaller · uses about 2 GB less memory** for a lighter one (**Smallest** for the lightest of three or more), **About the same size** when two are close. A model with one copy says nothing more than its size.
+- An **ⓘ** beside the size. Select it (or press Enter or Space on it) to see the details for people who want them: the format (such as GGUF · Q4_K_M, 4-bit, medium), bits per weight, file size, the memory it needs for a chat of 4,096 tokens, and where it runs. **Esc** closes it.
 - **Whether it fits this computer's memory:**
   - **Ready**: it fits.
   - **Caution** or **Memory pressure**: it may run slowly, or slow down other apps.
@@ -134,6 +135,8 @@ Each chat has its own model, shown in the top bar. Select it to choose another f
 When this chat's model has a task already, the button reads **Used for new chats** or **Used for background jobs**, with a check.
 
 Models on your computer are listed under **On this device**, the others under their provider.
+
+A model that you have in more than one copy shows the same lines in this menu (**Best quality**, **Smaller · uses about 2 GB less memory**), and each row has an **ⓘ** with the details. Move over it, or rest on a row with the arrow keys, to read them; clicking the **ⓘ** doesn't pick the model. The menu's search also finds a copy by its format (for example IQ4_XS).
 
 **Your first model is saved as the choice for new chats.** When you download or add the first chat model and none is chosen, Almend saves it. Downloading or adding more models later doesn't change it.
 

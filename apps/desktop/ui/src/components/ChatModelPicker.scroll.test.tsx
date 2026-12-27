@@ -11,7 +11,8 @@ const many = (n: number): ModelCatalog => {
   const ids = Array.from({ length: n }, (_, i) => `hfcache/o${i}/Model${i}-GGUF/Model${i}-Q4_K_M`);
   return {
     models: ids.map((id) => ({ model_ref: `local:${id}`, label: id, source: "local", capabilities: ["chat"], available: true, note: null })),
-    local_models: ids.map((id, i) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo: `o${i}/Model${i}-GGUF`, quant: "Q4_K_M" })),
+    local_models: ids.map((id, i) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo: `o${i}/Model${i}-GGUF`, quant: "Q4_K_M", size: 4e9, params_b: 7, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 5e9, n_ctx: 4096, split: false } })),
+    compute: null,
     providers: [],
     remote_servers: [],
   } as unknown as ModelCatalog;

@@ -27,7 +27,7 @@ function row(state: DownloadState, over: Partial<LocalModelRow> = {}): LocalMode
     card_url: "https://huggingface.co/Qwen/Qwen3-8B-GGUF",
     notes: "",
     state,
-    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null },
+    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false },
     traits: null,
     remove_blocked: null,
     ...over,
@@ -369,7 +369,7 @@ describe("On this device: Almend's list of blocked models (#1248)", () => {
 
 describe("On this device: best fit first (#1049)", () => {
   const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
-    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
+    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false }, ...over });
   const ids = (rows: LocalModelRow[]) => bestFitFirst(rows).map((r) => r.id);
 
   it("puts the small model after the larger ones that fit, and what won't fit last", () => {
@@ -401,7 +401,7 @@ describe("On this device: best fit first (#1049)", () => {
   });
 
   it("ranks an estimated fit like a measured one", () => {
-    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null } });
+    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false } });
     expect(ids([m("measured-small", 1_000, "ready"), est("estimated-big", 9_000)])).toEqual(["estimated-big", "measured-small"]);
   });
 
@@ -417,7 +417,7 @@ describe("On this device: best fit first (#1049)", () => {
 
 describe("On this device: the fit sentence (#1049)", () => {
   const sentence = "Fits this computer with room to spare.";
-  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null });
+  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false });
 
   it("shows a Fits badge and keeps the sentence for screen readers only", async () => {
     const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("ready", sentence) });
@@ -434,5 +434,56 @@ describe("On this device: the fit sentence (#1049)", () => {
     ui(api, r);
     expect(await screen.findByText("Tight fit")).toBeTruthy();
     expect(screen.getByText(reason).className).toBe("dn-help");
+  });
+});
+
+describe("On this device: how a file differs from the other copies of its model (#1726)", () => {
+  const copy = (id: string, quant: string, size: number) =>
+    row({ state: "ready" }, { id, name: "Qwen3 30B A3B", quant, size, params_b: 30.5, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 21e9, n_ctx: 4096, split: false } });
+
+  it("says Best quality for the larger copy and what the smaller one saves, with the details behind an ⓘ button", async () => {
+    const rows = [copy("q4", "Q4_K_M", 18.6e9), copy("iq4", "IQ4_XS", 16.5e9), row({ state: "ready" }, { id: "solo", name: "Gemma 3 4B", quant: "Q4_K_M", size: 3e9, params_b: 4 })];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("Best quality · 18.6 GB")).toBeTruthy();
+    expect(screen.getByText("Smaller · uses about 2 GB less memory · 16.5 GB")).toBeTruthy();
+    // A model with one copy has nothing to compare: its size only.
+    expect(screen.getByText("3.0 GB")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Best quality" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Gemma 3 4B" })).toBeTruthy();
+    // The format is in the details, not in the name.
+    fireEvent.click(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("GGUF · IQ4_XS (4-bit, extra small)");
+  });
+  it("compares only the copies that are on this computer: a model still to download or being removed is not one of them", async () => {
+    const rows = [
+      copy("q4", "Q4_K_M", 18.6e9),
+      copy("iq4", "IQ4_XS", 16.5e9),
+      { ...copy("q8", "Q8_0", 32e9), state: { state: "not_downloaded" } as DownloadState },
+    ];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("Best quality · 18.6 GB");
+    const buttons = screen.getAllByRole("button", { name: /^About this file: Qwen3 30B A3B/ });
+    // The Q8_0 (not downloaded) is not compared: no label, and nothing claims it is about the same size as a copy here.
+    const q8 = buttons.find((b) => b.getAttribute("aria-label") === "About this file: Qwen3 30B A3B")!;
+    fireEvent.click(q8);
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of this model here");
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of the same model");
   });
 });
