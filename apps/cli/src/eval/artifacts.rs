@@ -351,7 +351,16 @@ pub fn ends_with_link(reply: &str) -> bool {
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
     let l = last.to_lowercase();
-    l.contains("](") || l.contains("http://") || l.contains("https://") || l.contains("artifact:")
+    // A URL inside code or markup (`xmlns="http://…"`) is not a link to the artifact.
+    let bare = ["http://", "https://"].iter().any(|u| {
+        l.match_indices(u).any(|(i, _)| {
+            l[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || c == '(' || c == '<')
+        })
+    });
+    l.contains("](") || bare || l.contains("artifact:")
 }
 
 /// Curly apostrophes and quotes made straight, so "can’t" matches "can't".
@@ -1648,8 +1657,6 @@ async fn repair_mode(
     item.task_grade = Some(TaskGrade {
         changed: fixed,
         content_ok: fixed,
-        tools_ok: true,
-        page_ok: fixed,
         clean_stop: stop == StopReason::Completed,
         tools_ok: true,
         page_ok: fixed,
@@ -1761,8 +1768,6 @@ fn patch_outcome(
     item.task_grade = Some(TaskGrade {
         changed: true,
         content_ok: ok,
-        tools_ok: true,
-        page_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
         tools_ok: true,
         page_ok: ok,
@@ -3202,6 +3207,10 @@ mod tests {
         assert!(ends_with_link("Done.\n\n[Open the page](artifact://abc)"));
         assert!(ends_with_link("See https://example.com"));
         assert!(!ends_with_link("Here is the page.\nIt has a timer."));
+        assert!(!ends_with_link(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle/></svg>"
+        ));
+        assert!(ends_with_link("Open it: (https://example.com/x)"));
         assert!(!ends_with_link(""));
         let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
         let task = f
