@@ -90,7 +90,9 @@
       "task": {
         "edit": true,
         "used_tool": "artifact_rewrite",
-        "any_of": [["left", "remaining"], ["dark", "#111", "#222", "#000", "#1a1a1a", "#0"]]
+        "contains": ["buy milk", "call sam"],
+        "dark": true,
+        "shows_count": true
       }
     },
     {
