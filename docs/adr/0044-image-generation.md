@@ -53,7 +53,7 @@ Image models use ADR-0011's sources, ADR-0039 §3's catalogue entry and the same
 
 On CPU-only machines the app shows the estimated time before the first render ("about N minutes for a 512 px image") from the trial's numbers, offers a smaller size or a smaller model, and keeps working in chat meanwhile. It does not hide the wait behind a spinner.
 
-### 8. Decisions on the open questions (maintainers, 2026-12-27)
+### 8. Decisions on the open questions (maintainers, 2026-12-27), and one open position
 
 1. **Manifest:** unsigned C2PA plus the IPTC source type in the file; signing comes later.
 2. **Visible mark:** an in-app badge, and no burned-in mark by default (opt-in). A pixel watermark is a trial item (§5).
@@ -61,7 +61,7 @@ On CPU-only machines the app shows the estimated time before the first render ("
 4. **Default-model bar:** the thresholds of §9 as written.
 5. **Safety:** the defaults of §3b.
 
-**Working position on the AI Act:** the project treats Almend as the Art. 50(2) provider and complies by design. Counsel's confirmation of that reading and of the dates in the Context is a **launch gate**: image generation does not ship before it.
+**Proposed position, not yet decided:** treat Almend as the Art. 50(2) provider and comply by design. Whether to adopt it is open. Counsel's confirmation of that reading and of the dates in the Context is a **launch gate** (#1735): image generation does not ship before it.
 
 ### 9. The trial (before any build decision)
 
