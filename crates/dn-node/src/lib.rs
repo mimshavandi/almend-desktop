@@ -1887,6 +1887,7 @@ mod tests {
             origins: Default::default(),
             via_device: Some("Work laptop".into()),
             ledger_key: None,
+            output: None,
         };
         let node_key = {
             let node = started(&dir.0).await;
@@ -3559,6 +3560,7 @@ mod tests {
                 origins: Default::default(),
                 via_device: None,
                 ledger_key: None,
+                output: None,
             });
         // The writer has the row and is stuck behind the lock.
         waiting
@@ -3624,6 +3626,7 @@ mod tests {
                 origins: Default::default(),
                 via_device: None,
                 ledger_key: None,
+                output: None,
             });
         assert!(
             tools
@@ -3671,6 +3674,7 @@ mod tests {
                 origins: Default::default(),
                 via_device: None,
                 ledger_key: None,
+                output: None,
             });
         assert_eq!(tools.executor().activity_unrecorded(), 1);
     }

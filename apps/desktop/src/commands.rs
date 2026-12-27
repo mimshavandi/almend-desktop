@@ -1427,6 +1427,9 @@ pub struct ActivityRow {
     pub entry: dn_tools::activity::Entry,
     /// The chat's title when the caller was a chat that still exists.
     pub chat_title: Option<String>,
+    /// The caller was an incognito chat: its rows go when the chat is left, and an export
+    /// never carries them.
+    pub incognito: bool,
 }
 
 fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
@@ -1445,12 +1448,100 @@ fn with_chat_ids(
     filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
         Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
             .into_iter()
-            .filter(|c| c.title.to_lowercase().contains(&t))
+            .filter(|c| !c.incognito && c.title.to_lowercase().contains(&t))
             .map(|c| c.id.to_string())
             .collect(),
         _ => Vec::new(),
     };
     Ok(filter)
+}
+
+/// What the store says about the chat a call came from.
+#[derive(Debug, PartialEq, Eq)]
+enum Caller {
+    /// Not a chat, or a chat that isn't incognito.
+    Open,
+    /// An incognito chat, also one in the trash waiting for its purge.
+    Incognito,
+    /// A chat with no row at all.
+    Gone,
+    /// The lookup failed.
+    Unreadable,
+}
+
+fn caller_of(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Caller {
+    // A chat turn always has a chat id (incognito ones too): a row with none came from a run
+    // with no chat, so it can't be an incognito chat's.
+    let dn_tools::activity::Who::Chat { id: Some(id) } = who else {
+        return Caller::Open;
+    };
+    let Ok(id) = serde_json::from_value::<Id>(serde_json::Value::String(id.clone())) else {
+        return Caller::Unreadable;
+    };
+    match store::is_incognito_chat(db, id) {
+        Ok(true) => Caller::Incognito,
+        Ok(false) => Caller::Open,
+        Err(dn_store::StoreError::NotFound(_)) => Caller::Gone,
+        Err(_) => Caller::Unreadable,
+    }
+}
+
+/// For the list's label.
+fn chat_is_incognito(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    caller_of(db, who) == Caller::Incognito
+}
+
+/// An export carries a chat's call only when the chat is known not to be incognito. A chat
+/// with no row is an ordinary one that was purged (a tombstone says so) or an incognito chat
+/// whose purge didn't finish (it leaves no tombstone): only the first is exported. A lookup
+/// that fails keeps the row out.
+fn exportable(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    match caller_of(db, who) {
+        Caller::Open => true,
+        Caller::Gone => match who {
+            dn_tools::activity::Who::Chat { id: Some(id) } => {
+                store::is_purged(db, id).unwrap_or(false)
+            }
+            _ => false,
+        },
+        Caller::Incognito | Caller::Unreadable => false,
+    }
+}
+
+/// The rows as the window gets them: an incognito chat's title never leaves the backend.
+fn activity_rows(
+    db: &rusqlite::Connection,
+    entries: Vec<dn_tools::activity::Entry>,
+) -> Vec<ActivityRow> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let incognito = chat_is_incognito(db, &entry.who);
+            let chat_title = if incognito {
+                None
+            } else {
+                chat_title_of(db, &entry.who)
+            };
+            ActivityRow {
+                entry,
+                chat_title,
+                incognito,
+            }
+        })
+        .collect()
+}
+
+/// The exported file's text: one line per call, without an incognito chat's.
+fn export_text(db: &rusqlite::Connection, rows: &[dn_tools::activity::Entry]) -> String {
+    let mut text = String::new();
+    for e in rows.iter().filter(|e| exportable(db, &e.who)) {
+        text.push_str(&crate::activity_export::line(
+            e,
+            chat_title_of(db, &e.who).as_deref(),
+        ));
+        text.push('\n');
+    }
+    text
 }
 
 /// The chat's title when the caller was a chat that still exists.
@@ -1483,13 +1574,7 @@ pub async fn list_activity(
         let more = entries.len() > ACTIVITY_PAGE;
         entries.truncate(ACTIVITY_PAGE);
         let db = s.db()?;
-        let entries = entries
-            .into_iter()
-            .map(|entry| {
-                let chat_title = chat_title_of(&db, &entry.who);
-                ActivityRow { entry, chat_title }
-            })
-            .collect();
+        let entries = activity_rows(&db, entries);
         Ok(ActivityView {
             entries,
             more,
@@ -1518,14 +1603,7 @@ pub async fn export_activity(
         exec.activity_for_each(&filter, |e| rows.push(e.clone()))
             .map_err(activity_error)?;
         let db = s.db()?;
-        let mut text = String::new();
-        for e in &rows {
-            text.push_str(&crate::activity_export::line(
-                e,
-                chat_title_of(&db, &e.who).as_deref(),
-            ));
-            text.push('\n');
-        }
+        let text = export_text(&db, &rows);
         Ok(text)
     })
     .await?;
@@ -2732,6 +2810,173 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    fn entry_of(who: dn_tools::activity::Who, title: &str) -> dn_tools::activity::Entry {
+        dn_tools::activity::Entry {
+            id: 1,
+            at_ms: 1_767_225_600_000,
+            source: "local".into(),
+            capability_id: "mcp.s.t".into(),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: "Read".into(),
+            who,
+            approval: None,
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: Some("{}".into()),
+            fingerprint: None,
+            output: None,
+            output_fingerprint: None,
+            via_device: None,
+            settle_key: None,
+            confirmed: false,
+            answered_at_ms: None,
+            origins: Default::default(),
+        }
+    }
+
+    fn chat_who(id: impl ToString) -> dn_tools::activity::Who {
+        dn_tools::activity::Who::Chat {
+            id: Some(id.to_string()),
+        }
+    }
+
+    #[test]
+    fn an_export_keeps_out_incognito_chats_trashed_ones_and_unfinished_purges() {
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        let open = store::create_conversation_with(c, "open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "hidden", None, true).unwrap();
+        let trashed = store::create_conversation_with(c, "trashed", None, true).unwrap();
+        store::delete_conversation(c, trashed.id).unwrap();
+        assert!(exportable(c, &chat_who(open.id)));
+        assert!(!exportable(c, &chat_who(hidden.id)));
+        assert!(chat_is_incognito(c, &chat_who(hidden.id)));
+        // In the trash and waiting for its purge: still incognito.
+        assert!(!exportable(c, &chat_who(trashed.id)));
+        assert!(chat_is_incognito(c, &chat_who(trashed.id)));
+        // No row and no tombstone: an incognito purge that didn't finish. Kept out, not labelled.
+        let unfinished = Id::new();
+        assert!(!exportable(c, &chat_who(unfinished)));
+        assert!(!chat_is_incognito(c, &chat_who(unfinished)));
+        // An ordinary chat that was purged leaves a tombstone: its rows may be exported.
+        let purged = store::create_conversation_with(c, "purged", None, false).unwrap();
+        store::delete_conversation(c, purged.id).unwrap();
+        store::purge_deleted(c, i64::MAX).unwrap();
+        assert!(exportable(c, &chat_who(purged.id)));
+        // A run with no chat has nothing to hide.
+        assert!(exportable(c, &dn_tools::activity::Who::Chat { id: None }));
+        // A lookup that fails keeps the row out (and isn't labelled).
+        c.execute_batch("ALTER TABLE store_conversations RENAME TO store_conversations_x")
+            .unwrap();
+        assert_eq!(caller_of(c, &chat_who(open.id)), Caller::Unreadable);
+        assert!(!exportable(c, &chat_who(open.id)));
+        assert!(!chat_is_incognito(c, &chat_who(open.id)));
+    }
+
+    #[test]
+    fn the_exported_text_has_no_incognito_call_and_the_list_never_gets_its_chat_title() {
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        let open = store::create_conversation_with(c, "Tax return", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "Secret plan", None, true).unwrap();
+        let rows = vec![
+            entry_of(chat_who(open.id), "open-call"),
+            entry_of(chat_who(hidden.id), "hidden-call"),
+        ];
+        let text = export_text(c, &rows);
+        assert!(text.contains("open-call") && text.contains("Tax return"));
+        assert!(!text.contains("hidden-call") && !text.contains("Secret plan"));
+        assert_eq!(text.lines().count(), 1);
+        let shown = activity_rows(c, rows);
+        assert_eq!(shown[0].chat_title.as_deref(), Some("Tax return"));
+        assert!(!shown[0].incognito);
+        assert!(shown[1].incognito);
+        assert_eq!(shown[1].chat_title, None);
+    }
+
+    #[test]
+    fn the_export_has_no_result_for_a_service_with_a_data_rule_and_no_incognito_row_at_all() {
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        use dn_tools::activity::{self, Filter, NewEntry, Outcome};
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        activity::set_keep_full_text(c, true).unwrap();
+        let open = store::create_conversation_with(c, "Open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "Hidden", None, true).unwrap();
+        let new = |who, title: &str, origins| NewEntry {
+            capability_id: "mcp.s.t".into(),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: Some(dn_core::capability::RiskTier::Read),
+            who,
+            approval: None,
+            outcome: Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({}),
+            origins,
+            via_device: None,
+            ledger_key: None,
+            output: Some(serde_json::json!("the result text")),
+        };
+        let ruled = Origins::one(
+            OriginId::new("mcp:gmail").unwrap(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 5,
+            },
+        );
+        activity::record(
+            c,
+            &new(chat_who(open.id), "plain", Origins::new()),
+            10,
+            None,
+        )
+        .unwrap();
+        activity::record(c, &new(chat_who(open.id), "ruled", ruled), 11, None).unwrap();
+        activity::record(
+            c,
+            &new(chat_who(hidden.id), "hidden", Origins::new()),
+            12,
+            None,
+        )
+        .unwrap();
+        let rows = activity::list(c, &Filter::default(), 10).unwrap();
+        let text = export_text(c, &rows);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "the incognito call is not in the file");
+        for l in &lines {
+            match l["tool"].as_str().unwrap() {
+                "plain" => assert_eq!(l["output"], "\"the result text\""),
+                "ruled" => assert!(l["output"].is_null(), "a data rule keeps its content out"),
+                other => panic!("unexpected {other}"),
+            }
+        }
+        assert!(!text.contains("hidden"));
+    }
+
+    #[test]
+    fn the_title_search_matches_ordinary_chats_and_never_an_incognito_ones() {
+        let st = AppState::in_memory().unwrap();
+        let (open, hidden) = {
+            let c = &*st.db().unwrap();
+            (
+                store::create_conversation_with(c, "Budget plan", None, false).unwrap(),
+                store::create_conversation_with(c, "Budget secret", None, true).unwrap(),
+            )
+        };
+        let filter = dn_tools::activity::Filter {
+            text: Some("budget".into()),
+            ..Default::default()
+        };
+        let out = with_chat_ids(&st, filter).unwrap();
+        assert_eq!(out.chat_ids, vec![open.id.to_string()]);
+        assert!(!out.chat_ids.contains(&hidden.id.to_string()));
+    }
+
     #[test]
     fn a_gemini_key_needs_a_region_first() {
         use crate::settings::Settings;

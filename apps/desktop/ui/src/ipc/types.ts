@@ -2152,6 +2152,12 @@ export interface ActivityRow {
   /** When they answered (ms). */
   answered_at_ms: number | null;
   chat_title: string | null;
+  /** The caller was an incognito chat: removed when the chat is left, never exported. */
+  incognito: boolean;
+  /** What the tool returned, kept only while "Keep full text" is on (cut at 64 KB). */
+  output: string | null;
+  /** A fingerprint of the output of a sensitive tool whose output wasn't kept. */
+  output_fingerprint: string | null;
 }
 
 export interface ActivityFilter {
