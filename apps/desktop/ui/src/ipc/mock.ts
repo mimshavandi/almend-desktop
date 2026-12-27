@@ -2293,6 +2293,15 @@ export function createMockApi(): Api {
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
+    sendRepairMessage: (cid, text, onEvent) => api.sendMessage(cid, text, onEvent),
+    saveArtifactRepair: async (cid, aid, base, oldText, newText) => {
+      const x = findArtifact(cid, aid);
+      const last = x.versions.at(-1);
+      if (last === undefined || last.n !== base) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      if (!last.content.includes(oldText)) throw { code: "invalid", message: "That text is not in the page.", recovery: [] };
+      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: last.content.replace(oldText, newText), created_at: iso() });
+      return structuredClone(x);
+    },
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);

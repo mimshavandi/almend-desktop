@@ -43,6 +43,10 @@ export interface ArtifactPaneProps {
   onRestore: (id: Id, n: number) => void;
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
+  /** One model turn without tools, for the app's own repair of a page; the answer's text, or null. */
+  askRepair?: (text: string) => Promise<string | null>;
+  /** Saves a repair as a new version made from `base`; throws when the page has moved on. */
+  saveRepair?: (id: Id, base: number, oldText: string, newText: string) => Promise<void>;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
   /** Names the Chat model for the permissions' model line. */
@@ -300,6 +304,26 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       return;
     }
     setStopped(null);
+    // A React page that does not build, with the line the error names: the app repairs only those
+    // lines, with one model turn that has no tools, and saves only a page that builds. When that
+    // fails there is no second way: the person has the error and "Ask to fix".
+    const issue = req.issues[0];
+    const where = issue?.detail ?? issue?.message ?? "";
+    if (d.artifact_type.kind === "react" && cur.askRepair !== undefined && cur.saveRepair !== undefined && issue?.kind === "error" && /\(\d+:\d+\)/.test(where)) {
+      const { askRepair, saveRepair } = cur;
+      void loadSandbox().then((m) =>
+        m
+          .repairReact(d.title, req.version, req.content, where, {
+            ask: askRepair,
+            save: (base, oldText, newText) => saveRepair(req.artifactId, base, oldText, newText),
+          })
+          .then((o) => {
+            if (!o.fixed) setStopped(`The repair did not work (${o.why}). The error is still: ${where.split("\n")[0]?.slice(0, 160) ?? ""}`);
+          })
+          .catch((e: unknown) => setStopped(`The repair was dropped: ${e instanceof Error ? e.message : typeof e === "object" && e !== null && "message" in e ? String((e as { message: unknown }).message) : String(e)}`)),
+      );
+      return;
+    }
     cur.onFix(req.promptFor({ auto: { n: r.n, of: r.of } }));
   };
   const considerRef = useRef(consider);

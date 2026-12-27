@@ -1116,6 +1116,53 @@ function Shell({
     ],
   );
 
+  /**
+   * One tool-free model turn for the app's repair of a page. It is an ordinary message and answer
+   * in the chat; resolves with the answer's text when it finished, `null` when it did not.
+   */
+  const askRepair = useCallback(
+    async (text: string): Promise<string | null> => {
+      const id = chat.conversationId;
+      if (id === null) return null;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      let acc = "";
+      let settle: (v: string | null) => void = () => {};
+      const answer = new Promise<string | null>((r) => (settle = r));
+      const wrapped = (ev: ChatEvent) => {
+        onEvent(ev);
+        if (ev.type === "text_delta") acc += ev.text;
+        else if (ev.type === "done") settle(ev.finish_reason === "stop" && ev.stop !== "length" ? acc : null);
+        else if (ev.type === "error") settle(null);
+      };
+      try {
+        const turn = await api.sendRepairMessage(id, text, wrapped);
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return null;
+      }
+      return answer;
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
+  );
+
+  /** The app's repair, saved as a new version if the page is still at `base`; throws when it is not. */
+  const saveRepair = useCallback(
+    async (aid: Id, base: number, oldText: string, newText: string): Promise<void> => {
+      const id = openIdRef.current;
+      if (id === null) throw new Error("No chat is open.");
+      const d = await api.saveArtifactRepair(id, aid, base, oldText, newText);
+      setArtifactDetails((all) => ({ ...all, [d.id]: d }));
+      setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
+    },
+    [api],
+  );
+
   /** A click on an inline block: the engine sends the message built from the stored block. */
   const sendBlock = useCallback(
     async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
@@ -2384,6 +2431,8 @@ function Shell({
           focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          askRepair={askRepair}
+          saveRepair={saveRepair}
           busy={chat.awaiting || chat.streamingId !== null}
           chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}

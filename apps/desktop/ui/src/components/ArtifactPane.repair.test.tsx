@@ -7,6 +7,9 @@ import type { ArtifactDetail } from "../ipc/types";
 
 type Opts = { onIssues: (r: unknown) => void; onFix: (r: unknown) => void };
 const views: { opts: Opts }[] = [];
+const repairReact = vi.fn();
+// A rejection is made outside the spy, which would leave its own copy of it unhandled.
+let refuse: Error | null = null;
 vi.mock("@dn-artifacts", () => ({
   ArtifactView: class {
     opts: Opts;
@@ -19,6 +22,7 @@ vi.mock("@dn-artifacts", () => ({
     }
     destroy() {}
   },
+  repairReact: (...a: unknown[]) => (refuse !== null ? Promise.reject(refuse) : repairReact(...a)),
 }));
 
 import { ArtifactPane } from "./ArtifactPane";
@@ -219,5 +223,80 @@ describe("automatic repair", () => {
     again(r, onFix, detail(3, "c3"));
     act(() => view().onIssues(report(3, "c3", "error one")));
     expect(onFix).toHaveBeenLastCalledWith("prompt auto=1/2");
+  });
+});
+
+describe("the app's repair of the lines a React error names", () => {
+  const react = (n: number, content: string): ArtifactDetail => {
+    const d = detail(n, content);
+    (d as { artifact_type: { kind: string } }).artifact_type = { kind: "react" };
+    return d;
+  };
+  const err = (version: number, content: string, message = "React artifact has a syntax error") => ({
+    ...report(version, content, message),
+    issues: [{ kind: "error", message, detail: "Unexpected token (3:17)" }],
+  });
+  const wired = () => ({ askRepair: vi.fn(async () => "x"), saveRepair: vi.fn(async () => {}) });
+
+  beforeEach(() => {
+    repairReact.mockReset();
+    refuse = null;
+  });
+
+  it("repairs through the tool-free turn, not the chat's tool loop, and counts it", async () => {
+    made("a1", 1);
+    repairReact.mockResolvedValue({ fixed: true, tries: 1 });
+    const w = wired();
+    const { onFix, view } = await mount(react(1, "c1"), w);
+    act(() => view().onIssues(err(1, "c1")));
+    await vi.waitFor(() => expect(repairReact).toHaveBeenCalledTimes(1));
+    expect(repairReact.mock.calls[0]!.slice(0, 4)).toEqual(["T", 1, "c1", "Unexpected token (3:17)"]);
+    expect(onFix).not.toHaveBeenCalled();
+    // The model and the save it is given are the pane's: the save is bound to the artifact.
+    const deps = repairReact.mock.calls[0]![4] as { ask: unknown; save: (b: number, o: string, n: string) => Promise<void> };
+    expect(deps.ask).toBe(w.askRepair);
+    await deps.save(1, "old", "new");
+    expect(w.saveRepair).toHaveBeenCalledWith("a1", 1, "old", "new");
+  });
+
+  it("a repair that fails shows why and sends no second, tool-using, attempt", async () => {
+    made("a1", 1);
+    repairReact.mockResolvedValue({ fixed: false, tries: 2, why: "Unexpected token" });
+    const { onFix, view } = await mount(react(1, "c1"), wired());
+    act(() => view().onIssues(err(1, "c1")));
+    expect((await screen.findByTestId("artifacts-repair-stopped")).textContent).toContain("did not work");
+    expect(onFix).not.toHaveBeenCalled();
+  });
+
+  it("a save that is refused (the page moved) is shown, and nothing else is sent", async () => {
+    made("a1", 1);
+    refuse = new Error("The page changed while it was being repaired, so the repair was dropped.");
+    const { onFix, view } = await mount(react(1, "c1"), wired());
+    act(() => view().onIssues(err(1, "c1")));
+    expect((await screen.findByTestId("artifacts-repair-stopped")).textContent).toContain("dropped");
+    expect(onFix).not.toHaveBeenCalled();
+  });
+
+  it("shares the limit of two with the other automatic repairs", async () => {
+    made("a1", 1, 2, 3);
+    repairReact.mockResolvedValue({ fixed: true, tries: 1 });
+    const w = wired();
+    const { onFix, r, view } = await mount(react(1, "c1"), w);
+    act(() => view().onIssues(err(1, "c1", "error one")));
+    again(r, onFix, react(2, "c2"), w);
+    act(() => view().onIssues(err(2, "c2", "error two")));
+    again(r, onFix, react(3, "c3"), w);
+    act(() => view().onIssues(err(3, "c3", "error three")));
+    await vi.waitFor(() => expect(repairReact).toHaveBeenCalledTimes(2));
+    expect(onFix).not.toHaveBeenCalled();
+    expect((await screen.findByTestId("artifacts-repair-stopped")).textContent).toMatch(/Tried 2|Already made 2/);
+  });
+
+  it("an error with no line to repair, or another kind of page, keeps today's path", async () => {
+    made("a1", 1);
+    const { onFix, view } = await mount(react(1, "c1"), wired());
+    act(() => view().onIssues(report(1, "c1", "boom")));
+    expect(onFix).toHaveBeenCalledWith("prompt auto=1/2");
+    expect(repairReact).not.toHaveBeenCalled();
   });
 });

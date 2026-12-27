@@ -705,6 +705,12 @@ function fakeApi() {
       const sk = chatSkills.get(cid);
       return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
+    sendRepairMessage: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
+    saveArtifactRepair: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
