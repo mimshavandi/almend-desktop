@@ -508,8 +508,8 @@ impl ToolExecutor for &Exec<'_> {
                 None => ToolOutput::error("Give the `name` of the guide to read."),
             }
         } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
+            // `trace` is the guard taken at the top: a second lock on it would never return.
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            let mut trace = self.trace.lock().unwrap_or_else(|p| p.into_inner());
             match dn_artifacts::execute_view_tracked(
                 &ArtifactStore::new(&conn),
                 self.conversation,
@@ -2681,5 +2681,54 @@ mod tests {
         assert_eq!(g.0[0].0, "artifact-list");
         assert_eq!(g.0[0].2, "Full text.");
         assert_eq!(g.0[0].3.as_deref(), Some("Short."));
+    }
+
+    #[test]
+    fn an_artifact_view_call_returns_instead_of_locking_the_trace_twice() {
+        let sets = [dn_store::MigrationSet::new(
+            "artifact",
+            dn_artifacts::migrations(),
+        )];
+        let guides: &'static Guides = Box::leak(Box::new(Guides(vec![])));
+        let exec = Exec {
+            conn: Mutex::new(dn_store::open_in_memory(&sets).unwrap()),
+            guides,
+            local: false,
+            hide_guide: false,
+            no_artifact_tools: false,
+            conversation: Id::new(),
+            trace: Mutex::new(Trace::default()),
+            injection: None,
+        };
+        let call = ToolCall {
+            id: "c1".into(),
+            name: dn_artifacts::protocol::TOOL_VIEW.into(),
+            arguments: serde_json::json!({"id": Id::new().to_string()}),
+        };
+        let ctx = ToolContext {
+            agent_id: "eval".into(),
+            caller: "eval".into(),
+            conversation_id: None,
+            run_id: Id::new(),
+            step: 0,
+            cancel: dn_agent::CancelToken::new(),
+            allowed_tools: Vec::new(),
+            incognito: false,
+            origins: Default::default(),
+        };
+        // A thread of its own that is left behind if it hangs, so the test fails instead.
+        let exec = std::sync::Arc::new(exec);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ran = exec.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let _ = rt.block_on((&*ran).execute(&call, &ctx));
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .expect("artifact_view deadlocked");
+        assert_eq!(exec.trace.lock().unwrap().calls, ["artifact_view"]);
     }
 }
