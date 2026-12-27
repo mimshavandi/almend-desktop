@@ -48,6 +48,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AppearanceSetting } from "./AppearanceSetting";
 import { PerformancePage } from "./PerformancePage";
 import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
@@ -1368,6 +1369,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
 
   return (
     <>
+      <AppearanceSetting />
       <AnswerLimit api={api} />
       <StoredOnThisComputer api={api} />
 
