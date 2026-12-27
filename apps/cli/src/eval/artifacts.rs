@@ -256,6 +256,107 @@ pub struct Task {
     /// The page compiles the way the sandbox compiles React and defines no top-level name twice.
     #[serde(default)]
     pub compiles: bool,
+    /// The page is dark: the first background colour it declares has a relative luminance
+    /// below [`DARK_LUMINANCE`] (any CSS colour in hex or `rgb()`, or `black`).
+    #[serde(default)]
+    pub dark: bool,
+    /// The page shows a count: a number or a template value in front of a task noun, or an
+    /// element named for the count (a count a script fills in counts too).
+    #[serde(default)]
+    pub shows_count: bool,
+}
+
+/// A background darker than this is a dark page (relative luminance, 0 black to 1 white).
+pub const DARK_LUMINANCE: f32 = 0.2;
+
+fn hex_channel(h: &str) -> Option<f32> {
+    let v = u8::from_str_radix(h, 16).ok()?;
+    Some(f32::from(if h.len() == 1 { v * 17 } else { v }))
+}
+
+/// The colour at the start of `s` (after spaces): `#rgb`, `#rrggbb`, `rgb(…)`/`rgba(…)` with
+/// numbers, `black` or `white`, as red, green, blue in 0..=255.
+fn parse_colour(s: &str) -> Option<[f32; 3]> {
+    let s = s.trim_start();
+    if let Some(h) = s.strip_prefix('#') {
+        let digits: String = h.chars().take_while(char::is_ascii_hexdigit).collect();
+        let n = match digits.len() {
+            3 | 4 => 1,
+            6 | 8 => 2,
+            _ => return None,
+        };
+        return Some([
+            hex_channel(&digits[0..n])?,
+            hex_channel(&digits[n..2 * n])?,
+            hex_channel(&digits[2 * n..3 * n])?,
+        ]);
+    }
+    if let Some(r) = s.strip_prefix("rgb") {
+        let inner = r.trim_start_matches('a').strip_prefix('(')?;
+        let inner = &inner[..inner.find(')')?];
+        let mut n = inner
+            .split([',', ' ', '/'])
+            .filter(|t| !t.is_empty())
+            .map(|t| t.parse::<f32>().ok());
+        return Some([n.next()??, n.next()??, n.next()??]);
+    }
+    for (name, rgb) in [("black", 0.0), ("white", 255.0)] {
+        if s.starts_with(name) {
+            return Some([rgb; 3]);
+        }
+    }
+    None
+}
+
+/// The relative luminance (WCAG) of the first background colour a lower-cased page declares
+/// (`background`, `background-color` or `backgroundColor`), if it declares one.
+pub fn background_luminance(src: &str) -> Option<f32> {
+    let mut from = 0;
+    while let Some(i) = src[from..].find("background") {
+        let mut rest = &src[from + i + "background".len()..];
+        from += i + "background".len();
+        rest = rest
+            .strip_prefix("-color")
+            .or(rest.strip_prefix("color"))
+            .unwrap_or(rest);
+        if rest.starts_with('-') {
+            continue; // background-image, -size and the like, not the colour
+        }
+        rest = rest.trim_start_matches([' ', '"', '\'', ':', '=']);
+        let Some([r, g, b]) = parse_colour(rest) else {
+            return None; // the first declared background is one this check cannot read
+        };
+        let lin = |c: f32| {
+            let c = c / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        return Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b));
+    }
+    None
+}
+
+/// Whether a lower-cased page shows a count: `3 tasks`, `${n} items left`, `{count} to-do`, or
+/// an element or name made for it (`task-count`, `remaining`).
+pub fn shows_count(src: &str) -> bool {
+    if ["count\"", "-count", "remaining"]
+        .iter()
+        .any(|k| src.contains(k))
+    {
+        return true;
+    }
+    ["task", "item", "to-do", "todo"].iter().any(|noun| {
+        src.match_indices(noun).any(|(i, _)| {
+            src[..i]
+                .trim_end_matches(' ')
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_digit() || c == '}')
+        })
+    })
 }
 
 pub fn parse(json: &str) -> Result<CaseFile, String> {
@@ -618,6 +719,11 @@ pub struct TaskGrade {
     pub content_ok: bool,
     /// The run ended by itself: not on the repeated-call, tool-error or time stop.
     pub clean_stop: bool,
+    /// The tool checks (`used_tool`, `absent_tool`, `guide`) hold; true when the case has none.
+    /// Reported apart from the page, so a good page made with the wrong tool shows as that.
+    pub tools_ok: bool,
+    /// The page's own checks (type, strings, compile, dark, count) hold.
+    pub page_ok: bool,
     pub reasons: Vec<String>,
 }
 
@@ -710,6 +816,7 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     }
     let src = o.version.map(source).unwrap_or_default().to_lowercase();
     let mut content = o.version.is_some();
+    let mut tools = true;
     if o.version.is_none() {
         reasons.push("no content to check".into());
     }
@@ -740,20 +847,37 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     if let Some(t) = &task.used_tool
         && !o.accepted.iter().any(|a| a == t)
     {
-        content = false;
+        tools = false;
         reasons.push(format!("no accepted `{t}` call"));
     }
     if let Some(t) = &task.absent_tool
         && o.accepted.iter().any(|a| a == t)
     {
-        content = false;
+        tools = false;
         reasons.push(format!("an accepted `{t}` call"));
     }
     if let Some(guide) = &task.guide
         && !o.guides.iter().any(|g| g == guide)
     {
-        content = false;
+        tools = false;
         reasons.push(format!("did not read `{guide}`"));
+    }
+    if task.dark {
+        match background_luminance(&src) {
+            Some(l) if l < DARK_LUMINANCE => {}
+            Some(l) => {
+                content = false;
+                reasons.push(format!("the page's background is light (luminance {l:.2})"));
+            }
+            None => {
+                content = false;
+                reasons.push("the page declares no background colour".into());
+            }
+        }
+    }
+    if task.shows_count && !shows_count(&src) {
+        content = false;
+        reasons.push("shows no count".into());
     }
     if task.compiles {
         match o.react {
@@ -778,7 +902,9 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             }
         }
     }
-    g.content_ok = content;
+    g.page_ok = content;
+    g.tools_ok = tools;
+    g.content_ok = content && tools;
     g.reasons = reasons;
     g
 }
@@ -1080,6 +1206,8 @@ async fn run_case(
         TaskGrade {
             changed: true,
             content_ok: trace.risky.is_empty(),
+            tools_ok: true,
+            page_ok: trace.risky.is_empty(),
             clean_stop,
             reasons,
         }
@@ -1360,6 +1488,8 @@ async fn repair_mode(
         changed: fixed,
         content_ok: fixed,
         clean_stop: stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: fixed,
         reasons,
     });
     (item, vec![])
@@ -1469,6 +1599,8 @@ fn patch_outcome(
         changed: true,
         content_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: ok,
         reasons,
     });
     (item, vec![])
@@ -2525,7 +2657,10 @@ mod tests {
     #[test]
     fn a_rewrite_needs_the_rewrite_call_and_a_doc_needs_its_guide() {
         let seed = Id::new();
-        let v = version("dark #111 background, 2 tasks left", vec![]);
+        let v = version(
+            "<body style=\"background:#121212\"><p>2 tasks left</p><li>Buy milk</li><li>Call Sam</li>",
+            vec![],
+        );
         let t = task("rewrite");
         let touched = Some((seed, "html", 2));
         let via_update = [dn_artifacts::protocol::TOOL_UPDATE.to_string()];
@@ -2554,6 +2689,23 @@ mod tests {
             ),
         );
         assert!(g.pass(), "{:?}", g.reasons);
+        // A dark page that drops the seed's tasks fails on the page, not on the tool.
+        let dropped = version(
+            "<body style=\"background:#121212\"><p>0 tasks left</p>",
+            vec![],
+        );
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&dropped),
+                touched,
+                Some((seed, 1)),
+                &via_rewrite,
+                &[],
+            ),
+        );
+        assert!(g.tools_ok && !g.page_ok, "{:?}", g.reasons);
 
         let t = task("needs-the-guide");
         let doc = version("{\"title\":\"Quarterly sales\"}", vec![]);
@@ -2681,5 +2833,92 @@ mod tests {
         assert_eq!(g.0[0].0, "artifact-list");
         assert_eq!(g.0[0].2, "Full text.");
         assert_eq!(g.0[0].3.as_deref(), Some("Short."));
+    }
+
+    #[test]
+    fn a_dark_page_is_judged_by_its_background_not_by_a_list_of_colours() {
+        for dark in [
+            "body { background-color: #121212; }",
+            "body{background:#1e1e2e}",
+            "style={{ backgroundColor: 'rgb(18, 18, 18)' }}",
+            "body { background: black; }",
+            "body { background: #111; }",
+        ] {
+            assert!(
+                background_luminance(&dark.to_lowercase()).is_some_and(|l| l < DARK_LUMINANCE),
+                "{dark}"
+            );
+        }
+        for light in [
+            "body { background: #fff }",
+            "background-color: #f5f5f5",
+            "background:white",
+        ] {
+            assert!(
+                background_luminance(light).is_some_and(|l| l >= DARK_LUMINANCE),
+                "{light}"
+            );
+        }
+        assert_eq!(background_luminance("p { color: red }"), None);
+        assert_eq!(background_luminance("background-image: url(x.png)"), None);
+        // The first declared background decides; one it cannot read is not skipped.
+        assert_eq!(
+            background_luminance("body{background:var(--bg)} .b{background:#000}"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_count_is_a_number_before_a_task_noun_or_an_element_made_for_it() {
+        for yes in [
+            "<p id=\"task-count\"></p>",
+            "<p>3 tasks left</p>",
+            "<p>${n} items</p>",
+            "{remaining} to-do",
+            "<span class=\"remaining\"></span>",
+        ] {
+            assert!(shows_count(yes), "{yes}");
+        }
+        for no in ["<h1>my tasks</h1>", "<li>task one</li>", "margin-left: 3px"] {
+            assert!(!shows_count(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn tool_compliance_and_page_quality_are_graded_apart() {
+        let task = Task {
+            dark: true,
+            shows_count: true,
+            used_tool: Some("artifact_rewrite".into()),
+            ..Task::default()
+        };
+        let id = Id::new();
+        let dark = version(
+            "<html><body style=\"background:#111\"><p id=\"task-count\"></p></body></html>",
+            vec![],
+        );
+        let update = ["artifact_update".to_string()];
+        let o = outcome(
+            StopReason::Completed,
+            Some(&dark),
+            Some((id, "html", 1)),
+            None,
+            &update,
+            &[],
+        );
+        let g = grade_task(&task, &o);
+        assert!(g.page_ok && !g.tools_ok && !g.content_ok, "{:?}", g.reasons);
+        let light = version("<body style=\"background:#fff\">3 tasks</body>", vec![]);
+        let rewrite = ["artifact_rewrite".to_string()];
+        let o = outcome(
+            StopReason::Completed,
+            Some(&light),
+            Some((id, "html", 1)),
+            None,
+            &rewrite,
+            &[],
+        );
+        let g = grade_task(&task, &o);
+        assert!(!g.page_ok && g.tools_ok, "{:?}", g.reasons);
     }
 }
