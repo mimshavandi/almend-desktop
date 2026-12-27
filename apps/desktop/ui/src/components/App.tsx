@@ -1120,6 +1120,9 @@ function Shell({
    * One tool-free model turn for the app's repair of a page. It is an ordinary message and answer
    * in the chat; resolves with the answer's text when it finished, `null` when it did not.
    */
+  // The chat and the answer of the repair turn in flight: its save goes to the same chat, and the
+  // version it makes points at that answer.
+  const repairTurn = useRef<{ chat: Id; message: Id | null } | null>(null);
   const askRepair = useCallback(
     async (text: string): Promise<string | null> => {
       const id = chat.conversationId;
@@ -1127,6 +1130,7 @@ function Shell({
       setError(null);
       setConsent(null);
       dispatch({ kind: "sending" });
+      repairTurn.current = { chat: id, message: null };
       let acc = "";
       let settle: (v: string | null) => void = () => {};
       const answer = new Promise<string | null>((r) => (settle = r));
@@ -1138,6 +1142,7 @@ function Shell({
       };
       try {
         const turn = await api.sendRepairMessage(id, text, wrapped);
+        repairTurn.current = { chat: id, message: turn.assistant_message.id };
         dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
@@ -1153,10 +1158,10 @@ function Shell({
 
   /** The app's repair, saved as a new version if the page is still at `base`; throws when it is not. */
   const saveRepair = useCallback(
-    async (aid: Id, base: number, oldText: string, newText: string): Promise<void> => {
-      const id = openIdRef.current;
-      if (id === null) throw new Error("No chat is open.");
-      const d = await api.saveArtifactRepair(id, aid, base, oldText, newText);
+    async (aid: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
+      const turn = repairTurn.current;
+      if (turn === null) throw new Error("No repair was asked for.");
+      const d = await api.saveArtifactRepair(turn.chat, aid, base, from, to, oldText, newText, turn.message);
       setArtifactDetails((all) => ({ ...all, [d.id]: d }));
       setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
     },

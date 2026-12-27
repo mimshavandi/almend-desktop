@@ -325,7 +325,7 @@ interface Commands {
   };
   /** Saves a repair as a new version, only while the latest version is still `baseVersion`. */
   save_artifact_repair: {
-    args: { conversationId: Id; artifactId: Id; baseVersion: number; path: string | null; oldText: string; newText: string };
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; oldText: string; newText: string; messageId: Id | null };
     ret: ArtifactDetail;
   };
   regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
@@ -749,8 +749,8 @@ export const api = {
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   sendRepairMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_repair_message", { conversationId, text, onEvent: channel(onEvent) }),
-  saveArtifactRepair: (conversationId: Id, artifactId: Id, baseVersion: number, oldText: string, newText: string) =>
-    call("save_artifact_repair", { conversationId, artifactId, baseVersion, path: null, oldText, newText }),
+  saveArtifactRepair: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, oldText: string, newText: string, messageId: Id | null) =>
+    call("save_artifact_repair", { conversationId, artifactId, baseVersion, from, to, oldText, newText, messageId }),
   // `model`: answer with it for this answer only; the chat keeps its own.
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
     call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),

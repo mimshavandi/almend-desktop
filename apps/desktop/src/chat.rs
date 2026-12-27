@@ -499,6 +499,7 @@ fn send_turn(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, None)?;
+    let repair = repair || is_repair_ask(&text);
     let mode = if repair {
         ArtifactMode::Repair
     } else {
@@ -647,7 +648,19 @@ pub fn regenerate(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
-    let mode = ArtifactMode::for_model(state, &model);
+    // An answer to the app's repair request stays a tool-free, history-free repair turn.
+    let repair = {
+        let db = state.db()?;
+        store::list_messages(&db, conversation_id)?
+            .iter()
+            .rfind(|m| m.role == Role::User)
+            .is_some_and(|m| is_repair_ask(&m.text()))
+    };
+    let mode = if repair {
+        ArtifactMode::Repair
+    } else {
+        ArtifactMode::for_model(state, &model)
+    };
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
     // With versions on, a retry with another model leaves the chat on its own model.
     let chat_keeps_its_model = only_for_this_turn.is_some() && {
@@ -898,6 +911,35 @@ fn artifacts_note(db: &dn_store::Connection, conversation_id: Id) -> IpcResult<O
         return Ok(None);
     }
     Ok(dn_artifacts::context::artifacts_note(&list))
+}
+
+/// Whether a user message is the app's repair request (built by the artifact pane): it opens with
+/// the page's title in quotes and holds the page's lines between markers. A regenerate or an edit
+/// of one is a repair turn too: no tools, and no chat history.
+pub(crate) fn is_repair_ask(text: &str) -> bool {
+    text.starts_with("The page \u{201c}") && text.contains("<<<PAGE\n") && text.contains("PAGE>>>")
+}
+
+impl TurnInput {
+    /// A repair turn sends the repair request and nothing of the chat: no earlier messages, so no
+    /// tool calls or their results reach a request that offers no tools; no summary, project
+    /// excerpts or memory either. The request itself holds the region, the error and the kind.
+    fn only_the_request(&mut self) {
+        if let (Some(last), Some(stored)) = (self.history.pop(), self.stored.pop()) {
+            self.history = vec![last];
+            self.stored = vec![stored];
+        }
+        self.turns = 0;
+        self.summary = None;
+        self.summary_origins = Default::default();
+        self.parts.turns.clear();
+        self.parts.summary = None;
+        self.parts.knowledge.clear();
+        self.parts.retrieved.clear();
+        self.parts.profile = None;
+        self.parts.skills = None;
+        self.parts.recap = None;
+    }
 }
 
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
@@ -1227,6 +1269,9 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    if mode == ArtifactMode::Repair {
+        history.only_the_request();
+    }
     // The model reads the source of an artifact's latest write only; the stored chat and what
     // the person sees keep all of it (ADR-0024 Amendment). Only a run that can call
     // `artifact_view` is given the pointer in place of the rest: otherwise the source is all
@@ -5235,42 +5280,107 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The app's repair turn offers the model no tool at all, even one that supports tools and
-    /// would try `artifact_create`; the next ordinary turn of the same chat has its tools again.
+    fn msg_text(m: &ChatMessage) -> String {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What a provider in Anthropic's shape accepts: with no tools defined, no tool call and no
+    /// tool result anywhere in the request.
+    fn anthropic_shape_accepts(req: &dn_core::chat::ChatRequest) -> bool {
+        !req.tools.is_empty()
+            || req
+                .messages
+                .iter()
+                .all(|m| m.tool_calls.is_empty() && m.role != Role::Tool)
+    }
+
+    const REPAIR_ASK: &str = "The page \u{201c}T\u{201d} does not work. The problem: Unexpected token (3:17)\n\nLines 1-3 of 3:\n<<<PAGE\n   1 | x\nPAGE>>>\n\nAnswer with only the corrected text.";
+
+    /// The app's repair turn offers the model no tool at all and sends none of the chat: after a
+    /// chat full of artifact tool calls, the request holds the repair ask only, so a provider
+    /// that refuses tool calls without tools gets nothing to refuse. Regenerating or editing it
+    /// stays a repair turn, and the next ordinary turn has its tools again.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_repair_turn_has_no_tools_and_the_next_turn_has_them_again() {
+    async fn a_repair_turn_has_no_tools_no_history_and_the_next_turn_has_them_again() {
         let rec = Arc::new(Recorder {
             call_tool: true,
             ..Default::default()
         });
         let st = artifact_state("local:scripted", rec.clone(), true);
         let conv = st.create_conversation().unwrap().id;
-        let (events, s) = sink();
-        send_repair(&st, conv, "repair this".into(), s).unwrap();
-        for _ in 0..POLLS {
-            if events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, ChatEvent::Done { .. } | ChatEvent::Error { .. }))
-            {
-                break;
+        // An ordinary turn first: the chat now holds artifact tool calls and results.
+        turn(&st, conv, "make a page").await;
+        let n = rec.requests.lock().unwrap().len();
+        let wait = |st: Arc<AppState>, events: Arc<Mutex<Vec<ChatEvent>>>| async move {
+            for _ in 0..POLLS {
+                if events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, ChatEvent::Done { .. } | ChatEvent::Error { .. }))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        wait_idle(&st, conv).await;
+            wait_idle(&st, conv).await;
+        };
+        let (events, s) = sink();
+        send_repair(&st, conv, REPAIR_ASK.into(), s).unwrap();
+        wait(Arc::clone(&st), events).await;
+        let (events, s) = sink();
+        regenerate(&st, conv, None, s).unwrap();
+        wait(Arc::clone(&st), events).await;
         {
             let seen = rec.requests.lock().unwrap();
-            assert!(!seen.is_empty());
-            // (a new chat's title is asked for too: that call has no tools either)
-            assert!(seen.iter().all(|r| r.tools.is_empty()));
+            let repairs = &seen[n..];
+            assert!(repairs.len() >= 2);
+            for r in repairs
+                .iter()
+                .filter(|r| r.messages.iter().any(|m| msg_text(m).contains("<<<PAGE")))
+            {
+                assert!(r.tools.is_empty());
+                // Only what the model itself did in this turn may follow the ask (the scripted
+                // model calls a tool anyway); nothing from the chat comes before it.
+                let ask = r
+                    .messages
+                    .iter()
+                    .position(|m| msg_text(m).contains("<<<PAGE"))
+                    .unwrap();
+                assert!(anthropic_shape_accepts(&dn_core::chat::ChatRequest {
+                    messages: r.messages[..=ask].to_vec(),
+                    ..r.clone()
+                }));
+                assert_eq!(
+                    r.messages.iter().filter(|m| m.role == Role::User).count(),
+                    1
+                );
+                assert!(
+                    r.messages
+                        .iter()
+                        .all(|m| !msg_text(m).contains("make a page"))
+                );
+            }
+            assert!(
+                repairs
+                    .iter()
+                    .any(|r| r.messages.iter().any(|m| msg_text(m).contains("<<<PAGE")))
+            );
         }
-        assert!(
-            crate::artifacts::list(&st, conv).unwrap().is_empty(),
-            "a tool call the model makes anyway does nothing"
+        let versions = crate::artifacts::list(&st, conv).unwrap();
+        assert_eq!(
+            versions.len(),
+            1,
+            "the repair turns made no artifact of their own"
         );
         let n = rec.requests.lock().unwrap().len();
-        turn(&st, conv, "make a page").await;
+        turn(&st, conv, "make another page").await;
         let seen = rec.requests.lock().unwrap();
         assert!(
             seen[n..]

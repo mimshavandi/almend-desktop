@@ -843,23 +843,6 @@ impl<'c> ArtifactStore<'c> {
         new_str: &str,
         ctx: &OpContext,
     ) -> Result<Applied> {
-        self.update_at(None, conversation_id, id, path, old_str, new_str, ctx)
-    }
-
-    /// [`update`](Self::update) that holds only while the latest version is still `base`: a
-    /// change made from a version that has since moved is refused, and nothing is written. The
-    /// app's repair of a page uses it, so it never lands on top of something newer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_at(
-        &self,
-        base: Option<u32>,
-        conversation_id: Id,
-        id: Id,
-        path: Option<&str>,
-        old_str: &str,
-        new_str: &str,
-        ctx: &OpContext,
-    ) -> Result<Applied> {
         if old_str.is_empty() {
             return Err(ArtifactError::EmptyOldStr);
         }
@@ -875,13 +858,6 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        if let Some(base) = base.filter(|b| *b != latest.n) {
-            return Err(ArtifactError::VersionMoved {
-                id,
-                base,
-                latest: latest.n,
-            });
-        }
         let ty = artifact_type_of(tx.conn, id)?;
         let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
         if ctx.author == Author::Model {
@@ -969,6 +945,86 @@ impl<'c> ArtifactStore<'c> {
                 new_line_count,
                 target.file_name(),
             )),
+        })
+    }
+
+    /// The app's repair of one page: lines `from..=to` of the latest version, which must read
+    /// exactly `old_text`, become `new_text`; nothing else is touched, matched or normalised, so
+    /// what is saved is the caller's own splice, byte for byte. Holds only while the latest
+    /// version is still `base` (checked in the same write as the insert): a version that has
+    /// moved is refused and nothing is written. Single-file pages only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_lines_at(
+        &self,
+        base: u32,
+        conversation_id: Id,
+        id: Id,
+        from: usize,
+        to: usize,
+        old_text: &str,
+        new_text: &str,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
+        check_content("new_text", new_text)?;
+        let tx = WriteTx::begin(self.conn)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
+        let latest = latest_version(tx.conn, id)?;
+        if latest.n != base {
+            return Err(ArtifactError::VersionMoved {
+                id,
+                base,
+                latest: latest.n,
+            });
+        }
+        let ty = artifact_type_of(tx.conn, id)?;
+        let (target, notes) = Target::of(&latest, None, entry_name(&ty))?;
+        let text = target.text(&latest)?;
+        let lines: Vec<&str> = text.split('\n').collect();
+        if from == 0 || to < from || to > lines.len() || lines[from - 1..to].join("\n") != old_text
+        {
+            return Err(ArtifactError::RegionChanged { id, from, to });
+        }
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&ty, new_text)?;
+        }
+        let new_lines: Vec<&str> = if new_text.is_empty() {
+            vec![]
+        } else {
+            new_text.split('\n').collect()
+        };
+        let content = [&lines[..from - 1], &new_lines[..], &lines[to..]]
+            .concat()
+            .join("\n");
+        if content == text {
+            return Err(ArtifactError::NoChange);
+        }
+        if ctx.author == Author::Model {
+            check_markdown_is_not_json(&ty, &content)?;
+        }
+        let (content, files) = target.replace(&latest, content)?;
+        let from_origins = origins_of(tx.conn, id, latest.n)?;
+        let version = insert_version(
+            tx.conn,
+            id,
+            latest.n + 1,
+            Body {
+                content: &content,
+                files: &files,
+                capabilities: &latest.capabilities,
+                design: latest.design.as_deref(),
+            },
+            Some(latest.n),
+            ctx,
+            &from_origins,
+        )?;
+        let title = touch(tx.conn, id)?;
+        tx.commit()?;
+        Ok(Applied {
+            artifact_id: id,
+            title,
+            version,
+            notes,
+            changed: None,
         })
     }
 
@@ -2909,20 +2965,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn update_at_holds_only_while_the_version_is_the_latest() {
+    fn replace_lines_at_saves_the_callers_splice_only_on_the_version_it_was_made_from() {
         let conn = db();
         let store = ArtifactStore::new(&conn);
         let conv = Id::new();
-        let id = create(&store, conv, "<h1>Hello</h1><p>world</p>");
+        let id = create(&store, conv, "a\n  );\nb\n  );\nc");
         let ctx = OpContext::model(None);
-        // From the latest version: it lands, like `update`.
+        // A line that occurs twice is no trouble: the lines are named, not searched for.
         let a = store
-            .update_at(Some(1), conv, id, None, "Hello", "Hi", &ctx)
+            .replace_lines_at(1, conv, id, 4, 4, "  );", "  ));", &ctx)
             .unwrap();
         assert_eq!(a.version.n, 2);
+        assert_eq!(a.version.content, "a\n  );\nb\n  ));\nc");
         // From a version that has moved: refused, and nothing is written.
         let err = store
-            .update_at(Some(1), conv, id, None, "world", "all", &ctx)
+            .replace_lines_at(1, conv, id, 1, 1, "a", "z", &ctx)
             .unwrap_err();
         assert!(
             matches!(
@@ -2935,12 +2992,24 @@ pub(crate) mod tests {
             ),
             "{err:?}"
         );
-        assert_eq!(store.latest(id).unwrap().n, 2);
-        assert_eq!(store.latest(id).unwrap().content, "<h1>Hi</h1><p>world</p>");
-        // Without a base it is `update`.
-        store
-            .update_at(None, conv, id, None, "world", "all", &ctx)
+        // Lines that no longer read as expected, or are out of range, are refused.
+        for (f, t, old) in [(1, 1, "x"), (4, 9, "  ));"), (0, 1, "a")] {
+            let e = store
+                .replace_lines_at(2, conv, id, f, t, old, "z", &ctx)
+                .unwrap_err();
+            assert!(matches!(e, ArtifactError::RegionChanged { .. }), "{e:?}");
+        }
+        // A change that changes nothing is not a version, and deleting lines works.
+        assert!(matches!(
+            store
+                .replace_lines_at(2, conv, id, 1, 1, "a", "a", &ctx)
+                .unwrap_err(),
+            ArtifactError::NoChange
+        ));
+        let d = store
+            .replace_lines_at(2, conv, id, 2, 3, "  );\nb", "", &ctx)
             .unwrap();
+        assert_eq!(d.version.content, "a\n  ));\nc");
         assert_eq!(store.latest(id).unwrap().n, 3);
     }
 

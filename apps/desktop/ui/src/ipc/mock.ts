@@ -2294,12 +2294,14 @@ export function createMockApi(): Api {
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     sendRepairMessage: (cid, text, onEvent) => api.sendMessage(cid, text, onEvent),
-    saveArtifactRepair: async (cid, aid, base, oldText, newText) => {
+    saveArtifactRepair: async (cid, aid, base, from, to, oldText, newText) => {
       const x = findArtifact(cid, aid);
       const last = x.versions.at(-1);
       if (last === undefined || last.n !== base) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
-      if (!last.content.includes(oldText)) throw { code: "invalid", message: "That text is not in the page.", recovery: [] };
-      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: last.content.replace(oldText, newText), created_at: iso() });
+      const lines = last.content.split("\n");
+      if (from < 1 || to < from || to > lines.length || lines.slice(from - 1, to).join("\n") !== oldText) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      lines.splice(from - 1, to - from + 1, ...(newText === "" ? [] : newText.split("\n")));
+      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: lines.join("\n"), created_at: iso() });
       return structuredClone(x);
     },
     rollbackArtifact: async (cid, aid, to) => {

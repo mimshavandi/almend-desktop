@@ -32,6 +32,12 @@ pub enum ArtifactError {
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
+    /// The lines a repair was made for no longer read as they did.
+    #[error(
+        "lines {from}-{to} of artifact {id} are not what the repair was made from: nothing was changed"
+    )]
+    RegionChanged { id: Id, from: usize, to: usize },
+
     /// A change made from version `base` while the artifact is already at `latest`.
     #[error("artifact {id} is at version {latest} now, not {base}: nothing was changed")]
     VersionMoved { id: Id, base: u32, latest: u32 },

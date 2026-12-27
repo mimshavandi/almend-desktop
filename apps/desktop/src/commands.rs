@@ -1670,9 +1670,11 @@ pub async fn save_artifact_repair(
     conversation_id: Id,
     artifact_id: Id,
     base_version: u32,
-    path: Option<String>,
+    from: usize,
+    to: usize,
     old_text: String,
     new_text: String,
+    message_id: Option<Id>,
 ) -> IpcResult<crate::artifacts::ArtifactView> {
     blocking(&state, move |s| {
         crate::artifacts::save_repair(
@@ -1680,9 +1682,11 @@ pub async fn save_artifact_repair(
             conversation_id,
             artifact_id,
             base_version,
-            path.as_deref(),
+            from,
+            to,
             &old_text,
             &new_text,
+            message_id,
         )
     })
     .await

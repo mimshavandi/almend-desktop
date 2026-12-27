@@ -46,7 +46,7 @@ export interface ArtifactPaneProps {
   /** One model turn without tools, for the app's own repair of a page; the answer's text, or null. */
   askRepair?: (text: string) => Promise<string | null>;
   /** Saves a repair as a new version made from `base`; throws when the page has moved on. */
-  saveRepair?: (id: Id, base: number, oldText: string, newText: string) => Promise<void>;
+  saveRepair?: (id: Id, base: number, from: number, to: number, oldText: string, newText: string) => Promise<void>;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
   /** Names the Chat model for the permissions' model line. */
@@ -315,7 +315,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         m
           .repairReact(d.title, req.version, req.content, where, {
             ask: askRepair,
-            save: (base, oldText, newText) => saveRepair(req.artifactId, base, oldText, newText),
+            save: (base, from, to, oldText, newText) => saveRepair(req.artifactId, base, from, to, oldText, newText),
+            more: () => autoRepairs.spend(req.artifactId),
           })
           .then((o) => {
             if (!o.fixed) setStopped(`The repair did not work (${o.why}). The error is still: ${where.split("\n")[0]?.slice(0, 160) ?? ""}`);

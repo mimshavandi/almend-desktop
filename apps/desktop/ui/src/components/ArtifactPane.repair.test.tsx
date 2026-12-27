@@ -253,10 +253,17 @@ describe("the app's repair of the lines a React error names", () => {
     expect(repairReact.mock.calls[0]!.slice(0, 4)).toEqual(["T", 1, "c1", "Unexpected token (3:17)"]);
     expect(onFix).not.toHaveBeenCalled();
     // The model and the save it is given are the pane's: the save is bound to the artifact.
-    const deps = repairReact.mock.calls[0]![4] as { ask: unknown; save: (b: number, o: string, n: string) => Promise<void> };
+    const deps = repairReact.mock.calls[0]![4] as {
+      ask: unknown;
+      save: (b: number, f: number, t: number, o: string, n: string) => Promise<void>;
+      more: () => boolean;
+    };
     expect(deps.ask).toBe(w.askRepair);
-    await deps.save(1, "old", "new");
-    expect(w.saveRepair).toHaveBeenCalledWith("a1", 1, "old", "new");
+    await deps.save(1, 2, 3, "old", "new");
+    expect(w.saveRepair).toHaveBeenCalledWith("a1", 1, 2, 3, "old", "new");
+    // The widened retry spends the same two turns the app allows itself: one was the first try.
+    expect(deps.more()).toBe(true);
+    expect(deps.more()).toBe(false);
   });
 
   it("a repair that fails shows why and sends no second, tool-using, attempt", async () => {
