@@ -111,6 +111,7 @@ pub struct CaseFile {
     pub schema: String,
     /// A remark for the reader of the file (for example that a check is English only).
     #[serde(default)]
+    #[allow(dead_code)] // for the reader of the file, and a test
     pub note: String,
     pub system: String,
     /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
