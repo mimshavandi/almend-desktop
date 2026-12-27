@@ -146,7 +146,6 @@ export class ArtifactWebviewFrame implements FrameLike {
         const msg = this.m.parseFrameMessage(ev.data, this.nonce);
         if (!msg) return;
         if (msg.type === "ready") this.opts.onReady?.();
-        else if (msg.type === "size") this.opts.onSize?.({ width: msg.width, height: msg.height });
         else if (msg.type === "issue") this.opts.onIssue?.(msg.issue);
         else if (msg.type === "key") this.opts.onKey?.(msg.key);
         else if (msg.type === "keys") this.opts.onKeys?.();
