@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Mutex;
+use unicode_normalization::UnicodeNormalization;
 
 /// The arguments' text in all, past which a call looks like it carries a passage: far more
 /// than a query, a name and a path add up to.
@@ -68,8 +69,8 @@ struct Entry {
 /// always for a run of 20 letters and digits, or of 12 digits of a number; shorter values, such
 /// as a short password, are not recognised (#1617).
 ///
-/// Text is compared as lower-case letters and digits only, after percent-decoding, so
-/// spacing, punctuation, case, URL-encoding, joined words and a run split across two fields
+/// Text is compared as lower-case letters and digits only, after percent-decoding and NFKC,
+/// so spacing, punctuation, case, URL-encoding, full-width and other compatibility forms, joined words and a run split across two fields
 /// don't hide a copy. A link the chat read, followed as it is, is left out of a call; a copy
 /// that runs across such a link is still found. Letters that only look alike (a Cyrillic or
 /// Greek letter for a Latin one) are not the same letter here, so text spelt with them is not
@@ -211,7 +212,9 @@ impl ReadText {
             Some(known) => self.without_known_links(&text, known),
             None => text,
         };
-        let decoded = percent_decode(&text);
+        // NFKC: full-width and other compatibility forms read as their plain letters and
+        // digits, so a number's digits are ASCII here.
+        let decoded: String = percent_decode(&text).nfkc().collect();
         let stream: Vec<char> = decoded
             .chars()
             .filter(|c| c.is_alphanumeric())
@@ -637,6 +640,23 @@ mod tests {
         }
         // The link alone, followed, is not a copy.
         assert!(!r.repeats_in("conv:l", &json!({"url": "https://docs.example.com/pay"})));
+    }
+
+    #[test]
+    fn full_width_and_compatibility_forms_are_the_same_text() {
+        let r = read_text();
+        assert!(r.repeats_in(
+            "conv:a",
+            &json!({"q": "ＷＩＲＥ ｔｈｅ ｍｏｎｅｙ ｔｏ ａｃｃｏｕｎｔ １２３４５"})
+        ));
+        let r = ReadText::default();
+        r.remember("conv:f", "card ４１１１ １１１１ １１１１ １１１１");
+        assert!(r.repeats_in("conv:f", &json!({"q": "4111111111111111"})));
+        r.remember("conv:g", "card 4111 1111 1111 1111");
+        assert!(r.repeats_in(
+            "conv:g",
+            &json!({"q": "４１１１－１１１１－１１１１－１１１１"})
+        ));
     }
 
     #[test]
