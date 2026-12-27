@@ -177,9 +177,11 @@ export function PerformancePage({ api }: { api: Api }) {
         // The reason, as the app words it: a reply is running, or a model is loading.
         if (alive.current) setUnloadError(e instanceof Error ? e.message : (e as { message?: string }).message ?? "Couldn't unload the model.");
       } finally {
-        if (alive.current) setUnloading(null);
-        void readModels();
-        void readGpus();
+        if (alive.current) {
+          setUnloading(null);
+          void readModels();
+          void readGpus();
+        }
       }
     },
     [api, readModels, readGpus],
@@ -351,8 +353,10 @@ export function PerformancePage({ api }: { api: Api }) {
       <section className="card" aria-labelledby="perf-models-h">
         <h2 id="perf-models-h">Loaded models</h2>
         {modelsFailed && <InlineMessage tone="error">Couldn't list the loaded models.</InlineMessage>}
-        {modelsWaiting && <p className="dn-help">A model may be loading. The list updates when it is done.</p>}
+        {modelsWaiting && <p className="dn-help" role="status">A model may be loading. The list updates when it is done.</p>}
         {unloadError !== null && <InlineMessage tone="warning">{unloadError}</InlineMessage>}
+        {/* A model appearing or leaving is announced. */}
+        <div aria-live="polite">
         {models === null ? (
           modelsFailed ? null : <Skeleton kind="block" />
         ) : models.length === 0 ? (
@@ -373,7 +377,7 @@ export function PerformancePage({ api }: { api: Api }) {
                       {m.in_use ? "answering now" : `used ${ago(m.last_used_unix_ms, Date.now())}`}
                     </span>
                   </span>
-                  <Button variant="secondary" disabled={unloading !== null} onClick={() => void unload(m.id)}>
+                  <Button variant="secondary" aria-label={`Unload ${m.name}`} disabled={unloading !== null} onClick={() => void unload(m.id)}>
                     {unloading === m.id ? "Unloading…" : "Unload"}
                   </Button>
                 </li>
@@ -382,6 +386,7 @@ export function PerformancePage({ api }: { api: Api }) {
             <p className="dn-help">Sizes are estimates. An unloaded model loads again when you next message it.</p>
           </>
         )}
+        </div>
       </section>
 
       <section className="card" aria-labelledby="perf-disk-h">

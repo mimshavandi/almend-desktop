@@ -209,7 +209,7 @@ describe("PerformancePage (#1694)", () => {
     expect(await screen.findByText("Qwen3 30B · Q4_K_M")).toBeTruthy();
     expect(screen.getByText(/On the graphics card · weights about 18.6 GB, cache about 1.6 GB · context 16,384 · used 5 min ago/)).toBeTruthy();
     expect(screen.getByText(/Sizes are estimates/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Unload" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unload Qwen3 30B" }));
     await waitFor(() => expect(unload).toHaveBeenCalledWith("qwen"));
   });
 
@@ -218,7 +218,7 @@ describe("PerformancePage (#1694)", () => {
       throw { code: "busy", message: "Qwen3 30B is answering. Stop the answer or wait for it to finish, then unload it." };
     });
     render(<PerformancePage api={api({ performanceUnload: unload })} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Unload" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Unload Qwen3 30B" }));
     expect(await screen.findByText(/Qwen3 30B is answering/)).toBeTruthy();
     // The row stays: nothing was unloaded.
     expect(screen.getByText("Qwen3 30B · Q4_K_M")).toBeTruthy();
@@ -257,5 +257,55 @@ describe("PerformancePage (#1694)", () => {
     });
     expect(await screen.findByText("Qwen3 30B · Q4_K_M")).toBeTruthy();
     expect(screen.queryByText(/A model may be loading/)).toBeNull();
+  });
+
+  it("names each Unload button for its model", async () => {
+    const two = vi.fn(async () => [MODEL, { ...MODEL, id: "gemma", name: "Gemma 3" }]);
+    render(<PerformancePage api={api({ performanceLoadedModels: two })} />);
+    expect(await screen.findByRole("button", { name: "Unload Qwen3 30B" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unload Gemma 3" })).toBeTruthy();
+  });
+
+  it("shows the app's words when a model is loading or isn't loaded any more", async () => {
+    for (const message of ["A model is loading or unloading. Try again in a moment.", "That model isn't loaded."]) {
+      cleanup();
+      const unload = vi.fn(async () => {
+        throw { code: "x", message };
+      });
+      render(<PerformancePage api={api({ performanceUnload: unload })} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Unload Qwen3 30B" }));
+      expect(await screen.findByText(message)).toBeTruthy();
+    }
+  });
+
+  it("doesn't ask about models or graphics after it closes, or while the window is hidden", async () => {
+    const a = api();
+    const { unmount } = render(<PerformancePage api={a} />);
+    await screen.findByText("Qwen3 30B · Q4_K_M");
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAMPLE_EVERY_MS * 6);
+    });
+    expect(a.performanceLoadedModels).toHaveBeenCalledTimes(1);
+    expect(a.performanceGpus).toHaveBeenCalledTimes(1);
+    state.mockReturnValue("visible");
+    unmount();
+    await vi.advanceTimersByTimeAsync(SAMPLE_EVERY_MS * 6);
+    expect(a.performanceLoadedModels).toHaveBeenCalledTimes(1);
+    state.mockRestore();
+  });
+
+  it("doesn't read again after an unload finishes if the page has closed", async () => {
+    let finish: () => void = () => undefined;
+    const unload = vi.fn(() => new Promise<null>((r) => (finish = () => r(null))));
+    const a = api({ performanceUnload: unload });
+    const { unmount } = render(<PerformancePage api={a} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unload Qwen3 30B" }));
+    unmount();
+    await act(async () => {
+      finish();
+    });
+    expect(a.performanceLoadedModels).toHaveBeenCalledTimes(1);
+    expect(a.performanceGpus).toHaveBeenCalledTimes(1);
   });
 });

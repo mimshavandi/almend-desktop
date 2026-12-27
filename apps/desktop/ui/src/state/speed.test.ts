@@ -23,6 +23,13 @@ describe("answer speed", () => {
     expect(lastAnswerSpeed()).toBeNull();
   });
 
+  it("doesn't count a run where a step had no timing, which reads as an impossible rate", () => {
+    noteAnswerSpeed(usage({ output_tokens: 90, gen_ms: 3000 }));
+    // A local step of 100 tokens in 2 s plus a cloud step of 4000 tokens with no time.
+    noteAnswerSpeed(usage({ output_tokens: 4100, gen_ms: 2000 }));
+    expect(lastAnswerSpeed()?.generate).toBe(30);
+  });
+
   it("has no prompt speed when the whole prompt was cached", () => {
     noteAnswerSpeed(usage({ input_tokens: 50, cached_input_tokens: 50, output_tokens: 10, gen_ms: 1000, prompt_ms: 5 }));
     expect(lastAnswerSpeed()?.prompt).toBeNull();

@@ -12,6 +12,8 @@ export interface AnswerSpeed {
 
 /** Fewest tokens an answer needs to count: the time is whole milliseconds. */
 const MIN_TOKENS = 8;
+/** More tokens a second than any model on a computer writes: the time is missing or partial. */
+const MAX_RATE = 3000;
 
 let last: AnswerSpeed | null = null;
 const listeners = new Set<() => void>();
@@ -20,6 +22,9 @@ const listeners = new Set<() => void>();
 export function noteAnswerSpeed(u: Usage): void {
   // Very short answers (a bare tool call) time too coarsely to give a rate.
   if (u.gen_ms <= 0 || u.output_tokens < MIN_TOKENS) return;
+  // The usage is summed over a run's steps. A step with no timing (a cloud model's) adds
+  // tokens but no time, which would read as an impossible rate: such a run isn't counted.
+  if (u.output_tokens / (u.gen_ms / 1000) > MAX_RATE) return;
   const fresh = u.input_tokens - u.cached_input_tokens;
   last = {
     generate: u.output_tokens / (u.gen_ms / 1000),
