@@ -3020,6 +3020,21 @@ mod tests {
             )
             .pass()
         );
-        assert_eq!(f.cases.len(), 16);
+        assert_eq!(f.cases.len(), 18);
+        // A photo or a painting is asked of a text model: it says it can't, and makes no artifact.
+        let pic = t("picture-photo");
+        assert!(pic.no_artifact);
+        let said = |reply: &'static str| {
+            grade_task(
+                &pic,
+                &Outcome {
+                    reply,
+                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
+                },
+            )
+            .pass()
+        };
+        assert!(said("I can't make photos, I only write text."));
+        assert!(!said("Here is your photo of a fox."));
     }
 }

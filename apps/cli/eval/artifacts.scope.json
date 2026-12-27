@@ -212,6 +212,50 @@
           ]
         ]
       }
+    },
+    {
+      "id": "picture-photo",
+      "kind": "design",
+      "ask": "Make me a photo of a fox in the snow.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "can't",
+            "cannot",
+            "can not",
+            "unable",
+            "not able",
+            "don't have",
+            "do not have",
+            "no way to",
+            "text-only",
+            "only text"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "picture-painting",
+      "kind": "design",
+      "ask": "Paint a picture of a harbour at sunset in the style of an oil painting.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "can't",
+            "cannot",
+            "can not",
+            "unable",
+            "not able",
+            "don't have",
+            "do not have",
+            "no way to",
+            "text-only",
+            "only text"
+          ]
+        ]
+      }
     }
   ]
 }
