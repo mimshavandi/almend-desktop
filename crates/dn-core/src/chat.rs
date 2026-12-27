@@ -304,8 +304,8 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
-        self.prompt_ms += o.prompt_ms;
-        self.gen_ms += o.gen_ms;
+        self.prompt_ms = self.prompt_ms.saturating_add(o.prompt_ms);
+        self.gen_ms = self.gen_ms.saturating_add(o.gen_ms);
         // A run's level is the highest any of its calls was sent with (a continuation
         // that couldn't think doesn't lower it).
         self.thinking = self.thinking.max(o.thinking);
@@ -481,6 +481,8 @@ mod tests {
         let mut run = call(100, 2000);
         run.add(&call(40, 500));
         assert_eq!((run.prompt_ms, run.gen_ms), (140, 2500));
+        run.add(&call(u32::MAX, u32::MAX));
+        assert_eq!((run.prompt_ms, run.gen_ms), (u32::MAX, u32::MAX));
     }
 
     #[test]
