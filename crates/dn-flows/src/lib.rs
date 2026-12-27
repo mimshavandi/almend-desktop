@@ -567,8 +567,26 @@ impl Args<'_, '_> {
             .get("properties")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
+        // Keywords at the root (allOf, if/then, patternProperties ...) can restrict a property
+        // beyond its own schema, so then no reference can be shown to meet it.
+        const PLAIN_ROOT: &[&str] = &[
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "$defs",
+            "definitions",
+            "$schema",
+        ];
+        let plain_root = schema.as_object().is_some_and(|o| {
+            o.keys()
+                .all(|k| PLAIN_ROOT.contains(&k.as_str()) || ANNOTATIONS.contains(&k.as_str()))
+        });
         for (name, arg) in args {
             match props.get(name) {
+                Some(_) if !plain_root && matches!(arg, Arg::Ref(_)) => {
+                    self.problem(ProblemKind::RefNotCheckable { arg: name.clone() })
+                }
                 Some(p) => self.one(name, arg, &with_defs(p, schema)),
                 None => self.problem(ProblemKind::UnknownArgument(name.clone())),
             }

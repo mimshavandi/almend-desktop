@@ -398,3 +398,43 @@ fn sizes_and_counts_are_limited() {
     v["steps"][1]["kind"]["inputs"] = Value::Object(big);
     assert!(matches!(problems(v)[..], [ProblemKind::FlowTooLarge(n)] if n > MAX_FLOW_BYTES));
 }
+
+#[test]
+fn a_reference_is_refused_when_the_root_of_the_schema_adds_rules() {
+    struct Guarded;
+    impl Catalogue for Guarded {
+        fn capability(&self, name: &str) -> Option<Capability> {
+            (name == "file.write")
+                .then(|| Capability {
+                    input: json!({
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "then": {"properties": {"path": {"pattern": "^/sandbox/"}}}
+                    }),
+                    output: json!({"type": "object", "properties": {}}),
+                    tier: RiskTier::LowWrite,
+                })
+                .or_else(|| Cat.capability(name))
+        }
+    }
+    let mut v = slice();
+    v["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "write", "kind": {"type": "tool",
+        "capability": "file.write",
+        "args": {"path": {"ref": {"step": "summarise", "field": "text"}}}}}));
+    v["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": "summarise", "to": "write"}));
+    let errs: Vec<_> = validate(&parse(v), &Guarded)
+        .unwrap_err()
+        .into_iter()
+        .map(|p| p.kind)
+        .collect();
+    assert_eq!(
+        errs,
+        vec![ProblemKind::RefNotCheckable { arg: "path".into() }]
+    );
+}
