@@ -1664,6 +1664,7 @@ pub async fn rollback_artifact(
 
 /// Saves the app's repair of a page as a new version, if the latest version is still
 /// `base_version` (see [`crate::artifacts::save_repair`]).
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn save_artifact_repair(
     state: AppStateRef<'_>,
