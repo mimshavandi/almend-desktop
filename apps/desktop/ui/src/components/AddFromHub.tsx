@@ -15,8 +15,11 @@ import {
   type HubRepoView,
   type HubSort,
   type HubVariant,
+  type LocalCompute,
   type ModelTraits,
 } from "../ipc/types";
+import { compareSentence, fileDetails, plainLabels } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { FIT, FitReason, RecommendedBadge, SMALL, formatBytes } from "./LocalModels";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
@@ -54,6 +57,7 @@ export function AddFromHub({
   onDownload,
   isDownloading,
   link = null,
+  compute = null,
 }: {
   api: Api;
   onClose: () => void;
@@ -62,6 +66,8 @@ export function AddFromHub({
   isDownloading: (key: string) => boolean;
   /** Opened by an almend:// link: go straight to its confirmation. */
   link?: AddModelLink | null;
+  /** Where local models run, for the details of a version. */
+  compute?: LocalCompute | null;
 }) {
   const [text, setTextState] = useState(lastQuery);
   const setText = (t: string) => {
@@ -104,6 +110,7 @@ export function AddFromHub({
         api={api}
         repo={link.repo}
         link={link}
+        compute={compute}
         onBack={onClose}
         onDownload={onDownload}
         isDownloading={isDownloading}
@@ -116,6 +123,7 @@ export function AddFromHub({
       <RepoDetail
         api={api}
         repo={repo}
+        compute={compute}
         onDownload={onDownload}
         isDownloading={isDownloading}
         onBack={() => {
@@ -244,6 +252,7 @@ function RepoDetail({
   onDownload,
   isDownloading,
   link = null,
+  compute,
 }: {
   api: Api;
   repo: string;
@@ -251,11 +260,15 @@ function RepoDetail({
   onDownload: (d: HubDownload) => void;
   isDownloading: (key: string) => boolean;
   link?: AddModelLink | null;
+  compute: LocalCompute | null;
 }) {
   const toast = useToast();
   const [view, setView] = useState<HubRepoView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // The versions on offer are copies of one model: each is compared with the others in this list.
+  const shortRepo = repo.split("/")[1] ?? repo;
+  const offered = (view?.variants ?? []).map((v) => ({ id: v.name, group: repo, quant: v.quant ?? "", size: v.total_size }));
 
   const load = async () => {
     setError(null);
@@ -356,6 +369,7 @@ function RepoDetail({
                 .map((v) => {
                 const fit = v.fit !== null ? FIT[v.fit.status] : null;
                 const nameId = `hubv-${v.name}`;
+                const plain = plainLabels(offered).get(v.name);
                 return (
                   <li key={v.name} className="hub-variant" data-testid="hub-variant" data-selected={v.name === view.selected || undefined}>
                     <div className="row-main">
@@ -363,10 +377,27 @@ function RepoDetail({
                         {v.quant ?? v.name}{" "}
                         {v.name === view.selected && <Badge tone="accent">Chosen by the link</Badge>}{" "}
                         {v.recommended && <RecommendedBadge />}{" "}
-                        <span className="dn-help">
-                          {formatBytes(v.total_size)}
-                          {v.parts > 1 ? ` · ${v.parts} files` : ""}
+                      </span>
+                      <span className="dn-help mf-sub">
+                        <span>
+                          {[plain, formatBytes(v.total_size), v.parts > 1 ? `${v.parts} files` : undefined]
+                            .filter((x) => x !== undefined)
+                            .join(" · ")}
                         </span>
+                        <FileTip
+                          kind="button"
+                          id={`${nameId}-details`}
+                          label={`About this file: ${shortRepo} ${v.quant ?? v.name}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
+                          details={fileDetails({
+                            name: shortRepo,
+                            quant: v.quant ?? "",
+                            size: v.total_size,
+                            paramsB: view.params_b,
+                            fit: v.fit,
+                            compute,
+                            compare: compareSentence({ id: v.name, group: view.id, quant: v.quant ?? "", size: v.total_size }, offered),
+                          })}
+                        />
                       </span>
                       <span className="local-meta">
                         {fit !== null && v.fit !== null ? (

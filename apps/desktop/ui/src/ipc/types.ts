@@ -657,6 +657,12 @@ export interface FitView {
   estimated: boolean;
   reason: string;
   suggested_quant: string | null;
+  /** Bytes it takes to run at `n_ctx` tokens of chat: weights, the chat's working memory and overhead. */
+  need_bytes: number;
+  /** The chat length `need_bytes` is worked out for. */
+  n_ctx: number;
+  /** Part of the model runs on the processor instead of the graphics chip, to fit. */
+  split: boolean;
 }
 
 /** A curated catalogue model on (or for) this device. */
@@ -785,6 +791,8 @@ export interface HubRepoView {
   fit_unknown: boolean;
   /** What the model is for, from the same header; null when it wasn't readable. */
   traits: ModelTraits | null;
+  /** The model's size in billions of parameters, from the same header; null when it wasn't readable. */
+  params_b: number | null;
 }
 
 /** An almend://models/add link, validated by the backend (T-INF-12). */

@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
+import { compareSentence, fileDetails, plainLabels, type FileCopy } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
@@ -104,6 +106,7 @@ export function LocalModelsCard({
   onLinkClosed?: () => void;
 }) {
   const [rows, setRows] = useState<LocalModelRow[]>(initial);
+  const copies = fileCopies(rows);
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const [announce, setAnnounce] = useState("");
@@ -242,6 +245,7 @@ export function LocalModelsCard({
         <AddFromHub
           api={api}
           {...(link !== null ? { link } : {})}
+          compute={compute}
           onClose={closeDialog}
           isDownloading={(key) => hub[key]?.kind === "running"}
           onDownload={(d) => {
@@ -333,7 +337,7 @@ export function LocalModelsCard({
       {bestFitFirst(rows)
         .filter((r) => !(r.origin === "hf_cache" && !r.on_list))
         .map((r) => (
-          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
         ))}
       {rows.some((r) => r.origin === "hf_cache" && !r.on_list) && (
         <>
@@ -341,7 +345,7 @@ export function LocalModelsCard({
           {rows
             .filter((r) => r.origin === "hf_cache" && !r.on_list)
             .map((r) => (
-              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
             ))}
         </>
       )}
@@ -352,21 +356,38 @@ export function LocalModelsCard({
   );
 }
 
+/** The name a row is shown under: a file found in the cache is its repository's name. */
+const shownName = (r: LocalModelRow) => (r.origin === "hf_cache" && !r.on_list ? cachedName(r.repo) || r.name : r.name);
+
+/** The copies of a model on this computer, to compare with each other: the files that are ready, per model and size class. */
+export function fileCopies(rows: LocalModelRow[]): FileCopy[] {
+  return rows
+    .filter((r) => r.state.state === "ready" && r.built_in !== true)
+    .map((r) => ({ id: r.id, group: `${shownName(r)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }));
+}
+
 function LocalModelRowView({
   api,
   row,
   onChanged,
+  copies,
+  compute,
 }: {
   api: Api;
   row: LocalModelRow;
   /** The model's tasks or availability changed (Remove, Undo): refresh pickers. */
   onChanged: () => void;
+  /** The files on this computer, for saying how this one differs from its other copies (#1726). */
+  copies: FileCopy[];
+  compute: LocalCompute | null;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const s = row.state;
   const fit = FIT[row.fit.status];
   const nameId = `local-${row.id}`;
+  const file: FileCopy = { id: row.id, group: `${shownName(row)}|${Math.round(row.params_b)}`, quant: row.quant, size: row.size };
+  const plain = plainLabels(copies).get(row.id);
 
   const act = async (f: () => Promise<unknown>) => {
     setBusy(true);
@@ -448,7 +469,7 @@ function LocalModelRowView({
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.origin === "hf_cache" && !row.on_list ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {shownName(row)}
           {row.recommended && (
             <>
               {" "}
@@ -468,6 +489,25 @@ function LocalModelRowView({
             </>
           )}
         </span>
+        {row.built_in !== true && (
+          <span className="dn-help mf-sub">
+            <span>{[plain, formatBytes(row.size)].filter((x) => x !== undefined).join(" · ")}</span>
+            <FileTip
+              kind="button"
+              id={`${nameId}-details`}
+              label={`About this file: ${shownName(row)}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
+              details={fileDetails({
+                name: shownName(row),
+                quant: row.quant,
+                size: row.size,
+                paramsB: row.params_b > 0 ? row.params_b : null,
+                fit: row.fit,
+                compute,
+                compare: compareSentence(file, copies),
+              })}
+            />
+          </span>
+        )}
         {row.built_in === true && <span className="dn-help">Built in · used for project search</span>}
         {blocked && (
           <span className="dn-help" data-testid="blocked-note">

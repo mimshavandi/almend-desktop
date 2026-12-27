@@ -50,6 +50,9 @@ pub struct RepoView {
     pub fit_unknown: bool,
     /// What the model is for, from the same header (T-INF-26); `None` when it wasn't readable.
     pub traits: Option<dn_models::kind::TraitsView>,
+    /// The model's size in billions of parameters, from the same header: a file's "bits per
+    /// weight" is worked out from it. `None` when the header wasn't readable.
+    pub params_b: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,6 +288,9 @@ pub async fn repo(
         None => None,
     };
     let traits = inspected.as_ref().map(|(_, _, t)| (*t).into());
+    let params_b = inspected
+        .as_ref()
+        .and_then(|(_, fp, _)| billions(fp.n_params));
     let base_fp = inspected.map(|(b, fp, _)| (b, fp));
     let fits = variants
         .iter()
@@ -298,6 +304,7 @@ pub async fn repo(
     let fit_unknown = base_fp.is_none();
     let mut view = build_view(&info, &variants, fits, None, fit_unknown, local, pulls);
     view.traits = traits;
+    view.params_b = params_b;
     Ok(view)
 }
 
@@ -354,7 +361,13 @@ fn build_view(
         selected,
         fit_unknown,
         traits: None,
+        params_b: None,
     }
+}
+
+/// Parameters in billions, or `None` when the header gave none.
+fn billions(n: u64) -> Option<f64> {
+    (n > 0).then(|| n as f64 / 1e9)
 }
 
 /// An `almend://` link's model, as the confirmation screen shows it: pinned to the commit the
@@ -384,7 +397,7 @@ pub async fn resolve_link(
     let fit_unknown = plan
         .warnings
         .contains(&dn_models::link::PlanWarning::FitUnknown);
-    Ok(build_view(
+    let mut view = build_view(
         &plan.info,
         &plan.variants,
         fits,
@@ -392,7 +405,9 @@ pub async fn resolve_link(
         fit_unknown,
         local,
         pulls,
-    ))
+    );
+    view.params_b = plan.n_params.and_then(billions);
+    Ok(view)
 }
 
 /// Downloads one quantisation of `repo` pinned at `sha` (the 40-hex commit from

@@ -165,14 +165,14 @@ export function dropMakerPrefix(name: string): string {
  * a file found in the Hugging Face cache is its repository's name (see `cachedName`, `dropMakerPrefix`) and quantization,
  * a catalogue model its catalogue name, a provider's or server's model its id.
  */
-export function displayName(ref: string, catalog: ModelCatalog | null): string {
+export function displayName(ref: string, catalog: ModelCatalog | null, withFormat = true): string {
   const [scheme, a = "", ...rest] = ref.split(":");
   if (scheme !== "local") return rest.join(":") || a;
   const row = catalog?.local_models.find((r) => r.model_ref === ref);
   // A cached file that is on Almend's list is a catalogue model and keeps its catalogue name.
   if (row !== undefined && row.origin === "hf_cache" && !row.on_list && row.repo !== "") {
     const name = dropMakerPrefix(cachedName(row.repo));
-    return row.quant === "" ? name : `${name} · ${row.quant}`;
+    return row.quant === "" || !withFormat ? name : `${name} · ${row.quant}`;
   }
   return catalog?.models.find((m) => m.model_ref === ref)?.label.replace(/\s*\(.*\)$/, "") ?? a;
 }
