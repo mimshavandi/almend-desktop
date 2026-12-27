@@ -12,6 +12,7 @@ Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search 
 
 ### Added
 
+- **Performance, models and graphics:** **Settings › Performance** now shows the graphics memory in use, how fast the last answer from a model on this computer came out (tokens per second), and the models held in memory with an **Unload** button. Sizes are estimates. A model that is answering, or one that is loading, can't be unloaded, and the page says why. An unloaded model loads again when you next message it.
 - **Diagrams:** a Mermaid or SVG diagram in an answer opens in a viewer with fit, zoom, pan, an overview and full screen ([#1689](https://github.com/mimshavandi/almend-desktop/pull/1689)).
 - **Slides:** the assistant can make a slide deck as an artifact. It shows one slide under another, each labelled "Slide 3 of 12", in one of twelve themes with eight open fonts that come with Almend, with bullets, tables and charts. The deck is read-only for now ([#1758](https://github.com/mimshavandi/almend-desktop/pull/1758), [#1759](https://github.com/mimshavandi/almend-desktop/pull/1759)).
 - **Model menu with search:** the chat's model menu opens with a search field, and models are listed under their maker, each maker opening its models to the right ([#1619](https://github.com/mimshavandi/almend-desktop/pull/1619)).

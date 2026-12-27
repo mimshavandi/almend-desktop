@@ -381,6 +381,9 @@ function fakeApi() {
     performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
     performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
     performanceStop: async () => null,
+    performanceLoadedModels: async () => [],
+    performanceGpus: async () => [],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,

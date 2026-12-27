@@ -96,6 +96,8 @@ import type {
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
+  GpuDevice,
+  LoadedChatModel,
   PerformanceDisk,
   PerformanceMachine,
   PerformanceSample,
@@ -191,6 +193,9 @@ interface Commands {
   performance_sample: { args: Record<string, never>; ret: PerformanceSample };
   performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
   performance_stop: { args: Record<string, never>; ret: null };
+  performance_loaded_models: { args: Record<string, never>; ret: LoadedChatModel[] };
+  performance_gpus: { args: Record<string, never>; ret: GpuDevice[] };
+  performance_unload: { args: { id: string }; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
@@ -548,6 +553,10 @@ export const api = {
   performanceDisk: () => call("performance_disk", {}),
   /** The tab closed: stop measuring the disk. */
   performanceStop: () => call("performance_stop", {}),
+  performanceLoadedModels: () => call("performance_loaded_models", {}),
+  performanceGpus: () => call("performance_gpus", {}),
+  /** Takes a chat model out of memory; the next message to it loads it again. */
+  performanceUnload: (id: string) => call("performance_unload", { id }),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
   exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),

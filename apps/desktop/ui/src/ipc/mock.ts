@@ -1035,6 +1035,30 @@ export function createMockApi(): Api {
       partial: false,
     }),
     performanceStop: async () => null,
+    performanceLoadedModels: async () => [
+      {
+        id: "qwen3-30b-a3b",
+        name: "Qwen3 30B A3B",
+        quant: "Q4_K_M",
+        weights_bytes: 18_600_000_000,
+        kv_bytes: 1_600_000_000,
+        n_ctx: 16384,
+        placement: "gpu" as const,
+        last_used_unix_ms: Date.now() - 60_000,
+        in_use: false,
+      },
+    ],
+    performanceGpus: async () => [
+      {
+        name: "Metal",
+        description: "Apple M3 Max",
+        backend: "Metal",
+        kind: "igpu" as const,
+        memory_total: 96 * 2 ** 30,
+        memory_free: 70 * 2 ** 30,
+      },
+    ],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,
