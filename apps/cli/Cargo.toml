@@ -47,8 +47,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "ti
 sysinfo.workspace = true
 sha2.workspace = true
 url = "2"
-
-[dev-dependencies]
 futures-core.workspace = true
 
 [lints]
