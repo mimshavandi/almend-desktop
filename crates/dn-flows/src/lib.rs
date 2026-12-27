@@ -6,8 +6,9 @@
 //! repair step and no partial apply.
 //!
 //! The first version has the step types of the first slice: a time trigger, a `tool` step (any
-//! capability the [`Catalogue`] knows), a `model` step on the chat model, and `notify`. Storage,
-//! versions and the runner come with the `flow_` tables.
+//! capability the [`Catalogue`] knows), a `model` step on the chat model, and `notify`. [`store`]
+//! keeps flows, versions, runs and run steps; only a [`ValidFlow`] can be stored. The runner
+//! comes next.
 
 use dn_core::capability::RiskTier;
 use dn_plugin_api::{Schedule, Weekday};
@@ -15,8 +16,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+pub mod store;
 #[cfg(test)]
 mod tests;
+
+/// This crate's tables, for `dn-store` to run (set name `flow`).
+pub fn migrations() -> &'static [&'static str] {
+    &[store::MIGRATION_1]
+}
 
 /// The most steps a flow may have (ADR-0043 §5).
 pub const MAX_STEPS: usize = 50;
@@ -45,10 +52,31 @@ pub enum Trigger {
     /// A time, on `dn-jobs`' scheduler. `days` limits a daily time to some days of the week;
     /// absent means every day.
     Time {
+        #[serde(deserialize_with = "strict_schedule")]
         schedule: Schedule,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         days: Option<Vec<Weekday>>,
     },
+}
+
+/// `dn-plugin-api`'s schedule ignores keys it doesn't know; a flow refuses them.
+fn strict_schedule<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schedule, D::Error> {
+    use serde::de::Error;
+    let v = Value::deserialize(d)?;
+    let allowed: &[&str] = match v.get("kind").and_then(Value::as_str) {
+        Some("every") => &["kind", "secs"],
+        Some("daily_at") => &["kind", "hour", "minute"],
+        _ => &["kind"],
+    };
+    if let Some(extra) = v
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !allowed.contains(&k.as_str())))
+    {
+        return Err(D::Error::custom(format!(
+            "unknown field `{extra}` in schedule"
+        )));
+    }
+    Schedule::deserialize(v).map_err(D::Error::custom)
 }
 
 /// One step of a flow. Unknown keys are refused here and in [`StepKind`], so a proposal can't add
@@ -189,6 +217,22 @@ pub enum ProblemKind {
     BadInstruction,
     #[error("the title is empty or longer than {MAX_TITLE_CHARS} characters")]
     BadTitle,
+}
+
+/// A flow that passed [`validate`]. Only this can be stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidFlow(Flow);
+
+impl ValidFlow {
+    /// Checks the flow and keeps it if it has no problem.
+    pub fn new(flow: Flow, catalogue: &dyn Catalogue) -> Result<Self, Vec<Problem>> {
+        validate(&flow, catalogue)?;
+        Ok(Self(flow))
+    }
+
+    pub fn flow(&self) -> &Flow {
+        &self.0
+    }
 }
 
 /// Checks a flow against the catalogue and returns every problem, or nothing.

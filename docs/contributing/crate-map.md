@@ -14,7 +14,7 @@ cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name): \(
 apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses dn-mobile)
         \                              |                      /
          +---- runtime and features ---+--------------------+
-   dn-runtime  dn-agent  dn-tools  dn-artifacts  dn-memory  dn-knowledge  dn-data  dn-jobs  dn-node  dn-oml ...
+   dn-runtime  dn-agent  dn-tools  dn-artifacts  dn-memory  dn-knowledge  dn-data  dn-jobs  dn-flows  dn-node  dn-oml ...
          \                 |                       |
           +---- foundations: dn-core  dn-store  dn-secrets  dn-models  dn-providers  dn-inference  dn-sync ----+
 ```
@@ -57,6 +57,7 @@ apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses d
 | `dn-web` | Web search providers and the local page fetcher with a private-network guard (address rules shared with `dn-sandbox` through `dn-netguard`), and the page outline. `dn-tools` builds the `web.fetch` tool on it. | none |
 | `dn-outlook` | Read-only Outlook mail and calendar through Microsoft Graph, as in-process tools. No other crate depends on it yet. | `dn-agent`, `dn-core`, `dn-tools` |
 | `dn-jobs` | Background jobs: scheduler, missed runs, held approvals, run history. Used by the app and the Node. | `dn-core`, `dn-plugin-api`, `dn-store` |
+| `dn-flows` | Automations (ADR-0043): the flow model, the host's checks on a proposed flow, and the `flow_*` tables for flows, versions, runs and run steps. The runner comes next. No other crate depends on it yet. | `dn-core`, `dn-plugin-api`, `dn-store` |
 | `dn-addons` | The add-on host's parts shared by the app and the Node: ownership and consent tables, loading guards. | `dn-core`, `dn-jobs`, `dn-plugin-api`, `dn-secrets`, `dn-store`, `dn-sync` |
 
 ## Devices, the Node and sharing

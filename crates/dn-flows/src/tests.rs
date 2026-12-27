@@ -1,7 +1,7 @@
 use super::*;
 
 /// A catalogue with one read capability: an artifact's text by id.
-struct Cat;
+pub(crate) struct Cat;
 
 impl Catalogue for Cat {
     fn capability(&self, name: &str) -> Option<Capability> {
@@ -21,7 +21,7 @@ impl Catalogue for Cat {
 }
 
 /// The first slice: every weekday at 8, read an artifact, summarise it, notify.
-fn slice() -> Value {
+pub(crate) fn slice() -> Value {
     json!({
         "trigger": {
             "type": "time",
@@ -79,6 +79,10 @@ fn unknown_keys_are_refused_everywhere() {
     assert!(serde_json::from_value::<Flow>(v).is_err());
     let mut v = slice();
     v["steps"][0]["kind"]["type"] = json!("shell");
+    assert!(serde_json::from_value::<Flow>(v).is_err());
+    // The schedule type from dn-plugin-api ignores unknown keys; a flow doesn't.
+    let mut v = slice();
+    v["trigger"]["schedule"]["secs"] = json!(60);
     assert!(serde_json::from_value::<Flow>(v).is_err());
 }
 
