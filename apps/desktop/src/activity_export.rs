@@ -109,6 +109,8 @@ pub fn line(e: &Entry, chat_title: Option<&str>) -> String {
         "confirmed_by_you": e.confirmed,
         "arguments": e.arguments,
         "fingerprint": e.fingerprint,
+        "output": e.output,
+        "output_fingerprint": e.output_fingerprint,
         "via_device": e.via_device,
         // What the row's content came from: a line outlives a later revocation, so it says.
         "origins": (!e.origins.is_empty()).then(|| e.origins.to_json()).flatten(),
@@ -138,6 +140,8 @@ mod tests {
             reason: None,
             arguments: Some("{\"q\":1}".into()),
             fingerprint: None,
+            output: None,
+            output_fingerprint: None,
             via_device: None,
             settle_key: Some("SECRET-KEY".into()),
             confirmed: false,
@@ -225,5 +229,18 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&line(&e, None)).unwrap();
         assert!(v["arguments"].is_null());
         assert_eq!(v["fingerprint"], "0123456789abcdef");
+    }
+
+    #[test]
+    fn a_kept_result_and_a_result_fingerprint_are_exported_with_the_row() {
+        let mut e = entry(0, "a", Outcome::Done);
+        e.output = Some("{\"rows\":3}".into());
+        e.output_fingerprint = Some("fedcba9876543210".into());
+        let v: serde_json::Value = serde_json::from_str(&line(&e, None)).unwrap();
+        assert_eq!(v["output"], "{\"rows\":3}");
+        assert_eq!(v["output_fingerprint"], "fedcba9876543210");
+        let none: serde_json::Value =
+            serde_json::from_str(&line(&entry(0, "a", Outcome::Done), None)).unwrap();
+        assert!(none["output"].is_null());
     }
 }

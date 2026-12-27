@@ -984,6 +984,7 @@ mod tests {
                     origins: Default::default(),
                     via_device: None,
                     ledger_key: None,
+                    output: None,
                 },
                 now,
                 None,

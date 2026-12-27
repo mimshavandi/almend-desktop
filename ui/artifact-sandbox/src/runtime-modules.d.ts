@@ -1,3 +1,13 @@
+// sucrase's one call the app uses (React pages are compiled the same way in the frame, in the
+// window's repair check, and in the eval). Declared here so a package that only reads these
+// sources for types (the desktop UI) need not install it: the sandbox build bundles the library.
+declare module "sucrase" {
+  export function transform(
+    code: string,
+    options: { transforms: string[]; jsxRuntime?: "automatic" | "classic"; production?: boolean; filePath?: string; [k: string]: unknown },
+  ): { code: string; [k: string]: unknown };
+}
+
 // Built in-frame runtimes, inlined as text by scripts/build.mjs.
 declare module "runtime:*" {
   const code: string;

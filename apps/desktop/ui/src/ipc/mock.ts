@@ -735,7 +735,7 @@ export function createMockApi(): Api {
         timers.delete(cid);
         a.content = [{ type: "text", text }];
         a.status = "complete";
-        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
         return;
       }
       const w = words[i++] ?? "";
@@ -760,7 +760,7 @@ export function createMockApi(): Api {
       window.clearTimeout(timers.get(cid));
       timers.delete(cid);
       a.status = "cancelled";
-      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     };
   };
   const sentBlocks: (SentBlock & { cid: string })[] = [];
@@ -797,7 +797,7 @@ export function createMockApi(): Api {
       a.finish_reason = "tool_calls";
       msgs.get(cid)?.push(tool, final);
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
     };
     waiting.set(prompt.request_id, {
       prompt,
@@ -843,7 +843,7 @@ export function createMockApi(): Api {
     a.status = "complete";
     a.finish_reason = "stop";
     onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
   };
 
   // Artifacts: "make an html artifact" creates one, "update the artifact" patches it
@@ -889,7 +889,7 @@ export function createMockApi(): Api {
     window.setTimeout(() => {
       onEvent({ type: "artifact_changed", message_id: a.id, conversation_id: cid, artifact_id: target.id, title: target.title, version: v });
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
     }, 200);
   };
   // Deleted with Undo: hidden at once, like the real store (it purges them at the next start).
@@ -1013,6 +1013,28 @@ export function createMockApi(): Api {
     sandboxPermissionAllow: async () => ({ state: "allowed" as const, since_ms: Date.now() }),
     sandboxPermissionRemove: async () => ({ state: "not_allowed" as const }),
     sandboxPermissionCancel: async () => null,
+    performanceMachine: async () => ({
+      chip: "Apple M3 Max",
+      cores_logical: 16,
+      cores_physical: 16,
+      memory_bytes: 128 * 2 ** 30,
+      unified_memory: true,
+      system: "macOS 15.2",
+      disk_free_bytes: 612 * 10 ** 9,
+    }),
+    performanceSample: async () => ({
+      cpu_percent: 8 + Math.round(Math.random() * 8),
+      memory_bytes: 2_600_000_000 + Math.round(Math.random() * 100_000_000),
+      total_memory_bytes: 128 * 2 ** 30,
+      battery: { percent: 63, state: "on_battery" as const },
+      battery_unreadable: false,
+    }),
+    performanceDisk: async () => ({
+      models_bytes: 31_000_000_000,
+      data_bytes: 1_900_000_000,
+      partial: false,
+    }),
+    performanceStop: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,
@@ -2296,6 +2318,17 @@ export function createMockApi(): Api {
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
+    sendRepairMessage: (cid, _aid, _base, from, to, error, _last, onEvent) => api.sendMessage(cid, `Repair of lines ${from}-${to}: ${error}`, onEvent),
+    saveArtifactRepair: async (cid, aid, base, from, to, oldText, newText) => {
+      const x = findArtifact(cid, aid);
+      const last = x.versions.at(-1);
+      if (last === undefined || last.n !== base) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      const lines = last.content.split("\n");
+      if (from < 1 || to < from || to > lines.length || lines.slice(from - 1, to).join("\n") !== oldText) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      lines.splice(from - 1, to - from + 1, ...(newText === "" ? [] : newText.split("\n")));
+      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: lines.join("\n"), created_at: iso() });
+      return structuredClone(x);
+    },
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);

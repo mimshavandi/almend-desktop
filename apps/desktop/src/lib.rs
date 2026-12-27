@@ -59,6 +59,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod old_install;
 pub mod origins;
+pub mod performance;
 pub mod plan;
 pub mod projects;
 pub mod recovery_key;
@@ -623,6 +624,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             disk_encryption::disk_encryption,
             commands::delete_all_local_data,
             commands::local_data_summary,
+            commands::performance_machine,
+            commands::performance_sample,
+            commands::performance_disk,
+            commands::performance_stop,
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
@@ -740,6 +745,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_messages,
             commands::get_chat_summary,
             commands::send_message,
+            commands::send_repair_message,
             commands::block_check,
             commands::send_block_action,
             commands::regenerate,
@@ -820,6 +826,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::save_artifact_repair,
             commands::list_all_artifacts,
             commands::rename_artifact,
             commands::delete_artifact,
