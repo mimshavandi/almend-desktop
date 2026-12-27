@@ -55,6 +55,8 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 - **Every argument has a role.** The registry marks each argument of a step as a `destination` (a recipient, account, folder, channel), a `locator` (a URL, a path, a search query, anything that names what is fetched or where) or `content`. A tool whose schema doesn't say is treated as all `destination` and `locator`, the strict reading. The untrusted-input rule (§5) uses these roles, at every tier, `read` included.
 - **A third-party tool's results are untrusted** unless the tool declares their origin as the person's own. A tool server or add-on result taints the run (§5) by default.
 - **The model never sees secrets.** A step's settings can name a connection; the host supplies its credential at call time.
+- **What a step uses.** Each step names what it depends on: the capability, the connection or account it calls through, a skill or a role ([ADR-0033](0033-roles.md)), the model, and for an `approval` step the device that asks. The host works out each one's state from the person's connections and grants, with the same preflight results as chat ([ADR-0006](0006-tools-mcp-capabilities.md)): ready, not connected (`needs_connection`), needs sign-in (an expired connection), or not allowed yet (`scope_missing`, such as a mail connection that may read but not send). The state is shown, never guessed by a model.
+- **A step's contract** is its input schema, the fields of its output that later steps refer to, and its tier. Something else can do a step only if it meets that contract. The host lists the alternatives that do, from what is connected and from the catalogue, and lists the ones that don't with the reason ("gives back no link, and step 7 needs one"). Replacing or removing a step that a later step depends on is refused with the step and the reason.
 
 ### 3. Triggers, in build order
 
@@ -76,11 +78,16 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 
 1. **Describe.** The person writes what they want in the Automations screen ("Every weekday at 8, summarise new mail from Ana and Ben and send the summary to me"), or asks for an automation in a chat. The text must be **the person's own**. A description is never taken from an email, a message, a document, a page or a tool result. **Building a flow is a screen action, never a tool a model can call:** a chat offers "Make this an automation", which opens this screen with only the text the person typed in that message, for them to edit.
 2. **The model proposes a graph** as a **list of typed edits** against the current graph: add a step, remove a step, connect, disconnect, change a step's settings, plus a one-paragraph summary. The model sees only the description, the current graph and the **step catalogue** (each type's name, schema and tier). It sees **no** mail, files or other content while building. The person's chosen model is used, local by default. (Ported contract: the flow planner in `mimshavandi/almend-reference@1042945e53ff3437db5560c74c116074bdaf9610:source/apps/agents-service/app/domains/agents/chat_cromwell/skills/flow.plan/skill.yaml`, which returns ordered graph mutations and a summary; the design only, not its code or prompt.)
+   The model may only pick what is already connected or in the catalogue. It **never adds a connection, signs in, or widens a permission**: a step that needs something missing is proposed with that need shown as a gap (below).
 3. **The host validates every edit:** known step types only, schemas that match across edges, references that resolve, no cycles, the limits of §5. An invalid proposal is shown with what is wrong and is never applied in part.
 4. **The person reviews it in two views of the same graph:**
    - the **diagram**, where steps can be moved, connected, opened and edited;
    - the **step list**: one plain sentence per step, in run order ("Read new mail from Ana or Ben since the last run", "Summarise it with Llama 3.1 8B on this computer", "Send the summary to you at m.reyes@example.com, without asking"). **Destinations are always shown in full,** never shortened, and every destination in an imported or proposed flow is confirmed by the person one by one before it counts as fixed by them. The list is the accessible view and is complete on its own (§8).
-   Each step shows its tier and what it needs. Changes in either view are the same edit list.
+   Each step shows its tier and **what it uses** (§2), each with its state. Changes in either view are the same edit list.
+   - **The person changes the proposal directly:** add a step between two others (from the catalogue, or by describing that one step), replace what a step uses with an alternative that meets its contract, replace or remove a step. Each is a typed edit validated as in point 3.
+   - **The ready check.** Every gap (not connected, needs sign-in, not allowed yet) is listed with its step and one action, which opens the existing connect, sign-in or permission screen and its consent. **Try it** and turning on stay unavailable until there are no gaps, and the screen says why.
+   - **Adding a connector** from a step goes through the existing tool-server dialog and its consent ([ADR-0006](0006-tools-mcp-capabilities.md)): a tool server by address, or a local tool server. A connector made from an API description (OpenAPI) is not supported today; it is drawn for the owner's decision (question 10). Nothing becomes usable until the person reviews its tools and allows them.
+   - **The proposal is a draft until it is saved,** and the person's own changes are never replaced silently. Building again from new words returns an edit list against the current draft, shown as a diff (changed, removed, kept, same). An edit that would undo something the person changed is shown as "kept" and is applied only if the person accepts it.
 5. **A test run before the first real run.** "Try it" runs the flow once with real reads, and **every step above `read` is simulated**: it shows the exact call it would make (recipient, subject, body, file, URL) and does not make it. The per-step result is shown in the diagram and the list.
 6. **Turning it on is a separate step** that shows the permissions (§5) and asks the person to choose, per step, what may run without asking. A new or imported flow is always **off** until then.
 7. **A new version asks for review again before it runs** when it adds a step above `read`, a destination or a permission, **or changes any edge, reference, branch or `decide` output that feeds a step allowed to run without asking.** Moving a step on the diagram or rewording a note does not.
@@ -132,7 +139,7 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 - **The diagram is drawn with React Flow** (`@xyflow/react`, MIT), if the size check in the first phase confirms it. Checked on 2026-12-27: the package is MIT, the current major version is 13 (13.1.0), and its paid offer adds examples and support, not features, so nothing paid is needed. Its size is not yet measured from a primary source; it is measured in our own build in phase 0 and loaded only on the Automations screen. The library's attribution link stays visible unless the owner decides otherwise (question 6). The dependency is added to `docs/dependencies.md` with the lead's approval.
 - **Layout is automatic and top to bottom,** with our own small layered layout for these graphs. No layout library unless the first phase shows it is needed.
 - **The step list is the accessible view,** complete on its own: everything can be read, added, edited, connected and reordered from the keyboard and with a screen reader there. The diagram is the visual view of the same graph.
-- **Drawn with the design system** ([ADR-0010](0010-design-system.md)): tokens for every colour, both themes. The screens go to the Design System for the owner's approval before they are built: the list, the diagram, describe-a-flow, the first-run review and run history.
+- **Drawn with the design system** ([ADR-0010](0010-design-system.md)): tokens for every colour, both themes. The screens go to the Design System for the owner's approval before they are built: the first run, the empty describe page, the list, the diagram, describe-a-flow with what each step uses and the ready check, choosing what a step uses, building again, the first-run review and run history.
 
 ### 9. What is reused from earlier work
 
@@ -200,17 +207,18 @@ Demios Flow's **design** is carried over, not its code (it is Python with messag
 7. **Delegate suggestions** ("you do this every Monday; make it an automation?"). Recommended: yes, off by default, never saved without review.
 8. **Add-on jobs in the Automations list,** read-only. Recommended: yes, one place for everything that runs on its own.
 9. **Battery threshold** for local-model runs. Recommended: wait below 20% or in low-power mode, unless allowed per flow.
+10. **Connectors from an API description (OpenAPI):** a new kind of connector, next to tool servers. It would need its own design and possibly a parser dependency, which is not in `docs/dependencies.md`. Recommended: not in the first version; keep tool servers (by address or a local program) as the way to add a connector from a step.
 
 ## Action items (to be filed as issues)
 
 0. Checks: React Flow bundle size; mail polling cost; the event bus.
 1. `dn-flows`: model, validation, versions, store, runner on `dn-jobs`, limits, run records.
 2. The fixed-destination check for tainted runs, and the flow as a requester in approvals and the tool-action record.
-3. Describe then review: the typed edit list, validation, test run.
+3. Describe then review: the typed edit list, validation, test run; what each step uses and its state, the alternatives that meet a step's contract, the ready check, and building again as a diff that keeps the person's changes.
 4. Triggers: Almend events and mail matching (sender, subject), with polling and seen-item memory.
 5. Spending caps, quiet hours and battery for flow runs.
 6. Run history and its links with Settings › Activity.
 7. The injection test set for flows.
-8. Design System: Automations list, flow diagram, describe-a-flow, first-run review, run history. Drawn for review on 2026-12-27 (the Automations entry); the owner approves before anything is built.
+8. Design System: Automations list, flow diagram, describe-a-flow, first-run review, run history, the starting pages, and what each step uses (#1712). Drawn for review on 2026-12-27 (the Automations entry); the owner approves before anything is built.
 9. The Node's triggers: webhook through the Relay, the phone's "run flow".
 10. User documentation: what a flow can do on its own, what always asks, and why.
