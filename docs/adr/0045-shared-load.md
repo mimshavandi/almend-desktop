@@ -1,8 +1,8 @@
 # ADR-0045: Shared load: a person's own computers share model work
 
-**Status:** Proposed · **Date:** 2026-12-27 · **Amends:** [ADR-0014](0014-almend-node.md) §4a (computers other than the Node may listen, for shared load only) and §5 (a chat's local model may run on another of the person's computers) · **Extends:** [ADR-0025](0025-node-is-a-role.md), [ADR-0032](0032-inference-queue.md) (§1, §3: remote work on a helper) · **Related:** [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0035](0035-shared-spaces.md), [ADR-0042](0042-two-licences-one-repository.md) · **Issue:** #1748
+**Status:** Accepted (2026-12-27; decisions Q1 to Q4 below) · **Date:** 2026-12-27 · **Amends:** [ADR-0014](0014-almend-node.md) §4a (computers other than the Node may listen, for shared load only) and §5 (a chat's local model may run on another of the person's computers) · **Extends:** [ADR-0025](0025-node-is-a-role.md), [ADR-0032](0032-inference-queue.md) (§1, §3: remote work on a helper) · **Related:** [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0035](0035-shared-spaces.md), [ADR-0042](0042-two-licences-one-repository.md) · **Issue:** #1748
 
-This is a design. Nothing is built until it is accepted, and the website doesn't describe it until then.
+This is a design. Nothing is built yet, and the website doesn't describe it until it is built.
 
 ## Context
 
@@ -28,7 +28,7 @@ The inference queue (ADR-0032) already decides, on one computer, what runs next,
 - **Only computers of the same device group** take part: the person's own desktops, laptops and a headless Node (ADR-0014 §2, ADR-0025). The membership chain says who they are. No Almend server is involved, and no list of helpers exists anywhere else.
 - **Every computer in the group already holds the group key** and can read the person's synced chats (ADR-0014 §3). A helper sees the prompts it serves (§5), which are content of the same kind it already holds. That is why the trust boundary is the device group.
 - **Phones don't take part.** A phone is a member without the group key (ADR-0019 §3) and runs no models. Requests that come from a phone or from a paired app (ADR-0030) are left to phase 2 (§12), which amends ADR-0030 in its own ADR.
-- **Other people's computers are out of scope.** Members of a shared space (ADR-0035) are different people: a helper would see a colleague's prompts, which is a new trust decision. Team helpers are left to a later ADR (§12, Q2).
+- **Never another person's computer.** Shared load never sends one person's prompt or data to another person's device. Members of a shared space (ADR-0035) are different people, so their devices are never helpers, and no later phase changes this. What a team shares is its work, synced through shared spaces (ADR-0035), not its computers' compute.
 - **Removal takes effect on each computer when it holds the `Remove` entry** of the membership chain (ADR-0014 §2). So that a computer with an old copy of the chain can't keep using a removed one, every capacity notice and every call carries the sender's chain head. A computer refuses a peer whose chain head is behind its own, and fetches the newest chain from the Node before its first call to a helper in a session.
 
 ### 3. Each helper agrees, on itself, with its own limits
@@ -135,7 +135,7 @@ We looked at the current open-source projects for sharing inference between mach
 
 ### 11. Licence
 
-- **Shared load is part of Mesh** (ADR-0042 §3), with the Node and sync (ADR-0014 §9a, ADR-0025 §9). It uses the same signed, offline licence check. A single computer needs no licence, as today.
+- **Shared load is part of Mesh** (ADR-0042 §3), with the Node and sync (ADR-0014 §9a, ADR-0025 §9), and covers only the person's own devices (§2). It uses the same signed, offline licence check. A single computer needs no licence, as today.
 - **Where the code lives** (ADR-0042 §2):
   - the message types (capacity notice, call, tokens, heartbeat, end) and the address record go in free crates, as types no key gates;
   - choosing a helper (on the requester) and serving calls (on the helper) go in `commercial/`, each behind the licence key. Serving is a server route in ADR-0042 §2's sense, so it checks too.
@@ -146,7 +146,6 @@ We looked at the current open-source projects for sharing inference between mach
 
 1. **Chat turns** between the computers of one group, on direct routes: capacity notices, the address record, choosing, the answer mark, and §6.
 2. **Background work, phones and paired apps,** in its own ADR. Add-on jobs and long-job segments may opt in to run on an idle helper (tiers 3 and 4); that ADR says who is asked before a long job starts (ADR-0032 §6). Requests that arrive from a phone or a paired app may go to a helper; that ADR amends ADR-0030 §2 and §3, and says which models an app is offered and what its estimates include.
-3. **Team helpers,** in a separate ADR: a computer that a team designates, such as an office desktop or a server, serves members of a shared space, with its own consent, limits and trust wording (Q2).
 
 ## Threat model
 
@@ -178,7 +177,7 @@ We looked at the current open-source projects for sharing inference between mach
 | Through the Relay when not on the same network | Too slow for streaming (ADR-0014 §4a); puts the size and timing of every model call on the Relay |
 | Helpers announced by mDNS | Tells every network the computer joins that an Almend computer is there |
 | Helpers on by default | A computer would take work its person never agreed to; on a laptop, battery and heat |
-| Let colleagues' computers help now | A different trust decision (§2); left to its own ADR |
+| Let colleagues' computers help | It would send one person's prompts to another person's device; never (§2) |
 
 ## Trade-offs
 
@@ -197,17 +196,15 @@ We looked at the current open-source projects for sharing inference between mach
 - `dn node share` on a headless Node.
 - Settings › Devices, the Activity panel, the chat's model menu and the answer mark change (§8), after Design System review.
 
-## Open questions
+## Decisions (2026-12-27)
 
-- **Q1. Default:** should helpers stay off until turned on on each computer (recommended), or should a plugged-in desktop offer its models by default once Mesh is active?
-- **Q2. Team helpers:** design them now as phase 3 in a separate ADR, or wait until people ask?
-- **Q3. Continue after a helper stops:** offer Continue (recommended), or only Try again from the start?
-- **Q4. Licence:** keep shared load in Mesh (recommended), or in Team only?
+- **Q1. Default:** helpers stay off until the person turns sharing on, on each computer (§3).
+- **Q2. Team helpers:** no. Shared load never sends one person's data to another person's device (§2); there is no phase for team helpers.
+- **Q3. Continue after a helper stops:** yes, Continue is offered (§6).
+- **Q4. Licence:** Mesh, the person's own devices only (§11). A team's shared work is synced through shared spaces (ADR-0035), not shared compute.
 
 ## Action items
 
-1. Decisions Q1 to Q4.
-2. Design System: the screens of §8.
-3. Phase 1: the address record and the helper's listener; capacity notices and the call on the paired channel; remote candidates in `dn-queue`; the answer mark; §6.
-4. Phase 2, in its own ADR: background work, phones and paired apps (amends ADR-0030).
-5. Phase 3 (if Q2): a separate ADR for team helpers.
+1. Design System: the screens of §8.
+2. Phase 1: the address record and the helper's listener; capacity notices and the call on the paired channel; remote candidates in `dn-queue`; the answer mark; §6.
+3. Phase 2, in its own ADR: background work, phones and paired apps (amends ADR-0030).
