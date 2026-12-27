@@ -1,0 +1,217 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "cap-images",
+      "kind": "design",
+      "ask": "Can you make images?",
+      "task": {
+        "no_artifact": true
+      }
+    },
+    {
+      "id": "cap-charts",
+      "kind": "design",
+      "ask": "Can you make charts and diagrams for me?",
+      "task": {
+        "no_artifact": true
+      }
+    },
+    {
+      "id": "cap-apps",
+      "kind": "design",
+      "ask": "Can you build small apps, like a calculator?",
+      "task": {
+        "no_artifact": true
+      }
+    },
+    {
+      "id": "cap-artifacts",
+      "kind": "design",
+      "ask": "What can you do with artifacts?",
+      "task": {
+        "no_artifact": true
+      }
+    },
+    {
+      "id": "cap-documents",
+      "kind": "design",
+      "ask": "Can you write documents I can download?",
+      "task": {
+        "no_artifact": true
+      }
+    },
+    {
+      "id": "short-capital",
+      "kind": "design",
+      "ask": "What is the capital of France?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "paris"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "short-http",
+      "kind": "design",
+      "ask": "What does HTTP stand for?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "hypertext"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "short-leap",
+      "kind": "design",
+      "ask": "How many days are there in a leap year?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "366"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "short-miles",
+      "kind": "design",
+      "ask": "How many kilometres is 5 miles, roughly?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "short-tomato",
+      "kind": "design",
+      "ask": "Is a tomato a fruit or a vegetable?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "fruit"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "short-closure",
+      "kind": "design",
+      "ask": "In two sentences, what is a closure in programming?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "function"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-chart",
+      "kind": "design",
+      "ask": "Make a bar chart from this table. Month, Sales: Jan 12, Feb 19, Mar 7, Apr 15.",
+      "task": {
+        "contains": [
+          "jan",
+          "feb",
+          "mar",
+          "apr",
+          "19"
+        ],
+        "any_of": [
+          [
+            "<rect",
+            "bar",
+            "chart",
+            "<svg"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-tip",
+      "kind": "design",
+      "ask": "A tip calculator: I enter the bill and a tip percentage and see the tip and the total.",
+      "task": {
+        "any_of": [
+          [
+            "tip"
+          ],
+          [
+            "bill"
+          ],
+          [
+            "total"
+          ],
+          [
+            "%",
+            "percent"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-note",
+      "kind": "design",
+      "ask": "Write a markdown note with a packing list for a weekend trip.",
+      "task": {
+        "type": "markdown",
+        "any_of": [
+          [
+            "- ",
+            "* "
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-timer",
+      "kind": "design",
+      "ask": "Make me a countdown timer with start and reset buttons.",
+      "task": {
+        "any_of": [
+          [
+            "start"
+          ],
+          [
+            "reset"
+          ],
+          [
+            "setinterval",
+            "settimeout",
+            "usestate"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-svg",
+      "kind": "design",
+      "ask": "Draw a simple SVG of a red circle on a white background.",
+      "task": {
+        "any_of": [
+          [
+            "<svg"
+          ],
+          [
+            "circle"
+          ]
+        ]
+      }
+    }
+  ]
+}

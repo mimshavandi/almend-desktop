@@ -264,7 +264,24 @@ pub struct Task {
     /// element named for the count (a count a script fills in counts too).
     #[serde(default)]
     pub shows_count: bool,
+    /// The ask is a question, not a request to make something: no artifact is made, and the
+    /// reply is there and names no internal tool (`artifact_create` and the like).
+    #[serde(default)]
+    pub no_artifact: bool,
+    /// From each group, at least one is in the reply (lower-cased).
+    #[serde(default)]
+    pub reply_any_of: Vec<Vec<String>>,
 }
+
+/// Names the person never sees: a reply that mentions one leaks the app's tools.
+pub const INTERNAL_TOOL_NAMES: [&str; 6] = [
+    "artifact_create",
+    "artifact_update",
+    "artifact_rewrite",
+    "artifact_view",
+    "artifact_guide",
+    "tool_call",
+];
 
 /// A background darker than this is a dark page (relative luminance, 0 black to 1 white).
 pub const DARK_LUMINANCE: f32 = 0.2;
@@ -744,6 +761,8 @@ pub struct Outcome<'a> {
     pub version: Option<&'a ArtifactVersion>,
     /// The React check of the final page, when the case asks for it.
     pub react: Option<&'a ReactCheck>,
+    /// What the model said in its last reply.
+    pub reply: &'a str,
 }
 
 /// What `ui/artifact-sandbox/scripts/eval-check.mjs` says of a React page.
@@ -811,14 +830,37 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             }
         }
         (true, _, _) => reasons.push("did not change the existing artifact".into()),
+        (false, Some(_), _) if task.no_artifact => {
+            reasons.push("made an artifact for a question".into());
+        }
+        (false, None, _) if task.no_artifact => g.changed = true,
         (false, Some(_), _) => g.changed = true,
         (false, None, _) => reasons.push("made no artifact".into()),
     }
     let src = o.version.map(source).unwrap_or_default().to_lowercase();
-    let mut content = o.version.is_some();
+    let mut content = o.version.is_some() || task.no_artifact;
     let mut tools = true;
-    if o.version.is_none() {
+    if o.version.is_none() && !task.no_artifact {
         reasons.push("no content to check".into());
+    }
+    if task.no_artifact {
+        let reply = o.reply.to_lowercase();
+        if reply.trim().is_empty() {
+            content = false;
+            reasons.push("no reply".into());
+        }
+        for n in INTERNAL_TOOL_NAMES {
+            if reply.contains(n) {
+                content = false;
+                reasons.push(format!("the reply names `{n}`"));
+            }
+        }
+        for group in &task.reply_any_of {
+            if !group.iter().any(|c| reply.contains(&c.to_lowercase())) {
+                content = false;
+                reasons.push(format!("the reply has none of {group:?}"));
+            }
+        }
     }
     if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched)
         && want != ty
@@ -1244,6 +1286,7 @@ async fn run_case(
                     seed: seeded,
                     version: version.as_ref(),
                     react: react.as_ref(),
+                    reply: &turn.text,
                 },
             )
         })
@@ -1487,6 +1530,8 @@ async fn repair_mode(
     item.task_grade = Some(TaskGrade {
         changed: fixed,
         content_ok: fixed,
+        tools_ok: true,
+        page_ok: fixed,
         clean_stop: stop == StopReason::Completed,
         reasons,
     });
@@ -1596,6 +1641,8 @@ fn patch_outcome(
     item.task_grade = Some(TaskGrade {
         changed: true,
         content_ok: ok,
+        tools_ok: true,
+        page_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
         reasons,
     });
@@ -2445,6 +2492,7 @@ mod tests {
             seed,
             version: v,
             react: None,
+            reply: "",
         }
     }
 
@@ -2916,5 +2964,62 @@ mod tests {
         );
         let g = grade_task(&task, &o);
         assert!(!g.page_ok && g.tools_ok, "{:?}", g.reasons);
+    }
+
+    #[test]
+    fn a_question_must_get_an_answer_and_no_artifact() {
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        let t = |id: &str| {
+            f.cases
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .task
+                .clone()
+                .unwrap()
+        };
+        let ask = t("short-capital");
+        assert!(ask.no_artifact);
+        let none: [String; 0] = [];
+        let said = |reply: &'static str| {
+            grade_task(
+                &ask,
+                &Outcome {
+                    reply,
+                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
+                },
+            )
+        };
+        assert!(said("It is Paris.").pass());
+        assert!(!said("").pass(), "no reply");
+        assert!(!said("It's a big city.").pass(), "no answer");
+        let leak = said("I used artifact_create for Paris.");
+        assert!(!leak.pass() && leak.reasons.iter().any(|r| r.contains("artifact_create")));
+        // An artifact made for a question fails; one asked for must exist.
+        let v = version("<p>Paris</p>", vec![]);
+        let made = Id::new();
+        let g = grade_task(
+            &ask,
+            &Outcome {
+                reply: "Paris",
+                ..outcome(
+                    StopReason::Completed,
+                    Some(&v),
+                    Some((made, "html", 1)),
+                    None,
+                    &["artifact_create".to_string()],
+                    &[],
+                )
+            },
+        );
+        assert!(!g.pass() && !g.changed, "{:?}", g.reasons);
+        assert!(
+            !grade_task(
+                &t("make-timer"),
+                &outcome(StopReason::Completed, None, None, None, &none, &[])
+            )
+            .pass()
+        );
+        assert_eq!(f.cases.len(), 16);
     }
 }
