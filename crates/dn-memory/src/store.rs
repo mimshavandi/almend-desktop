@@ -178,6 +178,20 @@ pub struct Source {
     /// Shown in Why: the chat title, file name or sender.
     pub title: String,
     pub at: i64,
+    /// The checked words this source supports the memory with (ADR-0046 §4.1). Only on
+    /// the message the quote was found in; `None` on other sources and on rows made before
+    /// quotes were kept.
+    #[serde(default)]
+    pub quote: Option<Quote>,
+}
+
+/// A quote and where it was found: character offsets (Unicode scalar values) into the
+/// message's text as it was extracted, end exclusive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub text: String,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// One memory item.
@@ -350,9 +364,20 @@ fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
     )?;
     for s in sources {
         conn.execute(
-            "INSERT OR IGNORE INTO memory_sources (item_id, kind, ref_id, conversation_id, title, at) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![it.id, s.kind.as_str(), s.ref_id, s.conversation_id, s.title, s.at],
+            "INSERT OR IGNORE INTO memory_sources \
+             (item_id, kind, ref_id, conversation_id, title, at, quote, quote_start, quote_end) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                it.id,
+                s.kind.as_str(),
+                s.ref_id,
+                s.conversation_id,
+                s.title,
+                s.at,
+                s.quote.as_ref().map(|q| &q.text),
+                s.quote.as_ref().map(|q| q.start),
+                s.quote.as_ref().map(|q| q.end)
+            ],
         )?;
     }
     index(conn, it)?;
@@ -565,17 +590,29 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
         return Ok(None);
     };
     let mut st = conn.prepare(
-        "SELECT kind, ref_id, conversation_id, title, at FROM memory_sources WHERE item_id = ?1 \
-         ORDER BY at, ref_id",
+        "SELECT kind, ref_id, conversation_id, title, at, quote, quote_start, quote_end \
+         FROM memory_sources WHERE item_id = ?1 ORDER BY at, ref_id",
     )?;
     let sources = st
         .query_map([id], |r| {
+            let quote = match (r.get(5)?, r.get(6)?, r.get(7)?) {
+                (Some(text), Some(start), Some(end)) => Some(Quote { text, start, end }),
+                (None, None, None) => None,
+                _ => {
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Null,
+                        "a source's quote is missing its text or offsets".into(),
+                    ));
+                }
+            };
             Ok(Source {
                 kind: conv(SourceKind::parse(&r.get::<_, String>(0)?))?,
                 ref_id: r.get(1)?,
                 conversation_id: r.get(2)?,
                 title: r.get(3)?,
                 at: r.get(4)?,
+                quote,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1247,6 +1284,7 @@ pub fn addon_add(
                 conversation_id: Some(c.clone()),
                 title: String::new(),
                 at: it.created_at,
+                quote: None,
             })
             .collect();
         insert(conn, &it, &sources)?;
@@ -1409,6 +1447,7 @@ pub fn seed_sentinel_for_tests(
         conversation_id: None,
         title: text.to_owned(),
         at: it.created_at,
+        quote: None,
     };
     atomic(conn, || {
         insert(conn, &it, std::slice::from_ref(&source))?;

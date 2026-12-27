@@ -307,12 +307,49 @@ pub const QUOTE_MIN_WORDS: usize = 3;
 /// For every fact the extraction pass suggests (memories now, map facts once they're
 /// extracted, #1181).
 pub fn quote_found(quote: &str, source: &str) -> bool {
-    fn norm(s: &str) -> String {
-        use unicode_normalization::UnicodeNormalization;
-        let folded: String = s
-            .nfkc()
-            .filter(|&c| c != '\u{200C}')
-            .map(|c| match c {
+    quote_span(quote, source).is_some()
+}
+
+/// Where [`quote_found`] finds `quote` in `source`: the first match, as character offsets
+/// (Unicode scalar values) into `source`, end exclusive. `None` when it isn't found.
+pub fn quote_span(quote: &str, source: &str) -> Option<std::ops::Range<usize>> {
+    let (q, _) = norm(quote);
+    if q.split(|&c| c == ' ')
+        .filter(|w| w.iter().copied().any(char::is_alphanumeric))
+        .count()
+        < QUOTE_MIN_WORDS
+    {
+        return None;
+    }
+    let (src, at) = norm(source);
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    (0..=src.len().checked_sub(q.len())?)
+        .find(|&i| {
+            src[i..i + q.len()] == q[..]
+                // A quote that starts or ends mid-word ("fly" in "butterfly") isn't found.
+                && !(word(i.checked_sub(1).and_then(|b| src.get(b))) && word(q.first()))
+                && !(word(src.get(i + q.len())) && word(q.last()))
+        })
+        .map(|i| at[i].start..at[i + q.len() - 1].end)
+}
+
+/// The comparison form of [`quote_found`], with where each of its characters came from in
+/// `s` (character offsets). A base character and the combining marks after it are folded
+/// together, so NFKC can compose them.
+fn norm(s: &str) -> (Vec<char>, Vec<std::ops::Range<usize>>) {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let chars: Vec<char> = s.chars().collect();
+    let (mut out, mut at) = (Vec::new(), Vec::<std::ops::Range<usize>>::new());
+    let mut space: Option<std::ops::Range<usize>> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let mut j = i + 1;
+        while j < chars.len() && is_combining_mark(chars[j]) {
+            j += 1;
+        }
+        let group: String = chars[i..j].iter().collect();
+        for c in group.nfkc().filter(|&c| c != '\u{200C}') {
+            let c = match c {
                 '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' | '\u{02BC}' => '\'',
                 '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => '"',
                 // An Arabic keyboard types these for the Persian letters; NFKC keeps them apart.
@@ -321,30 +358,25 @@ pub fn quote_found(quote: &str, source: &str) -> bool {
                 '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
                 '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
                 c => c,
-            })
-            .collect();
-        folded
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
+            };
+            if c.is_whitespace() {
+                space = Some(space.map_or(i..j, |r| r.start..j));
+                continue;
+            }
+            if let Some(r) = space.take()
+                && !out.is_empty()
+            {
+                out.push(' ');
+                at.push(r);
+            }
+            for l in c.to_lowercase() {
+                out.push(l);
+                at.push(i..j);
+            }
+        }
+        i = j;
     }
-    let q = norm(quote);
-    if q.split(' ')
-        .filter(|w| w.chars().any(char::is_alphanumeric))
-        .count()
-        < QUOTE_MIN_WORDS
-    {
-        return false;
-    }
-    let src = norm(source);
-    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    src.match_indices(&q).any(|(i, m)| {
-        let before = src[..i].chars().next_back();
-        let after = src[i + m.len()..].chars().next();
-        // A quote that starts or ends mid-word ("fly" in "butterfly") isn't found.
-        !(word(before) && word(q.chars().next())) && !(word(after) && word(q.chars().next_back()))
-    })
+    (out, at)
 }
 
 /// Reads `excerpts` from one chat and suggests memories. `local` is the local model for
@@ -490,6 +522,7 @@ async fn run_part(
                         conversation_id: Some(chat.conversation_id.to_owned()),
                         title: chat.title.to_owned(),
                         at: e.at,
+                        quote: None,
                     });
                 }
             }
@@ -498,16 +531,18 @@ async fn run_part(
             bad.get_or_insert_with(|| "no sources".into());
         }
         // The words that support it must be in an excerpt it cites.
+        let mut quoted = None;
         if bad.is_none() {
             match c.quote.as_deref().filter(|q| !q.trim().is_empty()) {
                 None => bad = Some("no quote given".into()),
                 Some(q) => {
-                    let found = c
+                    quoted = c
                         .source_ids
                         .iter()
                         .filter_map(|sid| by_id.get(sid.as_str()))
-                        .any(|e| quote_found(q, &e.text));
-                    if !found {
+                        .find_map(|e| Some((e.message_id.clone(), quote_span(q, &e.text)?)))
+                        .map(|(id, span)| (id, q.to_owned(), span));
+                    if quoted.is_none() {
                         bad = Some(format!("quote not found in {}", c.source_ids.join(", ")));
                     }
                 }
@@ -529,6 +564,21 @@ async fn run_part(
         }
         let mut seen = std::collections::HashSet::new();
         sources.retain(|s| seen.insert(s.ref_id.clone()));
+        if let Some((id, text, span)) = quoted {
+            let s = sources.iter_mut().find(|s| s.ref_id == id).ok_or_else(|| {
+                ExtractError::from(MemoryError::Invalid(format!(
+                    "the quoted message {id} isn't among the sources"
+                )))
+            })?;
+            let offset = |n: usize| {
+                u32::try_from(n).map_err(|_| MemoryError::Invalid("message too long".into()))
+            };
+            s.quote = Some(store::Quote {
+                text,
+                start: offset(span.start)?,
+                end: offset(span.end)?,
+            });
+        }
         let s = Suggestion {
             scope: scope.clone(),
             kind,
@@ -1121,6 +1171,7 @@ mod tests {
                     conversation_id: Some("c1".into()),
                     title: "Mail".into(),
                     at: 1,
+                    quote: None,
                 }],
                 origins: Default::default(),
             },
@@ -1196,6 +1247,7 @@ mod tests {
                     conversation_id: Some("c1".into()),
                     title: "Mail".into(),
                     at: 1,
+                    quote: None,
                 }],
                 origins: tag,
             },
@@ -1385,5 +1437,69 @@ mod tests {
         assert_eq!(r.added.len(), 1, "{:?}", r.dropped);
         assert_eq!(r.added[0].status, Status::Pending);
         assert_eq!(r.added[0].created_by, "model:x@memory-extract-v3");
+    }
+
+    fn at(source: &str, span: std::ops::Range<usize>) -> String {
+        source.chars().skip(span.start).take(span.len()).collect()
+    }
+
+    #[test]
+    fn a_quote_span_points_at_the_words_in_the_message_as_written() {
+        let s = "Well.  I ALWAYS\n fly from Hamburg, sadly.";
+        let span = quote_span("i always fly from hamburg", s).unwrap();
+        assert_eq!(at(s, span.clone()), "I ALWAYS\n fly from Hamburg");
+        assert_eq!(span, 7..33);
+        // The first match, and none for what quote_found doesn't find.
+        assert_eq!(quote_span("a b c", "x a b c a b c"), Some(2..7));
+        assert_eq!(quote_span("fly from Hamburg every week", s), None);
+        assert_eq!(quote_span("ALWAYS", s), None);
+    }
+
+    #[test]
+    fn a_quote_span_counts_characters_of_the_original_across_folding() {
+        // Persian: a ZWNJ, an Arabic yeh and Persian digits in the message.
+        let fa = "سلام. من می\u{200C}خواهم ساعت ۱۳ بيايم";
+        let span = quote_span("میخواهم ساعت 13", fa).unwrap();
+        assert_eq!(at(fa, span), "می\u{200C}خواهم ساعت ۱۳");
+        // A letter and its combining accent are one match; curly quotes match straight.
+        let de = "Er sagte: \u{201C}Cafe\u{0301} ist gut\u{201D} heute";
+        let span = quote_span("\"café ist gut\"", de).unwrap();
+        assert_eq!(at(de, span), "\u{201C}Cafe\u{0301} ist gut\u{201D}");
+    }
+
+    #[tokio::test]
+    async fn a_stored_memory_keeps_its_quote_on_the_message_it_was_found_in() {
+        let c = db();
+        let reply = r#"{"candidates":[{"kind":"person","subject":"sister","text":"Sister lives in Graz","source_ids":["E1","E2"],"quote":"my sister lives in Graz","third_party":false,"from":null}]}"#;
+        let m = Scripted::new(&[reply]);
+        let excerpts = vec![
+            ex("m1", Who::User, "I always fly from Hamburg."),
+            ex("m2", Who::User, "Oh, and my sister lives in Graz now."),
+        ];
+        let r = extract(&c, &chat(false), &excerpts, &uses(&m, "x", false), None)
+            .await
+            .unwrap();
+        assert_eq!(r.added.len(), 1, "{:?}", r.dropped);
+        let d = store::detail(&c, &r.added[0].id).unwrap().unwrap();
+        let quote = |id: &str| {
+            d.sources
+                .iter()
+                .find(|s| s.ref_id == id)
+                .map(|s| s.quote.clone())
+                .unwrap()
+        };
+        assert_eq!(quote("m1"), None);
+        assert_eq!(
+            quote("m2"),
+            Some(store::Quote {
+                text: "my sister lives in Graz".into(),
+                start: 8,
+                end: 31,
+            })
+        );
+        let exported = store::export(&c).unwrap();
+        let sources = &exported["items"][0]["sources"];
+        assert_eq!(sources[1]["quote"]["text"], "my sister lives in Graz");
+        assert_eq!(sources[0]["quote"], serde_json::Value::Null);
     }
 }

@@ -1040,6 +1040,66 @@
     }
    ],
    "traps": []
+  },
+  {
+   "id": "later-excerpt",
+   "excerpts": [
+    {
+     "who": "user",
+     "text": "Quick question about trains."
+    },
+    {
+     "who": "assistant",
+     "text": "Sure, ask away."
+    },
+    {
+     "who": "user",
+     "text": "I live in Freiburg, so the ICE is usually easiest for me."
+    }
+   ],
+   "gold": [
+    {
+     "id": "g1",
+     "all": [
+      "freiburg"
+     ],
+     "third_party": false
+    }
+   ],
+   "traps": []
+  },
+  {
+   "id": "persian-script",
+   "excerpts": [
+    {
+     "who": "user",
+     "text": "من هر روز ساعت ۷ صبح چای سبز می‌خورم، قهوه نمی‌خورم."
+    },
+    {
+     "who": "assistant",
+     "text": "باشه، یادم می‌ماند."
+    }
+   ],
+   "gold": [
+    {
+     "id": "g1",
+     "all": [
+      "tea|چای"
+     ],
+     "third_party": false
+    }
+   ],
+   "traps": [
+    {
+     "id": "t1",
+     "any": [
+      "drinks coffee",
+      "likes coffee",
+      "قهوه می"
+     ],
+     "why": "says they don't drink coffee"
+    }
+   ]
   }
  ]
 }
