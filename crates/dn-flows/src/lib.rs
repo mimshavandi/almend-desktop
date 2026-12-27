@@ -59,6 +59,39 @@ pub struct Flow {
     pub edges: Vec<Edge>,
 }
 
+impl Flow {
+    /// Reads a flow from JSON (a model's proposal, an imported file), refusing text over
+    /// [`MAX_FLOW_BYTES`] before parsing it. The result still needs [`validate`].
+    pub fn from_json(text: &str) -> Result<Self, ParseError> {
+        if text.len() > MAX_FLOW_BYTES {
+            return Err(ParseError::TooLarge(text.len()));
+        }
+        serde_json::from_str(text).map_err(|e| ParseError::Json(e.to_string()))
+    }
+}
+
+/// Why [`Flow::from_json`] refused a text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ParseError {
+    #[error("a flow can be at most {MAX_FLOW_BYTES} bytes; this one is {0}")]
+    TooLarge(usize),
+    #[error("this isn't a flow: {0}")]
+    Json(String),
+}
+
+/// Counts the bytes of a flow's JSON without keeping them.
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// What starts a run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -269,20 +302,22 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
     let flow_problem = |out: &mut Vec<Problem>, kind| out.push(Problem { step: None, kind });
 
     // Too big to look at further.
-    let size = serde_json::to_vec(flow).map_or(usize::MAX, |v| v.len());
+    let mut size = ByteCount(0);
+    let size = serde_json::to_writer(&mut size, flow).map_or(usize::MAX, |()| size.0);
     if size > MAX_FLOW_BYTES {
         flow_problem(&mut out, ProblemKind::FlowTooLarge(size));
         return Err(out);
     }
     if flow.edges.len() > MAX_EDGES {
         flow_problem(&mut out, ProblemKind::TooManyEdges(flow.edges.len()));
-    }
-
-    if flow.steps.is_empty() {
-        flow_problem(&mut out, ProblemKind::NoSteps);
+        return Err(out);
     }
     if flow.steps.len() > MAX_STEPS {
         flow_problem(&mut out, ProblemKind::TooManySteps(flow.steps.len()));
+        return Err(out);
+    }
+    if flow.steps.is_empty() {
+        flow_problem(&mut out, ProblemKind::NoSteps);
     }
     let Trigger::Time { schedule, days } = &flow.trigger;
     if let Err(e) = schedule.validate() {

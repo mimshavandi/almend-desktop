@@ -282,6 +282,16 @@ fn records_are_short_and_name_what_exists() {
         record_step(&c, Id::new(), "tell", StepState::Done, None, None),
         Err(StoreError::NoRun(_))
     ));
+    // Only a step of the run's version, which also bounds the id.
+    assert!(matches!(
+        record_step(&c, run, "nope", StepState::Done, None, None),
+        Err(StoreError::NoStep(r, s)) if r == run && s == "nope"
+    ));
+    let long_id = "x".repeat(10_000);
+    assert!(matches!(
+        record_step(&c, run, &long_id, StepState::Done, None, None),
+        Err(StoreError::NoStep(_, s)) if s.len() == crate::MAX_ID_LEN
+    ));
     assert!(matches!(
         start_run(&c, id, 9, StartedBy::RunNow, None),
         Err(StoreError::NoVersion(f, 9)) if f == id

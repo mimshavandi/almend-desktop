@@ -401,40 +401,61 @@ fn sizes_and_counts_are_limited() {
 
 #[test]
 fn a_reference_is_refused_when_the_root_of_the_schema_adds_rules() {
-    struct Guarded;
+    struct Guarded(Value);
     impl Catalogue for Guarded {
         fn capability(&self, name: &str) -> Option<Capability> {
             (name == "file.write")
                 .then(|| Capability {
-                    input: json!({
-                        "type": "object",
-                        "properties": {"path": {"type": "string"}},
-                        "then": {"properties": {"path": {"pattern": "^/sandbox/"}}}
-                    }),
+                    input: self.0.clone(),
                     output: json!({"type": "object", "properties": {}}),
                     tier: RiskTier::LowWrite,
                 })
                 .or_else(|| Cat.capability(name))
         }
     }
-    let mut v = slice();
-    v["steps"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "write", "kind": {"type": "tool",
-        "capability": "file.write",
-        "args": {"path": {"ref": {"step": "summarise", "field": "text"}}}}}));
-    v["edges"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"from": "summarise", "to": "write"}));
-    let errs: Vec<_> = validate(&parse(v), &Guarded)
-        .unwrap_err()
-        .into_iter()
-        .map(|p| p.kind)
-        .collect();
-    assert_eq!(
-        errs,
-        vec![ProblemKind::RefNotCheckable { arg: "path".into() }]
-    );
+    let sandbox = json!({"properties": {"path": {"pattern": "^/sandbox/"}}});
+    for (rule, value) in [
+        ("then", sandbox.clone()),
+        ("allOf", json!([sandbox])),
+        (
+            "patternProperties",
+            json!({"^path$": {"pattern": "^/sandbox/"}}),
+        ),
+    ] {
+        let mut input = json!({"type": "object", "properties": {"path": {"type": "string"}}});
+        input[rule] = value;
+        let mut v = slice();
+        v["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "write", "kind": {"type": "tool",
+            "capability": "file.write",
+            "args": {"path": {"ref": {"step": "summarise", "field": "text"}}}}}));
+        v["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from": "summarise", "to": "write"}));
+        let errs: Vec<_> = validate(&parse(v), &Guarded(input))
+            .unwrap_err()
+            .into_iter()
+            .map(|p| p.kind)
+            .collect();
+        assert_eq!(
+            errs,
+            vec![ProblemKind::RefNotCheckable { arg: "path".into() }],
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn json_over_the_size_limit_is_refused_before_parsing() {
+    let text = serde_json::to_string(&slice()).unwrap();
+    assert_eq!(Flow::from_json(&text).unwrap(), parse(slice()));
+    let big = " ".repeat(MAX_FLOW_BYTES) + &text;
+    assert_eq!(Flow::from_json(&big), Err(ParseError::TooLarge(big.len())));
+    assert!(matches!(
+        Flow::from_json("{\"steps\": 1}"),
+        Err(ParseError::Json(_))
+    ));
 }

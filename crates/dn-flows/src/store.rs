@@ -4,7 +4,10 @@
 //! Only a [`ValidFlow`] can be stored. A flow is on for one reviewed version, its newest; saving
 //! a new version turns it off until that one is reviewed (§4.7; the finer rule of what needs a
 //! new review comes with the review screen). Whether a flow is on belongs to the device that runs
-//! it and is never part of a version (§1): when flows sync, `on_version` stays per device.
+//! it and is never part of a version (§1).
+//!
+//! **Sync.** `on_version` is device-local. When flows sync, it moves out of `flow_flows` into a
+//! device-local table, so that turning a flow on, on one device, never turns it on elsewhere.
 //!
 //! A stored flow passed validation against the catalogue of its day. The runner checks it again
 //! against the live catalogue before a run, and each call against the capability's full schema.
@@ -18,6 +21,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 pub const MAX_RECORD_CHARS: usize = 500;
 /// The longest flow name.
 pub const MAX_NAME_CHARS: usize = 100;
+/// The most runs [`list_runs`] returns at once.
+pub const MAX_LIST_RUNS: u32 = 500;
 
 pub(crate) const MIGRATION_1: &str = "
 CREATE TABLE flow_flows (
@@ -85,6 +90,8 @@ pub enum StoreError {
     BadName,
     #[error("version {1} of flow {0} isn't its newest, so it can't be turned on")]
     NotNewest(Id, i64),
+    #[error("run {0} has no step “{1}”")]
+    NoStep(Id, String),
     #[error("run {0} has already ended")]
     RunEnded(Id),
     #[error("step “{1}” of run {0} has already ended")]
@@ -505,6 +512,27 @@ pub fn record_step(
 ) -> Result<()> {
     too_long(summary)?;
     too_long(error)?;
+    // The step is one of the run's version, which also bounds its id.
+    let no_step = || StoreError::NoStep(run_id, step_id.chars().take(crate::MAX_ID_LEN).collect());
+    if step_id.len() > crate::MAX_ID_LEN {
+        return Err(no_step());
+    }
+    let graph: Option<String> = conn
+        .query_row(
+            "SELECT v.graph FROM flow_runs r JOIN flow_versions v
+             ON v.flow_id = r.flow_id AND v.version = r.version WHERE r.id = ?1",
+            [run_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(graph) = graph else {
+        return Err(StoreError::NoRun(run_id));
+    };
+    let flow: Flow = serde_json::from_str(&graph)
+        .map_err(|e| StoreError::Damaged(format!("run {run_id}: {e}")))?;
+    if !flow.steps.iter().any(|s| s.id == step_id) {
+        return Err(no_step());
+    }
     let now = dn_store::now_ms();
     let ended = (state != StepState::Running).then_some(now);
     let n = conn.execute(
@@ -558,12 +586,13 @@ pub fn finish_run(
     Ok(())
 }
 
-/// A flow's runs, newest first, at most `limit`.
+/// A flow's runs, newest first, at most `limit` (and never more than [`MAX_LIST_RUNS`]).
 pub fn list_runs(conn: &Connection, flow_id: Id, limit: u32) -> Result<Vec<RunRecord>> {
     let mut st = conn.prepare(
         "SELECT id, flow_id, version, started_by, scheduled_at, started_at, ended_at, outcome, reason
          FROM flow_runs WHERE flow_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2",
     )?;
+    let limit = limit.min(MAX_LIST_RUNS);
     let rows = st.query_map(params![flow_id.to_string(), limit], |r| {
         Ok((
             r.get::<_, String>(0)?,
