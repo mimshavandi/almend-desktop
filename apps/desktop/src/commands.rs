@@ -877,10 +877,9 @@ pub(crate) fn catalog(s: &AppState) -> IpcResult<ModelCatalog> {
     catalog_with(s, &settings, &check)
 }
 
-/// The first suitable model fills an empty slot, once (#219): Chat gets the only usable chat
-/// model, Project search the only local embedding model (or the one the user accepted in the
-/// offer). With several, the slot stays empty and its task asks for a choice. Saves and
-/// returns the settings when they changed.
+/// The first suitable model fills an empty Chat slot, once (#219): the only usable chat model.
+/// With several, the slot stays empty and the chat asks for a choice. Saves and returns the
+/// settings when they changed.
 pub(crate) fn fill_empty_slots(
     s: &AppState,
     settings: Settings,
@@ -895,9 +894,7 @@ pub(crate) fn fill_empty_slots(
             .map(|m| m.model_ref.clone())
             .collect(),
     );
-    let mut changed = settings.fill_slot("chat", chat);
-    changed |= crate::knowledge::fill_embed_slot(s, &mut settings)?;
-    if changed {
+    if settings.fill_slot("chat", chat) {
         s.save_settings(&settings)?;
     }
     Ok(settings)
@@ -1947,6 +1944,14 @@ pub(crate) fn begin_local_removal(s: &AppState, model_id: &str) -> IpcResult<u64
     })();
     match cleared {
         Ok(cleared) => {
+            // Someone who removes the search model has chosen not to have it: the Getting ready
+            // screen doesn't download it again on the next start (#1667).
+            if model_id == crate::knowledge::DEFAULT_EMBED_MODEL
+                && let Err(e) = crate::knowledge::skip_setup(s)
+            {
+                local.undo_remove(model_id);
+                return Err(IpcError::new("knowledge", e));
+            }
             s.remember_local_removal(model_id, cleared);
             Ok(token)
         }
@@ -2837,6 +2842,31 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "model_choice_required", "{}", err.message);
         assert_eq!(chat(&st), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing the search model is a choice: the Getting ready screen doesn't bring it back.
+    #[test]
+    fn removing_the_search_model_counts_as_skipping_its_download() {
+        let dir = std::env::temp_dir().join(format!("dn-cmd-remove-embed-{}", Id::new()));
+        let catalog = dn_models::Catalog::builtin();
+        let e = catalog.get(crate::knowledge::DEFAULT_EMBED_MODEL).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join(&e.file)).unwrap();
+        f.set_len(e.size).unwrap();
+        std::fs::write(dir.join(format!("{}.sha256", e.file)), &e.sha256).unwrap();
+        let mut local = crate::local::LocalModels::new(
+            dir.clone(),
+            catalog,
+            dn_models::Machine::cpu_only(16 << 30),
+        );
+        local.set_owns_dir(true);
+        let mut s = AppState::in_memory().unwrap();
+        s.models.local = Some(Arc::new(local));
+        assert!(!crate::knowledge::status(&s).unwrap().setup, "it is there");
+        begin_local_removal(&s, crate::knowledge::DEFAULT_EMBED_MODEL).unwrap();
+        let status = crate::knowledge::status(&s).unwrap();
+        assert!(!status.setup, "no screen, no download on the next start");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
