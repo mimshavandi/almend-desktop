@@ -29,7 +29,7 @@ const fit = (status: "ready" | "memory_blocked", estimated: boolean) => ({
   status,
   estimated,
   reason: status === "ready" ? "Fits." : "Won't fit.",
-  suggested_quant: null,
+  suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false,
 });
 
 const repoView = (over: Partial<HubRepoView> = {}): HubRepoView => ({
@@ -40,6 +40,7 @@ const repoView = (over: Partial<HubRepoView> = {}): HubRepoView => ({
   card_url: "https://huggingface.co/org/Tiny-GGUF",
   selected: null,
   fit_unknown: false,
+  params_b: null,
   traits: null,
   variants: [
     { name: "Tiny-Q4_K_M", quant: "Q4_K_M", total_size: 1e9, parts: 1, verifiable: true, fit: fit("ready", false), downloaded: null, progress: null },
@@ -150,6 +151,22 @@ describe("AddFromHub", () => {
     ]);
     // The dialog doesn't download itself: the On this device list does.
     expect(f.calls.some((c) => c[0] === "pull")).toBe(false);
+  });
+
+  it("says how each version differs from the others on offer, with its details behind an ⓘ (#1726)", async () => {
+    const f = fake(repoView({ params_b: 30.5 }));
+    hubUi(f.api, []);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: /org\/Tiny-GGUF/ }));
+    const [q4, f16] = await screen.findAllByTestId("hub-variant");
+    // F16 is the larger: the best quality; Q4_K_M is 3 GB smaller.
+    expect(f16!.textContent).toContain("Best quality · 4.0 GB · 2 files");
+    expect(q4!.textContent).toContain("Smaller · uses about 3 GB less memory · 1.0 GB");
+    fireEvent.click(within(q4!).getByRole("button", { name: "About this file: Tiny-GGUF Q4_K_M, Smaller" }));
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("GGUF · Q4_K_M (4-bit, medium)");
+    expect(tip.textContent).toContain("Bits per weight0.3");
   });
 
   it("shows no label for a repo that has a catalogue model's file (#1248)", async () => {

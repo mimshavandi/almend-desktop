@@ -151,6 +151,13 @@ pub struct FitView {
     /// One line, user words.
     pub reason: String,
     pub suggested_quant: Option<String>,
+    /// What it takes to run at the chat length below, in bytes: weights, the chat's working
+    /// memory and overhead (the "Memory needed" of a file's details).
+    pub need_bytes: u64,
+    /// The chat length, in tokens, `need_bytes` is worked out for.
+    pub n_ctx: u32,
+    /// Part of the model runs on the processor instead of the graphics chip, to fit.
+    pub split: bool,
 }
 
 /// Where a local model comes from (T-INF-10).
@@ -665,6 +672,9 @@ fn fit_view(report: &FitReport, estimated: bool) -> FitView {
         estimated,
         reason,
         suggested_quant: report.suggested_quant.clone(),
+        need_bytes: report.recommended.need_bytes,
+        n_ctx: report.recommended.n_ctx,
+        split: report.recommended.placement.is_split() || report.moe_preset.is_some(),
     }
 }
 
@@ -2837,6 +2847,25 @@ mod tests {
     }
 
     #[test]
+    fn the_fit_carries_the_numbers_of_the_estimate_for_a_files_details() {
+        let gib = dn_models::fit::GIB;
+        let m = moe_30b();
+        // All on the graphics memory: the estimate's own numbers, nothing split.
+        let r = dn_models::fit(&m, &Machine::unified(64 * gib));
+        let v = fit_view(&r, false);
+        assert_eq!(v.need_bytes, r.recommended.need_bytes);
+        assert_eq!(v.n_ctx, r.recommended.n_ctx);
+        assert!(
+            v.need_bytes > m.weight_bytes,
+            "weights plus the chat's memory"
+        );
+        assert!(!v.split);
+        // Part of the model on the processor to fit.
+        let r = dn_models::fit(&m, &Machine::discrete(32 * gib, 8 * gib));
+        assert!(fit_view(&r, false).split);
+    }
+
+    #[test]
     fn moe_preset_sets_load_options_and_explains_itself() {
         let gib = dn_models::fit::GIB;
         let m = moe_30b();
@@ -4234,6 +4263,9 @@ mod tests {
                 estimated: false,
                 reason: String::new(),
                 suggested_quant: None,
+                need_bytes: 0,
+                n_ctx: 0,
+                split: false,
             },
         );
         assert!(lm.is_ready("huge"));

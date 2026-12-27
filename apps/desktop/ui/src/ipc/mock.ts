@@ -357,7 +357,7 @@ export function createMockApi(): Api {
     status,
     estimated,
     reason,
-    suggested_quant: null,
+    suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false,
   });
   const localRows: LocalModelRow[] = [
     {
@@ -2009,6 +2009,7 @@ export function createMockApi(): Api {
         card_url: `https://huggingface.co/${repo}`,
         selected: null,
         fit_unknown: false,
+        params_b: null,
         traits: { kind: "chat", tool_support: "supported", source: "header", label: "Chat · Tools" },
         variants: [
           { name: "Q4_K_M", quant: "Q4_K_M", total_size: 1_100_000_000, parts: 1, verifiable: true, fit: fit("ready", "Fits this computer with room to spare.", false), downloaded: null, progress: null },
