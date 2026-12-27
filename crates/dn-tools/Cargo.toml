@@ -39,7 +39,7 @@ aws-lc-rs.workspace = true
 fancy-regex = "0.20.2"
 serde.workspace = true
 serde_json.workspace = true
-# NFKC before the copy check compares a call with what the chat read (#1617).
+# NFKD before the copy check compares a call with what the chat read (#1617).
 unicode-normalization.workspace = true
 # A tool call is checked against the schemas its server declared (#1245).
 jsonschema.workspace = true
