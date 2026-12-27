@@ -3319,6 +3319,7 @@ mod tests {
             origins: Default::default(),
             via_device: None,
             ledger_key: None,
+            output: None,
         };
         dn_tools::activity::record(c, &e, at_ms, None).unwrap();
     }
@@ -3429,6 +3430,7 @@ mod tests {
             origins: Default::default(),
             via_device: None,
             ledger_key: None,
+            output: None,
         }
     }
 

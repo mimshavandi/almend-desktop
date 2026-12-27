@@ -68,6 +68,9 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // [`resolve`], cleared by [`reopen`] and when the call runs again: what a tool says
         // in its own error can never look like the person's answer.
         "ALTER TABLE tool_ledger_runs ADD COLUMN resolved_at_ms INTEGER;",
+        // What a call returned, kept with full text on (the activity list's Output block).
+        "ALTER TABLE tool_activity ADD COLUMN result_text TEXT;",
+        "ALTER TABLE tool_activity ADD COLUMN result_fingerprint TEXT;",
     ]
 }
 
@@ -534,6 +537,7 @@ pub fn mark_interrupted(conn: &Connection) -> Result<usize, LedgerError> {
             origins: Default::default(),
             via_device: None,
             ledger_key: Some(key),
+            output: None,
         };
         crate::activity::record_in(&tx, &entry, None, at, None)
             .map_err(|e| LedgerError::Corrupt(e.to_string()))?;
@@ -1029,6 +1033,7 @@ mod tests {
             origins: Default::default(),
             via_device: None,
             ledger_key: Some("k6".into()),
+            output: None,
         };
         crate::activity::record(&db, &entry, 1, None).unwrap();
         fail(&db, "k6", RESOLVED_NOT_HAPPENED).unwrap();

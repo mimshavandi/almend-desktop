@@ -54,6 +54,7 @@ const TYPES: { value: string; label: string; kinds: LibraryKind[] }[] = [
   { value: "svg", label: "Drawing", kinds: ["svg"] },
   { value: "mermaid", label: "Diagram", kinds: ["mermaid"] },
   { value: "document", label: "Document", kinds: ["markdown", "doc"] },
+  { value: "slides", label: "Slides", kinds: ["slides"] },
   { value: "code", label: "Code", kinds: ["code"] },
 ];
 
@@ -340,7 +341,10 @@ export function ArtifactsPage({
           {
             kind: "item",
             label: "Copy",
-            disabled: r.file_count > 0 || r.artifact_type.kind === "doc" ? "Use Save as… for this one" : undefined,
+            disabled:
+              r.file_count > 0 || r.artifact_type.kind === "doc" || r.artifact_type.kind === "slides"
+                ? "Use Save as… for this one"
+                : undefined,
             failure: "Couldn't copy the artifact",
             run: () => copy(r),
           },

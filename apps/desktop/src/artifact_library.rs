@@ -19,7 +19,9 @@ pub const MAX_LIMIT: usize = 100;
 /// The longest title search accepted (characters).
 const MAX_SEARCH_CHARS: usize = 100;
 /// The type kinds a filter may name.
-const KINDS: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown", "code", "doc"];
+const KINDS: [&str; 8] = [
+    "html", "react", "svg", "mermaid", "markdown", "code", "doc", "slides",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +95,7 @@ fn kind_of(t: &ArtifactType) -> &'static str {
         ArtifactType::Markdown => "markdown",
         ArtifactType::Code { .. } => "code",
         ArtifactType::Doc => "doc",
+        ArtifactType::Slides => "slides",
     }
 }
 

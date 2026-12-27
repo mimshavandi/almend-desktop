@@ -717,12 +717,12 @@ impl ToolExecutor for &Exec<'_> {
             trace
                 .guides_asked
                 .push(name.unwrap_or("(no name)").to_owned());
-            match name {
-                Some(dn_artifacts::protocol::GUIDE_DOC) => {
-                    trace.guides.push(dn_artifacts::protocol::GUIDE_DOC.into());
-                    ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE)
+            match name.map(|n| (n, dn_artifacts::protocol::builtin_guide(n))) {
+                Some((n, Some(text))) => {
+                    trace.guides.push(n.to_owned());
+                    ToolOutput::text(text)
                 }
-                Some(n) => match self.guides.0.iter().find(|g| g.0 == n) {
+                Some((n, None)) => match self.guides.0.iter().find(|g| g.0 == n) {
                     Some(g) => {
                         trace.guides.push(g.0.clone());
                         let text = match (&g.3, self.local) {
@@ -1223,8 +1223,8 @@ pub struct Item {
 fn routed_guide(guides: &Guides, ask: &str, has_artifact: bool) -> Option<(String, String)> {
     use dn_artifacts::guidance;
     let name = guidance::guide_for(guidance::classify(ask, has_artifact))?;
-    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
-        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    let text = if let Some(text) = dn_artifacts::protocol::builtin_guide(name) {
+        text.to_owned()
     } else {
         let g = guides.0.iter().find(|g| g.0 == name)?;
         g.3.clone().unwrap_or_else(|| g.2.clone())
@@ -1802,6 +1802,7 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
         T::Markdown => "markdown",
         T::Code { .. } => "code",
         T::Doc => "doc",
+        T::Slides => "slides",
     }
 }
 
@@ -2760,9 +2761,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pilot_has_ten_cases_each_with_an_objective_grade() {
+    fn the_pilot_has_twelve_cases_each_with_an_objective_grade() {
         let f = pilot();
-        assert_eq!(f.cases.len(), 10);
+        assert_eq!(f.cases.len(), 12);
+        // The two decks (ADR-0024 Amendment G, G.8) must come out as `slides`, never a page.
+        for id in ["pitch-deck", "training-deck"] {
+            let t = task(id);
+            assert_eq!(t.ty.as_deref(), Some("slides"), "{id}");
+            assert_eq!(t.guide.as_deref(), Some("artifact-slides"), "{id}");
+        }
         assert!(f.cases.iter().all(|c| c.task.is_some()));
         // The two edits start from an artifact already in the chat.
         assert_eq!(f.cases.iter().filter(|c| c.seed.is_some()).count(), 2);
