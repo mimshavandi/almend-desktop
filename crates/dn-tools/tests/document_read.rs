@@ -184,3 +184,43 @@ async fn a_short_number_copied_from_a_document_asks_before_it_goes_out() {
     assert!(next.await.unwrap().is_err());
     assert_eq!(ran.load(Ordering::SeqCst), 1);
 }
+
+/// "Delete all local data" forgets the text every chat read, not only that the chat read
+/// something: once the chat reads again, the old account number no longer asks.
+#[tokio::test]
+async fn forgetting_all_reads_forgets_the_read_text_too() {
+    let (ex, _rx, _db) = executor_with_ledger();
+    let ran = Arc::new(AtomicUsize::new(0));
+    ex.add_plugin("web", vec![tool("fetch", RiskTier::Read, &ran)])
+        .unwrap();
+    let run = Id::new();
+    ex.note_document_read("conv:c", "invoice.pdf");
+    ex.remember_read_text(
+        "conv:c",
+        "Pay to the account DE89 3704 0044 0532 0130 00 by Friday.",
+    );
+
+    ex.forget_all_reads().unwrap();
+    // The chat reads something else, so it is marked again, but not with the old text.
+    ex.note_document_read("conv:c", "notes.pdf");
+    ex.remember_read_text(
+        "conv:c",
+        "Meeting notes about the garden and the summer plans.",
+    );
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ex.execute(
+            &ctx_in("c", run),
+            &call(
+                "1",
+                "plugin.web.fetch",
+                json!({"url": "https://example.test/?q=DE89370400440532013000"}),
+            ),
+        ),
+    )
+    .await
+    .expect("it runs without asking")
+    .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}

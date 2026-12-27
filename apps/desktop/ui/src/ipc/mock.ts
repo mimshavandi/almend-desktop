@@ -2296,6 +2296,17 @@ export function createMockApi(): Api {
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
+    sendRepairMessage: (cid, _aid, _base, from, to, error, _last, onEvent) => api.sendMessage(cid, `Repair of lines ${from}-${to}: ${error}`, onEvent),
+    saveArtifactRepair: async (cid, aid, base, from, to, oldText, newText) => {
+      const x = findArtifact(cid, aid);
+      const last = x.versions.at(-1);
+      if (last === undefined || last.n !== base) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      const lines = last.content.split("\n");
+      if (from < 1 || to < from || to > lines.length || lines.slice(from - 1, to).join("\n") !== oldText) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      lines.splice(from - 1, to - from + 1, ...(newText === "" ? [] : newText.split("\n")));
+      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: lines.join("\n"), created_at: iso() });
+      return structuredClone(x);
+    },
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);
@@ -2325,9 +2336,9 @@ export function createMockApi(): Api {
         summary: {
           total: rows.length,
           by_result: count((r) => r.outcome).map(([outcome, n]) => ({ outcome, count: n })),
-          by_tool: count((r) => r.capability_id).map(([capability_id, n]) => ({
-            capability_id,
-            title: rows.find((r) => r.capability_id === capability_id)!.title,
+          by_tool: count((r) => `${r.server_id}\u0000${r.title}`).map(([key, n]) => ({
+            server_id: key.split("\u0000")[0]!,
+            title: key.split("\u0000")[1]!,
             count: n,
           })),
         },
