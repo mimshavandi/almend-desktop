@@ -174,7 +174,10 @@ export function displayName(ref: string, catalog: ModelCatalog | null, withForma
     const name = dropMakerPrefix(cachedName(row.repo));
     return row.quant === "" || !withFormat ? name : `${name} · ${row.quant}`;
   }
-  return catalog?.models.find((m) => m.model_ref === ref)?.label.replace(/\s*\(.*\)$/, "") ?? a;
+  const label = catalog?.models.find((m) => m.model_ref === ref)?.label.replace(/\s*\(.*\)$/, "") ?? a;
+  // A catalogue file's label ends with its format ("Qwen3 8B · Q4_K_M"); the menu names the model without it.
+  const suffix = row !== undefined && row.quant !== "" ? ` · ${row.quant}` : "";
+  return !withFormat && suffix !== "" && label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
 }
 
 /** Organisations that publish models, by their Hugging Face or model-id owner name. Uploaders who repackage other

@@ -55,4 +55,17 @@ describe("the model menu's rows for files on this computer", () => {
     expect(searchModels(rows, "iq4_xs").map((r) => r.o.ref)).toEqual(["local:hf/iq4"]);
     expect(searchModels(rows, "best quality").map((r) => r.o.ref)).toEqual(["local:hf/q4"]);
   });
+  it("compares catalogue files too: their labels end with the format, as the backend writes them", () => {
+    const row = (id: string, quant: string, size: number) => ({ ...file(id, "Qwen/Qwen3-8B-GGUF", quant, size, 8.2), origin: "catalog", on_list: true });
+    const c = {
+      models: [{ ...m("q4"), label: "Qwen3 8B · Q4_K_M" }, { ...m("q8"), label: "Qwen3 8B · Q8_0" }],
+      local_models: [row("q4", "Q4_K_M", 5e9), row("q8", "Q8_0", 8.7e9)],
+      compute: null,
+      providers: [],
+      remote_servers: [],
+    } as unknown as ModelCatalog;
+    const options = pickerGroups(c, null).flatMap((g) => g.options);
+    expect(options.map((o) => o.label)).toEqual(["Qwen3 8B", "Qwen3 8B"]);
+    expect(options.map((o) => o.file?.plain)).toEqual(["Smaller · uses about 3.5 GB less memory", "Best quality"]);
+  });
 });

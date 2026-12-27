@@ -155,6 +155,10 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .mf-tip-line dd { margin: 0; }
 .mf-tip-compare { margin: 0; opacity: 0.75; }
 .mf-plain { display: block; }
+/* A file's plain line and its ⓘ stay on one line: the line gives way (is cut) before the ⓘ drops under it. */
+.mf-sub { display: flex; align-items: center; gap: var(--dn-space-2); }
+.mf-sub > span:first-child { min-width: 0; }
+.mf-sub > :not(:first-child) { flex: none; }
 
 /* ---------- badges, inline messages, skeletons, empty states ---------- */
 .dn-badge {
