@@ -721,6 +721,42 @@ pub async fn send_message(
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
 }
 
+/// The app's repair of lines of a page: a marked user message and an answer like
+/// `send_message`, but this one turn has no tools and none of the chat (`ArtifactMode::Repair`),
+/// and the request is built from the stored page. The chat is the artifact's own.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_repair_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    error: String,
+    last: Option<String>,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if error.len() > 20_000 || last.as_ref().is_some_and(|l| l.len() > 20_000) {
+        return Err(IpcError::invalid("The error text is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &error,
+            last.as_deref(),
+            sink,
+        )
+    })
+    .await
+}
+
 /// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
 /// the typed values. What is sent is built from the stored block, never from the window.
 #[tauri::command]
@@ -1636,6 +1672,40 @@ pub async fn rollback_artifact(
 ) -> IpcResult<crate::artifacts::ArtifactView> {
     blocking(&state, move |s| {
         crate::artifacts::rollback(s, conversation_id, artifact_id, to_version)
+    })
+    .await
+}
+
+/// Saves the app's repair of a page as a new version, if the latest version is still
+/// `base_version` (see [`crate::artifacts::save_repair`]).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn save_artifact_repair(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    old_text: String,
+    new_text: String,
+    message_id: Option<Id>,
+) -> IpcResult<crate::artifacts::ArtifactView> {
+    if old_text.len() > 200_000 || new_text.len() > 200_000 {
+        return Err(IpcError::invalid("That text is too long to repair."));
+    }
+    blocking(&state, move |s| {
+        crate::artifacts::save_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &old_text,
+            &new_text,
+            message_id,
+        )
     })
     .await
 }

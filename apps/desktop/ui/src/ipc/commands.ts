@@ -24,6 +24,7 @@ import type {
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
+  MessageSearchResult,
   MessageSources,
   AppInfo,
   BlockAction,
@@ -318,6 +319,16 @@ interface Commands {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
   };
+  /** The app's repair of a page: like `send_message`, but this one turn has no tools. */
+  send_repair_message: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; error: string; last: string | null; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
+  /** Saves a repair as a new version, only while the latest version is still `baseVersion`. */
+  save_artifact_repair: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; oldText: string; newText: string; messageId: Id | null };
+    ret: ArtifactDetail;
+  };
   regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
@@ -453,6 +464,8 @@ interface Commands {
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
   knowledge_download: { args: Record<string, never>; ret: null };
   knowledge_skip_setup: { args: Record<string, never>; ret: null };
+  // Search over message text and project files (message_search.rs, #1718).
+  search_messages: { args: { query: string }; ret: MessageSearchResult };
 }
 
 /** Where the artifact webview goes, in this webview's CSS pixels. */
@@ -497,6 +510,8 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeDownload: () => call("knowledge_download", {}),
   knowledgeSkipSetup: () => call("knowledge_skip_setup", {}),
+  /** Message text and project files that match what was typed in Search. */
+  searchMessages: (query: string) => call("search_messages", { query }),
   appInfo: () => call("app_info", {}),
   /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
   blockCheck: (args: unknown) => call("block_check", { arguments: args }),
@@ -739,6 +754,10 @@ export const api = {
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
+  sendRepairMessage: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, error: string, last: string | null, onEvent: (ev: ChatEvent) => void) =>
+    call("send_repair_message", { conversationId, artifactId, baseVersion, from, to, error, last, onEvent: channel(onEvent) }),
+  saveArtifactRepair: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, oldText: string, newText: string, messageId: Id | null) =>
+    call("save_artifact_repair", { conversationId, artifactId, baseVersion, from, to, oldText, newText, messageId }),
   // `model`: answer with it for this answer only; the chat keeps its own.
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
     call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),

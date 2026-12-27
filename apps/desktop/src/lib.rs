@@ -47,6 +47,7 @@ pub mod memory;
 pub mod memory_map;
 pub mod memory_suggest;
 pub mod menu;
+pub mod message_search;
 pub mod model_check;
 pub mod models;
 pub mod node;
@@ -739,6 +740,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_messages,
             commands::get_chat_summary,
             commands::send_message,
+            commands::send_repair_message,
             commands::block_check,
             commands::send_block_action,
             commands::regenerate,
@@ -819,6 +821,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::save_artifact_repair,
             commands::list_all_artifacts,
             commands::rename_artifact,
             commands::delete_artifact,
@@ -852,6 +855,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             knowledge::knowledge_status,
             knowledge::knowledge_download,
             knowledge::knowledge_skip_setup,
+            message_search::search_messages,
             artifact_child::artifact_child_open,
             artifact_child::artifact_child_render,
             artifact_child::artifact_child_bounds,

@@ -13,6 +13,7 @@ import {
   callUntilAnswered,
   sha256Hex,
   splitTabs,
+  typeLabel,
 } from "./ArtifactPane";
 
 afterEach(cleanup);
@@ -84,6 +85,12 @@ describe("callUntilAnswered", () => {
     const nextAnswer = vi.fn(async () => {});
     expect(await callUntilAnswered(async () => no, nextAnswer, () => 0, () => true)).toEqual(no);
     expect(nextAnswer).not.toHaveBeenCalled();
+  });
+});
+
+describe("typeLabel", () => {
+  it("calls an svg artifact a drawing, never an image", () => {
+    expect(typeLabel({ kind: "svg" })).toBe("Drawing (SVG)");
   });
 });
 

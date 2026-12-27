@@ -1419,6 +1419,37 @@ export interface KnowledgeStatus {
   embedding: { done: number; total: number } | null;
 }
 
+/** A message found by Search (`dn_memory::find::MessageHit`). */
+export interface MessageHit {
+  conversation_id: Id;
+  message_id: Id;
+  chat_title: string;
+  /** The name of the project the chat is in. */
+  project: string | null;
+  /** Written by the person (else by Almend). */
+  from_person: boolean;
+  /** About 140 characters around the first match, on one line, with … where it is cut. */
+  snippet: string;
+  /** When the message was written (ms). */
+  at: number;
+}
+
+/** A project's file found by Search (`dn_memory::find::FileHit`). */
+export interface FileHit {
+  project_id: Id;
+  project: string;
+  file_name: string;
+  snippet: string;
+}
+
+/** `search_messages`: message text and project files, best first. */
+export interface MessageSearchResult {
+  messages: MessageHit[];
+  files: FileHit[];
+  /** Ranked by words and close meanings (the search model answered too), else by words. */
+  meanings: boolean;
+}
+
 /** What an answer in a project chat was given (`message_sources`). */
 export interface MessageSources {
   mode: SearchMode;
@@ -2109,7 +2140,8 @@ export interface NodeActivityStatus {
 export interface ActivitySummary {
   total: number;
   by_result: { outcome: ActivityResult; count: number }[];
-  by_tool: { capability_id: string; title: string; count: number }[];
+  /** One line per listed name (and service): Almend's artifact tools count as one. */
+  by_tool: { server_id: string; title: string; count: number }[];
 }
 
 export interface ActivityView {
