@@ -139,6 +139,10 @@ const cases = [
   { name: "a faint white wash on the dark app's page", theme: "dark", type: { kind: "html" }, src: page("background:rgba(255,255,255,0.08)"), want: "dark" },
   // A picture is unknown, not light.
   { name: "a page with a background picture in the dark app", theme: "dark", type: { kind: "html" }, src: page("background:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' height='8' fill='white'/%3E%3C/svg%3E\")"), want: "dark", picture: true },
+  // The ground behind the content decides, not the area: a short light page in a tall frame,
+  // and a narrow white card holding everything on the dark app's page.
+  { name: "a short light page in a tall frame in the dark app", theme: "dark", type: { kind: "html" }, src: `<style>html{min-height:1600px}body{background:#ffffff}</style>${CONTROLS}`, want: "light" },
+  { name: "a narrow centred white card in the dark app", theme: "dark", type: { kind: "html" }, src: `<div style="max-width:300px;margin:0 auto;background:#ffffff;padding:12px">${CONTROLS}</div>`, want: "light" },
   // A token page with one white panel is still a token page.
   { name: "a token page with a white chart panel in the dark app", theme: "dark", type: { kind: "html" }, src: `<div style="display:flex;gap:16px"><div style="flex:3">${CONTROLS}</div><div style="flex:1;background:#ffffff;min-height:200px"></div></div>`, want: "dark" },
 ] as const;
@@ -185,6 +189,8 @@ test("with the system theme, the page keeps its own scheme when the system chang
   await settles(f, "#box", "light");
   await page.emulateMedia({ colorScheme: "light" });
   await settles(f, "#box", "light");
+  // The change starts over: the app is light now, so the white page needs no scheme of its own.
+  await expect.poll(() => f.locator("html").getAttribute("data-dn-scheme")).toBeNull();
   await show(page, { kind: "html" }, DARK_HTML);
   await settles(f, "#box", "dark");
   await page.emulateMedia({ colorScheme: "dark" });

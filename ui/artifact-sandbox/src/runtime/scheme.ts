@@ -1,8 +1,8 @@
 // The page's own scheme (#1685). A page that paints itself light inside the dark app (a white
 // card, a white body) would otherwise keep the app's dark `color-scheme`, so native inputs,
 // selects, checkboxes and range tracks draw dark, and text it leaves uncoloured inherits the
-// dark theme's near-white. This samples what the page paints and, when most of it reads as
-// light or as dark, sets `data-dn-scheme` on <html>; the starter tokens (ADR-0010 Amendment A)
+// dark theme's near-white. This looks at the ground behind the page's text and controls and,
+// when most of it reads as light or as dark, sets `data-dn-scheme` on <html>; the starter tokens (ADR-0010 Amendment A)
 // carry a block for each value that switches `color-scheme` and the theme's colours. Colours
 // equal to a `--dn-color-` token in force (the app's, a custom design's, or the flipped ones)
 // never count, so a page drawn with the tokens follows the app as before, and a flip holds.
@@ -15,7 +15,9 @@ const INK = /^--dn-color-(text(-[a-z-]+)?|accent-text|focus|accent|danger|warnin
 const NOT_GROUND = /^--dn-color-(text(-[a-z-]+)?|accent-text|focus|border(-[a-z]+)?)$/;
 const INKS = ARTIFACT_COLORS.filter((n) => INK.test(n));
 const GROUNDS = ARTIFACT_COLORS.filter((n) => !NOT_GROUND.test(n));
-const GRID = 6;
+const POINTS = 64; // text and controls looked at, spread over the page
+const WALK = 4000; // text nodes read at most
+const CONTROLS = "input,select,textarea,button,progress,meter";
 const MIN_GAP = 250; // ms between looks
 const MAX_GAP = 4000; // on a page that keeps changing, the gap doubles up to this
 const CACHE = 256; // colours remembered
@@ -46,7 +48,7 @@ export function followPageScheme(): void {
     seen.set(c, v);
     return v;
   };
-  const key = (c: Rgba): string => `${c[0]},${c[1]},${c[2]}`;
+  const key = (c: Rgba): string => c.join();
   const lum = ([r, g, b]: Rgba): number => {
     const ch = (x: number): number => { const s = x / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
     return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
@@ -62,12 +64,29 @@ export function followPageScheme(): void {
     return out;
   };
 
-  const sample = (x: number, y: number, grounds: Set<string>, inks: Set<string>, bg: Rgba): Vote => {
-    const top = document.elementFromPoint(x, y);
-    if (!top) return null;
+  // The elements that carry the page's content: parents of its text, and its controls.
+  const content = (): Element[] => {
+    const found = new Set<Element>();
+    const walker = document.createTreeWalker(document.body ?? root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(), i = 0; n && i < WALK; n = walker.nextNode(), i++) {
+      const p = n.parentElement;
+      if (p && n.nodeValue?.trim() && !/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(p.tagName)) found.add(p);
+    }
+    for (const c of document.querySelectorAll(CONTROLS)) found.add(c);
+    const all = [...found].filter((e) => e.getClientRects().length > 0);
+    const step = Math.max(1, all.length / POINTS);
+    const out: Element[] = [];
+    for (let i = 0; i < all.length; i += step) out.push(all[Math.floor(i)] as Element);
+    return out;
+  };
+
+  // What one piece of content says: the ground behind it, or the colour of its own text.
+  const sample = (top: Element, grounds: Set<string>, inks: Set<string>, bg: Rgba): Vote => {
     const layers: Rgba[] = [];
     let [base, gradient, token] = [bg, false, false];
-    for (let e: Element | null = top; e; e = e.parentElement) {
+    // A control paints its own field; what counts is what it sits on.
+    const from = top.matches(CONTROLS) ? top.parentElement : top;
+    for (let e: Element | null = from; e; e = e.parentElement) {
       const st = getComputedStyle(e);
       if (st.backgroundImage.includes("url(")) return null; // a picture: unknown, not light
       if (st.backgroundImage.includes("gradient")) { gradient = true; break; }
@@ -92,21 +111,22 @@ export function followPageScheme(): void {
     return gradient ? null : "neutral";
   };
 
-  // "light" or "dark" when most of the sampled page reads so; null keeps the current state.
+  // "light" or "dark" when most of the page's content sits on such a ground; null keeps the
+  // current state.
   const decide = (): "light" | "dark" | null => {
     const style = getComputedStyle(root);
-    const set = (names: readonly string[]): Set<string> => new Set(names.map((n) => key(srgb(style.getPropertyValue(n).trim()))));
-    const [grounds, inks] = [set(GROUNDS), set(INKS)];
-    const bg = srgb(style.getPropertyValue("--dn-color-bg").trim());
+    // Token values in force; a value that isn't set is skipped, not read as black.
+    const values = (names: readonly string[]): Rgba[] =>
+      names.map((n) => style.getPropertyValue(n).trim()).filter((v) => v !== "").map(srgb);
+    const [grounds, inks] = [new Set(values(GROUNDS).map(key)), new Set(values(INKS).map(key))];
+    const bg = values(["--dn-color-bg"])[0] ?? srgb("Canvas");
     let [light, dark, known] = [0, 0, 0];
-    for (let i = 0; i < GRID; i++) {
-      for (let j = 0; j < GRID; j++) {
-        const v = sample(((i + 0.5) * innerWidth) / GRID, ((j + 0.5) * innerHeight) / GRID, grounds, inks, bg);
-        if (v === null) continue;
-        known++;
-        if (v === "light") light++;
-        else if (v === "dark") dark++;
-      }
+    for (const e of content()) {
+      const v = sample(e, grounds, inks, bg);
+      if (v === null) continue;
+      known++;
+      if (v === "light") light++;
+      else if (v === "dark") dark++;
     }
     if (light * 2 > known) return "light";
     if (dark * 2 > known) return "dark";
