@@ -98,6 +98,11 @@ pub struct ArtifactsArgs {
     /// naming the model and benchmark. Every tool call, argument, error and result is in it.
     #[arg(long)]
     trajectories: Option<PathBuf>,
+    /// Append one JSON line per model call to this file: the case, round and step, the text
+    /// the model wrote (before a tool call too), its tool calls, why the call ended and the
+    /// token counts. Reasoning text is not kept, only its size.
+    #[arg(long)]
+    stream_log: Option<PathBuf>,
     /// Put the guide the request needs in the turn, as the app does for a model that runs on
     /// this computer (`dn_artifacts::guidance`), so the model need not call `artifact_guide`.
     /// The report counts that guide as read. Only with a local model.
@@ -1859,11 +1864,26 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         }
         None => None,
     };
+    let stream_log = match &a.stream_log {
+        Some(p) => Some(super::stream_log::StreamLog::open(p)?),
+        None => None,
+    };
     let mut items = Vec::new();
     for round in 0..a.repeats {
         for c in &file.cases {
+            let logged = stream_log.as_ref().map(|log| super::stream_log::Logged {
+                inner: &m.chat,
+                log: log.clone(),
+                case: c.id.clone(),
+                round,
+                step: std::sync::atomic::AtomicU32::new(0),
+            });
+            let model: &dyn dn_core::chat::ChatModel = match &logged {
+                Some(l) => l,
+                None => &m.chat,
+            };
             let (mut item, messages) =
-                run_case(&m.chat, &cfg, &file, &guides, local, a.route_guide, c).await;
+                run_case(model, &cfg, &file, &guides, local, a.route_guide, c).await;
             item.run_idx = round;
             println!(
                 "{} #{} {} stop {:?} calls {:?}{}",
@@ -1887,6 +1907,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
             }
             items.push(item);
         }
+    }
+    if let Some(e) = stream_log.as_ref().and_then(|l| l.error()) {
+        return Err(e);
     }
     let n = items.len();
     let passed = items.iter().filter(|i| i.pass).count();
