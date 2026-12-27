@@ -49,6 +49,8 @@ pub struct CallContext {
     pub origins: dn_core::origin::Origins,
     /// For a held call a device answered: that device's name when it answered (#940).
     pub via_device: Option<String>,
+    /// The chat is incognito: the call's result is never put in the activity list.
+    pub incognito: bool,
 }
 
 /// Who a call comes from.
@@ -148,6 +150,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -162,6 +165,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -414,6 +418,9 @@ fn activity_write(
 ) -> crate::activity_writer::Write {
     // Once, not on each try.
     let redacted = crate::redact::redact(entry.arguments.clone());
+    // The same removal of anything shaped like a key or token, for a result.
+    let mut entry = entry;
+    entry.output = entry.output.take().and_then(crate::redact::redact);
     Box::new(move |c, keep| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
@@ -1652,6 +1659,25 @@ impl Executor {
                 _ => serde_json::Value::Null,
             },
         };
+        // What the tool returned, with the server's own secrets taken out (the same rule as the
+        // arguments: unknown secrets keep nothing). Never for an incognito chat.
+        let output = match result {
+            Ok(done) if !ctx.incognito => {
+                let value = serde_json::json!({
+                    "content": done.output.content,
+                    "structured_content": done.output.structured_content,
+                });
+                match (&trace.cap, self.client(&server_id)) {
+                    (None, _) => None,
+                    (Some(_), Some(c)) => c.scrub_value(value),
+                    (Some(cap), None) => match self.resolve(&cap.id).map(|c| self.target(&c)) {
+                        Some(Ok(Target::InProcess(_))) => Some(value),
+                        _ => None,
+                    },
+                }
+            }
+            _ => None,
+        };
         let tag = self
             .rd(&self.tagged)
             .and_then(|t| t.get(&server_id).cloned());
@@ -1678,6 +1704,7 @@ impl Executor {
             origins: ctx.origins.clone(),
             via_device: ctx.via_device.clone(),
             ledger_key: trace.ledger_key.clone(),
+            output,
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -1733,6 +1760,7 @@ impl Executor {
             origins: call.origins,
             via_device: None,
             ledger_key: None,
+            output: None,
         };
         self.activity.queue(
             &call.tool,
@@ -3553,6 +3581,7 @@ mod busy_retry_tests {
             origins: dn_core::origin::Origins::new(),
             via_device: None,
             ledger_key: None,
+            output: None,
         }
     }
 

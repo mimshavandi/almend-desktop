@@ -438,6 +438,20 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       ) : (
         <p className="dn-help">No arguments are kept for this call.</p>
       )}
+      {r.output !== null ? (
+        <TextBlock title="Output" text={r.output} onCopied={() => setToast("Copied")} onCopyFailed={() => setToast("Couldn't copy")} />
+      ) : r.output_fingerprint !== null ? (
+        <div className="fp">
+          <span>
+            Not kept: the output isn't saved while “Keep full text” is off. Almend kept a fingerprint of what the tool returned.
+          </span>
+          <span>
+            Fingerprint <code>{r.output_fingerprint}</code>
+          </span>
+        </div>
+      ) : (
+        <p className="dn-help">Output: not kept.</p>
+      )}
     </div>
   );
 
