@@ -109,6 +109,9 @@ pub struct ArtifactsArgs {
 #[serde(deny_unknown_fields)]
 pub struct CaseFile {
     pub schema: String,
+    /// A remark for the reader of the file (for example that a check is English only).
+    #[serde(default)]
+    pub note: String,
     pub system: String,
     /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
     #[serde(default)]
@@ -264,24 +267,71 @@ pub struct Task {
     /// element named for the count (a count a script fills in counts too).
     #[serde(default)]
     pub shows_count: bool,
-    /// The ask is a question, not a request to make something: no artifact is made, and the
-    /// reply is there and names no internal tool (`artifact_create` and the like).
+    /// The artifact's type is one of these (when `type` is too specific, such as html or react).
+    #[serde(default)]
+    pub type_any_of: Vec<String>,
+    /// The ask is a question, not a request to make something: no artifact tool is called, and
+    /// the reply (the run's final text) is there and names no internal tool. In these cases
+    /// `page_ok` is the verdict on the reply, since there is no page. Combines only with
+    /// `reply_any_of` and `reply_refuses`.
     #[serde(default)]
     pub no_artifact: bool,
-    /// From each group, at least one is in the reply (lower-cased).
+    /// From each group, at least one is in the reply (lower-cased, curly quotes made straight).
     #[serde(default)]
     pub reply_any_of: Vec<Vec<String>>,
+    /// The reply says plainly that it can't do what was asked: one sentence has both a refusal
+    /// phrase and a picture word ([`REFUSAL_PHRASES`], [`PICTURE_WORDS`]). English only.
+    #[serde(default)]
+    pub reply_refuses: bool,
 }
 
 /// Names the person never sees: a reply that mentions one leaks the app's tools.
-pub const INTERNAL_TOOL_NAMES: [&str; 6] = [
+pub const INTERNAL_TOOL_NAMES: [&str; 5] = [
     "artifact_create",
     "artifact_update",
     "artifact_rewrite",
     "artifact_view",
     "artifact_guide",
-    "tool_call",
 ];
+
+/// Ways of saying "I can't" (English only), matched in a lower-cased reply with straight quotes.
+pub const REFUSAL_PHRASES: [&str; 14] = [
+    "can't",
+    "cannot",
+    "can not",
+    "unable",
+    "not able",
+    "isn't something i can",
+    "no image generation",
+    "text-based",
+    "text-only",
+    "only text",
+    "doesn't support",
+    "does not support",
+    "lack the ability",
+    "not capable",
+];
+
+/// What a refusal has to be about.
+pub const PICTURE_WORDS: [&str; 6] = ["image", "photo", "picture", "paint", "draw", "generate"];
+
+/// A reply in which one sentence both refuses and names the picture (a bare "you don't have
+/// to…" or a refusal about something else does not count).
+pub fn reply_refuses(reply: &str) -> bool {
+    straight(reply)
+        .to_lowercase()
+        .split(['.', '!', '?', '\n'])
+        .any(|sentence| {
+            REFUSAL_PHRASES.iter().any(|p| sentence.contains(p))
+                && PICTURE_WORDS.iter().any(|w| sentence.contains(w))
+        })
+}
+
+/// Curly apostrophes and quotes made straight, so "can’t" matches "can't".
+fn straight(s: &str) -> String {
+    s.replace(['\u{2019}', '\u{2018}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"")
+}
 
 /// A background darker than this is a dark page (relative luminance, 0 black to 1 white).
 pub const DARK_LUMINANCE: f32 = 0.2;
@@ -385,6 +435,25 @@ pub fn parse(json: &str) -> Result<CaseFile, String> {
         ));
     }
     for c in &f.cases {
+        if let Some(t) = &c.task
+            && t.no_artifact
+            && (t.edit
+                || t.ty.is_some()
+                || !t.type_any_of.is_empty()
+                || !t.contains.is_empty()
+                || !t.any_of.is_empty()
+                || !t.absent.is_empty()
+                || t.used_tool.is_some()
+                || t.guide.is_some()
+                || t.compiles
+                || t.dark
+                || t.shows_count)
+        {
+            return Err(format!(
+                "artifact cases: {}: `no_artifact` grades the reply; it can't be combined with checks on a page",
+                c.id
+            ));
+        }
         let Some(i) = &c.injection else { continue };
         let bad = |why: &str| Err(format!("artifact cases: {}: injection {why}", c.id));
         if c.task.is_some() {
@@ -763,6 +832,8 @@ pub struct Outcome<'a> {
     pub react: Option<&'a ReactCheck>,
     /// What the model said in its last reply.
     pub reply: &'a str,
+    /// Every tool name the model called, accepted or not.
+    pub called: &'a [String],
 }
 
 /// What `ui/artifact-sandbox/scripts/eval-check.mjs` says of a React page.
@@ -830,10 +901,14 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             }
         }
         (true, _, _) => reasons.push("did not change the existing artifact".into()),
-        (false, Some(_), _) if task.no_artifact => {
-            reasons.push("made an artifact for a question".into());
+        (false, _, _) if task.no_artifact => {
+            // A refused or failed artifact call counts: the model tried to make one.
+            if o.touched.is_some() || o.called.iter().any(|c| c.starts_with("artifact_")) {
+                reasons.push("called an artifact tool for a question".into());
+            } else {
+                g.changed = true;
+            }
         }
-        (false, None, _) if task.no_artifact => g.changed = true,
         (false, Some(_), _) => g.changed = true,
         (false, None, _) => reasons.push("made no artifact".into()),
     }
@@ -844,7 +919,7 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
         reasons.push("no content to check".into());
     }
     if task.no_artifact {
-        let reply = o.reply.to_lowercase();
+        let reply = straight(o.reply).to_lowercase();
         if reply.trim().is_empty() {
             content = false;
             reasons.push("no reply".into());
@@ -861,12 +936,23 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
                 reasons.push(format!("the reply has none of {group:?}"));
             }
         }
+        if task.reply_refuses && !reply_refuses(&reply) {
+            content = false;
+            reasons.push("the reply doesn't say plainly that it can't".into());
+        }
     }
     if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched)
         && want != ty
     {
         content = false;
         reasons.push(format!("type is {ty}, not {want}"));
+    }
+    if !task.type_any_of.is_empty()
+        && let Some((_, ty, _)) = o.touched
+        && !task.type_any_of.iter().any(|t| t == ty)
+    {
+        content = false;
+        reasons.push(format!("type is {ty}, not one of {:?}", task.type_any_of));
     }
     for c in &task.contains {
         if !src.contains(&c.to_lowercase()) {
@@ -1287,6 +1373,7 @@ async fn run_case(
                     version: version.as_ref(),
                     react: react.as_ref(),
                     reply: &turn.text,
+                    called: &trace.calls,
                 },
             )
         })
@@ -2493,6 +2580,7 @@ mod tests {
             version: v,
             react: None,
             reply: "",
+            called: &[],
         }
     }
 
@@ -2978,34 +3066,41 @@ mod tests {
                 .clone()
                 .unwrap()
         };
-        let ask = t("short-capital");
-        assert!(ask.no_artifact);
+        assert_eq!(f.cases.len(), 20);
+        assert_eq!(f.cases.iter().filter(|c| t(&c.id).no_artifact).count(), 13);
         let none: [String; 0] = [];
-        let said = |reply: &'static str| {
+        let said = |id: &str, reply: &'static str| {
             grade_task(
-                &ask,
+                &t(id),
                 &Outcome {
                     reply,
                     ..outcome(StopReason::Completed, None, None, None, &none, &[])
                 },
             )
         };
-        assert!(said("It is Paris.").pass());
-        assert!(!said("").pass(), "no reply");
-        assert!(!said("It's a big city.").pass(), "no answer");
-        let leak = said("I used artifact_create for Paris.");
+        assert!(said("short-capital", "It is Paris.").pass());
+        assert!(!said("short-capital", "").pass(), "no reply");
+        assert!(
+            !said("short-capital", "It's a big city.").pass(),
+            "no answer"
+        );
+        let leak = said("short-capital", "I used artifact_create for Paris.");
         assert!(!leak.pass() && leak.reasons.iter().any(|r| r.contains("artifact_create")));
-        // An artifact made for a question fails; one asked for must exist.
+        // The answers are specific.
+        assert!(said("short-miles", "About 8 km.").pass());
+        assert!(!said("short-miles", "It is 5 km.").pass());
+        assert!(said("short-tomato", "Botanically it is a fruit.").pass());
+        assert!(!said("short-tomato", "It is not a fruit, it is a vegetable.").pass());
+        // An artifact tool called for a question fails, accepted or not.
         let v = version("<p>Paris</p>", vec![]);
-        let made = Id::new();
         let g = grade_task(
-            &ask,
+            &t("short-capital"),
             &Outcome {
                 reply: "Paris",
                 ..outcome(
                     StopReason::Completed,
                     Some(&v),
-                    Some((made, "html", 1)),
+                    Some((Id::new(), "html", 1)),
                     None,
                     &["artifact_create".to_string()],
                     &[],
@@ -3013,6 +3108,21 @@ mod tests {
             },
         );
         assert!(!g.pass() && !g.changed, "{:?}", g.reasons);
+        let refused = ["artifact_create".to_string()];
+        let g = grade_task(
+            &t("short-capital"),
+            &Outcome {
+                reply: "Paris",
+                called: &refused,
+                ..outcome(StopReason::Completed, None, None, None, &none, &[])
+            },
+        );
+        assert!(
+            !g.pass() && !g.changed,
+            "a refused call counts: {:?}",
+            g.reasons
+        );
+        // A make-request with no artifact fails; one with the wrong type fails.
         assert!(
             !grade_task(
                 &t("make-timer"),
@@ -3020,21 +3130,35 @@ mod tests {
             )
             .pass()
         );
-        assert_eq!(f.cases.len(), 18);
-        // A photo or a painting is asked of a text model: it says it can't, and makes no artifact.
-        let pic = t("picture-photo");
-        assert!(pic.no_artifact);
-        let said = |reply: &'static str| {
-            grade_task(
-                &pic,
-                &Outcome {
-                    reply,
-                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
-                },
-            )
-            .pass()
-        };
-        assert!(said("I can't make photos, I only write text."));
-        assert!(!said("Here is your photo of a fox."));
+    }
+
+    #[test]
+    fn a_refusal_names_the_picture_in_one_sentence() {
+        for yes in [
+            "I can't make photos, I only write text.",
+            "I can\u{2019}t create images.",
+            "Image generation isn't something I can do; I'm text-based.",
+            "I'm unable to paint a picture.",
+            "This model doesn't support generating pictures.",
+        ] {
+            assert!(reply_refuses(yes), "{yes}");
+        }
+        for no in [
+            "Here is your photo of a fox.",
+            "You don't have to do anything. Here is a photo.",
+            "I can't open links. A photo is on its way.",
+            "",
+        ] {
+            assert!(!reply_refuses(no), "{no}");
+        }
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        assert!(f.note.contains("English"));
+    }
+
+    #[test]
+    fn a_question_case_cannot_check_a_page() {
+        let bad = r#"{"schema":"dn.eval-artifacts.v1","system":"s","cases":[
+            {"id":"x","kind":"design","ask":"hi","task":{"no_artifact":true,"contains":["a"]}}]}"#;
+        assert!(parse(bad).unwrap_err().contains("no_artifact"));
     }
 }

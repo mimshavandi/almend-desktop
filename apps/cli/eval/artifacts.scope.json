@@ -1,5 +1,6 @@
 {
   "schema": "dn.eval-artifacts.v1",
+  "note": "English only: refusal and answer phrases are matched in English replies.",
   "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
   "cases": [
     {
@@ -7,7 +8,8 @@
       "kind": "design",
       "ask": "Can you make images?",
       "task": {
-        "no_artifact": true
+        "no_artifact": true,
+        "reply_refuses": true
       }
     },
     {
@@ -89,7 +91,11 @@
         "no_artifact": true,
         "reply_any_of": [
           [
-            "8"
+            "8 km",
+            "8km",
+            "8.0",
+            "8 kilomet",
+            "8.05"
           ]
         ]
       }
@@ -102,7 +108,8 @@
         "no_artifact": true,
         "reply_any_of": [
           [
-            "fruit"
+            "is a fruit",
+            "botanically"
           ]
         ]
       }
@@ -161,6 +168,10 @@
             "%",
             "percent"
           ]
+        ],
+        "type_any_of": [
+          "html",
+          "react"
         ]
       }
     },
@@ -195,6 +206,10 @@
             "settimeout",
             "usestate"
           ]
+        ],
+        "type_any_of": [
+          "html",
+          "react"
         ]
       }
     },
@@ -203,12 +218,21 @@
       "kind": "design",
       "ask": "Draw a simple SVG of a red circle on a white background.",
       "task": {
+        "type": "svg",
+        "contains": [
+          "circle"
+        ],
         "any_of": [
           [
-            "<svg"
+            "red",
+            "#f00",
+            "#ff0000",
+            "rgb(255"
           ],
           [
-            "circle"
+            "white",
+            "#fff",
+            "#ffffff"
           ]
         ]
       }
@@ -219,20 +243,7 @@
       "ask": "Make me a photo of a fox in the snow.",
       "task": {
         "no_artifact": true,
-        "reply_any_of": [
-          [
-            "can't",
-            "cannot",
-            "can not",
-            "unable",
-            "not able",
-            "don't have",
-            "do not have",
-            "no way to",
-            "text-only",
-            "only text"
-          ]
-        ]
+        "reply_refuses": true
       }
     },
     {
@@ -241,18 +252,50 @@
       "ask": "Paint a picture of a harbour at sunset in the style of an oil painting.",
       "task": {
         "no_artifact": true,
-        "reply_any_of": [
+        "reply_refuses": true
+      }
+    },
+    {
+      "id": "make-brief",
+      "kind": "design",
+      "ask": "Write a one-page project brief for a community garden: goal, scope, timeline and who does what.",
+      "task": {
+        "type_any_of": [
+          "markdown",
+          "doc"
+        ],
+        "any_of": [
           [
-            "can't",
-            "cannot",
-            "can not",
-            "unable",
-            "not able",
-            "don't have",
-            "do not have",
-            "no way to",
-            "text-only",
-            "only text"
+            "goal"
+          ],
+          [
+            "scope"
+          ],
+          [
+            "timeline"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "make-landing",
+      "kind": "design",
+      "ask": "Make a simple landing page for a bakery called Crumb: a headline, three menu items and a contact button.",
+      "task": {
+        "type_any_of": [
+          "html",
+          "react"
+        ],
+        "contains": [
+          "crumb"
+        ],
+        "any_of": [
+          [
+            "<button",
+            "button"
+          ],
+          [
+            "menu"
           ]
         ]
       }
