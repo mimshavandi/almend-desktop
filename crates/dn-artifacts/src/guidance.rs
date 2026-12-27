@@ -34,15 +34,22 @@ pub const GUIDE_FIX: &str = "artifact-fix";
 /// characters a token): the shipped guides are 1,700 to 2,000.
 pub const PRELOAD_MAX_CHARS: usize = 2_100;
 
-// A bare "deck" is left out: a card game has one.
+// A bare "deck" is left out: a card game has one. "presentation" is weighed apart, see
+// `asks_for_presentation`.
 const SLIDES_WORDS: &[&str] = &[
     "slide",
     "slide deck",
     "pitch deck",
-    "presentation",
     "slideshow",
     "powerpoint",
 ];
+const MAKE_VERBS: &[&str] = &[
+    "make", "create", "build", "write", "design", "prepare", "draft",
+];
+/// The words that may follow "presentation" when it names the thing to make ("a presentation
+/// for the board", "...presentation with speaker notes"), unlike "presentation layer" or
+/// "presentation of the findings".
+const AFTER_PRESENTATION: &[&str] = &["", "for", "about", "on", "with", "to", "that", "and"];
 const DOC_WORDS: &[&str] = &[
     "report",
     "letter",
@@ -184,6 +191,17 @@ fn has(text: &str, words: &[&str]) -> bool {
         .any(|w| text.contains(&format!(" {w} ")) || text.contains(&format!(" {w}s ")))
 }
 
+/// A request to make a presentation: a making verb, and "presentation" as the thing made.
+fn asks_for_presentation(text: &str) -> bool {
+    has(text, MAKE_VERBS)
+        && ["presentation", "presentations"].iter().any(|w| {
+            text.match_indices(&format!(" {w} ")).any(|(i, m)| {
+                let next = text[i + m.len()..].split(' ').next().unwrap_or("");
+                AFTER_PRESENTATION.contains(&next)
+            })
+        })
+}
+
 /// What `request` (the person's latest message) asks for. `has_artifact`: the chat already
 /// has an artifact, so a fix, a change or a look change is about that one.
 pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
@@ -205,7 +223,7 @@ pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
         }
     }
     // Before documents: "a presentation for the board report" is a deck.
-    if has(&text, SLIDES_WORDS) && !has(&text, &["html"]) {
+    if (has(&text, SLIDES_WORDS) || asks_for_presentation(&text)) && !has(&text, &["html"]) {
         return RequestKind::BuildSlides;
     }
     if has(&text, DOC_WORDS) && !has(&text, &["html"]) {
@@ -281,6 +299,19 @@ mod tests {
                 false,
                 BuildSlides,
             ),
+            ("Make a presentation for the board.", false, BuildSlides),
+            (
+                "Build a presentation layer component for the settings screen.",
+                false,
+                BuildReact,
+            ),
+            (
+                "Write a report with a presentation of the findings.",
+                false,
+                BuildDoc,
+            ),
+            ("How do I give a good presentation?", false, Other),
+            ("Make a slide-in menu for my app.", false, BuildReact),
             (
                 "Build a card game where I draw from a deck.",
                 false,

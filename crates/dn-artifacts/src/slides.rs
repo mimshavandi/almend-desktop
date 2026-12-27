@@ -301,6 +301,7 @@ pub enum Rule {
     TooManyAgendaItems,
     TooManyWords,
     MissingHeading,
+    EmptySlide,
     BadAsset,
     BadTable,
     TableTooLarge,
@@ -335,6 +336,7 @@ impl Rule {
             Rule::TooManyAgendaItems => "too_many_agenda_items",
             Rule::TooManyWords => "too_many_words",
             Rule::MissingHeading => "missing_heading",
+            Rule::EmptySlide => "empty_slide",
             Rule::BadAsset => "bad_asset",
             Rule::BadTable => "bad_table",
             Rule::TableTooLarge => "table_too_large",
@@ -379,6 +381,7 @@ impl Rule {
             Rule::TooManyAgendaItems => "an agenda lists at most 8 items",
             Rule::TooManyWords => "about 40 words of body text fit on a slide: split it",
             Rule::MissingHeading => "each column of a `comparison` has a `heading`",
+            Rule::EmptySlide => "a `title-only` slide has a `title` or `notes`",
             Rule::BadAsset => {
                 "an image's asset is the 64-character SHA-256 hash, in lower case, of a picture \
                  stored for this artifact"
@@ -785,6 +788,9 @@ impl Cx {
                 self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
             }
             Slide::TitleOnly { title, notes, .. } => {
+                if title.is_none() && notes.is_none() {
+                    self.style(p, Rule::EmptySlide);
+                }
                 self.opt_text(title, &f("title"), MAX_TITLE_CHARS);
                 self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
             }
@@ -982,7 +988,7 @@ mod tests {
            "chart": {"type": "pie", "alt": "Our share is 60%", "categories": ["Us", "Rest"], "series": [{"name": "Share", "values": [60, 40]}]}},
           {"id": "s13", "layout": "content", "title": "Speed and size",
            "chart": {"type": "scatter", "alt": "Bigger sites pick faster", "series": [{"name": "Sites", "points": [[1, 2], [3, 4.5]]}]}},
-          {"id": "s14", "layout": "title-only"},
+          {"id": "s14", "layout": "title-only", "title": "Questions"},
           {"id": "s16", "layout": "image-left", "title": "The site", "image": {"asset": "b".repeat(64), "alt": "A warehouse"}, "bullets": ["Live in a week"]},
           {"id": "s15", "layout": "closing", "title": "€2M to reach 40 sites", "subtitle": "hello@acme.example"}]})
     }
@@ -1137,6 +1143,15 @@ mod tests {
             run(&v, Author::User).unwrap().warnings[0].rule,
             Rule::TooManyWords
         );
+        // A title-only slide with nothing on it.
+        let v = with(json!({"id": "s1", "layout": "title-only"}));
+        assert_eq!(codes(run(&v, Author::Model)), ["empty_slide"]);
+        assert_eq!(
+            run(&v, Author::User).unwrap().warnings[0].rule,
+            Rule::EmptySlide
+        );
+        let v = with(json!({"id": "s1", "layout": "title-only", "notes": "Pause here"}));
+        assert!(run(&v, Author::Model).is_ok());
         // Shape and caps are errors for a person too.
         let v = with(
             json!({"id": "s1", "layout": "big-number", "value": "12345678901234567", "label": "L"}),
