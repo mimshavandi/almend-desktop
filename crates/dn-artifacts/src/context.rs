@@ -231,8 +231,9 @@ pub fn artifacts_note(list: &[crate::ArtifactSummary]) -> Option<String> {
         })
         .collect();
     Some(format!(
-        "Artifacts in this chat:\n{}\nIf the person asks for a change to one of these, call \
-         artifact_view with its id, then artifact_update; do not create it again. Call \
+        "Artifacts in this chat:\n{}\nIf the person asks for a change to one of these, use \
+         the lines you were already shown (call artifact_view with its id only for lines you \
+         have not seen), then artifact_update; do not create it again. Call \
          artifact_create only for a separate, new artifact.",
         rows.join("\n")
     ))

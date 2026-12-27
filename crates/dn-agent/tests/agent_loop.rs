@@ -2320,3 +2320,44 @@ async fn the_time_limit_cuts_off_a_read_in_a_group_and_keeps_history_whole() {
     assert!(consistent(&out.messages));
     assert_eq!(finished.len(), 2);
 }
+
+fn view_step(id: &str, start: u32) -> Vec<StreamEvent> {
+    vec![
+        call(id, "artifact_view", json!({"id": "a", "start": start})),
+        done(FinishReason::ToolCalls, 5, 5),
+    ]
+}
+
+#[tokio::test]
+async fn a_repeated_view_is_not_told_to_read_the_artifact() {
+    let model = ScriptedModel::new(vec![
+        view_step("v0", 1),
+        view_step("v1", 1),
+        view_step("v2", 1),
+    ]);
+    let tools = NotesTools {
+        offer_view: true,
+        ..Default::default()
+    };
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let steer = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(last_text)
+        .nth(1)
+        .unwrap();
+    assert!(
+        steer.contains("artifact_update") && !steer.contains("Read the artifact"),
+        "{steer}"
+    );
+}

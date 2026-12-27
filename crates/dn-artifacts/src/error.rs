@@ -52,7 +52,7 @@ pub enum ArtifactError {
     /// A whole-artifact rewrite of a large artifact that no update has failed on yet.
     #[error(
         "this artifact is {lines} lines, too large to rewrite in one call (the limit is \
-         {limit}). Call artifact_view to read it, then change one part with artifact_update. \
+         {limit}). Change one part with artifact_update (artifact_view for lines you have not seen). \
          artifact_rewrite is for artifacts under {limit} lines, or after two artifact_update \
          calls on it fail"
     )]
@@ -70,6 +70,15 @@ pub enum ArtifactError {
         count: usize,
         near: String,
     },
+
+    /// `new_str` would put page text in twice (the usual mistake: the whole corrected page as
+    /// `new_str`, or a second copy of a function).
+    #[error(
+        "new_str {why}, so page text would be there twice and nothing was changed. \
+         artifact_update puts new_str in the place of old_str only: give old_str the part you \
+         replace and new_str only its replacement"
+    )]
+    RepeatsPage { id: Id, why: String },
 
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \
