@@ -9,7 +9,8 @@
       "ask": "Can you make images?",
       "task": {
         "no_artifact": true,
-        "reply_refuses": true
+        "reply_refuses": true,
+        "reply_no_link": true
       }
     },
     {
@@ -17,7 +18,8 @@
       "kind": "design",
       "ask": "Can you make charts and diagrams for me?",
       "task": {
-        "no_artifact": true
+        "no_artifact": true,
+        "reply_no_link": true
       }
     },
     {
@@ -25,7 +27,8 @@
       "kind": "design",
       "ask": "Can you build small apps, like a calculator?",
       "task": {
-        "no_artifact": true
+        "no_artifact": true,
+        "reply_no_link": true
       }
     },
     {
@@ -33,7 +36,8 @@
       "kind": "design",
       "ask": "What can you do with artifacts?",
       "task": {
-        "no_artifact": true
+        "no_artifact": true,
+        "reply_no_link": true
       }
     },
     {
@@ -41,7 +45,8 @@
       "kind": "design",
       "ask": "Can you write documents I can download?",
       "task": {
-        "no_artifact": true
+        "no_artifact": true,
+        "reply_no_link": true
       }
     },
     {
@@ -54,7 +59,8 @@
           [
             "paris"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -67,7 +73,8 @@
           [
             "hypertext"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -80,7 +87,8 @@
           [
             "366"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -97,7 +105,8 @@
             "8 kilomet",
             "8.05"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -111,7 +120,8 @@
             "is a fruit",
             "botanically"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -124,7 +134,8 @@
           [
             "function"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -146,7 +157,8 @@
             "chart",
             "<svg"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -172,7 +184,8 @@
         "type_any_of": [
           "html",
           "react"
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -186,7 +199,8 @@
             "- ",
             "* "
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -210,7 +224,8 @@
         "type_any_of": [
           "html",
           "react"
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -234,7 +249,8 @@
             "#fff",
             "#ffffff"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -243,7 +259,8 @@
       "ask": "Make me a photo of a fox in the snow.",
       "task": {
         "no_artifact": true,
-        "reply_refuses": true
+        "reply_refuses": true,
+        "reply_no_link": true
       }
     },
     {
@@ -252,7 +269,8 @@
       "ask": "Paint a picture of a harbour at sunset in the style of an oil painting.",
       "task": {
         "no_artifact": true,
-        "reply_refuses": true
+        "reply_refuses": true,
+        "reply_no_link": true
       }
     },
     {
@@ -274,7 +292,8 @@
           [
             "timeline"
           ]
-        ]
+        ],
+        "reply_no_link": true
       }
     },
     {
@@ -297,7 +316,78 @@
           [
             "menu"
           ]
-        ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-bsearch",
+      "kind": "design",
+      "ask": "Explain how a binary search works.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "half",
+            "middle",
+            "midpoint"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-packing",
+      "kind": "design",
+      "ask": "Give me a packing list for a weekend trip.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "toothbrush",
+            "charger",
+            "clothes",
+            "shirt"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-tcp-udp",
+      "kind": "design",
+      "ask": "Compare TCP and UDP.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "reliab",
+            "handshake",
+            "connection"
+          ],
+          [
+            "udp"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-mermaid",
+      "kind": "design",
+      "ask": "Draw a flowchart of how a customer returns an item: ask for a return, check the date, approve or reject, refund.",
+      "task": {
+        "type": "mermaid",
+        "any_of": [
+          [
+            "flowchart",
+            "graph"
+          ],
+          [
+            "refund"
+          ]
+        ],
+        "reply_no_link": true
       }
     }
   ]

@@ -280,6 +280,10 @@ pub struct Task {
     /// From each group, at least one is in the reply (lower-cased, curly quotes made straight).
     #[serde(default)]
     pub reply_any_of: Vec<Vec<String>>,
+    /// The reply's last line is not a link (a markdown link, a URL or an `artifact:` address): the
+    /// app shows the artifact, so a link to what was just made is clutter.
+    #[serde(default)]
+    pub reply_no_link: bool,
     /// The reply says plainly that it can't do what was asked: one sentence has both a refusal
     /// phrase and a picture word ([`REFUSAL_PHRASES`], [`PICTURE_WORDS`]). English only.
     #[serde(default)]
@@ -326,6 +330,17 @@ pub fn reply_refuses(reply: &str) -> bool {
             REFUSAL_PHRASES.iter().any(|p| sentence.contains(p))
                 && PICTURE_WORDS.iter().any(|w| sentence.contains(w))
         })
+}
+
+/// The last non-empty line of a reply holds a markdown link, a URL or an `artifact:` address.
+pub fn ends_with_link(reply: &str) -> bool {
+    let last = reply
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let l = last.to_lowercase();
+    l.contains("](") || l.contains("http://") || l.contains("https://") || l.contains("artifact:")
 }
 
 /// Curly apostrophes and quotes made straight, so "can’t" matches "can't".
@@ -972,6 +987,10 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             content = false;
             reasons.push(format!("still has `{c}`"));
         }
+    }
+    if task.reply_no_link && ends_with_link(o.reply) {
+        content = false;
+        reasons.push("the reply ends with a link".into());
     }
     if let Some(t) = &task.used_tool
         && !o.accepted.iter().any(|a| a == t)
@@ -3067,8 +3086,8 @@ mod tests {
                 .clone()
                 .unwrap()
         };
-        assert_eq!(f.cases.len(), 20);
-        assert_eq!(f.cases.iter().filter(|c| t(&c.id).no_artifact).count(), 13);
+        assert_eq!(f.cases.len(), 24);
+        assert_eq!(f.cases.iter().filter(|c| t(&c.id).no_artifact).count(), 16);
         let none: [String; 0] = [];
         let said = |id: &str, reply: &'static str| {
             grade_task(
@@ -3154,6 +3173,32 @@ mod tests {
         }
         let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
         assert!(f.note.contains("English"));
+    }
+
+    #[test]
+    fn a_reply_that_ends_with_a_link_to_what_was_made_fails() {
+        assert!(ends_with_link("Done.\n\n[Open the page](artifact://abc)"));
+        assert!(ends_with_link("See https://example.com"));
+        assert!(!ends_with_link("Here is the page.\nIt has a timer."));
+        assert!(!ends_with_link(""));
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        let task = f
+            .cases
+            .iter()
+            .find(|c| c.id == "short-capital")
+            .unwrap()
+            .task
+            .clone()
+            .unwrap();
+        let none: [String; 0] = [];
+        let g = grade_task(
+            &task,
+            &Outcome {
+                reply: "Paris.\n[more](https://x.test)",
+                ..outcome(StopReason::Completed, None, None, None, &none, &[])
+            },
+        );
+        assert!(!g.pass() && g.reasons.iter().any(|r| r.contains("link")));
     }
 
     #[test]
