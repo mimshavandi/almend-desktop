@@ -96,6 +96,20 @@
 
   <!-- One entry per release, newest first, from CHANGELOG.md (docs/releasing.md). -->
   <releases>
+    <release version="0.2.0" type="stable" date="2026-12-27">
+      <description>
+        <p>The first release under the name Almend. It adds:</p>
+        <ul>
+          <li>Search through the text of your chats and your projects' files, on your computer</li>
+          <li>Diagrams in a viewer with zoom and full screen, and slide decks as artifacts</li>
+          <li>Settings for Appearance (System, Light, Dark) and Performance</li>
+          <li>Model files described in plain words, with a search in the model menu</li>
+          <li>Your data encrypted on this computer, with a recovery key</li>
+          <li>An incognito chat, PDF and Word documents in any chat, and a first-run tour</li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
+    </release>
     <release version="0.1.0" type="development" date="2026-11-25">
       <description>
         <p>First version, not released yet. It includes:</p>

@@ -31,8 +31,8 @@ dn-secrets.workspace = true
 # Only for `held::Approved`, the proof a person answered a held call (ADR-0013 §9.4).
 dn-jobs.workspace = true
 # Stdio servers in the OS sandbox with the egress proxy (ADR-0021 Amendment A, #515).
-dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
-dn-web = { path = "../dn-web", version = "0.1.0" }
+dn-sandbox = { path = "../dn-sandbox", version = "0.2.0" }
+dn-web = { path = "../dn-web", version = "0.2.0" }
 # Ed25519 check of the Connect catalogue's signature (`catalogue::verify`).
 aws-lc-rs.workspace = true
 # The token patterns of the activity list's redaction (`redact.rs`); already approved for dn-skillscan.
