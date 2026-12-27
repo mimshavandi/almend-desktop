@@ -84,14 +84,14 @@ describe("fileOf and fileVersions", () => {
     expect(fileOf(null)).toBeNull();
   });
 
-  it("numbers the calls of one name, without case, and leaves a single file unnumbered", () => {
+  it("numbers later calls of one name, without case, and leaves the first and a single file unnumbered", () => {
     const call = (id: string, name: string) => ({ id, name: FILE_CREATE, arguments: csv(name) });
     const messages = [
       { tool_calls: [call("a", "Budget"), call("x", "Other")] },
       { tool_calls: [call("b", "budget"), call("f", "Budget")] },
     ];
     const v = fileVersions(messages, (id) => id !== "f");
-    expect(v.get("a")).toEqual({ n: 1, of: 2 });
+    expect(v.has("a")).toBe(false);
     expect(v.get("b")).toEqual({ n: 2, of: 2 });
     expect(v.has("x")).toBe(false);
     expect(v.has("f")).toBe(false);

@@ -724,7 +724,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .file-card-icon.is-quiet { background: var(--dn-color-surface-sunken); color: var(--dn-color-text-subtle); }
 .file-card-text { flex: 1; min-width: 0; display: grid; }
 .file-card-name { display: flex; min-width: 0; font-weight: var(--dn-weight-medium); }
-.file-card-stem { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file-card-stem { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 6ch; }
 .file-card-ext { flex: none; white-space: pre; }
 .file-card-version { flex: none; margin-inline-start: var(--dn-space-2); color: var(--dn-color-text-muted); font-weight: var(--dn-weight-regular); }
 .file-card-line { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text); }

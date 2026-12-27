@@ -37,7 +37,7 @@ export interface FileVersion {
 
 /**
  * The version of each file call that worked, by call id: the same name (without case) in the
- * same chat is the next version. A file with one version has none to show.
+ * same chat is the next version. The first version shows none; later ones show `v2`, `v3`.
  */
 export function fileVersions(
   messages: readonly Pick<StoredMessage, "tool_calls">[],
@@ -54,7 +54,7 @@ export function fileVersions(
     }
   const out = new Map<string, FileVersion>();
   for (const ids of groups.values())
-    if (ids.length > 1) ids.forEach((id, i) => out.set(id, { n: i + 1, of: ids.length }));
+    if (ids.length > 1) ids.forEach((id, i) => i > 0 && out.set(id, { n: i + 1, of: ids.length }));
   return out;
 }
 
