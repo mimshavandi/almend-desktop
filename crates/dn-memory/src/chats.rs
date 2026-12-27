@@ -66,38 +66,75 @@ pub fn tool_spec() -> ToolSpec {
     }
 }
 
+/// One message of the indexed text: where it sits in the transcript, so a hit (a chat and
+/// lines) can be traced back to the message it came from (#1718).
+pub(crate) struct Entry {
+    pub message_id: Id,
+    pub from_person: bool,
+    /// The message's text, trimmed.
+    pub text: String,
+    pub created_at: i64,
+    /// The 1-based lines of the entry in the transcript: its `Person: ` / `Almend: ` label
+    /// is on `start_line`.
+    pub start_line: u32,
+    pub end_line: u32,
+    pub origins: Origins,
+}
+
+/// The finished user and assistant messages of a chat with text, in order, each placed in the
+/// transcript [`transcript`] makes of them (one per paragraph, a blank line between).
+pub(crate) fn entries(conn: &Connection, c: &Conversation) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    // Lines used so far: each entry is its own lines and a blank one.
+    let mut lines = 0usize;
+    for m in chat_store::list_messages(conn, c.id)? {
+        if m.status == MessageStatus::Streaming {
+            continue;
+        }
+        let from_person = match m.role {
+            Role::User => true,
+            Role::Assistant => false,
+            _ => continue,
+        };
+        let text = m.text();
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        // Lines are 1-based; an entry starts after as many newlines as come before it.
+        let start = u32::try_from(lines + 1).unwrap_or(u32::MAX);
+        let own = text.matches('\n').count();
+        let end = start.saturating_add(u32::try_from(own).unwrap_or(u32::MAX));
+        lines += own + 2;
+        out.push(Entry {
+            message_id: m.id,
+            from_person,
+            text: text.to_owned(),
+            created_at: m.created_at,
+            start_line: start,
+            end_line: end,
+            origins: m.origins.clone(),
+        });
+    }
+    Ok(out)
+}
+
 /// The text indexed for a chat: its finished user and assistant messages, one per paragraph,
 /// with the lines of each tagged message and its origins (ADR-0022), so every chunk that
 /// holds a tool's content (an answer that quoted mail, say) carries its origin.
 fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOrigins>)> {
     let mut out = String::new();
     let mut tagged = Vec::new();
-    for m in chat_store::list_messages(conn, c.id)? {
-        if m.status == MessageStatus::Streaming {
-            continue;
-        }
-        let who = match m.role {
-            Role::User => "Person",
-            Role::Assistant => "Almend",
-            _ => continue,
-        };
-        let text = m.text();
-        if text.trim().is_empty() {
-            continue;
-        }
-        let entry = format!("{who}: {}", text.trim());
-        if !m.origins.is_empty() {
-            // Lines are 1-based; a line starts after as many newlines as come before it.
-            let start = u32::try_from(out.matches('\n').count() + 1).unwrap_or(u32::MAX);
-            let end = start
-                .saturating_add(u32::try_from(entry.matches('\n').count()).unwrap_or(u32::MAX));
+    for e in entries(conn, c)? {
+        let who = if e.from_person { "Person" } else { "Almend" };
+        if !e.origins.is_empty() {
             tagged.push(LineOrigins {
-                start_line: start,
-                end_line: end,
-                origins: m.origins.clone(),
+                start_line: e.start_line,
+                end_line: e.end_line,
+                origins: e.origins.clone(),
             });
         }
-        out.push_str(&entry);
+        out.push_str(&format!("{who}: {}", e.text));
         out.push_str("\n\n");
     }
     Ok((out, tagged))
