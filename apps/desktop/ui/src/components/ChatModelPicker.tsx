@@ -11,6 +11,8 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide
 import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
 import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, goneModelName, modelMaker, providerName, uploadLine } from "../models";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy, type FileDetails } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { NotOnListBadge } from "./NotOnList";
@@ -36,6 +38,15 @@ export interface PickerOption {
   unlisted: boolean;
   /** Why a model that can't be picked can't ("No longer offered by OpenAI"); `null`: it isn't set up. */
   offNote: string | null;
+  /** A file on this computer (#1726): how it differs from the other copies of its model, and its details. */
+  file: PickerFile | null;
+}
+
+/** What the menu says of a model file: a plain line (`null` for a model with one copy) and the details behind the ⓘ. */
+export interface PickerFile {
+  plain: string | null;
+  details: FileDetails;
+  quant: string;
 }
 
 /**
@@ -62,6 +73,15 @@ export function pickerGroups(
   const models = [...catalog.models];
   const missing = current === null ? undefined : missingProviderModel(catalog, current);
   if (missing !== undefined) models.push(missing);
+  // The files on this computer that can be picked, compared with the other copies of the same model: what the menu
+  // lists, nothing else.
+  const fileOf = (m: ModelCatalog["models"][number]) =>
+    m.capabilities.includes("chat") && m.available ? catalog.local_models.find((r) => r.model_ref === m.model_ref) : undefined;
+  const copies: FileCopy[] = models.flatMap((m) => {
+    const r = fileOf(m);
+    return r === undefined ? [] : [{ id: m.model_ref, group: `${displayName(m.model_ref, catalog, false)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }];
+  });
+  const plain = plainLabels(copies);
   for (const m of models) {
     if (!m.capabilities.includes("chat")) continue;
     const [scheme, a = ""] = m.model_ref.split(":");
@@ -73,7 +93,25 @@ export function pickerGroups(
     let source: string | null = null;
     const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
     const unlisted = local !== undefined && !local.on_list;
-    const label = displayName(m.model_ref, catalog);
+    const row = fileOf(m);
+    // A file is named without its format: how it differs from its other copies is the plain line, the format is in the ⓘ.
+    const label = displayName(m.model_ref, catalog, row === undefined);
+    const file: PickerFile | null =
+      row === undefined
+        ? null
+        : {
+            plain: plain.get(m.model_ref) ?? null,
+            quant: row.quant,
+            details: fileDetails({
+              name: label,
+              quant: row.quant,
+              size: row.size,
+              paramsB: row.params_b > 0 ? row.params_b : null,
+              fit: row.fit,
+              compute: catalog.compute,
+              compare: compareSentence({ id: m.model_ref, group: `${label}|${Math.round(row.params_b)}`, quant: row.quant, size: row.size }, copies),
+            }),
+          };
     const found = catalog.local_models.find((r) => r.origin === "hf_cache" && !r.on_list && r.model_ref === m.model_ref);
     if (found !== undefined) {
       // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
@@ -100,7 +138,7 @@ export function pickerGroups(
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
     const offNote = m.available || scheme !== "byok" ? null : m.note;
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote });
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote, file });
     groups.set(key, g);
   }
   const all = [...groups.values()];
@@ -145,7 +183,8 @@ export function searchModels(rows: PickerRow[], query: string): PickerRow[] {
     const name = r.o.label.toLowerCase();
     if (name.startsWith(q)) return 0;
     if (name.includes(q)) return 1;
-    const rest = `${r.maker} ${r.g.name} ${whereItRuns(r)}`.toLowerCase();
+    // A file's format and its plain line are in the name's place now: searching "Q4_K_M" or "smaller" still finds it.
+    const rest = `${r.maker} ${r.g.name} ${whereItRuns(r)} ${r.o.file?.quant ?? ""} ${r.o.file?.plain ?? ""}`.toLowerCase();
     return rest.includes(q) ? 2 : -1;
   };
   return rows
@@ -350,15 +389,17 @@ export function ChatModelPicker({
         </RMenu.Item>
       );
     }
-    const spoken = [o.label, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
-      .filter((x) => x !== undefined)
+    const spoken = [o.label, o.file?.plain, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
+      .filter((x) => x !== undefined && x !== null)
       .join(", ");
+    const tipId = `${listId}-file-${idPart(o.ref)}`;
     return (
       <RMenu.RadioItem
         key={o.ref}
         value={o.ref}
         className="dn-menu-item model-picker-item"
         aria-label={spoken}
+        {...(o.file !== null ? { "aria-describedby": tipId } : {})}
         onPointerMove={keepTyping}
       >
         <span className="dn-menu-check-slot" aria-hidden="true">
@@ -368,6 +409,7 @@ export function ChatModelPicker({
         </span>
         <span className="model-picker-label">
           {o.label}
+          {o.file?.plain != null && <span className="dn-help mf-plain">{o.file.plain}</span>}
           {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
           {o.ref === backgroundModel && (
             <span className="dn-menu-hint">
@@ -385,6 +427,7 @@ export function ChatModelPicker({
           )}
           {reset !== undefined && <span className="dn-menu-hint">Limit reached · resets {reset}</span>}
         </span>
+        {o.file !== null && <FileTip kind="menu" id={tipId} details={o.file.details} label="" />}
       </RMenu.RadioItem>
     );
   };
@@ -420,7 +463,7 @@ export function ChatModelPicker({
     <span className="model-picker-label">
       {maker} <span className="dn-menu-hint">· {count(maker)}</span>
       {holdsCurrent(maker) && current !== undefined && (
-        <span className="dn-help model-picker-source">This chat: {current.o.label}</span>
+        <span className="dn-help model-picker-source">This chat: {displayName(current.o.ref, catalog)}</span>
       )}
     </span>
   );
@@ -619,8 +662,8 @@ export function ChatModelPicker({
             <RMenu.Separator className="dn-menu-sep" />
             {model !== null && current?.o.available === true && !(searching && matches.length === 0) && (
               <>
-                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, current.o.label), current.o.label)}
-                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, current.o.label), current.o.label)}
+                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, displayName(model, catalog)), displayName(model, catalog))}
+                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, displayName(model, catalog)), displayName(model, catalog))}
                 {cloudProvider !== null && model !== backgroundModel && (
                   <p id={cloudId} className="dn-help model-picker-note">
                     Background jobs would send what they read to {cloudProvider}.
