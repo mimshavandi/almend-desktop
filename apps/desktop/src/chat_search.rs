@@ -12,12 +12,19 @@ use crate::state::AppState;
 use dn_agent::ToolOutput;
 use dn_core::Id;
 use dn_core::chat::{ToolCall, ToolSpec};
+use dn_knowledge::QueryVector;
 use dn_memory::chats;
 use std::sync::Arc;
 
 pub use chats::TOOL_NAME;
 /// The capability an agent manifest names to allow the tool.
 pub const CAPABILITY_ID: &str = "memory.search_chats";
+
+/// What the model and the person are told when the search model isn't downloaded: it can be
+/// downloaded from Settings › Models › On this device.
+pub const SEARCH_MODEL_NEEDED: &str = "Earlier chats can't be searched yet: searching them needs \
+     the search model, which isn't downloaded. Tell the person to download \"Nomic Embed Text v2 \
+     MoE\" in Settings › Models › On this device (371 MB, once).";
 
 pub struct ChatSearch {
     pub state: Arc<AppState>,
@@ -47,6 +54,17 @@ impl ChatSearch {
     }
 
     pub async fn execute(&self, call: &ToolCall) -> ToolOutput {
+        self.execute_with(call, crate::knowledge::query_vector)
+            .await
+    }
+
+    /// [`Self::execute`] with the way the question is embedded given (tests give a stand-in for
+    /// the search model, which isn't there in a unit test).
+    async fn execute_with(
+        &self,
+        call: &ToolCall,
+        embed: impl FnOnce(&AppState, &str) -> Result<Option<QueryVector>, String> + Send + 'static,
+    ) -> ToolOutput {
         let query = match call.arguments.get("query").and_then(|q| q.as_str()) {
             Some(q) if !q.trim().is_empty() => q.to_owned(),
             _ => return ToolOutput::error("search_chats needs a `query`: what to look for."),
@@ -64,20 +82,22 @@ impl ChatSearch {
                 }
             }
             // The question's embedding, made without holding the database (#519: hybrid
-            // finds what the person paraphrases). No model: keyword search, as for project
-            // files.
-            let qv = crate::knowledge::query_vector(&state, &query).map_err(|e| {
-                tracing::warn!("search_chats: {e}");
-                "Earlier chats couldn't be searched: the embedding model failed. Check it in \
-                 Settings › Models."
-                    .to_owned()
-            })?;
+            // finds what the person paraphrases). Earlier chats are searched with the search
+            // model or not at all: no keyword stand-in (#1667).
+            let qv = embed(&state, &query)
+                .map_err(|e| {
+                    tracing::warn!("search_chats: {e}");
+                    "Earlier chats couldn't be searched: the search model failed to run. Try \
+                     again."
+                        .to_owned()
+                })?
+                .ok_or_else(|| SEARCH_MODEL_NEEDED.to_owned())?;
             let db = state.db().map_err(|e| e.message)?;
             // Read again: what may be searched is decided by the chat as it is now.
             let asking = dn_store::chat::get_conversation(&db, conversation_id)
                 .map_err(|e| e.to_string())?;
             let found =
-                chats::search(&db, &asking, &query, qv.as_ref()).map_err(|e| e.to_string())?;
+                chats::search(&db, &asking, &query, Some(&qv)).map_err(|e| e.to_string())?;
             // A found chat that read outside content (a document, a tool's result) passes
             // those reads on: its text is now in this chat too (ADR-0033 §3.5).
             if let Some(exec) = &state.executor {
@@ -183,12 +203,46 @@ mod offer_tests {
         c.id
     }
 
+    /// Stands in for the search model, which a unit test doesn't have: a vector no chat has.
+    fn standin(_: &AppState, _: &str) -> Result<Option<QueryVector>, String> {
+        Ok(Some(QueryVector {
+            model_id: "local:test".into(),
+            values: vec![1.0, 0.0],
+        }))
+    }
+
     fn call(query: &str) -> ToolCall {
         ToolCall {
             id: "c1".into(),
             name: TOOL_NAME.into(),
             arguments: serde_json::json!({ "query": query }),
         }
+    }
+
+    /// No keyword stand-in: without the search model the tool fails, and says what to do.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_the_search_model_the_search_fails_and_says_why() {
+        let st = state(true);
+        chat(&st, "Dentist", false, "Dentist in Lisbon on Friday");
+        let asking = chat(&st, "Today", false, "hi");
+        let t = ChatSearch {
+            state: st,
+            conversation_id: asking,
+        };
+        // The real path: the search model isn't downloaded in a unit test.
+        let out = t.execute(&call("dentist")).await;
+        assert!(out.is_error);
+        let text = summary_text(&out);
+        assert_eq!(text, SEARCH_MODEL_NEEDED);
+        assert!(text.contains("search model") && text.contains("Settings › Models"));
+        // A model that is there but fails to run is another error, and doesn't send the
+        // person to download it.
+        let failed = t
+            .execute_with(&call("dentist"), |_, _| Err("boom".into()))
+            .await;
+        assert!(failed.is_error);
+        assert!(summary_text(&failed).contains("failed to run"));
+        assert!(!summary_text(&failed).contains("Settings"));
     }
 
     #[test]
@@ -213,7 +267,7 @@ mod offer_tests {
             conversation_id: asking,
         };
         assert_eq!(t.specs().len(), 1);
-        let out = t.execute(&call("dentist")).await;
+        let out = t.execute_with(&call("dentist"), standin).await;
         assert!(!out.is_error);
         let text = match &out.content[0] {
             dn_core::chat::ContentPart::Text { text } => text.clone(),
@@ -228,7 +282,7 @@ mod offer_tests {
             conversation_id: secret,
         };
         assert!(inc.specs().is_empty());
-        assert!(inc.execute(&call("dentist")).await.is_error);
+        assert!(inc.execute_with(&call("dentist"), standin).await.is_error);
         // Memory off: not offered, and refused at the call too.
         dn_memory::set_settings(
             &st.db().unwrap(),
@@ -240,8 +294,8 @@ mod offer_tests {
         )
         .unwrap();
         assert!(t.specs().is_empty());
-        assert!(t.execute(&call("dentist")).await.is_error);
-        assert!(t.execute(&call("  ")).await.is_error);
+        assert!(t.execute_with(&call("dentist"), standin).await.is_error);
+        assert!(t.execute_with(&call("  "), standin).await.is_error);
     }
 
     /// ADR-0022: a hit from a chat that read a connected service carries that origin, so
@@ -283,7 +337,7 @@ mod offer_tests {
             state: Arc::clone(&st),
             conversation_id: asking,
         };
-        let out = t.execute(&call("invoice")).await;
+        let out = t.execute_with(&call("invoice"), standin).await;
         assert!(!out.is_error);
         assert!(
             out.origins.get(&gmail).is_some(),
@@ -332,7 +386,7 @@ mod offer_tests {
             state: Arc::clone(&st),
             conversation_id: asking,
         };
-        assert!(!t.execute(&call("lunch")).await.is_error);
+        assert!(!t.execute_with(&call("lunch"), standin).await.is_error);
         assert!(reads(asking).is_empty(), "{plain} read nothing outside");
 
         let contract = chat(
@@ -344,7 +398,7 @@ mod offer_tests {
         exec.note_document_read(&format!("conv:{contract}"), "contract.pdf");
         // A restart: only the ledger knows what that chat read.
         exec.gate().forget_all_reads();
-        assert!(!t.execute(&call("rent")).await.is_error);
+        assert!(!t.execute_with(&call("rent"), standin).await.is_error);
         let r = reads(asking);
         assert_eq!(r.len(), 1, "{r:?}");
         assert_eq!(r[0].kind, dn_tools::ReadKind::Document);
