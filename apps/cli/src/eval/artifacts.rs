@@ -1651,6 +1651,8 @@ async fn repair_mode(
         tools_ok: true,
         page_ok: fixed,
         clean_stop: stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: fixed,
         reasons,
     });
     (item, vec![])
@@ -1762,6 +1764,8 @@ fn patch_outcome(
         tools_ok: true,
         page_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: ok,
         reasons,
     });
     (item, vec![])
