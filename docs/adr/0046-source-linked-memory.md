@@ -1,6 +1,6 @@
 # ADR-0046: Source-linked memory: every memory points at the words it came from, and recall cites the message
 
-**Status:** Proposed · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766, #1768, #1769
+**Status:** Accepted (owner, 2026-12-27) · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766, #1768, #1769
 
 No code changes with this document, and no new dependency.
 
@@ -92,7 +92,7 @@ B matches how `search_chats` already works, and the citations let the answer lin
 
 **Decide by measurement (§6), not now.** B is adopted only if it raises recall on the cases below by a margin the owner accepts for its latency, and only if `dn-inference` can run it without a new dependency. If it needs one, that comes back to the owner first.
 
-## 4. Decision (proposed)
+## 4. Decision
 
 1. **3.1 B:** `memory_sources` gains `quote TEXT`, `quote_start INTEGER`, `quote_end INTEGER` (characters in the message's text as extracted), and `matched INTEGER` (1 for the excerpt the quote was found in). Extraction stores the quote it already checks. Existing rows keep `NULL`, shown as "No quote kept (made before this version)".
 2. **3.2 C:** a source check runs when Why opens, when the profile is rebuilt, and before recall returns an item. It looks up the message and re-runs the quote check on its current text. Results are **Found**, **Source changed** or **Source gone**. Flagged memories leave the profile and recall until the person keeps (the quote is cleared and the item gets a `settings` source) or deletes them. Regenerate and edit don't delete memories; they lead to the flag.
@@ -145,8 +145,8 @@ Each is one PR with its own tests, in this order:
 6. **One `recall` tool.** Memory items and messages, cited; ADR-0020 §4.1 amended (replaces the unwired per-request retrieval, #1768).
 7. **Reranker trial.** Only if `dn-inference` can run one with no new dependency; adopt on the §6 numbers.
 
-## 8. Open questions
+## 8. Decisions on the questions left open
 
-- Whether message versions (which keep old versions instead of deleting) should be on by default, which would make **Source gone** rarer. Not decided here.
-- Whether the source check should also run in the background, so flags appear without opening Why. Proposed: no, the three points in §4.2 are enough to start.
-- Whether a flagged memory should notify the person, or wait in the Memory page. Proposed: wait, with a count on the page.
+- **Message versions on by default** (which would make **Source gone** rarer) is decided separately, not in this ADR.
+- **No background source check.** The three check points in §4.2 (Why, profile rebuild, recall) are enough.
+- **No notification for a flagged memory.** The Memory page shows a count of flagged memories; nothing else alerts the person.

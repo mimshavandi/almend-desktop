@@ -47,4 +47,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0042](0042-two-licences-one-repository.md) | Two licences in one repository: free code under PolyForm Shield, paid code under the Elastic License 2.0, unlocked by the licence key | Accepted |
 | [0043](0043-automations.md) | Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat | Accepted |
 | [0045](0045-shared-load.md) | Shared load: a person's own computers share model work | Accepted |
-| [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Proposed |
+| [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Accepted |
