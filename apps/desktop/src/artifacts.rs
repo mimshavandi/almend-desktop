@@ -268,6 +268,7 @@ pub(crate) fn store_error(e: ArtifactError) -> IpcError {
             tracing::warn!("artifact store error: {e}");
             IpcError::new("storage", "Could not read or write local data.")
         }
+        ArtifactError::Blocked(why) => IpcError::invalid(why),
         ArtifactError::VersionMoved { .. } | ArtifactError::RegionChanged { .. } => IpcError::new(
             "moved",
             "The page changed while it was being repaired, so the repair was dropped.",
@@ -672,6 +673,12 @@ pub fn save_repair(
 ) -> IpcResult<ArtifactView> {
     {
         let db = state.db()?;
+        // The answer the version points at is this chat's own.
+        if let Some(m) = message_id
+            && dn_store::chat::get_message(&db, m)?.conversation_id != conversation_id
+        {
+            return Err(IpcError::invalid("That answer isn't in this chat."));
+        }
         // The origins check runs inside the write, on the version being repaired.
         let gate = |read: &dn_core::origin::Origins| {
             dn_store::retention::check_writable(&db, read).map_err(|_| {
@@ -1755,6 +1762,22 @@ mod permission_tests {
             assert_eq!(get(st, conv, id).unwrap().versions.len(), 1);
             let v = save_repair(st, conv, id, 1, 1, 1, "x", "y", None).unwrap();
             assert_eq!(v.versions.len(), 2);
+        });
+    }
+
+    #[test]
+    fn a_repair_pointing_at_another_chats_answer_is_refused() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[]);
+            let (other, _) = artifact(st, false, &[]);
+            let foreign = {
+                let db = st.db().unwrap();
+                dn_store::chat::add_message(&db, other, dn_store::chat::NewMessage::user_text("x"))
+                    .unwrap()
+                    .id
+            };
+            assert!(save_repair(st, conv, id, 1, 1, 1, "x", "y", Some(foreign)).is_err());
+            assert_eq!(get(st, conv, id).unwrap().versions.len(), 1);
         });
     }
 

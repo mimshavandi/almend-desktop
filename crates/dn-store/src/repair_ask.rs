@@ -2,6 +2,12 @@
 //! history). The mark is a row here, not a reading of the message's text: a person or a page
 //! cannot make an ordinary message look like one, or the other way round. It stays on this
 //! computer.
+//!
+//! The request itself, with the page's lines in it, is stored as an ordinary, visible user
+//! message of the chat and goes where the chat goes: an incognito chat is deleted with it, and
+//! the row here is deleted with the message (`ON DELETE CASCADE`). Only this mark stays on this
+//! device: the message syncs like any other, the mark does not (nothing reads it elsewhere), and
+//! the chat export prints the message as it prints any other.
 
 use crate::Result;
 use crate::chat::{self, NewMessage, StoredMessage};
