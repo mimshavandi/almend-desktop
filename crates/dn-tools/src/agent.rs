@@ -50,6 +50,7 @@ impl ToolExecutor for Executor {
         };
         let mut cctx = CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
         cctx.origins = ctx.origins.clone();
+        cctx.incognito = ctx.incognito;
         self.would_ask_after_reads(&cctx, cap.spec.risk, call)
     }
 
@@ -80,6 +81,7 @@ impl ToolExecutor for Executor {
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
             cctx.origins = ctx.origins.clone();
+            cctx.incognito = ctx.incognito;
             // A tagged server's result carries its origin (ADR-0022 §1), stamped when the
             // call starts: if access ends while it runs, that generation is revoked and the
             // result is refused below, never stored under the next one.

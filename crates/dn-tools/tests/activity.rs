@@ -479,3 +479,56 @@ async fn after_delete_activity_the_next_call_uses_a_new_key_not_the_one_kept_in_
     // Same arguments, new key: the earlier fingerprint can't be matched.
     assert_ne!(rows(&ex, &db)[0].fingerprint.clone().unwrap(), old_fp);
 }
+
+fn echo(text: &str) -> dn_core::chat::ToolCall {
+    call("e", "mcp.fixture.echo", serde_json::json!({ "text": text }))
+}
+
+#[tokio::test]
+async fn a_calls_result_is_listed_only_with_full_text_on_and_never_for_an_incognito_chat() {
+    let (ex, _rx, db) = fixture().await;
+    let run = dn_core::Id::new();
+    // Off: nothing kept.
+    ex.execute(&ctx_in("c", run), &echo("one")).await.unwrap();
+    assert_eq!(rows(&ex, &db)[0].output, None);
+    // On: the result is kept.
+    activity::set_keep_full_text(&db.lock().unwrap(), true).unwrap();
+    ex.execute(&ctx_in("c", run), &echo("two")).await.unwrap();
+    assert!(rows(&ex, &db)[0].output.as_deref().unwrap().contains("two"));
+    // On, but an incognito chat: the row is listed, its result is not.
+    let mut incognito = ctx_in("c", run);
+    incognito.incognito = true;
+    ex.execute(&incognito, &echo("three")).await.unwrap();
+    let r = rows(&ex, &db);
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[0].output, None);
+    // Off again: every kept result goes.
+    activity::set_keep_full_text(&db.lock().unwrap(), false).unwrap();
+    assert!(rows(&ex, &db).iter().all(|e| e.output.is_none()));
+}
+
+#[tokio::test]
+async fn a_deleted_chat_and_delete_activity_take_the_kept_results_too() {
+    let (ex, _rx, db) = fixture().await;
+    activity::set_keep_full_text(&db.lock().unwrap(), true).unwrap();
+    let run = dn_core::Id::new();
+    for conv in ["conv-1", "conv-2"] {
+        ex.execute(&ctx_in(conv, run), &echo(conv)).await.unwrap();
+    }
+    assert!(rows(&ex, &db).iter().all(|e| e.output.is_some()));
+    ex.forget_conversation("conv-1").unwrap();
+    let r = rows(&ex, &db);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].output.as_deref().unwrap().contains("conv-2"));
+    activity::delete_everything(&db.lock().unwrap()).unwrap();
+    let left: i64 = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM tool_activity WHERE result_text IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}

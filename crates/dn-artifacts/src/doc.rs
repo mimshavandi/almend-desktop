@@ -499,7 +499,7 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
 /// value (`invalid type: string "…"`) or the document's own field names, so only the host's
 /// words are kept: a missing field, that a field or type is unknown with the names the host
 /// expects, and what type was expected. Anything else yields no hint.
-fn shape_hint(msg: &str) -> Option<String> {
+pub(crate) fn shape_hint(msg: &str) -> Option<String> {
     // serde appends " at line N column M"; take it off only when that is what the end says.
     let msg = match msg.rfind(" at line ") {
         Some(i)
@@ -921,13 +921,13 @@ fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-fn valid_asset(s: &str) -> bool {
+pub(crate) fn valid_asset(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A BCP 47-style tag: a 2 or 3 letter language, then up to three subtags of 2 to 8 letters or
 /// digits.
-fn valid_lang(s: &str) -> bool {
+pub(crate) fn valid_lang(s: &str) -> bool {
     if s.is_empty() || s.len() > MAX_LANG_CHARS {
         return false;
     }
@@ -1001,13 +1001,13 @@ fn valid_code_language(s: &str) -> bool {
 }
 
 /// Direction overrides and isolates: they reorder how text reads.
-fn is_override_char(c: char) -> bool {
+pub(crate) fn is_override_char(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Invisible characters (the Unicode "format" characters that matter here): zero-width and
 /// direction marks, word joiners, tag characters.
-fn is_format_char(c: char) -> bool {
+pub(crate) fn is_format_char(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
         | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
