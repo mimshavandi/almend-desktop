@@ -138,6 +138,9 @@ body { padding: 0; }
 .dn-code span::before { counter-increment: line; content: counter(line); display: inline-block; width: 3.5em; padding-right: 1em; text-align: right; color: rgba(127,127,127,.8); user-select: none; }
 `;
 
+// An svg document the viewer does not take (more than one drawing, or text around it) stays a centred page.
+const SVG_CSS = `#root { display: flex; flex-direction: column; align-items: center; padding: 16px; } #root > svg { max-width: 100%; height: auto; }`;
+
 const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; } body > svg { max-width: 100%; height: auto; }`;
 
 /**
@@ -204,7 +207,7 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     case "svg":
       // In the diagram viewer (a light paper page, like the other typed documents); without an
       // <svg> element in the text it is shown as it is.
-      return `${head}<style>${paperTokens}</style><style>${CENTER_CSS}</style></head><body><div id="root">${neutraliseDeclarativeShadow(content)}</div>${renderer()}</body></html>`;
+      return `${head}<style>${paperTokens}</style><style>${SVG_CSS}</style></head><body><div id="root">${neutraliseDeclarativeShadow(content)}</div>${renderer()}</body></html>`;
     case "code": {
       const lines = content.replace(/\r\n?/g, "\n").split("\n");
       const body = lines.map((l) => `<span>${escapeHtml(l)}</span>`).join("");

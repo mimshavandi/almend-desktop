@@ -7,6 +7,25 @@ const big = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500"><te
 // A wide diagram whose text still reads when fitted (text 40 units, scale ≈ 0.3 → 12 px).
 const wide = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500"><text x="10" y="50" font-size="40">wide</text></svg>';
 
+/** Waits until the diagram stops moving: its position is the same on two frames in a row. */
+const settled = (f: FrameLocator): Promise<void> =>
+  f.locator(".dn-vw-stage svg").evaluate(
+    (e) =>
+      new Promise<void>((done) => {
+        let last = "";
+        let same = 0;
+        const tick = (): void => {
+          const r = e.getBoundingClientRect();
+          const k = `${r.x},${r.y},${r.width}`;
+          same = k === last ? same + 1 : 0;
+          last = k;
+          if (same >= 3) done();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+
 const scale = async (f: FrameLocator): Promise<number> =>
   Number((await f.locator(".dn-vw-pct").innerText()).replace("%", "")) / 100;
 
@@ -41,7 +60,7 @@ test("a diagram whose text would be under 10 px opens at 100% and can be panned"
   await expect.poll(() => scale(f)).toBe(1);
   await expect(f.locator(".dn-vw-mini")).toBeVisible();
   const x = async (): Promise<number> => (await f.locator(".dn-vw-stage svg").boundingBox())!.x;
-  await page.waitForTimeout(300); // the frame's first layout settles
+  await settled(f);
   const before = await x();
   await f.locator(".dn-vw-view").focus();
   await page.keyboard.press("ArrowLeft");
@@ -87,7 +106,7 @@ test("Ctrl + wheel zooms and a plain wheel does not", async ({ page }) => {
   await expect.poll(() => scale(f)).toBeGreaterThan(fitted);
 });
 
-test("the bar and the overview are half see-through on a big diagram and fully visible on focus", async ({ page }) => {
+test("the bar and the overview are half see-through on a big diagram, fully visible on hover and on focus", async ({ page }) => {
   await openDemo(page);
   await show(page, { kind: "svg" }, big);
   const f = frame(page);
@@ -95,8 +114,10 @@ test("the bar and the overview are half see-through on a big diagram and fully v
   const opacity = (sel: string): Promise<number> => f.locator(sel).evaluate((e) => Number(getComputedStyle(e).opacity));
   await expect.poll(() => opacity(".dn-vw-ctl")).toBe(0.5);
   expect(await opacity(".dn-vw-mini")).toBe(0.5);
-  await f.getByRole("button", { name: "Zoom in" }).focus();
-  await page.keyboard.press("Shift+Tab");
+  await f.locator(".dn-vw-mini").hover();
+  await expect.poll(() => opacity(".dn-vw-mini")).toBe(1);
+  await page.mouse.move(2, 2);
+  await expect.poll(() => opacity(".dn-vw-mini")).toBe(0.5);
   await f.getByRole("button", { name: "Zoom in" }).focus();
   await expect.poll(() => opacity(".dn-vw-ctl")).toBe(1);
 });
@@ -129,12 +150,12 @@ test("the frame is allowed full screen, so the button shows", async ({ page, bro
   await expect(f.getByRole("button", { name: "Full screen" })).toBeVisible();
 });
 
-test("a drag that starts on empty space pans, and a plain click does not stop the refit", async ({ page }) => {
+test("a drag that starts on empty space pans", async ({ page }) => {
   await openDemo(page);
   await show(page, { kind: "svg" }, big);
   const f = frame(page);
   await expect.poll(() => scale(f)).toBe(1);
-  await page.waitForTimeout(300);
+  await settled(f);
   const x = async (): Promise<number> => (await f.locator(".dn-vw-stage svg").boundingBox())!.x;
   const before = await x();
   const view = (await f.locator(".dn-vw-view").boundingBox())!;
@@ -155,4 +176,238 @@ test("an svg with a pixel size keeps it, and a style on the root svg is kept", a
   const box = (await f.locator(".dn-vw-stage svg").boundingBox())!;
   expect(Math.round(box.width)).toBe(300);
   expect(await f.locator(".dn-vw-stage svg").evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(1, 2, 3)");
+});
+
+const wideFont = (px: number): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500"><text x="10" y="50" font-size="${px}">t</text></svg>`;
+
+test("the 10 px rule: text that would be just under 10 px opens at 100%, just over opens fitted", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wideFont(40));
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  await expect.poll(() => scale(f)).toBeLessThan(1);
+  const fitted = await scale(f);
+  const { cw, ch } = await f.locator(".dn-vw-view").evaluate((e) => ({ cw: e.clientWidth, ch: e.clientHeight }));
+  const s = Math.min((cw - 48) / 3000, (ch - 48) / 1500, 1);
+  expect(Math.abs(fitted - s)).toBeLessThan(0.01);
+  await show(page, { kind: "svg" }, wideFont(Math.ceil((10 / s) * 1.03)));
+  await expect.poll(() => scale(f)).toBeLessThan(1);
+  await show(page, { kind: "svg" }, wideFont(Math.floor((10 / s) * 0.97)));
+  await expect.poll(() => scale(f)).toBe(1);
+});
+
+test("text in a scaled group and in a viewBox that is smaller than the size counts at its drawn size", async ({ page }) => {
+  await openDemo(page);
+  // 3000 × 1500 drawn at 6000 × 3000 (viewBox 3000 × 1500 ⇒ ×2) and text 6 units in a group scaled ×2: 24 px at 100%.
+  await show(page, { kind: "svg" }, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500" width="6000" height="3000"><g transform="scale(2)"><text x="1" y="9" font-size="6">t</text></g></svg>');
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  // 24 px × fit (≈0.15) is under 10 px, so it opens at 100%.
+  await expect.poll(() => scale(f)).toBe(1);
+});
+
+test("the zoom is one eased movement: width and position pass through values between start and end", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  await settled(f);
+  const r = await f.locator(".dn-vw-stage svg").evaluate(
+    (e) =>
+      new Promise<{ w: number[]; x: number[] }>((done) => {
+        const w: number[] = [];
+        const x: number[] = [];
+        const t0 = performance.now();
+        document.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!.click();
+        const tick = (): void => {
+          const b = e.getBoundingClientRect();
+          w.push(b.width);
+          x.push(b.x);
+          if (performance.now() - t0 < 500) requestAnimationFrame(tick);
+          else done({ w, x });
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  const w0 = r.w[0]!;
+  const w1 = r.w[r.w.length - 1]!;
+  expect(w1).toBeGreaterThan(w0 * 1.2);
+  expect(r.w.some((v) => v > w0 * 1.02 && v < w1 * 0.98)).toBe(true);
+  const lo = Math.min(...r.x);
+  const hi = Math.max(...r.x);
+  // The left edge moves from where it started to where it ends and never past either.
+  expect(Math.abs(r.x[r.x.length - 1]! - lo) < 1 || Math.abs(r.x[r.x.length - 1]! - hi) < 1).toBe(true);
+  expect(r.x[0]! === lo || r.x[0]! === hi || Math.abs(r.x[0]! - r.x[r.x.length - 1]!) < 400).toBe(true);
+});
+
+test("with reduced motion the zoom is not animated", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  await settled(f);
+  const widths = await f.locator(".dn-vw-stage svg").evaluate(
+    (e) =>
+      new Promise<number[]>((done) => {
+        const w: number[] = [];
+        document.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!.click();
+        const tick = (): void => {
+          w.push(e.getBoundingClientRect().width);
+          if (w.length < 12) requestAnimationFrame(tick);
+          else done(w);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  expect(new Set(widths.map((v) => Math.round(v))).size).toBe(1);
+});
+
+test("the diagram refits when the pane is resized, until the person has moved it", async ({ page }) => {
+  await openDemo(page);
+  await page.setViewportSize({ width: 1300, height: 900 });
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  await settled(f);
+  const before = await scale(f);
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect.poll(() => scale(f)).toBeLessThan(before);
+  await f.locator(".dn-vw-view").focus();
+  await page.keyboard.press("+");
+  await expect.poll(() => scale(f)).toBeGreaterThan(await scale(f) - 1);
+  const zoomed = await scale(f);
+  await settled(f);
+  await page.setViewportSize({ width: 1300, height: 900 });
+  await settled(f);
+  expect(await scale(f)).toBe(zoomed);
+});
+
+test("a plain click does not stop the refit", async ({ page }) => {
+  await openDemo(page);
+  await page.setViewportSize({ width: 1300, height: 900 });
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  await settled(f);
+  const before = await scale(f);
+  const box = (await f.locator(".dn-vw-view").boundingBox())!;
+  await page.mouse.click(box.x + 40, box.y + 40);
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect.poll(() => scale(f)).toBeLessThan(before);
+});
+
+test("the Fit, 100% and full screen buttons", async ({ page, browserName }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  const fitted = await scale(f);
+  await f.getByRole("button", { name: "Actual size" }).click();
+  await expect.poll(() => scale(f)).toBe(1);
+  await expect(f.getByRole("button", { name: "Actual size" })).toHaveAttribute("aria-disabled", "true");
+  await f.getByRole("button", { name: "Fit to pane" }).click();
+  await expect.poll(() => scale(f)).toBe(fitted);
+  test.skip(browserName === "webkit", "WebKit has no element fullscreen in headless runs");
+  const full = f.getByRole("button", { name: "Full screen" });
+  await full.click();
+  await expect(f.getByRole("button", { name: "Exit full screen" })).toHaveAttribute("aria-pressed", "true");
+  await f.getByRole("button", { name: "Exit full screen" }).click();
+  await expect(f.getByRole("button", { name: "Full screen" })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("the overview shows the part in view and a click on it moves the view", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, big);
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-mini")).toBeVisible();
+  await settled(f);
+  const vp0 = (await f.locator(".dn-vw-vp").boundingBox())!;
+  const mini = (await f.locator(".dn-vw-mini").boundingBox())!;
+  expect(vp0.x).toBeGreaterThanOrEqual(mini.x - 1);
+  expect(vp0.x + vp0.width).toBeLessThanOrEqual(mini.x + mini.width + 1);
+  const x0 = (await f.locator(".dn-vw-stage svg").boundingBox())!.x;
+  await f.locator(".dn-vw-mini").click({ position: { x: 130, y: 80 } });
+  await expect.poll(async () => (await f.locator(".dn-vw-stage svg").boundingBox())!.x).toBeLessThan(x0);
+  const vp1 = (await f.locator(".dn-vw-vp").boundingBox())!;
+  expect(vp1.x).toBeGreaterThan(vp0.x);
+});
+
+test("the keys work with focus on the toolbar, and a button at its limit keeps focus", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  const zin = f.getByRole("button", { name: "Zoom in" });
+  await zin.focus();
+  const s0 = await scale(f);
+  await page.keyboard.press("-");
+  await expect.poll(() => scale(f)).toBeLessThan(s0);
+  await page.keyboard.press("1");
+  await expect.poll(() => scale(f)).toBe(1);
+  await zin.focus();
+  for (let i = 0; i < 12; i++) await zin.click();
+  await expect.poll(() => scale(f)).toBe(4);
+  await expect(zin).toHaveAttribute("aria-disabled", "true");
+  await expect(zin).toBeFocused();
+});
+
+test("the viewer is a labelled group with the diagram's title and description, and the zoom is an output", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><title>Release flow</title><desc>Draft goes to review.</desc><text x="10" y="50" font-size="16">a</text></svg>');
+  const f = frame(page);
+  const vw = f.locator(".dn-vw");
+  await expect(vw).toHaveAttribute("role", "group");
+  await expect(vw).toHaveAttribute("aria-roledescription", "diagram viewer");
+  await expect(vw).toHaveAttribute("aria-label", "Release flow");
+  await expect(f.locator("#dn-vw-help")).toContainText("Draft goes to review.");
+  await expect(f.locator("output.dn-vw-pct")).toHaveText("100%");
+});
+
+test("a page with more than one drawing, or text around it, is kept as it is, not put in the viewer", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, `${small}${small}`);
+  const f = frame(page);
+  await expect(f.locator("#root > svg")).toHaveCount(2);
+  await expect(f.locator(".dn-vw")).toHaveCount(0);
+});
+
+test("an svg without a viewBox whose drawing is away from the origin is not clipped", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="560" cy="560" r="40" fill="red"/></svg>');
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  const c = (await f.locator(".dn-vw-stage circle").boundingBox())!;
+  const v = (await f.locator(".dn-vw-view").boundingBox())!;
+  expect(c.x).toBeGreaterThanOrEqual(v.x);
+  expect(c.x + c.width).toBeLessThanOrEqual(v.x + v.width);
+  expect(c.width).toBeGreaterThan(40);
+});
+
+test("the overview holds no id twice", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "mermaid" }, "flowchart LR\n  A --> B --> C");
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+  const dup = await f.locator("body").evaluate(() => {
+    const seen = new Set<string>();
+    const d: string[] = [];
+    for (const e of document.querySelectorAll("[id]")) (seen.has(e.id) ? d : (seen.add(e.id), d)).length;
+    for (const e of document.querySelectorAll("[id]")) { if (seen.has("\0" + e.id)) d.push(e.id); seen.add("\0" + e.id); }
+    return d;
+  });
+  expect(dup).toEqual([]);
+});
+
+test("a mermaid diagram is drawn again, in the new colours, when the system theme changes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await openDemo(page);
+  await show(page, { kind: "mermaid" }, "flowchart LR\n  A --> B");
+  const f = frame(page);
+  const fill = (): Promise<string> => f.locator(".dn-vw-stage > svg .node rect, .dn-vw-stage > svg .node polygon").first().evaluate((e) => getComputedStyle(e).fill);
+  await expect(f.locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+  const light = await fill();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(fill, { timeout: 15_000 }).not.toBe(light);
 });

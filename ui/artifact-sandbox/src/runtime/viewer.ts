@@ -35,11 +35,13 @@ html.dn-vw-on, html.dn-vw-on body { margin: 0; height: 100%; overflow: hidden; b
 .dn-vw-stage svg { display: block; max-width: none; }
 .dn-vw-ctl, .dn-vw-mini { position: absolute; bottom: var(--dn-space-3); background: color-mix(in srgb, var(--dn-color-surface) 82%, transparent); -webkit-backdrop-filter: blur(10px) saturate(1.2); backdrop-filter: blur(10px) saturate(1.2); border: 1px solid var(--dn-color-border) }
 .dn-vw-ctl { right: var(--dn-space-3); display: flex; align-items: center; gap: 0; padding: var(--dn-space-1); border-radius: var(--dn-radius-lg); }
+.dn-vw-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dn-vw-ctl button { position: relative; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--dn-radius-md); background: transparent; color: var(--dn-color-text); cursor: pointer; font: inherit; }
-.dn-vw-ctl button:hover:not(:disabled) { background: var(--dn-color-surface-sunken); }
-.dn-vw-ctl button:disabled { color: var(--dn-color-text-subtle); cursor: default; }
+.dn-vw-ctl button:hover:not([aria-disabled=true]) { background: var(--dn-color-surface-sunken); }
+.dn-vw-ctl button[aria-disabled=true] { color: var(--dn-color-text-subtle); cursor: default; }
+.dn-vw-ctl button[aria-pressed=true] { background: var(--dn-color-accent-soft); color: var(--dn-color-accent-text); }
 .dn-vw-ctl button:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 1px; }
-.dn-vw-ctl .dn-vw-pct { width: auto; min-width: 48px; font-size: var(--dn-text-xs); font-variant-numeric: tabular-nums; color: var(--dn-color-text-muted); cursor: default; }
+.dn-vw-ctl .dn-vw-pct { display: inline-block; text-align: center; min-width: 48px; font-size: var(--dn-text-xs); font-variant-numeric: tabular-nums; color: var(--dn-color-text-muted); cursor: default; }
 .dn-vw-sep { width: 1px; height: 18px; background: var(--dn-color-border); margin: 0 var(--dn-space-1); }
 .dn-vw-ctl button[data-tip]:hover::after, .dn-vw-ctl button[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; right: 0; bottom: calc(100% + 8px); white-space: nowrap; background: var(--dn-color-text); color: var(--dn-color-bg); font-size: var(--dn-text-xs); padding: var(--dn-space-1) var(--dn-space-2); border-radius: var(--dn-radius-sm); pointer-events: none; }
 .dn-vw-mini { left: var(--dn-space-3); width: 140px; height: 92px; border-radius: var(--dn-radius-md); overflow: hidden; cursor: pointer; touch-action: none; }
@@ -51,48 +53,92 @@ html.dn-vw-on, html.dn-vw-on body { margin: 0; height: 100%; overflow: hidden; b
 @media (prefers-reduced-motion: reduce) { .dn-vw[data-big] .dn-vw-ctl, .dn-vw[data-big] .dn-vw-mini { transition: none; } }
 `;
 
-function naturalSize(svg: SVGSVGElement): { w: number; h: number } {
-  // Its own size in pixels when it gives one (not a percentage), else its viewBox, else its box.
+interface Natural { w: number; h: number; vb: string }
+
+/**
+ * The size the diagram opens at and the box it draws in. Its own pixel size when it gives one
+ * (not a percentage), else its viewBox, else the box its content fills (which may not start at 0).
+ */
+function natural(svg: SVGSVGElement): Natural {
   const px = (a: string): number => (/^\s*[\d.]+(px)?\s*$/.test(svg.getAttribute(a) ?? "") ? Number.parseFloat(svg.getAttribute(a) as string) : 0);
+  const vb = svg.viewBox.baseVal;
+  const hasVb = vb !== null && vb.width > 0 && vb.height > 0;
   const w = px("width");
   const h = px("height");
-  if (w > 0 && h > 0) return { w, h };
-  const vb = svg.viewBox.baseVal;
-  if (vb && vb.width > 0 && vb.height > 0) return { w: vb.width, h: vb.height };
+  if (w > 0 && h > 0) return { w, h, vb: hasVb ? `${vb.x} ${vb.y} ${vb.width} ${vb.height}` : `0 0 ${w} ${h}` };
+  if (hasVb) return { w: vb.width, h: vb.height, vb: `${vb.x} ${vb.y} ${vb.width} ${vb.height}` };
   const b = svg.getBBox();
-  return { w: Math.max(1, b.width), h: Math.max(1, b.height) };
+  const bw = Math.max(1, b.width);
+  const bh = Math.max(1, b.height);
+  return { w: bw, h: bh, vb: `${b.x} ${b.y} ${bw} ${bh}` };
 }
 
-/** The smallest font size (user units) the diagram draws text at, or 16 when it has none. */
-function smallestText(svg: SVGSVGElement): number {
+/**
+ * The smallest text on the page, in pixels when the diagram is shown at 100%: the font size in user
+ * units, times the scale of the groups it sits in, times the scale of the viewBox. 16 when there is none.
+ */
+function smallestText(svg: SVGSVGElement, w: number): number {
+  const vbw = svg.viewBox.baseVal.width || w;
+  const viewScale = w / vbw;
   let min = Number.POSITIVE_INFINITY;
-  for (const t of svg.querySelectorAll("text, tspan")) {
-    const px = Number.parseFloat(getComputedStyle(t).fontSize);
-    if (px > 0) min = Math.min(min, px);
+  for (const t of svg.querySelectorAll<SVGGraphicsElement>("text, tspan")) {
+    if (!(t.textContent ?? "").trim()) continue;
+    const size = Number.parseFloat(getComputedStyle(t).fontSize);
+    if (!(size > 0)) continue;
+    const m = t.getCTM();
+    const local = m ? Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) : 1;
+    min = Math.min(min, size * (local > 0 ? local : 1) * viewScale);
   }
   return Number.isFinite(min) ? min : 16;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
-  e.className = cls;
+  if (cls) e.className = cls;
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
   return e;
 };
 
-/** Wraps `svg` (already in the document) in the viewer. `root` is the element that holds it. */
-export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string): void {
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const { w, h } = naturalSize(svg);
-  const minText = smallestText(svg);
+/**
+ * A copy of the diagram for the overview whose ids (and what refers to them: url(#id), href, the
+ * selectors of its own <style>) are renamed, so the page holds no id twice.
+ */
+function overviewCopy(svg: SVGSVGElement): SVGSVGElement {
+  const copy = svg.cloneNode(true) as SVGSVGElement;
+  const ids = [svg, ...svg.querySelectorAll("[id]")].map((e) => e.id).filter((i) => i !== "");
+  if (ids.length === 0) return copy;
+  const alt = ids.sort((a, b) => b.length - a.length).map((i) => i.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const ref = new RegExp(`#(${alt})(?![\\w-])`, "g");
+  const rename = (v: string): string => v.replace(ref, "#$1-overview");
+  for (const e of [copy, ...copy.querySelectorAll("*")]) {
+    if (e.id) e.id = `${e.id}-overview`;
+    for (const a of Array.from(e.attributes)) {
+      if (a.name === "id") continue;
+      if (a.value.includes("#")) e.setAttribute(a.name, rename(a.value));
+    }
+    if (e.tagName.toLowerCase() === "style") e.textContent = rename(e.textContent ?? "");
+  }
+  return copy;
+}
+
+/** Wraps `svg` (already in the document) in the viewer. `root` is the element that holds it. Returns what ends it. */
+export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string, description = ""): () => void {
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  let reduced = motion.matches;
+  const onMotion = (): void => { reduced = motion.matches; };
+  motion.addEventListener("change", onMotion);
+
   // Given a viewBox it scales to the size set here; without one it needs the box it draws in.
-  if (!svg.hasAttribute("viewBox")) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const nat = natural(svg);
+  const { w, h } = nat;
+  svg.setAttribute("viewBox", nat.vb);
   svg.setAttribute("width", String(w));
   svg.setAttribute("height", String(h));
   for (const p of ["width", "height", "max-width", "max-height", "min-width", "min-height"]) svg.style.removeProperty(p);
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
 
+  document.getElementById("dn-viewer")?.remove();
   const style = document.createElement("style");
   style.id = "dn-viewer";
   style.textContent = VIEWER_CSS;
@@ -100,9 +146,14 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   document.documentElement.classList.add("dn-vw-on");
 
   const vw = el("div", "dn-vw");
-  const view = el("div", "dn-vw-view", { tabindex: "0", role: "img", "aria-label": title, "aria-describedby": "dn-vw-help" });
-  const help = el("span", "", { id: "dn-vw-help", hidden: "" });
-  help.textContent = "Plus and minus zoom, 0 fits the diagram, 1 shows it at 100%, arrow keys move it.";
+  // One group for the pane and its controls: the keys work with focus anywhere inside it.
+  vw.setAttribute("role", "group");
+  vw.setAttribute("aria-roledescription", "diagram viewer");
+  vw.setAttribute("aria-label", title);
+  vw.setAttribute("aria-describedby", "dn-vw-help");
+  const view = el("div", "dn-vw-view", { tabindex: "0", role: "group", "aria-label": "Diagram" });
+  const help = el("div", "dn-vw-sr", { id: "dn-vw-help" });
+  help.textContent = `${description ? `${description} ` : ""}Plus and minus zoom, 0 fits the diagram to the pane, 1 shows it at 100%, arrow keys move it.`;
   const stage = el("div", "dn-vw-stage");
   stage.appendChild(svg);
   view.appendChild(stage);
@@ -112,27 +163,29 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
     b.innerHTML = icon(ic);
     return b;
   };
-  const ctl = el("div", "dn-vw-ctl", { role: "group", "aria-label": "Diagram zoom" });
-  const out = btn("Zoom out", "out", "Zoom out  −");
-  const pct = el("button", "dn-vw-pct", { type: "button", "aria-label": "Zoom level", tabindex: "-1" });
-  const zin = btn("Zoom in", "in", "Zoom in  +");
-  const fit = btn("Fit to pane", "fit", "Fit  0");
-  const one = btn("Actual size", "one", "100%  1");
+  // aria-disabled, not disabled: a button that disables itself under the keyboard drops focus to the page.
+  const setDisabled = (b: HTMLElement, v: boolean): void => { b.setAttribute("aria-disabled", String(v)); };
+  const ctl = el("div", "dn-vw-ctl", { role: "toolbar", "aria-label": "Diagram zoom" });
+  const out = btn("Zoom out", "out", "Zoom out (−)");
+  const pct = el("output", "dn-vw-pct", { "aria-live": "off" });
+  const zin = btn("Zoom in", "in", "Zoom in (+)");
+  const fit = btn("Fit to pane", "fit", "Fit (0)");
+  const one = btn("Actual size", "one", "100% (1)");
   const full = btn("Full screen", "full", "Full screen");
-  const sep = (): HTMLElement => el("span", "dn-vw-sep");
+  full.setAttribute("aria-pressed", "false");
+  const sep = (): HTMLElement => el("span", "dn-vw-sep", { "aria-hidden": "true" });
   ctl.append(out, pct, zin, sep(), fit, one, sep(), full);
 
   const mini = el("div", "dn-vw-mini", { hidden: "", "aria-hidden": "true" });
-  const mSvg = svg.cloneNode(true) as SVGSVGElement;
-  // The overview's copy keeps the diagram's own styles, which are written for its id.
-  const oldId = svg.id;
-  mSvg.id = oldId ? `${oldId}-overview` : "";
-  if (oldId) for (const st of mSvg.querySelectorAll("style")) st.textContent = (st.textContent ?? "").split(`#${oldId}`).join(`#${oldId}-overview`);
+  const mSvg = overviewCopy(svg);
   const vp = el("div", "dn-vw-vp");
   mini.append(mSvg, vp);
 
   vw.append(view, mini, ctl, help);
   root.replaceChildren(vw);
+
+  // The smallest text is measured where the diagram now is: in the document, with its final size.
+  const minText = smallestText(svg, w);
 
   const pz = Panzoom(stage, {
     maxScale: MAX_SCALE,
@@ -149,9 +202,11 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   let touched = false;
 
   const size = (): { cw: number; ch: number } => ({ cw: view.clientWidth, ch: view.clientHeight });
+  // One transform, one transition: scale and position change together, so the diagram does not
+  // fly across the pane while it zooms.
   const place = (s: number, ox: number, oy: number, animate: boolean): void => {
     const o = { animate: animate && !reduced, force: true };
-    pz.zoom(s, { animate: false, force: true });
+    pz.zoom(s, o);
     pz.pan(ox / s, oy / s, o);
   };
   const fitScale = (): number => {
@@ -201,10 +256,10 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
     const p = pz.getPan();
     const { cw, ch } = size();
     pct.textContent = `${Math.round(s * 100)}%`;
-    zin.disabled = s >= MAX_SCALE - 0.001;
-    out.disabled = s <= MIN_SCALE + 0.001;
-    one.disabled = Math.abs(s - 1) < 0.005;
-    fit.disabled = !touched && Math.abs(s - fitScale()) < 0.005;
+    setDisabled(zin, s >= MAX_SCALE - 0.001);
+    setDisabled(out, s <= MIN_SCALE + 0.001);
+    setDisabled(one, Math.abs(s - 1) < 0.005);
+    setDisabled(fit, !touched && Math.abs(s - fitScale()) < 0.005);
     const big = w * s > cw + 1 || h * s > ch + 1;
     if (big) vw.setAttribute("data-big", ""); else vw.removeAttribute("data-big");
     mini.hidden = !big;
@@ -248,7 +303,8 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
     pz.zoomToPoint(Math.min(MAX_SCALE, Math.max(MIN_SCALE, gestureStart * g.scale)), { clientX: g.clientX, clientY: g.clientY }, { animate: false });
   });
 
-  view.addEventListener("keydown", (e) => {
+  // The keys work with focus anywhere in the viewer, the toolbar included.
+  vw.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
     if (k === "+" || k === "=") zoomBy(STEP);
@@ -263,16 +319,24 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
     e.preventDefault();
   });
 
-  out.addEventListener("click", () => zoomBy(1 / STEP));
-  zin.addEventListener("click", () => zoomBy(STEP));
-  fit.addEventListener("click", () => doFit(true));
-  one.addEventListener("click", actual);
-  // Full screen is the frame's own (the iframe is allowed `fullscreen`); where the engine has
-  // none, the button is not shown.
+  const act = (b: HTMLElement, f: () => void): void => {
+    b.addEventListener("click", () => { if (b.getAttribute("aria-disabled") !== "true") f(); });
+  };
+  act(out, () => zoomBy(1 / STEP));
+  act(zin, () => zoomBy(STEP));
+  act(fit, () => doFit(true));
+  act(one, actual);
+  // Full screen is the frame's own: shown only where the frame is allowed it and the engine has it.
   if (document.fullscreenEnabled) {
-    full.addEventListener("click", () => {
+    act(full, () => {
       if (document.fullscreenElement) void document.exitFullscreen();
       else void vw.requestFullscreen();
+    });
+    document.addEventListener("fullscreenchange", () => {
+      const on = document.fullscreenElement !== null;
+      full.setAttribute("aria-pressed", String(on));
+      full.setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
+      full.setAttribute("data-tip", on ? "Exit full screen (Esc)" : "Full screen");
     });
   } else {
     full.hidden = true;
@@ -292,6 +356,13 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   mini.addEventListener("pointerdown", (e) => { mini.setPointerCapture(e.pointerId); toward(e); });
   mini.addEventListener("pointermove", (e) => { if (mini.hasPointerCapture(e.pointerId)) toward(e); });
 
-  new ResizeObserver(() => { if (!touched) doFit(false); else update(); }).observe(view);
+  const ro = new ResizeObserver(() => { if (!touched) doFit(false); else update(); });
+  ro.observe(view);
   doFit(false);
+  return () => {
+    ro.disconnect();
+    motion.removeEventListener("change", onMotion);
+    pz.destroy();
+    style.remove();
+  };
 }
