@@ -8,3 +8,9 @@ export const ARTIFACT_STYLE = {
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
 /** The colour names of the allowlist, for the frame's page-scheme check (runtime/scheme.ts). */
 export const ARTIFACT_COLORS = ["--dn-color-bg","--dn-color-surface","--dn-color-surface-sunken","--dn-color-surface-raised","--dn-color-border","--dn-color-border-strong","--dn-color-text","--dn-color-text-muted","--dn-color-text-subtle","--dn-color-text-on-accent","--dn-color-accent","--dn-color-accent-hover","--dn-color-accent-soft","--dn-color-accent-text","--dn-color-danger","--dn-color-danger-soft","--dn-color-warning","--dn-color-warning-soft","--dn-color-success","--dn-color-success-soft","--dn-color-focus","--dn-color-code-bg","--dn-color-text-on-danger"] as const;
+/** The scroll bar colour of every artifact document (token color.scrollbar), by theme. */
+export const SCROLLBAR_STYLE = {
+  "system": "@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:#45454F transparent}}",
+  "light": "",
+  "dark": ":where(:root){scrollbar-color:#45454F transparent}"
+} as const;
