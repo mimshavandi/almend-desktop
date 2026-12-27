@@ -869,6 +869,7 @@ function fakeApi() {
     },
     deleteArtifact: async () => null,
     restoreArtifact: async () => null,
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async () => ({ status: "cancelled", made_safe: false }),
     getArtifact: async (_cid, aid) => {
       const a = artifacts.find((x) => x.id === aid);

@@ -1635,6 +1635,14 @@ export interface LibraryPage {
 }
 
 /** Where "Save as…" ended: written, or the person closed the dialog. */
+/** What Download answers (ADR-0047): `confirm` when the file holds data read from a service. */
+export interface DownloadResult {
+  status: "saved" | "cancelled" | "confirm";
+  /** For `confirm`: the services the file's content came from. */
+  services: string[];
+  made_safe: boolean;
+}
+
 export interface ExportResult {
   status: "saved" | "cancelled";
   /** A name was changed to be safe (`.txt` added to a script's). */

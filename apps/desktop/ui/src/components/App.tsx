@@ -46,6 +46,7 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
+import { configureFiles } from "./FileCard";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -112,6 +113,7 @@ export function App({
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   configureBlocks(api.blockCheck);
+  configureFiles(api.downloadFile);
   return (
     <TooltipProvider>
       <ToastProvider>

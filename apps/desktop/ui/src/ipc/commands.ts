@@ -38,6 +38,7 @@ import type {
   ArtifactPermissionsView,
   ArtifactSite,
   ArtifactSummary,
+  DownloadResult,
   ExportResult,
   LibraryPage,
   LibraryQuery,
@@ -417,6 +418,10 @@ interface Commands {
   rename_artifact: { args: { conversationId: Id; artifactId: Id; title: string }; ret: ArtifactSummary };
   delete_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
   restore_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  download_file: {
+    args: { conversationId: Id; messageId: Id; callId: string; confirmed: boolean };
+    ret: DownloadResult;
+  };
   export_artifact: { args: { conversationId: Id; artifactId: Id; version: number | null }; ret: ExportResult };
   rollback_artifact: {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
@@ -892,6 +897,9 @@ export const api = {
   /** Hidden at once, gone for good at the next start; `restoreArtifact` is its Undo. */
   deleteArtifact: (conversationId: Id, artifactId: Id) => call("delete_artifact", { conversationId, artifactId }),
   restoreArtifact: (conversationId: Id, artifactId: Id) => call("restore_artifact", { conversationId, artifactId }),
+  /** Builds the file of a stored `file_create` call and asks where to save it (ADR-0047). */
+  downloadFile: (conversationId: Id, messageId: Id, callId: string, confirmed: boolean) =>
+    call("download_file", { conversationId, messageId, callId, confirmed }),
   /** Asks where to save, then writes the artifact there (`version`: the latest when none). */
   exportArtifact: (conversationId: Id, artifactId: Id, version: number | null = null) =>
     call("export_artifact", { conversationId, artifactId, version }),

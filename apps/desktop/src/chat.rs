@@ -1386,6 +1386,13 @@ fn start(
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     let blocks = crate::blocks::offered(&state, mode, &model, skill.as_deref());
+    let files = crate::file_out::offered(&state, mode, skill.as_deref()).then(|| {
+        crate::file_out::FileTools {
+            state: Arc::clone(&state),
+            conversation_id,
+            made: Default::default(),
+        }
+    });
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
     // tool result's origins. Everything the run writes inherits them.
     let gate = crate::artifacts::OriginGate {
@@ -1412,6 +1419,7 @@ fn start(
             gate: Some(gate),
             contrast,
             blocks,
+            files,
             artifacts: (mode == ArtifactMode::Tools).then(|| ArtifactTools {
                 state: Arc::clone(&state),
                 conversation_id,
@@ -3720,6 +3728,98 @@ mod tests {
         }
     }
 
+    /// #1742: the text a model writes before a tool call reaches the UI and the stored answer
+    /// whole, also when it ends in the middle of a word and the call starts between chunks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn text_before_a_tool_call_is_shown_and_stored_whole() {
+        use dn_core::chat::{StreamEvent, ToolCall};
+        struct Script(Vec<&'static str>, bool);
+        impl ChatModel for Script {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                let text = |t: &str| Ok(StreamEvent::TextDelta { text: t.into() });
+                let events: Vec<Result<StreamEvent, CoreError>> =
+                    if req.messages.iter().any(|m| m.role == Role::Tool) {
+                        vec![
+                            text(" Done."),
+                            Ok(StreamEvent::Done {
+                                finish_reason: FinishReason::Stop,
+                                usage: Usage::default(),
+                            }),
+                        ]
+                    } else {
+                        let call = Ok(StreamEvent::ToolCall {
+                            call: ToolCall {
+                                id: "call_1".into(),
+                                name: "calc".into(),
+                                arguments: serde_json::json!({ "q": "6*7" }),
+                            },
+                        });
+                        let mut v = vec![];
+                        // `.1`: the call starts between the chunks, not after them.
+                        let (before, after) = if self.1 {
+                            self.0.split_at(1)
+                        } else {
+                            self.0.split_at(self.0.len())
+                        };
+                        v.extend(before.iter().map(|t| text(t)));
+                        v.push(call);
+                        v.extend(after.iter().map(|t| text(t)));
+                        v.push(Ok(StreamEvent::Done {
+                            finish_reason: FinishReason::ToolCalls,
+                            usage: Usage::default(),
+                        }));
+                        v
+                    };
+                Box::pin(Iter(events.into_iter()))
+            }
+        }
+        for between in [false, true] {
+            let mut models = crate::models::ModelRegistry::default();
+            models.register(
+                "local:script".parse().unwrap(),
+                Arc::new(Script(vec!["I'll make an artifac", "t:"], between)),
+            );
+            let mut s = AppState::in_memory().unwrap();
+            s.models = models;
+            s.tools = Arc::new(Calc(false)) as Arc<dyn dn_agent::ToolExecutor>;
+            let st = Arc::new(s);
+            let mut settings = crate::settings::Settings::default();
+            settings.slots.insert("chat".into(), "local:script".into());
+            st.save_settings(&settings).unwrap();
+            let conv = st.create_conversation().unwrap();
+            let (events, sink) = sink();
+            send(&st, conv.id, "make one".into(), sink).unwrap();
+            wait_idle(&st, conv.id).await;
+            let streamed: String = events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    ChatEvent::TextDelta { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                streamed.contains("I'll make an artifact:"),
+                "{between}: {streamed:?}"
+            );
+            let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+            let stored: String = msgs.iter().map(|m| m.text()).collect::<Vec<_>>().join("|");
+            assert!(
+                stored.contains("I'll make an artifact:"),
+                "{between}: {stored:?}"
+            );
+        }
+    }
+
     struct Calc(bool);
 
     /// Like `Calc`, but every call is declined at its approval.
@@ -5184,6 +5284,7 @@ mod tests {
             artifacts: None,
             contrast,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: None,
@@ -5209,6 +5310,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: None,
@@ -5281,6 +5383,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: Some(Arc::clone(&exec)),
@@ -6958,6 +7061,21 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         turn(&st, conv.id, "hi").await;
         assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"show_block".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_create_is_offered_with_the_artifact_tools_and_to_a_model_without_tools_never() {
+        let rec = Arc::new(Recorder::default());
+        let st = artifact_state("local:scripted", rec.clone(), true);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "hi").await;
+        let names = tool_names(&rec.requests.lock().unwrap()[0]);
+        assert!(names.contains(&"file_create".to_string()));
+        let rec = Arc::new(Recorder::default());
+        let st = artifact_state("local:scripted", rec.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "hi").await;
+        assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"file_create".to_string()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

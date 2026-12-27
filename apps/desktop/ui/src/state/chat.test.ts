@@ -56,6 +56,21 @@ describe("chatReducer", () => {
     expect(canRegenerate(s)).toBe(true);
   });
 
+  it("keeps text cut mid-word whole when a tool call starts between its chunks (#1742)", () => {
+    let s = chatReducer(opened, {
+      kind: "turn_started",
+      at: 0,
+      conversationId: "c1",
+      turn: { user_message: msg("u1", "user", "hi"), assistant_message: msg("a1", "assistant", "", "streaming"), title: "hi", skill: null, grants_reset: false },
+    });
+    const call: ChatEvent = { type: "tool_call_started", message_id: "a1", call_id: "c", name: "artifact_create", arguments: {} };
+    const progress: ChatEvent = { type: "tool_call_progress", message_id: "a1", name: "artifact_create", bytes: 300 };
+    for (const ev of [delta("I'll make an artifac"), progress, call, delta("t:"), delta("\n\n"), delta("Done \u{1F600} ok")]) {
+      s = chatReducer(s, { kind: "event", event: ev, at: 0 });
+    }
+    expect(s.messages[1]?.content).toEqual([{ type: "text", text: "I'll make an artifact:\n\nDone \u{1F600} ok" }]);
+  });
+
   it("buffers events that arrive before the turn is announced", () => {
     let s = chatReducer(opened, { kind: "sending" });
     s = chatReducer(s, { kind: "event", event: delta("early "), at: 0 });
