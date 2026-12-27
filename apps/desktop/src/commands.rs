@@ -220,6 +220,61 @@ pub async fn performance_disk(state: AppStateRef<'_>) -> IpcResult<crate::perfor
     .await
 }
 
+/// The chat models held in memory now (an estimate of what each takes; see `LoadedChatModel`).
+#[tauri::command]
+pub async fn performance_loaded_models(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::local::LoadedChatModel>> {
+    Ok(match state.models.local.as_ref() {
+        Some(local) => local.loaded_chat_models().await,
+        None => vec![],
+    })
+}
+
+/// The computer's graphics devices with their total and free memory.
+#[tauri::command]
+pub async fn performance_gpus(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<dn_inference::llamacpp::DeviceInfo>> {
+    blocking(&state, |_| {
+        crate::local::gpu_devices().map_err(|e| match e {
+            dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+                IpcError::new("gpus_unavailable", user_message)
+            }
+            _ => IpcError::new(
+                "gpus_unavailable",
+                "The computer's graphics devices couldn't be listed.",
+            ),
+        })
+    })
+    .await
+}
+
+/// Takes a chat model out of memory. It is loaded again by the next message to it.
+#[tauri::command]
+pub async fn performance_unload(state: AppStateRef<'_>, id: String) -> IpcResult<()> {
+    use crate::local::UnloadError;
+    let Some(local) = state.models.local.as_ref() else {
+        return Err(IpcError::new(
+            "not_loaded",
+            UnloadError::NotLoaded.to_string(),
+        ));
+    };
+    local.unload_chat(&id).await.map_err(unload_error)
+}
+
+/// What the window is told when a model can't be unloaded: a code to act on and the message
+/// as plain text.
+fn unload_error(e: crate::local::UnloadError) -> IpcError {
+    use crate::local::UnloadError;
+    let code = match e {
+        UnloadError::NotLoaded => "not_loaded",
+        UnloadError::Busy { .. } => "busy",
+        UnloadError::Loading => "loading",
+    };
+    IpcError::new(code, e.to_string())
+}
+
 /// The Performance tab closed: stop measuring the disk.
 #[tauri::command]
 pub fn performance_stop() {
@@ -2956,6 +3011,27 @@ mod tests {
             }
         }
         assert!(!text.contains("hidden"));
+    }
+
+    #[test]
+    fn each_way_an_unload_can_fail_has_a_code_and_a_plain_message() {
+        use crate::local::UnloadError;
+        let e = unload_error(UnloadError::Busy {
+            name: "Qwen".into(),
+        });
+        assert_eq!(e.code, "busy");
+        assert!(e.message.contains("Qwen") && e.message.contains("Stop the answer"));
+        let e = unload_error(UnloadError::Loading);
+        assert_eq!(e.code, "loading");
+        assert_eq!(
+            e.message,
+            "A model is loading or unloading. Try again in a moment."
+        );
+        let e = unload_error(UnloadError::NotLoaded);
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            ("not_loaded", "That model isn't loaded.")
+        );
     }
 
     #[test]

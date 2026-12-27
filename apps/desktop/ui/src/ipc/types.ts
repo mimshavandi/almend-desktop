@@ -1315,6 +1315,31 @@ export interface PerformanceSample {
   battery_unreadable: boolean;
 }
 
+/** A chat model held in memory. Weights and cache sizes are estimates. */
+export interface LoadedChatModel {
+  id: string;
+  name: string;
+  quant: string | null;
+  weights_bytes: number;
+  /** 0: not known. */
+  kv_bytes: number;
+  n_ctx: number;
+  placement: "gpu" | "cpu" | "split";
+  last_used_unix_ms: number;
+  /** An answer is being written with it now. */
+  in_use: boolean;
+}
+
+/** A graphics (or other compute) device and its memory, in bytes. */
+export interface GpuDevice {
+  name: string;
+  description: string;
+  backend: string;
+  kind: "cpu" | "gpu" | "igpu" | "accel" | "unknown";
+  memory_total: number;
+  memory_free: number;
+}
+
 export interface PerformanceDisk {
   models_bytes: number;
   /** Chats, projects, files, artifacts, memory and the search index. */

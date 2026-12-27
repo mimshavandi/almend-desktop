@@ -1,14 +1,17 @@
 // Settings › Performance: what this computer is and how much of it Almend is using. Measured
 // only while this tab is open (a reading every two seconds) and never sent anywhere.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Api } from "../ipc/commands";
-import type { PerformanceBattery, PerformanceDisk, PerformanceMachine, PerformanceSample } from "../ipc/types";
+import type { GpuDevice, LoadedChatModel, PerformanceBattery, PerformanceDisk, PerformanceMachine, PerformanceSample } from "../ipc/types";
+import { lastAnswerSpeed, subscribeSpeed } from "../state/speed";
 import { Badge, Button, InlineMessage, Skeleton } from "./primitives";
 
 /** How often Almend is measured while the tab is open. */
 export const SAMPLE_EVERY_MS = 2000;
 /** Readings kept for the small charts (one minute). */
 const HISTORY = 30;
+/** The graphics devices are asked about every this many readings (10 seconds). */
+const GPU_EVERY = 5;
 
 const GIB = 2 ** 30;
 
@@ -60,6 +63,21 @@ function Spark({ values, max }: { values: number[]; max: number }) {
   );
 }
 
+const PLACEMENT = { gpu: "On the graphics card", cpu: "On the processor", split: "Split between graphics and processor" } as const;
+
+/** The device models run on: the biggest graphics device, shared or its own. */
+export function mainGpu(devices: GpuDevice[]): GpuDevice | null {
+  const gpus = devices.filter((d) => d.kind === "gpu" || d.kind === "igpu");
+  return gpus.reduce<GpuDevice | null>((best, d) => (best === null || d.memory_total > best.memory_total ? d : best), null);
+}
+
+function ago(ms: number, now: number): string {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
@@ -79,6 +97,16 @@ export function PerformancePage({ api }: { api: Api }) {
   const [machineFailed, setMachineFailed] = useState(false);
   const [diskFailed, setDiskFailed] = useState(false);
   const inFlight = useRef(false);
+  const [models, setModels] = useState<LoadedChatModel[] | null>(null);
+  const [modelsFailed, setModelsFailed] = useState(false);
+  const [modelsWaiting, setModelsWaiting] = useState(false);
+  const modelsInFlight = useRef(false);
+  const [gpus, setGpus] = useState<GpuDevice[] | null>(null);
+  const [gpusFailed, setGpusFailed] = useState(false);
+  const [gpuUsed, setGpuUsed] = useState<number[]>([]);
+  const [unloadError, setUnloadError] = useState<string | null>(null);
+  const [unloading, setUnloading] = useState<string | null>(null);
+  const speed = useSyncExternalStore(subscribeSpeed, lastAnswerSpeed);
   const alive = useRef(true);
 
   const readSample = useCallback(async () => {
@@ -105,6 +133,60 @@ export function PerformancePage({ api }: { api: Api }) {
     }
   }, [api]);
 
+  const readModels = useCallback(async () => {
+    // The app answers only when no model is being loaded, so a slow answer means one is.
+    // One question at a time: a reading still waiting isn't asked again.
+    if (modelsInFlight.current) {
+      if (alive.current) setModelsWaiting(true);
+      return;
+    }
+    modelsInFlight.current = true;
+    try {
+      const m = await api.performanceLoadedModels();
+      if (!alive.current) return;
+      setModels(m);
+      setModelsFailed(false);
+    } catch {
+      if (alive.current) setModelsFailed(true);
+    } finally {
+      modelsInFlight.current = false;
+      if (alive.current) setModelsWaiting(false);
+    }
+  }, [api]);
+
+  const readGpus = useCallback(async () => {
+    try {
+      const g = await api.performanceGpus();
+      if (!alive.current) return;
+      setGpus(g);
+      setGpusFailed(false);
+      const main = mainGpu(g);
+      if (main !== null) setGpuUsed((h) => [...h, main.memory_total - main.memory_free].slice(-HISTORY));
+    } catch {
+      if (alive.current) setGpusFailed(true);
+    }
+  }, [api]);
+
+  const unload = useCallback(
+    async (id: string) => {
+      setUnloading(id);
+      setUnloadError(null);
+      try {
+        await api.performanceUnload(id);
+      } catch (e) {
+        // The reason, as the app words it: a reply is running, or a model is loading.
+        if (alive.current) setUnloadError(e instanceof Error ? e.message : (e as { message?: string }).message ?? "Couldn't unload the model.");
+      } finally {
+        if (alive.current) {
+          setUnloading(null);
+          void readModels();
+          void readGpus();
+        }
+      }
+    },
+    [api, readModels, readGpus],
+  );
+
   const loadStatic = useCallback(async () => {
     setMachineFailed(false);
     setDiskFailed(false);
@@ -122,16 +204,23 @@ export function PerformancePage({ api }: { api: Api }) {
     alive.current = true;
     void loadStatic();
     void readSample();
+    void readModels();
+    void readGpus();
+    let tick = 0;
     // Only while the tab is open and showing: a hidden window isn't measured.
     const id = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void readSample();
+      if (document.visibilityState === "hidden") return;
+      tick += 1;
+      void readSample();
+      void readModels();
+      if (tick % GPU_EVERY === 0) void readGpus();
     }, SAMPLE_EVERY_MS);
     return () => {
       alive.current = false;
       window.clearInterval(id);
       void api.performanceStop().catch(() => undefined);
     };
-  }, [api, loadStatic, readSample]);
+  }, [api, loadStatic, readSample, readModels, readGpus]);
 
   const cores = machine?.cores_logical ?? null;
   const memPct = sample === null || sample.total_memory_bytes === 0 ? null : (sample.memory_bytes / sample.total_memory_bytes) * 100;
@@ -218,7 +307,87 @@ export function PerformancePage({ api }: { api: Api }) {
           </span>
           <Spark values={mem} max={Math.max(sample?.total_memory_bytes ?? 1, 1)} />
         </li>
+        <li className="perf-tile">
+          <span className="perf-label">Graphics memory</span>
+          {(() => {
+            const g = gpus === null ? null : mainGpu(gpus);
+            if (gpusFailed) return <span className="dn-help">Couldn't list the graphics devices.</span>;
+            if (g === null) {
+              return (
+                <>
+                  <span className="perf-value">—</span>
+                  <span className="dn-help">{gpus === null ? "Checking…" : "No graphics device found; models run on the processor."}</span>
+                </>
+              );
+            }
+            const used = g.memory_total - g.memory_free;
+            const u = gib(used);
+            return (
+              <>
+                <span className="perf-value">
+                  {u.n}
+                  <small> {u.unit}</small>
+                </span>
+                <span className="dn-help">
+                  in use on {g.description || g.name}, of {gibWhole(g.memory_total)} (all programs, not only Almend)
+                </span>
+                <Spark values={gpuUsed} max={Math.max(g.memory_total, 1)} />
+              </>
+            );
+          })()}
+        </li>
+        <li className="perf-tile">
+          <span className="perf-label">Speed</span>
+          <span className="perf-value">
+            {speed === null ? "—" : speed.generate.toFixed(speed.generate >= 100 ? 0 : 1)}
+            <small>{speed === null ? "" : " tokens/s"}</small>
+          </span>
+          <span className="dn-help">
+            {speed === null
+              ? "Shown after an answer from a model on this computer."
+              : `Last answer on this computer${speed.prompt === null ? "" : `, prompt read at ${Math.round(speed.prompt)} tokens/s`}`}
+          </span>
+        </li>
       </ul>
+
+      <section className="card" aria-labelledby="perf-models-h">
+        <h2 id="perf-models-h">Loaded models</h2>
+        {modelsFailed && <InlineMessage tone="error">Couldn't list the loaded models.</InlineMessage>}
+        {modelsWaiting && <p className="dn-help" role="status">A model may be loading. The list updates when it is done.</p>}
+        {unloadError !== null && <InlineMessage tone="warning">{unloadError}</InlineMessage>}
+        {/* A model appearing or leaving is announced. */}
+        <div aria-live="polite">
+        {models === null ? (
+          modelsFailed ? null : <Skeleton kind="block" />
+        ) : models.length === 0 ? (
+          <p className="dn-help">No model is loaded. One loads when you send a message to a model on this computer.</p>
+        ) : (
+          <>
+            <ul className="perf-rows">
+              {models.map((m) => (
+                <li key={m.id}>
+                  <span>
+                    <b>
+                      {m.name}
+                      {m.quant !== null ? ` · ${m.quant}` : ""}
+                    </b>
+                    <span className="dn-help">
+                      {PLACEMENT[m.placement]} · weights about {diskBytes(m.weights_bytes)}
+                      {m.kv_bytes > 0 ? `, cache about ${diskBytes(m.kv_bytes)}` : ""} · context {m.n_ctx.toLocaleString("en-US")} ·{" "}
+                      {m.in_use ? "answering now" : `used ${ago(m.last_used_unix_ms, Date.now())}`}
+                    </span>
+                  </span>
+                  <Button variant="secondary" aria-label={`Unload ${m.name}`} disabled={unloading !== null} onClick={() => void unload(m.id)}>
+                    {unloading === m.id ? "Unloading…" : "Unload"}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <p className="dn-help">Sizes are estimates. An unloaded model loads again when you next message it.</p>
+          </>
+        )}
+        </div>
+      </section>
 
       <section className="card" aria-labelledby="perf-disk-h">
         <h2 id="perf-disk-h">Disk used by Almend</h2>

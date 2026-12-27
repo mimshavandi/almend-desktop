@@ -76,6 +76,7 @@ import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { StartActions } from "./StartGate";
+import { noteAnswerSpeed } from "../state/speed";
 
 type View =
   | { kind: "chat" }
@@ -925,6 +926,7 @@ function Shell({
         return;
       }
       dispatch({ kind: "event", event, at: Date.now() });
+      if (event.type === "done") noteAnswerSpeed(event.usage);
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
