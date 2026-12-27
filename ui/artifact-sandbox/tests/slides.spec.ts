@@ -42,6 +42,17 @@ test.describe("a deck is drawn as escaped slides", () => {
     expect(html).not.toContain("20 minutes");
   });
 
+  test("a chart with values too close for their size is drawn, not looped over forever", () => {
+    // Adding a tick step to such a value rounds back to it; the axis must still end.
+    const line = { type: "line", alt: "Flat", categories: ["a", "b"], series: [{ name: "n", values: [1, 1.0000000000000002] }] };
+    const scatter = { type: "scatter", alt: "Far out", series: [{ name: "n", points: [[1e17, 1e17], [1e17 + 32, 1e17 + 32]] }] };
+    for (const chart of [line, scatter]) {
+      const { html } = drawSlides(deck({ slides: [{ id: "s1", layout: "content", title: "T", chart }] }));
+      expect(html).toContain("<svg ");
+      expect(html.length).toBeLessThan(100_000);
+    }
+  });
+
   test("hostile text in every place stays text", () => {
     const EVIL = `<script>alert(1)</script><img src=x onerror=alert(1)>"'&`;
     const evil = (v: unknown): unknown =>

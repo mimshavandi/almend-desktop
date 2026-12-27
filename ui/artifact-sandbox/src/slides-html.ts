@@ -269,15 +269,24 @@ function paint(t: SlideTheme, i: number, as: "fill" | "stroke"): string {
 
 /** Evenly spaced round values covering [lo, hi]. */
 function ticks(lo: number, hi: number): number[] {
-  if (lo === hi) [lo, hi] = lo === 0 ? [0, 1] : [Math.min(0, lo), Math.max(0, hi)];
+  // A range too small for the numbers' size is drawn as one value: adding such a step can round
+  // back to the same number, and a loop over it would never end.
+  if (hi - lo <= Math.max(Math.abs(lo), Math.abs(hi)) * 1e-9) {
+    [lo, hi] = lo === 0 && hi === 0 ? [0, 1] : [Math.min(0, lo), Math.max(0, hi)];
+  }
   const raw = (hi - lo) / 5;
   const mag = 10 ** Math.floor(Math.log10(raw));
   const f = raw / mag;
   const step = (f >= 7.5 ? 10 : f >= 3.5 ? 5 : f >= 1.5 ? 2 : 1) * mag;
+  const start = Math.floor(lo / step) * step;
+  // At most a dozen ticks by construction; counted, not stepped, so rounding can't stall it.
+  const n = Math.min(MAX_TICKS, Math.round((Math.ceil(hi / step) * step - start) / step));
   const out: number[] = [];
-  for (let v = Math.floor(lo / step) * step; v <= Math.ceil(hi / step) * step + step / 2; v += step) out.push(Number(v.toPrecision(12)));
+  for (let k = 0; k <= n; k++) out.push(Number((start + k * step).toPrecision(12)));
   return out;
 }
+
+const MAX_TICKS = 12;
 
 const r1 = (n: number): string => String(Math.round(n * 10) / 10);
 /** A rough width of a label, for room and rotation (the SVG can't measure). */
