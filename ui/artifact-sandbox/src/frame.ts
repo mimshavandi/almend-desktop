@@ -147,7 +147,6 @@ export class ArtifactFrame implements FrameLike {
     iframe.setAttribute("sandbox", SANDBOX);
     iframe.setAttribute("allow", "fullscreen");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");
     iframe.setAttribute("data-testid", "artifact-frame");
     iframe.style.cssText = `display:block;width:100%;border:0;height:${this.opts.minHeight ?? 160}px`;

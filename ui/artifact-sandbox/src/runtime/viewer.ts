@@ -52,11 +52,13 @@ html.dn-vw-on, html.dn-vw-on body { margin: 0; height: 100%; overflow: hidden; b
 `;
 
 function naturalSize(svg: SVGSVGElement): { w: number; h: number } {
+  // Its own size in pixels when it gives one (not a percentage), else its viewBox, else its box.
+  const px = (a: string): number => (/^\s*[\d.]+(px)?\s*$/.test(svg.getAttribute(a) ?? "") ? Number.parseFloat(svg.getAttribute(a) as string) : 0);
+  const w = px("width");
+  const h = px("height");
+  if (w > 0 && h > 0) return { w, h };
   const vb = svg.viewBox.baseVal;
   if (vb && vb.width > 0 && vb.height > 0) return { w: vb.width, h: vb.height };
-  const w = Number.parseFloat(svg.getAttribute("width") ?? "");
-  const h = Number.parseFloat(svg.getAttribute("height") ?? "");
-  if (w > 0 && h > 0) return { w, h };
   const b = svg.getBBox();
   return { w: Math.max(1, b.width), h: Math.max(1, b.height) };
 }
@@ -83,9 +85,11 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const { w, h } = naturalSize(svg);
   const minText = smallestText(svg);
+  // Given a viewBox it scales to the size set here; without one it needs the box it draws in.
+  if (!svg.hasAttribute("viewBox")) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.setAttribute("width", String(w));
   svg.setAttribute("height", String(h));
-  svg.removeAttribute("style");
+  for (const p of ["width", "height", "max-width", "max-height", "min-width", "min-height"]) svg.style.removeProperty(p);
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
 
@@ -135,6 +139,8 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
     minScale: MIN_SCALE,
     origin: "0 0",
     cursor: "grab",
+    // Drag from anywhere on the pane, not only from the diagram.
+    canvas: true,
     // Off by default: every call below says whether it animates, and fit-on-open never does.
     animate: false,
     duration: 150,
@@ -220,7 +226,10 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   }
 
   stage.addEventListener("panzoomchange", update);
-  stage.addEventListener("panzoomstart", () => { touched = true; });
+  // A change that came from the person (drag, wheel) stops the refit on resize; a plain click does not.
+  stage.addEventListener("panzoomchange", (e) => {
+    if ((e as CustomEvent<{ originalEvent?: unknown }>).detail?.originalEvent) touched = true;
+  });
   // Ctrl or ⌘ with the wheel (and a trackpad pinch, which arrives the same way) zooms about the
   // pointer; a plain wheel does nothing here, so the page or chat around keeps scrolling.
   view.addEventListener("wheel", (e) => {

@@ -118,3 +118,41 @@ test("mermaid is drawn in the viewer, with plain SVG labels (no HTML inside the 
   expect(await f.locator(".dn-vw-stage foreignObject").count()).toBe(0);
   expect(await f.locator(".dn-vw-stage img").count()).toBe(0);
 });
+
+test("the frame is allowed full screen, so the button shows", async ({ page, browserName }) => {
+  test.skip(browserName === "webkit", "WebKit has no element fullscreen in headless runs");
+  await openDemo(page);
+  await show(page, { kind: "svg" }, small);
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  await expect(page.getByTestId("artifact-frame")).toHaveAttribute("allow", "fullscreen");
+  await expect(f.getByRole("button", { name: "Full screen" })).toBeVisible();
+});
+
+test("a drag that starts on empty space pans, and a plain click does not stop the refit", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, big);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBe(1);
+  await page.waitForTimeout(300);
+  const x = async (): Promise<number> => (await f.locator(".dn-vw-stage svg").boundingBox())!.x;
+  const before = await x();
+  const view = (await f.locator(".dn-vw-view").boundingBox())!;
+  const sx = view.x + view.width - 30;
+  const sy = view.y + 30;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  await page.mouse.move(sx - 80, sy, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round(before - (await x()))).toBe(80);
+});
+
+test("an svg with a pixel size keeps it, and a style on the root svg is kept", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="300" height="300" style="background:rgb(1, 2, 3)"><circle cx="50" cy="50" r="40"/></svg>');
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  const box = (await f.locator(".dn-vw-stage svg").boundingBox())!;
+  expect(Math.round(box.width)).toBe(300);
+  expect(await f.locator(".dn-vw-stage svg").evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(1, 2, 3)");
+});
