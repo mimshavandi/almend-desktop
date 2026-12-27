@@ -516,6 +516,16 @@ fn truncate(text: &str) -> String {
     cut
 }
 
+/// A result too big to be worth keeping whole is cut before it is queued, so a huge reply
+/// isn't held (and copied on each retry) until the writer gets to it.
+pub(crate) fn bound_output(v: serde_json::Value) -> serde_json::Value {
+    let text = v.to_string();
+    if text.len() <= 4 * MAX_RESULT_BYTES {
+        return v;
+    }
+    serde_json::Value::String(truncate_result(&text))
+}
+
 /// `text` cut at [`MAX_RESULT_BYTES`] on a character boundary, with the cut said.
 fn truncate_result(text: &str) -> String {
     if text.len() <= MAX_RESULT_BYTES {
@@ -1511,6 +1521,17 @@ mod tests {
             .unwrap();
         assert!(kept.ends_with(CUT_MARKER));
         assert!(kept.len() <= MAX_RESULT_BYTES + CUT_MARKER.len());
+    }
+
+    #[test]
+    fn a_huge_result_is_cut_before_it_is_queued_and_a_small_one_is_left_alone() {
+        let small = serde_json::json!({"a": 1});
+        assert_eq!(bound_output(small.clone()), small);
+        let huge = serde_json::json!({"t": "x".repeat(10 * MAX_RESULT_BYTES)});
+        let cut = bound_output(huge);
+        let text = cut.as_str().expect("a string once cut");
+        assert!(text.len() <= MAX_RESULT_BYTES + CUT_MARKER.len());
+        assert!(text.ends_with(CUT_MARKER));
     }
 
     #[test]

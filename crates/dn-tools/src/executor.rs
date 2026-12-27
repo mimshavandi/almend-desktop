@@ -1661,12 +1661,16 @@ impl Executor {
         };
         // What the tool returned, with the server's own secrets taken out (the same rule as the
         // arguments: unknown secrets keep nothing). Never for an incognito chat.
+        let output_origins = result
+            .as_ref()
+            .map(|done| done.output.origins.clone())
+            .unwrap_or_default();
         let output = match result {
             Ok(done) if !ctx.incognito => {
-                let value = serde_json::json!({
+                let value = activity::bound_output(serde_json::json!({
                     "content": done.output.content,
                     "structured_content": done.output.structured_content,
-                });
+                }));
                 match (&trace.cap, self.client(&server_id)) {
                     (None, _) => None,
                     (Some(_), Some(c)) => c.scrub_value(value),
@@ -1701,7 +1705,9 @@ impl Executor {
             outcome,
             reason,
             arguments,
-            origins: ctx.origins.clone(),
+            // What the result itself carries counts too: a tool can return a data-ruled
+            // service's content without being that service's server.
+            origins: ctx.origins.union(&output_origins),
             via_device: ctx.via_device.clone(),
             ledger_key: trace.ledger_key.clone(),
             output,
