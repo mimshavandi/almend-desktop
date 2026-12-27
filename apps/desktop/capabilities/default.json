@@ -207,6 +207,8 @@
     "allow-list-artifacts",
     "allow-get-artifact",
     "allow-rollback-artifact",
+    "allow-save-artifact-repair",
+    "allow-send-repair-message",
     "allow-list-all-artifacts",
     "allow-rename-artifact",
     "allow-delete-artifact",
