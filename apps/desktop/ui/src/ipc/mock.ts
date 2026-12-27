@@ -2273,6 +2273,7 @@ export function createMockApi(): Api {
       return null;
     },
     // The browser mock has no save dialog: it behaves as if the person closed it.
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async (cid, aid) => {
       findArtifact(cid, aid);
       return { status: "cancelled", made_safe: false };

@@ -767,6 +767,9 @@ pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if tool == crate::blocks::TOOL_NAME {
         return Some(crate::blocks::CAPABILITY_ID.into());
     }
+    if tool == crate::file_out::TOOL_NAME {
+        return Some(crate::file_out::CAPABILITY_ID.into());
+    }
     if let Some(c) = crate::data_tools::capability_id(tool) {
         return Some(c.into());
     }
@@ -804,6 +807,8 @@ pub struct RunTools {
     pub contrast: bool,
     /// Offer `show_block` (ADR-0034): a pure check; the block is drawn from the stored call.
     pub blocks: bool,
+    /// Offer `file_create` (ADR-0047): the card is drawn from the stored call.
+    pub files: Option<crate::file_out::FileTools>,
     /// `None` outside a project, or for a model without tool calls.
     pub data: Option<crate::data_tools::DataTools>,
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
@@ -983,6 +988,9 @@ impl RunTools {
         if self.blocks {
             v.push(crate::blocks::tool_spec());
         }
+        if self.files.is_some() {
+            v.push(crate::file_out::tool_spec());
+        }
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
@@ -1032,6 +1040,10 @@ impl ToolExecutor for RunTools {
         if self.blocks {
             v.push(crate::blocks::tool_spec());
         }
+        v.retain(|s| s.name != crate::file_out::TOOL_NAME);
+        if self.files.is_some() {
+            v.push(crate::file_out::tool_spec());
+        }
         // Never from another executor: only the built-in one, and only when offered.
         v.retain(|s| s.name != crate::chat_search::TOOL_NAME);
         if let Some(c) = &self.chats {
@@ -1071,6 +1083,7 @@ fn builtin_listing(name: &str) -> (&'static str, bool) {
     match name {
         n if n == dn_tools::contrast::TOOL_NAME => ("Contrast check", false),
         n if n == crate::blocks::TOOL_NAME => ("Show a chart or block", true),
+        n if n == crate::file_out::TOOL_NAME => ("Make a file", true),
         n if n == crate::chat_search::TOOL_NAME => ("Search earlier chats", true),
         n if crate::data_tools::is_data_tool(n) => ("Read a data file", true),
         _ => ("Make or change an artifact", true),
@@ -1118,6 +1131,11 @@ impl RunTools {
                     Ok(text) => ToolOutput::text(text),
                     Err(e) => ToolOutput::error(e),
                 });
+            }
+            if call.name == crate::file_out::TOOL_NAME
+                && let Some(f) = &self.files
+            {
+                return Ok(f.execute(call).await);
             }
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {

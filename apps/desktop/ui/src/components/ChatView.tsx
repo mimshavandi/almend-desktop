@@ -42,6 +42,7 @@ import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { InlineBlock, SHOW_BLOCK } from "./InlineBlock";
+import { FILE_CREATE, FileCard, FileList, fileVersions, type FileVersion } from "./FileCard";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
@@ -511,6 +512,8 @@ export function ChatView(p: Props) {
     }
   }
 
+  const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
+
   return (
     <section className="chat" aria-label="Conversation">
       <div className="messages" ref={listRef} data-testid="messages">
@@ -671,6 +674,7 @@ export function ChatView(p: Props) {
                   onChooseModel={p.onChooseModel}
                   onBlockAction={p.onBlockAction}
                   sentBlocks={p.sentBlocks}
+                  fileVersions={versionsOfFiles}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                   user={m.role === "user" ? userActions(m) : undefined}
                 />
@@ -1047,6 +1051,7 @@ export function Message({
   onChooseModel,
   onBlockAction,
   sentBlocks,
+  fileVersions: versionsOfFiles,
   switched = false,
   user,
 }: {
@@ -1077,6 +1082,8 @@ export function Message({
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
   onBlockAction?: ((messageId: Id, callId: string, action: BlockAction) => Promise<boolean>) | undefined;
+  /** The version of each file call of the chat that worked, by call id (ADR-0047). */
+  fileVersions?: ReadonlyMap<string, FileVersion> | undefined;
   sentBlocks?: SentBlock[] | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
@@ -1130,8 +1137,10 @@ export function Message({
   const isBlock = (c: { name: string; status: string }) =>
     c.name === SHOW_BLOCK && c.status === "done" && m.tool_calls.length > 0;
   const blocks = calls.filter(isBlock);
+  // A `file_create` call is drawn as a file card in every state, never as a tool card.
+  const files = calls.filter((c) => c.name === FILE_CREATE);
   const cards = orderCards<LiveToolCall>(
-    calls.filter((c) => !isBlock(c)),
+    calls.filter((c) => !isBlock(c) && c.name !== FILE_CREATE),
     artifacts,
     known,
     problems,
@@ -1194,6 +1203,21 @@ export function Message({
         <SearchSuggestions messageId={m.id} onOpenLink={onOpenLink} />
       ) : (
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
+      )}
+      {files.length > 0 && (
+        <FileList>
+          {files.map((c) => (
+            <FileCard
+              key={c.call_id}
+              args={c.arguments}
+              state={c.status === "running" ? "running" : c.status === "error" ? "error" : "done"}
+              conversationId={m.conversation_id}
+              messageId={m.id}
+              callId={c.call_id}
+              version={versionsOfFiles?.get(c.call_id)}
+            />
+          ))}
+        </FileList>
       )}
       {cards.map((c) =>
         c.kind === "problem" ? (

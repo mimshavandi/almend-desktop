@@ -21,6 +21,9 @@ pub enum RequestKind {
     FixBug,
     /// How the artifact in the chat looks: colours, fonts, spacing, layout.
     StyleChange,
+    /// A file to download (a CSV, an Excel file): `file_create` makes it (ADR-0047), so no
+    /// artifact guide is loaded.
+    MakeFile,
     /// Anything else: no guide is loaded.
     Other,
 }
@@ -42,6 +45,26 @@ const SLIDES_WORDS: &[&str] = &[
     "pitch deck",
     "slideshow",
     "powerpoint",
+];
+/// Words that name a file, not a page. Step 1 of ADR-0047 makes CSV; a request for Excel is
+/// answered with the same tool (a CSV opens in a spreadsheet program), or with a plain offer.
+const FILE_WORDS: &[&str] = &["csv", "xlsx", "excel", "spreadsheet file"];
+/// Words that make a request about an app that uses a file, not about the file.
+const APP_WORDS: &[&str] = &[
+    "app",
+    "tool",
+    "tracker",
+    "calculator",
+    "dashboard",
+    "game",
+    "website",
+    "page",
+    "import",
+    "upload",
+    "viewer",
+    "reader",
+    "parse",
+    "button",
 ];
 const MAKE_VERBS: &[&str] = &[
     "make", "create", "build", "write", "design", "prepare", "draft",
@@ -222,6 +245,10 @@ pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
             return RequestKind::FixBug;
         }
     }
+    // A file to download, not a page that makes one.
+    if has(&text, FILE_WORDS) && !has(&text, APP_WORDS) {
+        return RequestKind::MakeFile;
+    }
     // Before documents: "a presentation for the board report" is a deck.
     if (has(&text, SLIDES_WORDS) || asks_for_presentation(&text)) && !has(&text, &["html"]) {
         return RequestKind::BuildSlides;
@@ -247,7 +274,7 @@ pub fn guide_for(kind: RequestKind) -> Option<&'static str> {
         RequestKind::BuildDoc => Some(GUIDE_DOC),
         RequestKind::BuildSlides => Some(GUIDE_SLIDES),
         RequestKind::FixBug => Some(GUIDE_FIX),
-        RequestKind::Other => None,
+        RequestKind::MakeFile | RequestKind::Other => None,
     }
 }
 
@@ -264,6 +291,34 @@ pub fn preload_text(name: &str, guide: &str) -> String {
 mod tests {
     use super::*;
     use RequestKind::*;
+
+    #[test]
+    fn a_request_for_a_file_loads_no_artifact_guide_but_an_app_that_uses_one_does() {
+        let cases = [
+            ("Make me a CSV of the planets.", false, MakeFile),
+            (
+                "Make me an Excel file of my December expenses.",
+                false,
+                MakeFile,
+            ),
+            ("I meant an Excel sheet", true, MakeFile),
+            (
+                "Make me a budget tracker that exports to Excel.",
+                false,
+                BuildReact,
+            ),
+            ("Add a CSV export button to it", true, FixBug),
+            (
+                "Build an app that imports a csv and charts it",
+                false,
+                BuildReact,
+            ),
+        ];
+        for (ask, has_artifact, want) in cases {
+            assert_eq!(classify(ask, has_artifact), want, "{ask}");
+        }
+        assert_eq!(guide_for(MakeFile), None);
+    }
 
     #[test]
     fn requests_are_sorted_by_what_they_ask_for() {

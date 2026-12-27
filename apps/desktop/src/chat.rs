@@ -1386,6 +1386,13 @@ fn start(
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     let blocks = crate::blocks::offered(&state, mode, &model, skill.as_deref());
+    let files = crate::file_out::offered(&state, mode, skill.as_deref()).then(|| {
+        crate::file_out::FileTools {
+            state: Arc::clone(&state),
+            conversation_id,
+            made: Default::default(),
+        }
+    });
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
     // tool result's origins. Everything the run writes inherits them.
     let gate = crate::artifacts::OriginGate {
@@ -1412,6 +1419,7 @@ fn start(
             gate: Some(gate),
             contrast,
             blocks,
+            files,
             artifacts: (mode == ArtifactMode::Tools).then(|| ArtifactTools {
                 state: Arc::clone(&state),
                 conversation_id,
@@ -5184,6 +5192,7 @@ mod tests {
             artifacts: None,
             contrast,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: None,
@@ -5209,6 +5218,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: None,
@@ -5281,6 +5291,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             blocks: false,
+            files: None,
             data: None,
             chats: None,
             activity: Some(Arc::clone(&exec)),
@@ -6958,6 +6969,21 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         turn(&st, conv.id, "hi").await;
         assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"show_block".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_create_is_offered_with_the_artifact_tools_and_to_a_model_without_tools_never() {
+        let rec = Arc::new(Recorder::default());
+        let st = artifact_state("local:scripted", rec.clone(), true);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "hi").await;
+        let names = tool_names(&rec.requests.lock().unwrap()[0]);
+        assert!(names.contains(&"file_create".to_string()));
+        let rec = Arc::new(Recorder::default());
+        let st = artifact_state("local:scripted", rec.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "hi").await;
+        assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"file_create".to_string()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

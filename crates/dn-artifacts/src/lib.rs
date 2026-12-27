@@ -11,6 +11,7 @@ pub mod context;
 pub mod design;
 pub mod doc;
 pub mod error;
+pub mod file_out;
 pub mod files;
 pub mod guidance;
 mod matching;
