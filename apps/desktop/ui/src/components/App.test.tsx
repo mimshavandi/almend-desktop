@@ -305,6 +305,7 @@ function fakeApi() {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
     knowledgeStatus: async () => ({ setup: false, model: null, embedding: null }),
     titlebarDoubleClick: async () => null,
     knowledgeDownload: async () => null,
@@ -5641,5 +5642,102 @@ describe("KeychainNotice (#200)", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
     expect(checkKeys).toHaveBeenCalledTimes(1);
     expect(onCatalog).toHaveBeenCalledWith(answered);
+  });
+});
+
+describe("Search opens a message (#1718)", () => {
+  const chord = (key: string) => fireEvent.keyDown(window, { key, metaKey: true, ctrlKey: true });
+  const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+    id,
+    conversation_id: "c1",
+    role,
+    content: [{ type: "text", text }],
+    tool_calls: [],
+    tool_call_id: null,
+    model: null,
+    status: "complete",
+    finish_reason: null,
+    error: null,
+    created_at: 0,
+    updated_at: 0,
+  });
+  const hit = (message_id: string) => ({
+    conversation_id: "c1",
+    message_id,
+    chat_title: "Garden plan",
+    project: null,
+    from_person: true,
+    snippet: "Which tomato varieties?",
+    at: 0,
+  });
+
+  async function openFromSearch(messageId: string) {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "Cherry tomato.")]);
+    api.searchMessages = async () => ({ messages: [hit(messageId)], files: [], meanings: false });
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    chord("k");
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+  }
+  const marked = () => [...document.querySelectorAll('[data-found="true"]')].map((e) => e.getAttribute("data-message-id"));
+
+  it("opens the chat with that message highlighted and a pill; Esc clears both", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("Found by search: tomato");
+    expect(screen.getByText("Showing the message found by search")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("keys that belong to an open menu or dialog don't clear it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(marked()).toEqual(["m2"]);
+    } finally {
+      menu.remove();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("the pill's × clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("scrolling in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.wheel(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("a click in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.pointerDown(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("says so, and opens the chat as usual, when the message is no longer in it", async () => {
+    await openFromSearch("gone");
+    expect(await screen.findByText("That message is no longer in the chat")).toBeTruthy();
+    expect(marked()).toEqual([]);
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+    expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Garden plan");
   });
 });

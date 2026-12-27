@@ -860,6 +860,32 @@ mod tests {
         assert_eq!(p.refused(), Some(UNREADABLE));
     }
 
+    #[test]
+    fn text_before_a_call_keeps_its_last_word_however_the_chunks_fall() {
+        let call = "<tool_call>{\"name\":\"artifact_create\",\"arguments\":{}}</tool_call>";
+        let text = "For now, I'll generate a simple SVG artifact.";
+        let whole = format!("{text}\n{call}");
+        // Every way of cutting the stream in two, and in single characters.
+        for cut in 0..=whole.len() {
+            if !whole.is_char_boundary(cut) {
+                continue;
+            }
+            let ev = {
+                let mut p = TagParser::new().with_tools(true);
+                let mut out = p.push(&whole[..cut]);
+                out.extend(p.push(&whole[cut..]));
+                out.extend(p.finish());
+                out
+            };
+            assert_eq!(visible(&ev).trim_end(), text, "cut at {cut}");
+        }
+        let mut p = TagParser::new().with_tools(true);
+        let mut out: Vec<StreamEvent> =
+            whole.chars().flat_map(|c| p.push(&c.to_string())).collect();
+        out.extend(p.finish());
+        assert_eq!(visible(&out).trim_end(), text);
+    }
+
     fn visible(ev: &[StreamEvent]) -> String {
         ev.iter()
             .filter_map(|e| match e {
