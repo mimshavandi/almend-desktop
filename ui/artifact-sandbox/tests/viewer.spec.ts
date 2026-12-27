@@ -220,32 +220,64 @@ test("the zoom is one eased movement: width and position pass through values bet
   const f = frame(page);
   await expect.poll(() => scale(f)).toBeLessThan(0.5);
   await settled(f);
+  // The movement is read from the transition itself, paused and set to points along it, not
+  // sampled on animation frames: a slow renderer (WebKit on Linux in CI) draws so few frames
+  // in 150 ms that sampling can see only the start and the end.
   const r = await f.locator(".dn-vw-stage svg").evaluate(
     (e) =>
-      new Promise<{ w: number[]; x: number[] }>((done) => {
-        const w: number[] = [];
-        const x: number[] = [];
-        const t0 = performance.now();
+      new Promise<{ count: number; property: string; w: number[]; x: number[] } | string>((done) => {
+        const stage = e.closest<HTMLElement>(".dn-vw-stage")!;
+        const before = getComputedStyle(stage).transform;
         document.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!.click();
-        const tick = (): void => {
-          const b = e.getBoundingClientRect();
-          w.push(b.width);
-          x.push(b.x);
-          if (performance.now() - t0 < 500) requestAnimationFrame(tick);
-          else done({ w, x });
+        const t0 = performance.now();
+        const look = (): void => {
+          // The viewer sets the transform in an animation frame; the transition starts when
+          // the style is read after that.
+          const now = getComputedStyle(stage).transform;
+          const anims = stage.getAnimations();
+          if (now === before && anims.length === 0) {
+            if (performance.now() - t0 < 2000) requestAnimationFrame(look);
+            else done("the transform never changed");
+            return;
+          }
+          if (anims.length === 0) return done("the transform changed with no transition");
+          anims.forEach((a) => a.pause());
+          const a = anims[0]!;
+          const end = Number(a.effect!.getComputedTiming().endTime);
+          const w: number[] = [];
+          const x: number[] = [];
+          for (const k of [0, 0.25, 0.5, 0.75, 1]) {
+            a.currentTime = end * k;
+            const b = e.getBoundingClientRect();
+            w.push(b.width);
+            x.push(b.x);
+          }
+          anims.forEach((n) => n.finish());
+          done({ count: anims.length, property: (a as CSSTransition).transitionProperty, w, x });
         };
-        requestAnimationFrame(tick);
+        requestAnimationFrame(look);
       }),
   );
+  if (typeof r === "string") throw new Error(r);
+  // One transition, of the transform: scale and position move together.
+  expect(r.count).toBe(1);
+  expect(r.property).toBe("transform");
   const w0 = r.w[0]!;
   const w1 = r.w[r.w.length - 1]!;
   expect(w1).toBeGreaterThan(w0 * 1.2);
-  expect(r.w.some((v) => v > w0 * 1.02 && v < w1 * 0.98)).toBe(true);
-  const lo = Math.min(...r.x);
-  const hi = Math.max(...r.x);
+  // Every point along the way is between start and end, and the width grows at each one.
+  for (let k = 1; k < r.w.length - 1; k++) {
+    expect(r.w[k]!).toBeGreaterThan(w0 + 1);
+    expect(r.w[k]!).toBeLessThan(w1 - 1);
+    expect(r.w[k]!).toBeGreaterThan(r.w[k - 1]!);
+  }
   // The left edge moves from where it started to where it ends and never past either.
-  expect(Math.abs(r.x[r.x.length - 1]! - lo) < 1 || Math.abs(r.x[r.x.length - 1]! - hi) < 1).toBe(true);
-  expect(r.x[0]! === lo || r.x[0]! === hi || Math.abs(r.x[0]! - r.x[r.x.length - 1]!) < 400).toBe(true);
+  const lo = Math.min(r.x[0]!, r.x[r.x.length - 1]!);
+  const hi = Math.max(r.x[0]!, r.x[r.x.length - 1]!);
+  for (const v of r.x) {
+    expect(v).toBeGreaterThanOrEqual(lo - 0.5);
+    expect(v).toBeLessThanOrEqual(hi + 0.5);
+  }
 });
 
 test("with reduced motion the zoom is not animated", async ({ page }) => {
