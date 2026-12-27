@@ -21,3 +21,4 @@ Before you finish, check:
 - Body text 16 px with line height about 1.5; no sideways scrolling at 320 px.
 - Animation stops under `prefers-reduced-motion`.
 - A chart has labels or patterns and a legend, not colour alone.
+- Anything that loads has a loading, an empty and an error state.
