@@ -56,6 +56,7 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 - **A third-party tool's results are untrusted** unless the tool declares their origin as the person's own. A tool server or add-on result taints the run (§5) by default.
 - **The model never sees secrets.** A step's settings can name a connection; the host supplies its credential at call time.
 - **What a step uses.** Each step names what it depends on: the capability, the connection or account it calls through, a skill or a role ([ADR-0033](0033-roles.md)), the model, and for an `approval` step the device that asks. The host works out each one's state from the person's connections and grants, with the same preflight results as chat ([ADR-0006](0006-tools-mcp-capabilities.md)): ready, not connected (`needs_connection`), needs sign-in (an expired connection), or not allowed yet (`scope_missing`, such as a mail connection that may read but not send). The state is shown, never guessed by a model.
+- **The role a step acts as** ([ADR-0033](0033-roles.md)) is shown with the rest. A step that calls a tool or a model acts as one role, with that role's job description and its `allowed-tools`. The step's effective tools are the flow's permissions ∩ the role's `allowed-tools` ∩ the skill's, as in chat, so **the alternatives listed for a step are only those the role allows**; the others are listed as "not allowed for this role", with the choice of another role. The person can choose another role or make a new one, which opens the existing role editor. A model may propose one of the person's existing roles for a step, and never makes a role or widens one's `allowed-tools`.
 - **A step's contract** is its input schema, the fields of its output that later steps refer to, and its tier. Something else can do a step only if it meets that contract. The host lists the alternatives that do, from what is connected and from the catalogue, and lists the ones that don't with the reason ("gives back no link, and step 7 needs one"). Replacing or removing a step that a later step depends on is refused with the step and the reason.
 
 ### 3. Triggers, in build order
@@ -76,7 +77,7 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 
 ### 4. Describe, then review
 
-1. **Describe.** The person writes what they want in the Automations screen ("Every weekday at 8, summarise new mail from Ana and Ben and send the summary to me"), or asks for an automation in a chat. The text must be **the person's own**. A description is never taken from an email, a message, a document, a page or a tool result. **Building a flow is a screen action, never a tool a model can call:** a chat offers "Make this an automation", which opens this screen with only the text the person typed in that message, for them to edit.
+1. **Describe.** The person writes what they want in the Automations screen ("Every weekday at 8, summarise new mail from Ana and Ben and send the summary to me"), or asks for an automation in a chat. The text must be **the person's own**. A description is never taken from an email, a message, a document, a page or a tool result. **Building a flow is a screen action, never a tool a model can call:** a chat offers "Make this an automation", which opens this screen with only the text the person typed in that message, for them to edit. Drafts made from a chat, an artifact or an Activity row are in §10.
 2. **The model proposes a graph** as a **list of typed edits** against the current graph: add a step, remove a step, connect, disconnect, change a step's settings, plus a one-paragraph summary. The model sees only the description, the current graph and the **step catalogue** (each type's name, schema and tier). It sees **no** mail, files or other content while building. The person's chosen model is used, local by default. (Ported contract: the flow planner in `mimshavandi/almend-reference@1042945e53ff3437db5560c74c116074bdaf9610:source/apps/agents-service/app/domains/agents/chat_cromwell/skills/flow.plan/skill.yaml`, which returns ordered graph mutations and a summary; the design only, not its code or prompt.)
    The model may only pick what is already connected or in the catalogue. It **never adds a connection, signs in, or widens a permission**: a step that needs something missing is proposed with that need shown as a gap (below).
 3. **The host validates every edit:** known step types only, schemas that match across edges, references that resolve, no cycles, the limits of §5. An invalid proposal is shown with what is wrong and is never applied in part.
@@ -92,7 +93,7 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 6. **Turning it on is a separate step** that shows the permissions (§5) and asks the person to choose, per step, what may run without asking. A new or imported flow is always **off** until then.
 7. **A new version asks for review again before it runs** when it adds a step above `read`, a destination or a permission, **or changes any edge, reference, branch or `decide` output that feeds a step allowed to run without asking.** Moving a step on the diagram or rewording a note does not.
 
-**A delegate add-on can suggest an automation** when it notices something done repeatedly. A suggestion opens this review with the description pre-filled and marked as the delegate's, with what it was based on. It is never saved or turned on by the delegate.
+**A delegate add-on can suggest an automation** when it notices something done repeatedly (§10.4). A suggestion opens this review with the description pre-filled and marked as the delegate's, with what it was based on. It is never saved or turned on by the delegate.
 
 ### 5. Unattended runs
 
@@ -139,7 +140,7 @@ Every step type is registered with: an id, its input and output schemas, a **ris
 - **The diagram is drawn with React Flow** (`@xyflow/react`, MIT), if the size check in the first phase confirms it. Checked on 2026-12-27: the package is MIT, the current major version is 13 (13.1.0), and its paid offer adds examples and support, not features, so nothing paid is needed. Its size is not yet measured from a primary source; it is measured in our own build in phase 0 and loaded only on the Automations screen. The library's attribution link stays visible unless the owner decides otherwise (question 6). The dependency is added to `docs/dependencies.md` with the lead's approval.
 - **Layout is automatic and top to bottom,** with our own small layered layout for these graphs. No layout library unless the first phase shows it is needed.
 - **The step list is the accessible view,** complete on its own: everything can be read, added, edited, connected and reordered from the keyboard and with a screen reader there. The diagram is the visual view of the same graph.
-- **Drawn with the design system** ([ADR-0010](0010-design-system.md)): tokens for every colour, both themes. The screens go to the Design System for the owner's approval before they are built: the first run, the empty describe page, the list, the diagram, describe-a-flow with what each step uses and the ready check, choosing what a step uses, building again, the first-run review and run history.
+- **Drawn with the design system** ([ADR-0010](0010-design-system.md)): tokens for every colour, both themes. The screens go to the Design System for the owner's approval before they are built: the first run, the empty describe page, the list, the diagram, describe-a-flow with what each step uses (the role included) and the ready check, choosing what a step uses, building again, the first-run review and run history; the draft card in a chat, "Make this repeat", results in a thread, versions, the delegate's answer choice, a delegate decision in the run history and Activity, the examples in Memory, and the delegate's suggestions.
 
 ### 9. What is reused from earlier work
 
@@ -149,6 +150,40 @@ Demios Flow's **design** is carried over, not its code (it is Python with messag
 - a registry of step types with schemas;
 - a record per step of every run;
 - the flow builder's contract: the model returns an ordered list of graph edits and a summary, applied by the host, plus a test run with per-step results (cited in §4).
+
+### 10. Drafts from where the work happens, versions, and a delegate that decides (#1714, #1715)
+
+**10.1 One rule for every draft.** However a draft starts, it is built by the host, opens the review of §4 and is **never saved or turned on by a model or an add-on**. Its words and destinations come only from:
+- what **the person** typed;
+- the **tool-action record** of the chat or run it starts from: which tools were called, with which arguments, and the destinations the person typed or approved in that call.
+
+Nothing in a draft is taken from content that a tool read (a mail, a page, an issue, a file, a run's output). A destination that came from anywhere else is shown as **unconfirmed**, and the person confirms it one by one (§4.4). A draft that would need a missing connection or permission shows it as a gap (§4.2); a draft never adds either.
+
+**10.2 Where drafts start.**
+- **In a chat.** When the person asks for it to repeat ("do this every Monday", "automate this"), the chat shows a **draft card**: the steps, what each uses with its state, and a ready / needs-fixing summary. The card is an inline block ([ADR-0034](0034-inline-blocks-a2ui.md)) filled by the host from the rule above; the model can offer it and nothing more. **Open in the editor** opens the review with everything filled in.
+- **"Make this repeat"** in the actions of a chat answer, an artifact ("refresh it on a schedule") and a row in Settings › Activity. Each opens a draft filled from that item by the rule above: an answer gives its messages and calls, an artifact the way it was made, an Activity row its one call.
+- **Results in a thread.** A flow may post its output to a chat thread of its own on this device (a built-in `tool` step, tier `low`). In that thread, the person can write "change it to …": that message is a description (§4.1), and the result is an edit list shown as the same diff as building again. **The run's output in the thread is content, never a description**, and is not passed to the model that builds the edits.
+
+**10.3 Versions.** Every saved change is a version, with who made it (the person, or "built from your words") and a one-line summary. "Change it in words" shows the steps it touches before and after, side by side, and says what stays the same. The person's own changes are kept unless they accept the replacement (§4.4). **Restore** makes a new version from an old one; the new version is off until it is reviewed, like an imported flow.
+
+**10.4 A delegate add-on: reading, suggesting, deciding.** A delegate add-on ([ADR-0013](0013-plugin-api.md), an add-on acting for the person) may get three more powers here. Each is off until the person turns it on.
+
+- **Reading, to suggest.** It may read the flows, their versions and edits, run records (times, steps, outcomes) and the person's approval answers. It does **not** read the content that runs read or wrote. Its suggestions ("combine these two", "brief you before Friday's review") open drafts under 10.1, marked as the delegate's with what they were based on. At most one suggestion a day in chat; each can be dismissed or turned off. It never edits a flow, turns one on, or widens anything.
+- **Learning from the person.** It learns only from the person's own approvals, refusals and edits to drafts. These are kept as **examples in Memory**, which the person can see, delete one by one and switch off. **It never learns from its own decisions, from runs no one watched, from incognito chats, or from content written by others.** This keeps it from teaching itself, and keeps a sender from training it.
+- **Deciding.** A third answer beside **Ask me** and **Run without asking**: **Let the delegate decide**, per step. When a held call comes, the delegate answers only when it is confident from matching examples. Otherwise it asks the person, as Ask me would. Each decision is recorded in the tool-action record and the run history with "decided by the delegate" and its reason, and can be **taken back**. The option is offered only for steps whose tool declares an undo, and at most 20 decisions per flow a day; past that, it asks.
+- **What always comes to the person**, whatever is chosen: a recipient or destination this flow hasn't sent to before; anything that can't be undone (`destructive`); money; and a send in a tainted run (§5) to a destination not fixed in the flow. Everything "run without asking" can never cover (§5) is also never decided by the delegate.
+
+**Threat model for the delegate.**
+
+| Threat | What stops it |
+|---|---|
+| A sender writes mail that steers the delegate into approving a send | A tainted run's send to a destination not fixed in the flow always goes to the person; the delegate decides from the call and its examples, and the content's own claims don't count as evidence. |
+| Poisoning: approval patterns built up to make a bad call look routine | It learns only from the person's own decisions, never from its own, unattended runs or others' content; the examples are visible and deletable; new recipients, irreversible calls and money always go to the person. |
+| It teaches itself (a decision becomes an example that justifies the next one) | Its own decisions are never examples. |
+| One bad decision repeated many times | The daily limit per flow; only steps with an undo; every decision recorded with its reason and can be taken back. |
+| Its reading becomes a leak | It reads flows, records and answers, not the content runs touched; nothing leaves the device for this, except as the person's chosen model already does. |
+| It changes or widens a flow | It has no edit, turn-on or grant power; suggestions are drafts the person reviews. |
+| The approval it gives covers something else | Its answer is bound to the same hash as the person's (§5): run, step, version, tool and resolved arguments. |
 
 ## Options considered
 
@@ -204,7 +239,7 @@ Demios Flow's **design** is carried over, not its code (it is Python with messag
 4. **Run history retention.** Recommended: 90 days, a setting.
 5. **Polling interval** for connected services. Recommended: 5 minutes, adjustable from 1 to 60.
 6. **React Flow's attribution link:** keep it visible, or support the project in the way it asks for removing it. Recommended: keep it visible in the first version.
-7. **Delegate suggestions** ("you do this every Monday; make it an automation?"). Recommended: yes, off by default, never saved without review.
+7. **Delegate suggestions** ("you do this every Monday; make it an automation?"). Decided: yes, with reading, learning and deciding as in §10.4.
 8. **Add-on jobs in the Automations list,** read-only. Recommended: yes, one place for everything that runs on its own.
 9. **Battery threshold** for local-model runs. Recommended: wait below 20% or in low-power mode, unless allowed per flow.
 10. **Connectors from an API description (OpenAPI):** a new kind of connector, next to tool servers. It would need its own design and possibly a parser dependency, which is not in `docs/dependencies.md`. Recommended: not in the first version; keep tool servers (by address or a local program) as the way to add a connector from a step.
@@ -219,6 +254,8 @@ Demios Flow's **design** is carried over, not its code (it is Python with messag
 5. Spending caps, quiet hours and battery for flow runs.
 6. Run history and its links with Settings › Activity.
 7. The injection test set for flows.
-8. Design System: Automations list, flow diagram, describe-a-flow, first-run review, run history, the starting pages, and what each step uses (#1712). Drawn for review on 2026-12-27 (the Automations entry); the owner approves before anything is built.
+8. Design System: Automations list, flow diagram, describe-a-flow, first-run review, run history, the starting pages, what each step uses and the role it acts as (#1712), drafts from a chat, versions (#1714) and the delegate's screens (#1715). Drawn for review on 2026-12-27 (the Automations entry); the owner approves before anything is built.
 9. The Node's triggers: webhook through the Relay, the phone's "run flow".
 10. User documentation: what a flow can do on its own, what always asks, and why.
+11. Drafts from a chat, an artifact and an Activity row, built from the tool-action record (§10.1–10.2); a flow's own thread; versions and restore (#1714).
+12. The delegate's read access, its examples in Memory, "Let the delegate decide" with its limits and take-back, and the threat model's tests (#1715).
