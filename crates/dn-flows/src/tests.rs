@@ -5,6 +5,28 @@ pub(crate) struct Cat;
 
 impl Catalogue for Cat {
     fn capability(&self, name: &str) -> Option<Capability> {
+        if name == "note.send" {
+            // Written the way generated tool schemas are: a `$ref` into `$defs`, and inputs
+            // with rules beyond a type.
+            return Some(Capability {
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "to": {"$ref": "#/$defs/Person"},
+                        "kind": {"type": "string", "enum": ["short", "long"]},
+                        "body": {"$ref": "#/$defs/Text"},
+                        "count": {"type": "number"},
+                        "note": {"type": ["string", "null"], "description": "Optional."}
+                    },
+                    "$defs": {
+                        "Person": {"type": "string", "pattern": "^[a-z]+$"},
+                        "Text": {"type": "string", "title": "Text"}
+                    }
+                }),
+                output: json!({"type": "object", "properties": {}}),
+                tier: RiskTier::LowWrite,
+            });
+        }
         (name == "artifact.read").then(|| Capability {
             input: json!({
                 "type": "object",
@@ -275,4 +297,44 @@ fn problems_read_as_sentences() {
         kind: ProblemKind::MissingArgument("artifact_id".into()),
     };
     assert_eq!(p.to_string(), "Step “read”: “artifact_id” is required");
+}
+
+fn with_send(args: Value) -> Value {
+    let mut v = slice();
+    v["steps"].as_array_mut().unwrap().push(json!({"id": "send",
+        "kind": {"type": "tool", "capability": "note.send", "args": args}}));
+    v["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": "summarise", "to": "send"}));
+    v
+}
+
+#[test]
+fn fixed_values_are_checked_through_local_refs() {
+    let ok = with_send(json!({"to": {"value": "sam"}, "body": {"value": "hi"}}));
+    assert_eq!(validate(&parse(ok), &Cat), Ok(()));
+    let bad = with_send(json!({"to": {"value": "Sam!"}}));
+    assert!(matches!(&problems(bad)[..], [ProblemKind::BadValue(a, _)] if a == "to"));
+}
+
+#[test]
+fn a_reference_fills_only_an_input_that_asks_for_nothing_but_its_type() {
+    let model_text = json!({"ref": {"step": "summarise", "field": "text"}});
+    // A `$ref` to a plain string, a list of types, and integer into number are fine.
+    let ok = with_send(json!({
+        "body": model_text,
+        "note": model_text,
+        "count": {"ref": {"step": "read", "field": "version"}}
+    }));
+    assert_eq!(validate(&parse(ok), &Cat), Ok(()));
+    // A pattern (through `$ref`) or an enum can't be shown to hold for model text.
+    for arg in ["to", "kind"] {
+        let bad = with_send(json!({arg: model_text}));
+        assert_eq!(
+            problems(bad),
+            vec![ProblemKind::RefNotCheckable { arg: arg.into() }],
+            "{arg}"
+        );
+    }
 }

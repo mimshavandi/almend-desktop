@@ -14,8 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 #[path = "store_tests.rs"]
 mod tests;
 
-/// The longest step summary kept in a run's record (§7: short, never full content).
-pub const MAX_SUMMARY_CHARS: usize = 500;
+/// The longest text kept in a run's record: a step's summary or error, a run's reason (§7:
+/// short, never full content).
+pub const MAX_RECORD_CHARS: usize = 500;
 
 pub(crate) const MIGRATION_1: &str = "
 CREATE TABLE flow_flows (
@@ -73,8 +74,10 @@ pub enum StoreError {
     NoFlow(Id),
     #[error("no run with id {0}")]
     NoRun(Id),
-    #[error("a step summary can be at most {MAX_SUMMARY_CHARS} characters")]
-    SummaryTooLong,
+    #[error("flow {0} has no version {1}")]
+    NoVersion(Id, i64),
+    #[error("text in a run's record can be at most {MAX_RECORD_CHARS} characters")]
+    TextTooLong,
     #[error("a flow needs a name")]
     NoName,
     /// A stored row that this build can't read: a bad id or a graph that no longer parses.
@@ -221,6 +224,19 @@ text_enum!(
     Simulated = "simulated",
     Unknown = "unknown"
 );
+
+fn too_long(text: Option<&str>) -> Result<()> {
+    match text {
+        Some(t) if t.chars().count() > MAX_RECORD_CHARS => Err(StoreError::TextTooLong),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a write failed only because a row it refers to doesn't exist.
+fn missing_parent(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _)
+        if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+}
 
 fn parse_id(text: &str) -> Result<Id> {
     uuid::Uuid::parse_str(text)
@@ -420,13 +436,12 @@ pub fn start_run(
             dn_store::now_ms()
         ],
     )
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _)
-            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            StoreError::NoFlow(flow_id)
+    .map_err(|e| {
+        if missing_parent(&e) {
+            StoreError::NoVersion(flow_id, version)
+        } else {
+            e.into()
         }
-        e => e.into(),
     })?;
     Ok(id)
 }
@@ -440,9 +455,8 @@ pub fn record_step(
     summary: Option<&str>,
     error: Option<&str>,
 ) -> Result<()> {
-    if summary.is_some_and(|s| s.chars().count() > MAX_SUMMARY_CHARS) {
-        return Err(StoreError::SummaryTooLong);
-    }
+    too_long(summary)?;
+    too_long(error)?;
     let now = dn_store::now_ms();
     let ended = (state != StepState::Running).then_some(now);
     conn.execute(
@@ -461,13 +475,12 @@ pub fn record_step(
             error
         ],
     )
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _)
-            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
+    .map_err(|e| {
+        if missing_parent(&e) {
             StoreError::NoRun(run_id)
+        } else {
+            e.into()
         }
-        e => e.into(),
     })?;
     Ok(())
 }
@@ -479,6 +492,7 @@ pub fn finish_run(
     outcome: Outcome,
     reason: Option<&str>,
 ) -> Result<()> {
+    too_long(reason)?;
     let n = conn.execute(
         "UPDATE flow_runs SET outcome = ?2, reason = ?3, ended_at = ?4 WHERE id = ?1",
         params![

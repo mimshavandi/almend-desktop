@@ -206,6 +206,8 @@ pub enum ProblemKind {
         step: String,
         field: String,
     },
+    #[error("“{arg}” has rules a reference can't be shown to meet; give it a fixed value")]
+    RefNotCheckable { arg: String },
     #[error("“{arg}” needs {wanted}, but “{step}” gives {got}")]
     TypeMismatch {
         arg: String,
@@ -439,6 +441,49 @@ fn ancestors<'a>(
     before
 }
 
+/// Keywords that describe a value without restricting it.
+const ANNOTATIONS: &[&str] = &["title", "description", "examples", "default", "$comment"];
+
+/// A property's schema with its root's definitions, so a local `$ref` still resolves when the
+/// property is checked on its own.
+fn with_defs(prop: &Value, root: &Value) -> Value {
+    let mut p = prop.clone();
+    if let Some(o) = p.as_object_mut() {
+        for key in ["$defs", "definitions"] {
+            if let Some(d) = root.get(key) {
+                o.entry(key).or_insert_with(|| d.clone());
+            }
+        }
+    }
+    p
+}
+
+/// A schema that is only a local `$ref` (with its root's definitions beside it), replaced by
+/// what it points to; anything else as it is.
+fn resolve(schema: &Value) -> Value {
+    let target = schema
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix('#'))
+        .and_then(|ptr| schema.pointer(ptr));
+    let mut out = target.unwrap_or(schema).clone();
+    if let Some(o) = out.as_object_mut() {
+        o.remove("$defs");
+        o.remove("definitions");
+    }
+    out
+}
+
+/// Whether a field of type `got` can fill an input whose `type` is `wanted`.
+fn type_fits(wanted: &Value, got: &str) -> bool {
+    let fits = |w: &str| w == got || (w == "number" && got == "integer");
+    match wanted {
+        Value::String(w) => fits(w),
+        Value::Array(ws) => ws.iter().filter_map(Value::as_str).any(fits),
+        _ => false,
+    }
+}
+
 /// Checks one step's arguments.
 struct Args<'a, 'b> {
     step: &'a str,
@@ -464,7 +509,7 @@ impl Args<'_, '_> {
             .unwrap_or(&empty);
         for (name, arg) in args {
             match props.get(name) {
-                Some(p) => self.one(name, arg, p),
+                Some(p) => self.one(name, arg, &with_defs(p, schema)),
                 None => self.problem(ProblemKind::UnknownArgument(name.clone())),
             }
         }
@@ -508,15 +553,33 @@ impl Args<'_, '_> {
                     });
                     return;
                 };
-                if let (Some(wanted), Some(got)) = (schema.get("type"), field.get("type"))
-                    && wanted != got
-                {
-                    self.problem(ProblemKind::TypeMismatch {
+                // Fail closed: a reference is accepted only where the input asks for nothing
+                // but a type (or nothing at all), and the field gives that type.
+                let target = resolve(schema);
+                let rules: Vec<&String> = target
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|o| o.keys())
+                    .filter(|k| !ANNOTATIONS.contains(&k.as_str()))
+                    .collect();
+                let got = field.get("type").and_then(Value::as_str).unwrap_or("");
+                match (&rules[..], target.get("type")) {
+                    ([], _) => {}
+                    ([k], Some(wanted)) if k.as_str() == "type" => {
+                        if !type_fits(wanted, got) {
+                            self.problem(ProblemKind::TypeMismatch {
+                                arg: name.to_owned(),
+                                step: r.step.clone(),
+                                wanted: wanted.to_string(),
+                                got: field
+                                    .get("type")
+                                    .map_or("any type".into(), Value::to_string),
+                            });
+                        }
+                    }
+                    _ => self.problem(ProblemKind::RefNotCheckable {
                         arg: name.to_owned(),
-                        step: r.step.clone(),
-                        wanted: wanted.to_string(),
-                        got: got.to_string(),
-                    });
+                    }),
                 }
             }
         }

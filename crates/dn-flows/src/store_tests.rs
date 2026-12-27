@@ -110,8 +110,7 @@ fn an_encrypted_copy_holds_every_flow_table() {
     let to = dir.file("enc.db");
     let key = || DbKey::from_bytes(zeroize::Zeroizing::new([7u8; 32]));
     let report = dn_store::encrypt_copy(&plain, &to, &key()).unwrap();
-    // The flow tables are among those checked row for row.
-    assert!(report.rows >= 5, "{report:?}");
+    assert!(report.tables >= 4, "{report:?}");
     assert!(!String::from_utf8_lossy(&std::fs::read(&to).unwrap()).contains("Morning notes"));
     let c = dn_store::open_keyed(&to, &key(), &sets()).unwrap();
     assert_eq!(get_flow(&c, id).unwrap().unwrap().name, "Morning notes");
@@ -120,6 +119,13 @@ fn an_encrypted_copy_holds_every_flow_table() {
         *valid().flow()
     );
     assert_eq!(run_steps(&c, run).unwrap().len(), 2);
+    // Every flow table came across whole.
+    for (t, n) in TABLES.iter().zip([1, 1, 1, 2]) {
+        let got: i64 = c
+            .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, n, "{t}");
+    }
 }
 
 #[test]
@@ -230,10 +236,18 @@ fn runs_and_steps_are_recorded() {
 fn records_are_short_and_name_what_exists() {
     let c = db();
     let (id, run) = with_a_run(&c);
-    let long = "x".repeat(MAX_SUMMARY_CHARS + 1);
+    let long = "x".repeat(MAX_RECORD_CHARS + 1);
     assert!(matches!(
         record_step(&c, run, "tell", StepState::Done, Some(&long), None),
-        Err(StoreError::SummaryTooLong)
+        Err(StoreError::TextTooLong)
+    ));
+    assert!(matches!(
+        record_step(&c, run, "tell", StepState::Failed, None, Some(&long)),
+        Err(StoreError::TextTooLong)
+    ));
+    assert!(matches!(
+        finish_run(&c, run, Outcome::Failed, Some(&long)),
+        Err(StoreError::TextTooLong)
     ));
     assert!(matches!(
         record_step(&c, Id::new(), "tell", StepState::Done, None, None),
@@ -241,7 +255,7 @@ fn records_are_short_and_name_what_exists() {
     ));
     assert!(matches!(
         start_run(&c, id, 9, StartedBy::RunNow, None),
-        Err(StoreError::NoFlow(_))
+        Err(StoreError::NoVersion(f, 9)) if f == id
     ));
     assert!(matches!(
         finish_run(&c, Id::new(), Outcome::Done, None),
