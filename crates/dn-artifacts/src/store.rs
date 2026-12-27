@@ -964,6 +964,9 @@ impl<'c> ArtifactStore<'c> {
         old_text: &str,
         new_text: &str,
         ctx: &OpContext,
+        // Asked inside the write, with the origins of the version being repaired: an `Err` stops
+        // it (a generation revoked while the repair ran is not saved).
+        gate: &dyn Fn(&Origins) -> std::result::Result<(), String>,
     ) -> Result<Applied> {
         check_content("new_text", new_text)?;
         let tx = WriteTx::begin(self.conn)?;
@@ -976,6 +979,8 @@ impl<'c> ArtifactStore<'c> {
                 latest: latest.n,
             });
         }
+        let from_origins = origins_of(tx.conn, id, latest.n)?;
+        gate(&from_origins).map_err(ArtifactError::Blocked)?;
         let ty = artifact_type_of(tx.conn, id)?;
         let (target, notes) = Target::of(&latest, None, entry_name(&ty))?;
         let text = target.text(&latest)?;
@@ -1002,7 +1007,6 @@ impl<'c> ArtifactStore<'c> {
             check_markdown_is_not_json(&ty, &content)?;
         }
         let (content, files) = target.replace(&latest, content)?;
-        let from_origins = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
             tx.conn,
             id,
@@ -2973,13 +2977,13 @@ pub(crate) mod tests {
         let ctx = OpContext::model(None);
         // A line that occurs twice is no trouble: the lines are named, not searched for.
         let a = store
-            .replace_lines_at(1, conv, id, 4, 4, "  );", "  ));", &ctx)
+            .replace_lines_at(1, conv, id, 4, 4, "  );", "  ));", &ctx, &|_| Ok(()))
             .unwrap();
         assert_eq!(a.version.n, 2);
         assert_eq!(a.version.content, "a\n  );\nb\n  ));\nc");
         // From a version that has moved: refused, and nothing is written.
         let err = store
-            .replace_lines_at(1, conv, id, 1, 1, "a", "z", &ctx)
+            .replace_lines_at(1, conv, id, 1, 1, "a", "z", &ctx, &|_| Ok(()))
             .unwrap_err();
         assert!(
             matches!(
@@ -2995,21 +2999,37 @@ pub(crate) mod tests {
         // Lines that no longer read as expected, or are out of range, are refused.
         for (f, t, old) in [(1, 1, "x"), (4, 9, "  ));"), (0, 1, "a")] {
             let e = store
-                .replace_lines_at(2, conv, id, f, t, old, "z", &ctx)
+                .replace_lines_at(2, conv, id, f, t, old, "z", &ctx, &|_| Ok(()))
                 .unwrap_err();
             assert!(matches!(e, ArtifactError::RegionChanged { .. }), "{e:?}");
         }
         // A change that changes nothing is not a version, and deleting lines works.
         assert!(matches!(
             store
-                .replace_lines_at(2, conv, id, 1, 1, "a", "a", &ctx)
+                .replace_lines_at(2, conv, id, 1, 1, "a", "a", &ctx, &|_| Ok(()))
                 .unwrap_err(),
             ArtifactError::NoChange
         ));
         let d = store
-            .replace_lines_at(2, conv, id, 2, 3, "  );\nb", "", &ctx)
+            .replace_lines_at(2, conv, id, 2, 3, "  );\nb", "", &ctx, &|_| Ok(()))
             .unwrap();
         assert_eq!(d.version.content, "a\n  ));\nc");
+        assert_eq!(store.latest(id).unwrap().n, 3);
+        // The gate is asked inside the write, and a refusal writes nothing.
+        let e = store
+            .replace_lines_at(
+                3,
+                conv,
+                id,
+                1,
+                1,
+                "a",
+                "q",
+                &ctx,
+                &|_| Err("revoked".into()),
+            )
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::Blocked(_)), "{e:?}");
         assert_eq!(store.latest(id).unwrap().n, 3);
     }
 

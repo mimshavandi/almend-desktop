@@ -250,17 +250,19 @@ describe("the app's repair of the lines a React error names", () => {
     const { onFix, view } = await mount(react(1, "c1"), w);
     act(() => view().onIssues(err(1, "c1")));
     await vi.waitFor(() => expect(repairReact).toHaveBeenCalledTimes(1));
-    expect(repairReact.mock.calls[0]!.slice(0, 4)).toEqual(["T", 1, "c1", "Unexpected token (3:17)"]);
+    expect(repairReact.mock.calls[0]!.slice(0, 3)).toEqual([1, "c1", "Unexpected token (3:17)"]);
     expect(onFix).not.toHaveBeenCalled();
     // The model and the save it is given are the pane's: the save is bound to the artifact.
-    const deps = repairReact.mock.calls[0]![4] as {
-      ask: unknown;
+    const deps = repairReact.mock.calls[0]![3] as {
+      ask: (f: number, t: number, e: string, l: string | undefined) => Promise<string | null>;
       save: (b: number, f: number, t: number, o: string, n: string) => Promise<void>;
       more: () => boolean;
     };
-    expect(deps.ask).toBe(w.askRepair);
+    // Both go to the artifact's own chat, whatever chat is open.
+    await deps.ask(2, 3, "err", undefined);
+    expect(w.askRepair).toHaveBeenCalledWith("a1", "chat1", 1, 2, 3, "err", undefined);
     await deps.save(1, 2, 3, "old", "new");
-    expect(w.saveRepair).toHaveBeenCalledWith("a1", 1, 2, 3, "old", "new");
+    expect(w.saveRepair).toHaveBeenCalledWith("a1", "chat1", 1, 2, 3, "old", "new");
     // The widened retry spends the same two turns the app allows itself: one was the first try.
     expect(deps.more()).toBe(true);
     expect(deps.more()).toBe(false);

@@ -44,9 +44,9 @@ export interface ArtifactPaneProps {
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
   /** One model turn without tools, for the app's own repair of a page; the answer's text, or null. */
-  askRepair?: (text: string) => Promise<string | null>;
+  askRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined) => Promise<string | null>;
   /** Saves a repair as a new version made from `base`; throws when the page has moved on. */
-  saveRepair?: (id: Id, base: number, from: number, to: number, oldText: string, newText: string) => Promise<void>;
+  saveRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string) => Promise<void>;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
   /** Names the Chat model for the permissions' model line. */
@@ -313,9 +313,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       const { askRepair, saveRepair } = cur;
       void loadSandbox().then((m) =>
         m
-          .repairReact(d.title, req.version, req.content, where, {
-            ask: askRepair,
-            save: (base, from, to, oldText, newText) => saveRepair(req.artifactId, base, from, to, oldText, newText),
+          .repairReact(req.version, req.content, where, {
+            ask: (from, to, error, last) => askRepair(req.artifactId, d.conversation_id, req.version, from, to, error, last),
+            save: (base, from, to, oldText, newText) => saveRepair(req.artifactId, d.conversation_id, base, from, to, oldText, newText),
             more: () => autoRepairs.spend(req.artifactId),
           })
           .then((o) => {

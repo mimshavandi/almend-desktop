@@ -1116,21 +1116,22 @@ function Shell({
     ],
   );
 
+  // The answer of each artifact's repair turn in flight, so the version a repair saves points at it.
+  // Per artifact, so two pages never share one.
+  const repairAnswers = useRef(new Map<Id, Id>());
   /**
-   * One tool-free model turn for the app's repair of a page. It is an ordinary message and answer
-   * in the chat; resolves with the answer's text when it finished, `null` when it did not.
+   * One model turn for the app's repair of lines of a page, in the artifact's own chat (not whichever
+   * chat is open now): the request is built by the app from the stored page, the turn has no tools
+   * and none of the chat. Resolves with the answer's text when it finished, `null` when it did not,
+   * and does not start when the person has left that chat.
    */
-  // The chat and the answer of the repair turn in flight: its save goes to the same chat, and the
-  // version it makes points at that answer.
-  const repairTurn = useRef<{ chat: Id; message: Id | null } | null>(null);
   const askRepair = useCallback(
-    async (text: string): Promise<string | null> => {
-      const id = chat.conversationId;
-      if (id === null) return null;
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined): Promise<string | null> => {
+      if (openIdRef.current !== conversationId) return null;
       setError(null);
       setConsent(null);
       dispatch({ kind: "sending" });
-      repairTurn.current = { chat: id, message: null };
+      repairAnswers.current.delete(aid);
       let acc = "";
       let settle: (v: string | null) => void = () => {};
       const answer = new Promise<string | null>((r) => (settle = r));
@@ -1141,9 +1142,9 @@ function Shell({
         else if (ev.type === "error") settle(null);
       };
       try {
-        const turn = await api.sendRepairMessage(id, text, wrapped);
-        repairTurn.current = { chat: id, message: turn.assistant_message.id };
-        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        const turn = await api.sendRepairMessage(conversationId, aid, base, from, to, error, last ?? null, wrapped);
+        repairAnswers.current.set(aid, turn.assistant_message.id);
+        dispatch({ kind: "turn_started", conversationId, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
       } catch (e) {
@@ -1153,15 +1154,14 @@ function Shell({
       }
       return answer;
     },
-    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
+    [api, onEvent, refreshConversations, noteAnswerSkill],
   );
 
-  /** The app's repair, saved as a new version if the page is still at `base`; throws when it is not. */
+  /** The app's repair, saved in the artifact's own chat as a new version if the page is still at `base`; throws when it is not, or when the person has left that chat. */
   const saveRepair = useCallback(
-    async (aid: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
-      const turn = repairTurn.current;
-      if (turn === null) throw new Error("No repair was asked for.");
-      const d = await api.saveArtifactRepair(turn.chat, aid, base, from, to, oldText, newText, turn.message);
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
+      if (openIdRef.current !== conversationId) throw new Error("You left the chat, so the repair was dropped.");
+      const d = await api.saveArtifactRepair(conversationId, aid, base, from, to, oldText, newText, repairAnswers.current.get(aid) ?? null);
       setArtifactDetails((all) => ({ ...all, [d.id]: d }));
       setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
     },

@@ -32,6 +32,10 @@ pub enum ArtifactError {
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
+    /// A write that a check run inside it refused (the text says why).
+    #[error("{0}")]
+    Blocked(String),
+
     /// The lines a repair was made for no longer read as they did.
     #[error(
         "lines {from}-{to} of artifact {id} are not what the repair was made from: nothing was changed"

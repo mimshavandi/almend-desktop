@@ -2293,7 +2293,7 @@ export function createMockApi(): Api {
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
-    sendRepairMessage: (cid, text, onEvent) => api.sendMessage(cid, text, onEvent),
+    sendRepairMessage: (cid, _aid, _base, from, to, error, _last, onEvent) => api.sendMessage(cid, `Repair of lines ${from}-${to}: ${error}`, onEvent),
     saveArtifactRepair: async (cid, aid, base, from, to, oldText, newText) => {
       const x = findArtifact(cid, aid);
       const last = x.versions.at(-1);
