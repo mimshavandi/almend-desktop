@@ -329,11 +329,16 @@ impl<'m> Worker<'m> {
         let live = self.live()?;
         let n_batch = l.opts.n_batch.max(1) as usize;
         let mut batch = LlamaBatch::new(n_batch, 1);
+        let read_start = Instant::now();
         if !decode_from(live, &tokens, cached, n_batch, &mut batch, &|| {
             tx.is_closed()
         })? {
             return Ok(());
         }
+        // decode() may return before the GPU finishes; wait so the timing is real.
+        live.ctx.synchronize();
+        let prompt_ms = read_start.elapsed().as_millis() as u32;
+        let write_start = Instant::now();
 
         let mut sampler = sampler(l, req, effort)?;
         let mut out = Emitter {
@@ -357,6 +362,7 @@ impl<'m> Worker<'m> {
         let mut usage = Usage {
             input_tokens: n_prompt as u32,
             cached_input_tokens: cached as u32,
+            prompt_ms,
             ..Usage::default()
         };
         let finish = match l.draft.as_ref() {
@@ -401,6 +407,7 @@ impl<'m> Worker<'m> {
         }
         usage.output_tokens = out.generated as u32;
         usage.reasoning_tokens = out.reasoning as u32;
+        usage.gen_ms = write_start.elapsed().as_millis() as u32;
         send(
             tx,
             StreamEvent::Done {

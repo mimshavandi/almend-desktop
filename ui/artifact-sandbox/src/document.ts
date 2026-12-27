@@ -7,6 +7,7 @@ import { ARTIFACT_STYLE, SCROLLBAR_STYLE, type ArtifactTheme } from "../../desig
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
+import { drawSlides } from "./slides-html";
 import { escapeHtml } from "./escape";
 
 /**
@@ -35,6 +36,8 @@ export interface DocumentOptions {
    * Refused when it is too long or holds a `<`.
    */
   designCss?: string;
+  /** A slides deck's theme fonts as `@font-face` rules with `data:` URLs (frame.ts loads them); required for slides. */
+  fonts?: string;
 }
 
 /** The most CSS the frame takes from the host for a design. The host's own cap is lower. */
@@ -181,7 +184,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     `<style>${ERROR_CSS}</style>`,
     // The scroll bar colour (token color.scrollbar); the page's own CSS comes later. A typed
     // document is always a light paper page, so it gets the light bar whatever the app's theme.
-    `<style id="dn-scrollbar">${SCROLLBAR_STYLE[type.kind === "html" || type.kind === "react" ? (opts.theme ?? "system") : "light"]}</style>`,
+    // A deck's page around its slides follows the app's theme too (Amendment G, G.3).
+    `<style id="dn-scrollbar">${SCROLLBAR_STYLE[type.kind === "html" || type.kind === "react" || type.kind === "slides" ? (opts.theme ?? "system") : "light"]}</style>`,
     // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
     type.kind === "html" || type.kind === "react"
       ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
@@ -228,6 +232,13 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       // artifact script runs, and the text is escaped on the way in. A malformed one throws.
       const d = drawDoc(content);
       return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${paperTokens}${PAPER_CSS}</style></head><body><article>${d.html}</article></body></html>`;
+    }
+    case "slides": {
+      // A deck is drawn like a typed document (Amendment G, G.3): our code, no artifact script.
+      // The slides wear the deck's theme; the page around them follows the app's.
+      if (opts.fonts === undefined || opts.fonts.includes("<")) throw new Error("missing fonts for slides");
+      const d = drawSlides(content);
+      return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style id="dn-fonts">${opts.fonts}</style><style>${d.css}</style></head><body><main>${d.html}</main></body></html>`;
     }
   }
 }

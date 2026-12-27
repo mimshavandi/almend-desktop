@@ -4,7 +4,7 @@
 // the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Presentation, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
@@ -43,6 +43,10 @@ export interface ArtifactPaneProps {
   onRestore: (id: Id, n: number) => void;
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
+  /** One model turn without tools, for the app's own repair of a page; the answer's text, or null. */
+  askRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined) => Promise<string | null>;
+  /** Saves a repair as a new version made from `base`; throws when the page has moved on. */
+  saveRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string) => Promise<void>;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
   /** Names the Chat model for the permissions' model line. */
@@ -79,6 +83,8 @@ export function typeLabel(t: ArtifactType): string {
     case "markdown":
     case "doc":
       return "Document";
+    case "slides":
+      return "Slides";
     case "code":
       return t.language;
   }
@@ -109,7 +115,9 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
           ? Network
           : type.kind === "code"
             ? FileCode
-            : LayoutTemplate;
+            : type.kind === "slides"
+              ? Presentation
+              : LayoutTemplate;
   return <Icon {...ICON} aria-hidden="true" />;
 }
 
@@ -300,6 +308,27 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       return;
     }
     setStopped(null);
+    // A React page that does not build, with the line the error names: the app repairs only those
+    // lines, with one model turn that has no tools, and saves only a page that builds. When that
+    // fails there is no second way: the person has the error and "Ask to fix".
+    const issue = req.issues[0];
+    const where = issue?.detail ?? issue?.message ?? "";
+    if (d.artifact_type.kind === "react" && cur.askRepair !== undefined && cur.saveRepair !== undefined && issue?.kind === "error" && /\(\d+:\d+\)/.test(where)) {
+      const { askRepair, saveRepair } = cur;
+      void loadSandbox().then((m) =>
+        m
+          .repairReact(req.version, req.content, where, {
+            ask: (from, to, error, last) => askRepair(req.artifactId, d.conversation_id, req.version, from, to, error, last),
+            save: (base, from, to, oldText, newText) => saveRepair(req.artifactId, d.conversation_id, base, from, to, oldText, newText),
+            more: () => autoRepairs.spend(req.artifactId),
+          })
+          .then((o) => {
+            if (!o.fixed) setStopped(`The repair did not work (${o.why}). The error is still: ${where.split("\n")[0]?.slice(0, 160) ?? ""}`);
+          })
+          .catch((e: unknown) => setStopped(`The repair was dropped: ${e instanceof Error ? e.message : typeof e === "object" && e !== null && "message" in e ? String((e as { message: unknown }).message) : String(e)}`)),
+      );
+      return;
+    }
     cur.onFix(req.promptFor({ auto: { n: r.n, of: r.of } }));
   };
   const considerRef = useRef(consider);

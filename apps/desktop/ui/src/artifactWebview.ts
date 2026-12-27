@@ -91,7 +91,7 @@ export class ArtifactWebviewFrame implements FrameLike {
       this.opts.onIssue?.({ kind: "render", message: "The artifact viewer couldn't open." });
       console.error("artifact webview", e);
     });
-    this.stop = watchLayout(() => this.sync());
+    this.stop = watchLayout(() => this.sync(), this.element);
   }
 
   focus(): void {

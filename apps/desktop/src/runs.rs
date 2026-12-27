@@ -138,6 +138,8 @@ pub fn for_message(conn: &Connection, message_id: Id) -> Result<Option<RunResult
                         .get::<_, Option<String>>(16)?
                         .map(|t| de(serde_json::Value::String(t), 16))
                         .transpose()?,
+                    // Timings are not stored with a run; its `wall_ms` is.
+                    ..Usage::default()
                 },
                 wall_ms: row.get::<_, i64>(11)?.max(0) as u64,
                 first_token_ms: row.get::<_, Option<i64>>(12)?.map(|t| t.max(0) as u64),
@@ -225,6 +227,7 @@ mod tests {
             draft_accepted_tokens: 0,
             reasoning_tokens: 25,
             thinking: Some(dn_core::chat::ThinkingLevel::High),
+            ..Usage::default()
         };
         r.first_token_ms = Some(120);
         r.dropped = vec![Dropped {

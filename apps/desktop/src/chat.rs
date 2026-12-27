@@ -399,7 +399,50 @@ pub fn send(
     text: String,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
-    send_turn(state, conversation_id, text, None, None, sink)
+    send_turn(state, conversation_id, text, None, None, false, sink)
+}
+
+/// Sends the app's own repair request for lines `from..=to` of an artifact's latest version (see
+/// [`ArtifactMode::Repair`]): a marked user message and an answer in the chat, but this one turn
+/// runs with no tools and with none of the chat. The request is built here from the stored page,
+/// so the window sends no page text; a version that has moved, or lines out of range, are refused
+/// before anything is written. Blocking, like [`send`].
+#[allow(clippy::too_many_arguments)]
+pub fn send_repair(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    error: &str,
+    last: Option<&str>,
+    sink: impl EventSink,
+) -> IpcResult<TurnStarted> {
+    let view = crate::artifacts::get(state, conversation_id, artifact_id)?;
+    let latest = view
+        .versions
+        .last()
+        .ok_or_else(|| IpcError::invalid("That page has no version."))?;
+    if latest.version.n != base_version {
+        return Err(IpcError::new(
+            "moved",
+            "The page changed while it was being repaired, so the repair was dropped.",
+        ));
+    }
+    let lines = latest.version.content.split('\n').count();
+    if from == 0 || to < from || to > lines {
+        return Err(IpcError::invalid("Those lines are not in the page."));
+    }
+    let text = crate::artifacts::repair_request(
+        &view.title,
+        error,
+        &latest.version.content,
+        from,
+        to,
+        last,
+    );
+    send_turn(state, conversation_id, text, None, None, true, sink)
 }
 
 /// A click on a block (ADR-0034 §5 rule 4): sends what the stored block says the click sends,
@@ -436,6 +479,7 @@ pub fn send_block(
         prepared.text.clone(),
         None,
         Some((prepared.send, origins)),
+        false,
         sink,
     )
 }
@@ -451,7 +495,7 @@ pub fn edit(
     text: String,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
-    send_turn(state, conversation_id, text, Some(of), None, sink)
+    send_turn(state, conversation_id, text, Some(of), None, false, sink)
 }
 
 /// Shows the version `id` of its turn, with the answers below it. The choice stays on this
@@ -475,6 +519,8 @@ fn send_turn(
     text: String,
     edit: Option<Id>,
     from_block: Option<(dn_store::block_send::BlockSend, dn_core::origin::Origins)>,
+    // The app's repair of a page: this one turn has no tools (`ArtifactMode::Repair`).
+    repair: bool,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
     let text = text.trim_end().to_string();
@@ -485,7 +531,11 @@ fn send_turn(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, None)?;
-    let mode = ArtifactMode::for_model(state, &model);
+    let mode = if repair {
+        ArtifactMode::Repair
+    } else {
+        ArtifactMode::for_model(state, &model)
+    };
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
     // Before any write, like the skill: a level that can't be read stops the turn with a message.
@@ -499,6 +549,9 @@ fn send_turn(
         let read = check_consent(&db, conversation_id, &model)?;
         // Before any write: only a user message that is shown in this chat can be edited.
         if let Some(of) = edit {
+            if dn_store::repair_ask::is_marked(&db, of)? {
+                return Err(IpcError::invalid("A repair request can't be edited."));
+            }
             let shown = store::list_messages(&db, conversation_id)?;
             if !shown.iter().any(|m| m.id == of && m.role == Role::User) {
                 return Err(IpcError::invalid(
@@ -515,6 +568,11 @@ fn send_turn(
         let (user, outcome) = match edit {
             None => (
                 match from_block {
+                    None if repair => dn_store::repair_ask::add_message(
+                        &db,
+                        conversation_id,
+                        NewMessage::user_text(text),
+                    )?,
                     None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
                     Some((send, origins)) => dn_store::block_send::add_message(
                         &db,
@@ -629,7 +687,19 @@ pub fn regenerate(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
-    let mode = ArtifactMode::for_model(state, &model);
+    // An answer to the app's repair request stays a tool-free, history-free repair turn.
+    let repair = {
+        let db = state.db()?;
+        store::list_messages(&db, conversation_id)?
+            .iter()
+            .rfind(|m| m.role == Role::User)
+            .is_some_and(|m| dn_store::repair_ask::is_marked(&db, m.id).unwrap_or(false))
+    };
+    let mode = if repair {
+        ArtifactMode::Repair
+    } else {
+        ArtifactMode::for_model(state, &model)
+    };
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
     // With versions on, a retry with another model leaves the chat on its own model.
     let chat_keeps_its_model = only_for_this_turn.is_some() && {
@@ -880,6 +950,28 @@ fn artifacts_note(db: &dn_store::Connection, conversation_id: Id) -> IpcResult<O
         return Ok(None);
     }
     Ok(dn_artifacts::context::artifacts_note(&list))
+}
+
+impl TurnInput {
+    /// A repair turn sends the repair request and nothing of the chat: no earlier messages, so no
+    /// tool calls or their results reach a request that offers no tools; no summary, project
+    /// excerpts or memory either. The request itself holds the region, the error and the kind.
+    fn only_the_request(&mut self) {
+        if let (Some(last), Some(stored)) = (self.history.pop(), self.stored.pop()) {
+            self.history = vec![last];
+            self.stored = vec![stored];
+        }
+        self.turns = 0;
+        self.summary = None;
+        self.summary_origins = Default::default();
+        self.parts.turns.clear();
+        self.parts.summary = None;
+        self.parts.knowledge.clear();
+        self.parts.retrieved.clear();
+        self.parts.profile = None;
+        self.parts.skills = None;
+        self.parts.recap = None;
+    }
 }
 
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
@@ -1209,6 +1301,9 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    if mode == ArtifactMode::Repair {
+        history.only_the_request();
+    }
     // The model reads the source of an artifact's latest write only; the stored chat and what
     // the person sees keep all of it (ADR-0024 Amendment). Only a run that can call
     // `artifact_view` is given the pointer in place of the rest: otherwise the source is all
@@ -1308,33 +1403,38 @@ fn start(
         Arc::clone(&gate.run),
         history.summary_origins.clone(),
     );
-    let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
-        base: Arc::clone(&state.tools),
-        gate: Some(gate),
-        contrast,
-        blocks,
-        artifacts: (mode == ArtifactMode::Tools).then(|| ArtifactTools {
-            state: Arc::clone(&state),
-            conversation_id,
-            message_id,
-            sink: Arc::clone(&sink),
-            failed_updates: Default::default(),
-            views: Default::default(),
-        }),
-        // In a project chat, or a chat with attached data files (#370).
-        data: (mode == ArtifactMode::Tools && (project_id.is_some() || has_chat_files)).then(
-            || crate::data_tools::DataTools {
+    let tools: Arc<dyn ToolExecutor> = if mode == ArtifactMode::Repair {
+        // No tool of any kind: not the agent's, not an artifact's, not a skill's.
+        Arc::new(dn_agent::NoTools)
+    } else {
+        Arc::new(RunTools {
+            base: Arc::clone(&state.tools),
+            gate: Some(gate),
+            contrast,
+            blocks,
+            artifacts: (mode == ArtifactMode::Tools).then(|| ArtifactTools {
                 state: Arc::clone(&state),
-                project_id,
-                conversation_id: Some(conversation_id),
-            },
-        ),
-        chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
-            state: Arc::clone(&state),
-            conversation_id,
-        }),
-        activity: state.executor.clone(),
-    });
+                conversation_id,
+                message_id,
+                sink: Arc::clone(&sink),
+                failed_updates: Default::default(),
+                views: Default::default(),
+            }),
+            // In a project chat, or a chat with attached data files (#370).
+            data: (mode == ArtifactMode::Tools && (project_id.is_some() || has_chat_files)).then(
+                || crate::data_tools::DataTools {
+                    state: Arc::clone(&state),
+                    project_id,
+                    conversation_id: Some(conversation_id),
+                },
+            ),
+            chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
+                state: Arc::clone(&state),
+                conversation_id,
+            }),
+            activity: state.executor.clone(),
+        })
+    };
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
     let tools = match &skill {
         Some(s) => crate::skills::narrow(tools, s, tool_resolver(&state)),
@@ -4358,6 +4458,9 @@ mod tests {
         requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
         /// Also try an `artifact_create` call (a tool-less model must not get one through).
         call_tool: bool,
+        /// Behaves like a provider that refuses a request holding a tool call or tool result when
+        /// it defines no tools (Anthropic's API does), and makes no tool call when it has none.
+        strict: bool,
     }
 
     impl ChatModel for Recorder {
@@ -4375,11 +4478,28 @@ mod tests {
         fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
             use dn_core::chat::{StreamEvent, ToolCall};
             let answered = req.messages.iter().any(|m| m.role == Role::Tool);
+            let no_tools = req.tools.is_empty();
+            let refused = self.strict
+                && no_tools
+                && req
+                    .messages
+                    .iter()
+                    .any(|m| !m.tool_calls.is_empty() || m.role == Role::Tool);
             self.requests.lock().unwrap().push(req);
+            if refused {
+                return Box::pin(Iter(
+                    vec![Err(dn_core::CoreError::ModelUnavailable {
+                        user_message: "tool_use blocks need tools to be defined".into(),
+                        developer_message: "strict provider".into(),
+                        recovery: vec![],
+                    })]
+                    .into_iter(),
+                ));
+            }
             let mut events = vec![Ok(StreamEvent::TextDelta {
                 text: ARTIFACT_TEXT_REPLY.into(),
             })];
-            if self.call_tool && !answered {
+            if self.call_tool && !answered && !(self.strict && no_tools) {
                 events.push(Ok(StreamEvent::ToolCall {
                     call: ToolCall {
                         id: "c1".into(),
@@ -5210,6 +5330,127 @@ mod tests {
             "show_block isn't offered in this run, and an incognito chat lists nothing"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn msg_text(m: &ChatMessage) -> String {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A repair of lines of a page: the request is built from the stored page, the turn has no
+    /// tools and none of the chat, and a provider that refuses tool blocks without tools gets
+    /// nothing to refuse after a chat full of artifact calls. A regenerate stays a repair turn, an
+    /// edit of the request is refused, and the next ordinary turn has its tools again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_repair_turn_has_no_tools_no_history_and_the_next_turn_has_them_again() {
+        let rec = Arc::new(Recorder {
+            call_tool: true,
+            strict: true,
+            ..Default::default()
+        });
+        let st = artifact_state("local:scripted", rec.clone(), true);
+        let conv = st.create_conversation().unwrap().id;
+        // An ordinary turn first: the chat now holds artifact tool calls and results.
+        turn(&st, conv, "make a page").await;
+        let artifact = crate::artifacts::list(&st, conv).unwrap()[0].id;
+        let n = rec.requests.lock().unwrap().len();
+        let wait = |st: Arc<AppState>, events: Arc<Mutex<Vec<ChatEvent>>>| async move {
+            for _ in 0..POLLS {
+                if events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, ChatEvent::Done { .. } | ChatEvent::Error { .. }))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            wait_idle(&st, conv).await;
+        };
+        let (events, s) = sink();
+        let started = send_repair(
+            &st,
+            conv,
+            artifact,
+            1,
+            1,
+            1,
+            "Unexpected token (1:1)",
+            None,
+            s,
+        )
+        .unwrap();
+        wait(Arc::clone(&st), Arc::clone(&events)).await;
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Error { .. })),
+            "the strict provider found nothing to refuse"
+        );
+        let (events, s) = sink();
+        regenerate(&st, conv, None, s).unwrap();
+        wait(Arc::clone(&st), events).await;
+        {
+            let seen = rec.requests.lock().unwrap();
+            let repairs = &seen[n..];
+            assert_eq!(
+                repairs.len(),
+                2,
+                "one request per repair turn, no tool loop"
+            );
+            for r in repairs {
+                assert!(r.tools.is_empty());
+                assert_eq!(
+                    r.messages.iter().filter(|m| m.role == Role::User).count(),
+                    1
+                );
+                let ask = r.messages.iter().find(|m| m.role == Role::User).unwrap();
+                assert!(msg_text(ask).contains("<<<PAGE"));
+                assert!(
+                    r.messages
+                        .iter()
+                        .all(|m| !msg_text(m).contains("make a page"))
+                );
+                assert!(
+                    r.messages
+                        .iter()
+                        .all(|m| m.tool_calls.is_empty() && m.role != Role::Tool)
+                );
+                // The system text carries the agent's prompt only: no history, no artifacts note.
+                let sys = system_text(r);
+                assert!(!sys.contains("make a page"));
+                assert!(!sys.to_lowercase().contains("this chat has artifact"));
+            }
+        }
+        // The request is marked in the store, an edit of it is refused, and nothing was made.
+        let user = started.user_message.unwrap();
+        assert!(dn_store::repair_ask::is_marked(&st.db().unwrap(), user.id).unwrap());
+        assert!(edit(&st, conv, user.id, "changed".into(), sink().1).is_err());
+        assert_eq!(crate::artifacts::list(&st, conv).unwrap().len(), 1);
+        // A version that has moved is refused before anything is written.
+        let before = store::list_messages(&st.db().unwrap(), conv).unwrap().len();
+        assert!(send_repair(&st, conv, artifact, 9, 1, 1, "x", None, sink().1).is_err());
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv).unwrap().len(),
+            before
+        );
+        let n = rec.requests.lock().unwrap().len();
+        turn(&st, conv, "make another page").await;
+        let seen = rec.requests.lock().unwrap();
+        assert!(
+            seen[n..]
+                .iter()
+                .any(|r| r.tools.iter().any(|t| t.name == "artifact_create")),
+            "the next turn is an ordinary one"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

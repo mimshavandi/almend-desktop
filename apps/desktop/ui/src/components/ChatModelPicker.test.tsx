@@ -12,6 +12,9 @@ afterEach(cleanup);
 const searchFor = (_menu: HTMLElement, text: string) =>
   fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: text } });
 
+/** What a real file row carries besides its name: its size and the fit estimate (#1726). */
+const FILE = { size: 4e9, params_b: 7, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 5e9, n_ctx: 4096, split: false } };
+
 const LONG = "NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning-GGUF";
 
 function catalog(): ModelCatalog {
@@ -25,6 +28,7 @@ function catalog(): ModelCatalog {
   });
   return {
     models: [m("local:long", `${LONG} · IQ4_NL`), m("local:short", "Phi-4-mini · Q4_K_M")],
+    compute: null,
     providers: [],
     remote_servers: [],
     local_models: [],
@@ -157,8 +161,8 @@ describe("ChatModelPicker: models not in Almend's list (#1248)", () => {
   it("labels the one that isn't in the catalogue, with the full text as its name, and not the other", async () => {
     const c = catalog() as unknown as { local_models: unknown[] };
     c.local_models = [
-      { id: "short", origin: "catalog", on_list: true, model_ref: "local:short", repo: "", quant: "Q4_K_M" },
-      { id: "long", origin: "hub", on_list: false, model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL" },
+      { id: "short", origin: "catalog", on_list: true, model_ref: "local:short", repo: "", quant: "Q4_K_M", ...FILE },
+      { id: "long", origin: "hub", on_list: false, model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL", ...FILE },
     ];
     render(
       <TooltipProvider>
