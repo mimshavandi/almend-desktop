@@ -281,10 +281,104 @@ fn first_match(text: &str, words: &[Vec<char>]) -> Option<usize> {
     None
 }
 
-/// About [`SNIPPET_CHARS`] characters of `text` around the first match, as one line, cut at
-/// word edges, with `…` where it is cut. With no match (a close meaning), its start.
+/// `text` without Markdown's markers, as one line: the quote `>`, heading `#`, list bullets and
+/// task boxes at the start of a line, code-fence lines, backticks, `*` and `~~` emphasis, `_`
+/// emphasis at a word's edge (`snake_case` keeps its underscores), and links and images down to
+/// their text. A snippet shows what was said, not how it was typed.
+fn strip_markdown(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut l = line.trim_start();
+        if l.starts_with("```") || l.starts_with("~~~") {
+            continue;
+        }
+        while let Some(rest) = l.strip_prefix('>') {
+            l = rest.trim_start();
+        }
+        let hashes = l.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
+            l = l[hashes..].trim_start();
+        }
+        if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|p| l.strip_prefix(p)) {
+            l = rest.trim_start();
+        } else {
+            let digits = l.chars().take_while(char::is_ascii_digit).count();
+            if digits > 0 {
+                let after = &l[digits..];
+                if let Some(rest) = after
+                    .strip_prefix(". ")
+                    .or_else(|| after.strip_prefix(") "))
+                {
+                    l = rest.trim_start();
+                }
+            }
+        }
+        for task in ["[ ] ", "[x] ", "[X] "] {
+            if let Some(rest) = l.strip_prefix(task) {
+                l = rest.trim_start();
+            }
+        }
+        let line = strip_inline(l);
+        if !line.trim().is_empty() {
+            lines.push(line);
+        }
+    }
+    lines.join(" ")
+}
+
+/// The inline half of [`strip_markdown`].
+fn strip_inline(line: &str) -> String {
+    let c: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            // `![alt](url)` and `[text](url)`: the text stays, the address goes.
+            '!' if c.get(i + 1) == Some(&'[') => i += 1,
+            '[' => {
+                let close = c[i + 1..].iter().position(|x| *x == ']').map(|p| i + 1 + p);
+                match close {
+                    Some(close) if c.get(close + 1) == Some(&'(') => {
+                        if let Some(end) = c[close + 2..].iter().position(|x| *x == ')') {
+                            out.extend(&c[i + 1..close]);
+                            i = close + 2 + end + 1;
+                            continue;
+                        }
+                        out.push('[');
+                        i += 1;
+                    }
+                    _ => {
+                        out.push('[');
+                        i += 1;
+                    }
+                }
+            }
+            '`' | '*' => i += 1,
+            '~' if c.get(i + 1) == Some(&'~') => i += 2,
+            '_' => {
+                // A `_` between letters or digits is part of the word.
+                let inside = i > 0
+                    && c[i - 1].is_alphanumeric()
+                    && c.get(i + 1).is_some_and(|n| n.is_alphanumeric());
+                if inside {
+                    out.push('_');
+                }
+                i += 1;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// About [`SNIPPET_CHARS`] characters of `text` around the first match, as one line without
+/// Markdown markers, cut at word edges, with `…` where it is cut. With no match (a close
+/// meaning), its start.
 fn snippet(text: &str, words: &[Vec<char>]) -> String {
-    let one: Vec<char> = text
+    let one: Vec<char> = strip_markdown(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -349,6 +443,51 @@ mod tests {
         chat_store::add_message(c, chat, NewMessage::user_text(text))
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn a_snippet_shows_what_was_said_not_the_markdown_it_was_typed_in() {
+        // A reply that quotes: no ">" markers, one line.
+        assert_eq!(
+            strip_markdown("> Which tomato leaves curl?\n>\n> Today is warm."),
+            "Which tomato leaves curl? Today is warm."
+        );
+        assert_eq!(
+            strip_markdown("## Plan\n\n### Water\nDaily."),
+            "Plan Water Daily."
+        );
+        assert_eq!(
+            strip_markdown("- one\n* two\n+ three\n1. four\n2) five\n- [x] six\n- [ ] seven"),
+            "one two three four five six seven"
+        );
+        assert_eq!(
+            strip_markdown("Use **bold**, *slanted*, ~~gone~~ and `code`, __strong__ and _soft_."),
+            "Use bold, slanted, gone and code, strong and soft."
+        );
+        assert_eq!(
+            strip_markdown("```rust\nlet tomato_count = 3;\n```\nafter"),
+            "let tomato_count = 3; after"
+        );
+        // snake_case, a hash that isn't a heading and a number that isn't a list keep their characters.
+        assert_eq!(
+            strip_markdown("set max_tokens, see #12 and 2026 is the year\n#hashtag"),
+            "set max_tokens, see #12 and 2026 is the year #hashtag"
+        );
+        assert_eq!(
+            strip_markdown(
+                "see [the guide](https://example.com/a_b) and ![a pot](pot.png) [not a link"
+            ),
+            "see the guide and a pot [not a link"
+        );
+        // The snippet is cut from the stripped text, around the match.
+        let words = vec!["tomato".chars().collect::<Vec<_>>()];
+        assert_eq!(
+            snippet(
+                "> Which tomato leaves curl?\n>\n> **Today** is warm.",
+                &words
+            ),
+            "Which tomato leaves curl? Today is warm."
+        );
     }
 
     #[test]
