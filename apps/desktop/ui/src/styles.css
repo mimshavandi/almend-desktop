@@ -1464,20 +1464,24 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .appearance-card{display:grid;align-content:start;gap:var(--dn-space-2);padding:var(--dn-space-2);border:1px solid var(--dn-color-border);border-radius:var(--dn-radius-lg);background:var(--dn-color-surface);cursor:pointer;position:relative}
 .appearance-card:hover{border-color:var(--dn-color-border-strong)}
 .appearance-card input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
-.appearance-card:has(input:checked){border-color:var(--dn-color-accent);box-shadow:0 0 0 1px var(--dn-color-accent)}
+.appearance-card:has(input:checked){border-color:var(--dn-color-accent);outline:1px solid var(--dn-color-accent);outline-offset:-2px}
 .appearance-card:has(input:focus-visible){outline:2px solid var(--dn-color-focus);outline-offset:2px}
 .appearance-name{display:flex;align-items:center;gap:var(--dn-space-2);font-weight:var(--dn-weight-medium);padding:0 var(--dn-space-1)}
 .appearance-name .tick{margin-left:auto;color:var(--dn-color-accent-text);visibility:hidden}
 .appearance-card:has(input:checked) .tick{visibility:visible}
 .appearance-help{padding:0 var(--dn-space-1) var(--dn-space-1);font-size:var(--dn-text-sm);color:var(--dn-color-text-subtle)}
-.thumb{display:grid;grid-template-columns:28% 1fr;height:68px;border-radius:var(--dn-radius-md);overflow:hidden;border:1px solid rgba(128,128,128,.35)}
-.thumb i{display:block}
-.thumb .bar{display:block;height:6px;border-radius:3px;margin:8px 8px 0}
-.thumb.light{background:#fbfaf8}.thumb.light .s{background:#efece7}.thumb.light .bar{background:#d9d4cc}.thumb.light .bar.a{background:#6d5df0;width:40%}
-.thumb.dark{background:#1b1a1d}.thumb.dark .s{background:#141316}.thumb.dark .bar{background:#3a383e}.thumb.dark .bar.a{background:#8b7ff5;width:40%}
-.thumb.sys{position:relative;display:block}
-.thumb .half{position:absolute;inset:0;display:grid;grid-template-columns:28% 1fr}
-.thumb .half.d{clip-path:inset(0 0 0 50%);background:#1b1a1d}
-.thumb .half.d .s{background:#141316}.thumb .half.d .bar{background:#3a383e}.thumb .half.d .bar.a{background:#8b7ff5;width:40%}
-.thumb .half.l{background:#fbfaf8}
-.thumb .half.l .s{background:#efece7}.thumb .half.l .bar{background:#d9d4cc}.thumb .half.l .bar.a{background:#6d5df0;width:40%}
+.thumb { display: grid; grid-template-columns: 28% 1fr; height: calc(var(--dn-space-16) + var(--dn-space-1)); border-radius: var(--dn-radius-md); overflow: hidden; border: 1px solid var(--dn-color-border); }
+.thumb i { display: block; }
+.thumb .bar { display: block; height: calc(var(--dn-space-1) * 1.5); border-radius: var(--dn-radius-sm); margin: var(--dn-space-2) var(--dn-space-2) 0; }
+/* The two looks are drawn in their own fixed colours, whichever look the app has now. */
+.thumb.light, .thumb .half.l { background: var(--dn-color-thumb-light-bg); }
+.thumb.light .s, .thumb .half.l .s { background: var(--dn-color-thumb-light-side); }
+.thumb.light .bar, .thumb .half.l .bar { background: var(--dn-color-thumb-light-bar); }
+.thumb.light .bar.a, .thumb .half.l .bar.a { background: var(--dn-color-thumb-light-accent); width: 40%; }
+.thumb.dark, .thumb .half.d { background: var(--dn-color-thumb-dark-bg); }
+.thumb.dark .s, .thumb .half.d .s { background: var(--dn-color-thumb-dark-side); }
+.thumb.dark .bar, .thumb .half.d .bar { background: var(--dn-color-thumb-dark-bar); }
+.thumb.dark .bar.a, .thumb .half.d .bar.a { background: var(--dn-color-thumb-dark-accent); width: 40%; }
+.thumb.sys { position: relative; display: block; }
+.thumb .half { position: absolute; inset: 0; display: grid; grid-template-columns: 28% 1fr; }
+.thumb .half.d { clip-path: inset(0 0 0 50%); }
