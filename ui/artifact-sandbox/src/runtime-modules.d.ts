@@ -18,3 +18,9 @@ declare module "runtime:importmap" {
 
 // Its bare names, for the React runtime (a build-time constant).
 declare const __DN_LIBS__: readonly string[];
+
+// A font file as a `data:` URL (esbuild's `dataurl` loader, scripts/build.mjs).
+declare module "*.woff2" {
+  const url: string;
+  export default url;
+}

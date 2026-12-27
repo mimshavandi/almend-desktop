@@ -79,6 +79,9 @@ const common = {
   plugins: [runtimeText],
   logLevel: "warning",
   chunkNames: "chunks/[name]-[hash]",
+  // The slide themes' fonts (ADR-0024 G.5a): Fontsource's stylesheets as text, its WOFF2 files
+  // as unmodified `data:` URLs, in one lazy chunk per family (src/slide-fonts.ts).
+  loader: { ".css": "text", ".woff2": "dataurl" },
 };
 await build({ ...common, entryPoints: [join(root, "src", "index.ts")], outdir: dist, minify: false });
 await build({ ...common, entryPoints: [join(root, "demo", "main.ts")], outdir: join(dist, "demo"), minify: true });
@@ -124,6 +127,7 @@ await build({
   platform: "browser",
   outfile: join(dist, "host", "host.js"),
   plugins: [runtimeText],
+  loader: common.loader,
   logLevel: "warning",
 });
 await writeFile(
