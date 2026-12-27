@@ -23,7 +23,9 @@ pub struct ResultCount {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ToolCount {
-    pub capability_id: String,
+    /// With the title, what a tool is counted under: Almend's own artifact tools share one
+    /// listed name and count as one line.
+    pub server_id: String,
     pub title: String,
     pub count: u64,
 }
@@ -41,11 +43,11 @@ impl Summary {
         match self
             .by_tool
             .iter_mut()
-            .find(|t| t.capability_id == e.capability_id)
+            .find(|t| t.server_id == e.server_id && t.title == e.title)
         {
             Some(t) => t.count += 1,
             None => self.by_tool.push(ToolCount {
-                capability_id: e.capability_id.clone(),
+                server_id: e.server_id.clone(),
                 title: e.title.clone(),
                 count: 1,
             }),
@@ -165,6 +167,27 @@ mod tests {
         );
         assert_eq!(s.by_tool[0].title, "b");
         assert_eq!(s.by_tool[0].count, 2);
+    }
+
+    #[test]
+    fn tools_sharing_a_listed_name_count_as_one_line_but_other_services_do_not() {
+        let mut s = Summary::default();
+        let mut create = entry(1, "Make or change an artifact", Outcome::Done);
+        create.capability_id = "artifact.create".into();
+        let mut update = entry(2, "Make or change an artifact", Outcome::Done);
+        update.capability_id = "artifact.update".into();
+        let mut other = entry(3, "Make or change an artifact", Outcome::Done);
+        other.server_id = "plugin:other".into();
+        for e in [create, update, other] {
+            s.add(&e);
+        }
+        let s = s.finish();
+        assert_eq!(s.by_tool.len(), 2);
+        assert_eq!(
+            (s.by_tool[0].server_id.as_str(), s.by_tool[0].count),
+            ("s", 2)
+        );
+        assert_eq!(s.by_tool[1].count, 1);
     }
 
     #[test]

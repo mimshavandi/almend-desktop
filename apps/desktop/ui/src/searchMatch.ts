@@ -18,6 +18,11 @@ export function words(query: string): string[] {
   return fold(query).split(/\s+/).filter((w) => w !== "");
 }
 
+/** The words to mark in a message: the typed words, folded, split where the search index splits them (letters, digits, `_`). */
+export function textWords(query: string): string[] {
+  return fold(query).split(/[^\p{L}\p{N}_]+/u).filter((w) => w !== "");
+}
+
 /** Whether every word is somewhere in the title. An empty list of words matches nothing. */
 export function matches(title: string, ws: string[]): boolean {
   if (ws.length === 0) return false;

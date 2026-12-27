@@ -57,3 +57,21 @@ describe("LiveVersions", () => {
     expect(l.isLive("b", 1, 1000)).toBe(false);
   });
 });
+
+describe("a widened retry shares the budget", () => {
+  it("spends the second of the two turns, then no more", () => {
+    const a = new AutoRepair();
+    expect(a.spend("x")).toBe(false); // nothing was decided yet
+    a.decide("x", 1, "c1", "error one");
+    expect(a.spend("x")).toBe(true);
+    expect(a.spend("x")).toBe(false);
+    // The budget is spent: a later error on a new version stops, and nothing new starts.
+    expect(a.decide("x", 2, "c2", "error two").act).toBe("stop");
+  });
+  it("is limited by the total since the person's last message too", () => {
+    const a = new AutoRepair();
+    a.decide("x", 1, "c1", "one");
+    a.decide("y", 1, "c1", "one");
+    expect(a.spend("x")).toBe(false);
+  });
+});

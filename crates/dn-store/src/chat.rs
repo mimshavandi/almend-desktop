@@ -74,6 +74,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::block_send::MIGRATION,
     // Message versions (ADR-0007 Amendment A).
     VERSIONS_MIGRATION,
+    // The app's own repair requests for a page: marked, so they are known by more than their text.
+    crate::repair_ask::MIGRATION,
 ];
 
 /// A message names the one before it (`parent_id`: `''` for a chat's first message, NULL
