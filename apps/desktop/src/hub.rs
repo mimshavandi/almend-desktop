@@ -367,7 +367,7 @@ fn build_view(
 
 /// Parameters in billions, or `None` when the header gave none.
 fn billions(n: u64) -> Option<f64> {
-    (n > 0).then(|| n as f64 / 1e9)
+    (n > 0).then_some(n as f64 / 1e9)
 }
 
 /// An `almend://` link's model, as the confirmation screen shows it: pinned to the commit the
