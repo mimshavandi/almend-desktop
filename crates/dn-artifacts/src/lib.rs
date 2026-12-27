@@ -17,6 +17,7 @@ mod matching;
 pub mod model_use;
 pub mod protocol;
 pub mod sites;
+pub mod slides;
 pub mod storage;
 pub mod store;
 

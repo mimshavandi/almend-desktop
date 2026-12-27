@@ -4,7 +4,7 @@
 // the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Presentation, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
@@ -79,6 +79,8 @@ export function typeLabel(t: ArtifactType): string {
     case "markdown":
     case "doc":
       return "Document";
+    case "slides":
+      return "Slides";
     case "code":
       return t.language;
   }
@@ -109,7 +111,9 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
           ? Network
           : type.kind === "code"
             ? FileCode
-            : LayoutTemplate;
+            : type.kind === "slides"
+              ? Presentation
+              : LayoutTemplate;
   return <Icon {...ICON} aria-hidden="true" />;
 }
 

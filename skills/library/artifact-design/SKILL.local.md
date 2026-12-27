@@ -6,6 +6,7 @@ allowed-tools:
   - contrast.check
 license: Apache-2.0
 ---
+A deck, pitch or presentation is a `slides` artifact, never a page.
 Rules for every `react` or `html` artifact:
 - It works like it looks: a list has real checkboxes. Ask for `capabilities: ["storage"]`, load from `window.almend.storage` on start, save (JSON text) on every change. Every call returns a promise: `await` it. Never `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: the page is refused.
 - A page that fills the window: `html, body { margin: 0; padding: 0; height: 100% }`, size to `100%`, not `100vh`.

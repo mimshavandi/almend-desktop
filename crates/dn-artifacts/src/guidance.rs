@@ -4,7 +4,7 @@
 //!
 //! The rules look at the person's request and at whether the chat already has an artifact.
 
-use crate::protocol::GUIDE_DOC;
+use crate::protocol::{GUIDE_DOC, GUIDE_SLIDES};
 
 /// What a request asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub enum RequestKind {
     BuildHtml,
     /// A new typed document: a report, letter, memo or article.
     BuildDoc,
+    /// A new slide deck: a pitch, talk, lesson or update (ADR-0024 Amendment G, G.8).
+    BuildSlides,
     /// A fix or a change to the artifact the chat already has.
     FixBug,
     /// How the artifact in the chat looks: colours, fonts, spacing, layout.
@@ -32,6 +34,15 @@ pub const GUIDE_FIX: &str = "artifact-fix";
 /// characters a token): the shipped guides are 1,700 to 2,000.
 pub const PRELOAD_MAX_CHARS: usize = 2_100;
 
+// A bare "deck" is left out: a card game has one.
+const SLIDES_WORDS: &[&str] = &[
+    "slide",
+    "slide deck",
+    "pitch deck",
+    "presentation",
+    "slideshow",
+    "powerpoint",
+];
 const DOC_WORDS: &[&str] = &[
     "report",
     "letter",
@@ -193,6 +204,10 @@ pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
             return RequestKind::FixBug;
         }
     }
+    // Before documents: "a presentation for the board report" is a deck.
+    if has(&text, SLIDES_WORDS) && !has(&text, &["html"]) {
+        return RequestKind::BuildSlides;
+    }
     if has(&text, DOC_WORDS) && !has(&text, &["html"]) {
         return RequestKind::BuildDoc;
     }
@@ -212,6 +227,7 @@ pub fn guide_for(kind: RequestKind) -> Option<&'static str> {
             Some(GUIDE_DESIGN)
         }
         RequestKind::BuildDoc => Some(GUIDE_DOC),
+        RequestKind::BuildSlides => Some(GUIDE_SLIDES),
         RequestKind::FixBug => Some(GUIDE_FIX),
         RequestKind::Other => None,
     }
@@ -250,6 +266,26 @@ mod tests {
                 BuildDoc,
             ),
             ("Draft a cover letter for a nurse job.", false, BuildDoc),
+            (
+                "Make a ten-slide pitch deck for my robotics startup.",
+                false,
+                BuildSlides,
+            ),
+            (
+                "Create a short training presentation with speaker notes.",
+                false,
+                BuildSlides,
+            ),
+            (
+                "Make slides for the board, using the quarterly report.",
+                false,
+                BuildSlides,
+            ),
+            (
+                "Build a card game where I draw from a deck.",
+                false,
+                BuildReact,
+            ),
             (
                 "Build a simple landing page for my bakery in HTML.",
                 false,
@@ -331,16 +367,19 @@ mod tests {
         assert_eq!(guide_for(BuildHtml), Some("artifact-design"));
         assert_eq!(guide_for(StyleChange), Some("artifact-design"));
         assert_eq!(guide_for(BuildDoc), Some("artifact-doc"));
+        assert_eq!(guide_for(BuildSlides), Some("artifact-slides"));
         assert_eq!(guide_for(FixBug), Some("artifact-fix"));
         assert_eq!(guide_for(Other), None);
     }
 
     #[test]
     fn the_guides_that_can_be_put_in_a_turn_are_short() {
-        assert!(
-            crate::protocol::DOC_GUIDE.chars().count() <= PRELOAD_MAX_CHARS,
-            "artifact-doc is too long to carry in a turn"
-        );
+        for (name, text) in crate::protocol::BUILTIN_GUIDES {
+            assert!(
+                text.chars().count() <= PRELOAD_MAX_CHARS,
+                "{name} is too long to carry in a turn"
+            );
+        }
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/library");
         for name in [GUIDE_DESIGN, GUIDE_FIX] {
             let folder = library.join(name);

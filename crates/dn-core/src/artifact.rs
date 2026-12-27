@@ -15,9 +15,12 @@ pub enum ArtifactType {
     Code {
         language: String,
     },
-    /// A typed document: closed-schema JSON the app draws itself (ADR-0024 Amendment A). Sheets,
-    /// Slides and Board join in their own rollout steps.
+    /// A typed document: closed-schema JSON the app draws itself (ADR-0024 Amendment A). Sheets
+    /// and Board join in their own rollout steps.
     Doc,
+    /// A typed slide deck, `almend.slides/1`: fixed layouts and themes the app draws itself
+    /// (ADR-0024 Amendment A, A.2, and Amendment G, G.2).
+    Slides,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
