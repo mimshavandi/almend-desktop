@@ -188,6 +188,44 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
     .await
 }
 
+/// Settings › Performance: what this computer is (asked once when the tab opens).
+#[tauri::command]
+pub async fn performance_machine(state: AppStateRef<'_>) -> IpcResult<crate::performance::Machine> {
+    blocking(&state, |_| {
+        Ok(crate::performance::machine(crate::data_dir().as_deref()))
+    })
+    .await
+}
+
+/// One reading of Almend's use of the computer (the tab asks every two seconds while open).
+#[tauri::command]
+pub async fn performance_sample(state: AppStateRef<'_>) -> IpcResult<crate::performance::Sample> {
+    blocking(&state, |_| {
+        crate::performance::sample()
+            .ok_or_else(|| IpcError::new("internal", "Almend's own use couldn't be read."))
+    })
+    .await
+}
+
+/// Where Almend's disk use goes. Reused for a minute; closing the tab stops it.
+#[tauri::command]
+pub async fn performance_disk(state: AppStateRef<'_>) -> IpcResult<crate::performance::DiskUse> {
+    blocking(&state, |s| {
+        let dir = crate::data_dir()
+            .ok_or_else(|| IpcError::new("storage", "Almend's folder couldn't be found."))?;
+        let local = s.models.local.as_ref();
+        crate::performance::disk_use(&dir, local.map(|l| l.dir()))
+            .map_err(|_| IpcError::new("cancelled", "Stopped: the tab was closed."))
+    })
+    .await
+}
+
+/// The Performance tab closed: stop measuring the disk.
+#[tauri::command]
+pub fn performance_stop() {
+    crate::performance::stop();
+}
+
 /// "Delete all local data" (T-STORE-11): stops replies and downloads, then deletes chats,
 /// settings, tool history, downloaded models, keychain entries and webview storage. It
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.

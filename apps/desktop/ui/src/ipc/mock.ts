@@ -1013,6 +1013,28 @@ export function createMockApi(): Api {
     sandboxPermissionAllow: async () => ({ state: "allowed" as const, since_ms: Date.now() }),
     sandboxPermissionRemove: async () => ({ state: "not_allowed" as const }),
     sandboxPermissionCancel: async () => null,
+    performanceMachine: async () => ({
+      chip: "Apple M3 Max",
+      cores_logical: 16,
+      cores_physical: 16,
+      memory_bytes: 128 * 2 ** 30,
+      unified_memory: true,
+      system: "macOS 15.2",
+      disk_free_bytes: 612 * 10 ** 9,
+    }),
+    performanceSample: async () => ({
+      cpu_percent: 8 + Math.round(Math.random() * 8),
+      memory_bytes: 2_600_000_000 + Math.round(Math.random() * 100_000_000),
+      total_memory_bytes: 128 * 2 ** 30,
+      battery: { percent: 63, state: "on_battery" as const },
+      battery_unreadable: false,
+    }),
+    performanceDisk: async () => ({
+      models_bytes: 31_000_000_000,
+      data_bytes: 1_900_000_000,
+      partial: false,
+    }),
+    performanceStop: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,
