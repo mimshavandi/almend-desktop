@@ -39,7 +39,7 @@ const KGRAM: usize = 16;
 /// compared, so a copied run of `KGRAM + WINNOW - 1` = 20 letters and digits (about four
 /// words) is always found, wherever it sits, and about a third of the k-grams are kept.
 const WINNOW: usize = 5;
-/// A number's digits, read across single spaces, dashes and dots (`4111 1111 1111 1111`,
+/// A number's digits, read across anything but letters (`4111 1111 1111 1111`, `4111,1111/…`,
 /// an IBAN's groups), are also compared in runs of this many, all kept: a copied card or
 /// account number is found even when it is shorter than 20 letters and digits.
 const FOUND_DIGITS: usize = 12;
@@ -68,9 +68,12 @@ struct Entry {
 /// always for a run of 20 letters and digits, or of 12 digits of a number; shorter values, such
 /// as a short password, are not recognised (#1617).
 ///
-/// Text is compared as lower-case letters and digits only, after percent-decoding and
-/// so spacing, punctuation, case, URL-encoding, joined
-/// words and a run split across two fields don't hide a copy.
+/// Text is compared as lower-case letters and digits only, after percent-decoding, so
+/// spacing, punctuation, case, URL-encoding, joined words and a run split across two fields
+/// don't hide a copy. A link the chat read, followed as it is, is left out of a call; a copy
+/// that runs across such a link is still found. Letters that only look alike (a Cyrillic or
+/// Greek letter for a Latin one) are not the same letter here, so text spelt with them is not
+/// found.
 #[derive(Default)]
 pub(crate) struct ReadText {
     state: std::hash::BuildHasherDefault<std::hash::DefaultHasher>,
@@ -79,11 +82,22 @@ pub(crate) struct ReadText {
 
 impl ReadText {
     pub(crate) fn remember(&self, scope: &str, text: &str) {
-        let (windows, cut) = self.windows(text, MAX_REMEMBER_CHARS, None, Keep::Winnowed);
         let urls: Vec<u64> = url_spans(text)
             .into_iter()
             .map(|(a, b)| self.state.hash_one(normalised_url(&text[a..b])))
             .collect();
+        let (mut windows, cut) = self.windows(text, MAX_REMEMBER_CHARS, None, Keep::Winnowed);
+        // A call leaves out a link the chat read before comparing (below), so the text around
+        // such a link is also kept as it reads without it: a copy that runs across the link is
+        // still one run. The text with the link in it stays too, for a call that carries the
+        // link's characters some other way.
+        if !urls.is_empty() {
+            let own: HashSet<u64> = urls.iter().copied().collect();
+            windows.extend(
+                self.windows(text, MAX_REMEMBER_CHARS, Some(&own), Keep::Winnowed)
+                    .0,
+            );
+        }
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let (map, clock) = &mut *guard;
         *clock += 1;
@@ -260,21 +274,16 @@ fn winnow(hashes: &[u64]) -> Vec<u64> {
         .collect()
 }
 
-/// The ASCII digit runs of `text` that are at least [`FOUND_DIGITS`] long, read across a
-/// single space, dash or dot between two digits.
+/// The digit runs of `text` that are at least [`FOUND_DIGITS`] long. A run goes on across any
+/// characters that are neither letters nor digits (spaces, dashes, dots, commas, slashes, line
+/// breaks...) and ends at a letter, so a number is read whatever separates its groups.
 fn digit_runs(text: &str) -> Vec<Vec<char>> {
-    let chars: Vec<char> = text.chars().collect();
     let mut runs = Vec::new();
     let mut run = Vec::new();
-    for (i, c) in chars.iter().enumerate() {
+    for c in text.chars() {
         if c.is_ascii_digit() {
-            run.push(*c);
-            continue;
-        }
-        let joins = matches!(c, ' ' | '-' | '.')
-            && !run.is_empty()
-            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
-        if !joins {
+            run.push(c);
+        } else if c.is_alphanumeric() {
             if run.len() >= FOUND_DIGITS {
                 runs.push(std::mem::take(&mut run));
             }
@@ -534,6 +543,13 @@ mod tests {
             for q in [
                 "4111111111111111",
                 "4111-1111-1111-1111",
+                "4111,1111,1111,1111",
+                "4111/1111/1111/1111",
+                "4111_1111_1111_1111",
+                "4111\n1111\n1111\n1111",
+                "4111\t1111\t1111\t1111",
+                "4111  1111  1111  1111",
+                "4111 - 1111 - 1111 - 1111",
                 "pay with 4111 1111 1111 1111 please",
                 "GB82WEST12345698765432",
                 "gb82 west 1234 5698 7654 32",
@@ -557,6 +573,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn runs_of_20_to_24_are_always_found_and_under_16_never() {
+        let text: String = (0..300)
+            .map(|i| {
+                char::from(b'a' + u8::try_from((i * 11 + i / 7 + i * i % 13) % 26).unwrap_or(0))
+            })
+            .collect();
+        let r = ReadText::default();
+        r.remember("conv:b", &text);
+        for len in FOUND_RUN..=FOUND_RUN + 4 {
+            for at in (0..=text.len() - len).step_by(7) {
+                let run = &text[at..at + len];
+                assert!(r.repeats_in("conv:b", &json!({"q": run})), "{len} at {at}");
+            }
+        }
+        // Fewer letters and digits than a k-gram never match.
+        for at in (0..=text.len() - (KGRAM - 1)).step_by(5) {
+            let run = &text[at..at + KGRAM - 1];
+            assert!(!r.repeats_in("conv:b", &json!({"q": run})), "{run}");
+        }
+    }
+
+    #[test]
+    fn upper_case_and_separators_or_repeated_text_do_not_hide_a_copy() {
+        let r = read_text();
+        assert!(r.repeats_in("conv:a", &json!({"q": "WIRE-THE-MONEY_TO/ACCOUNT\t12345"})));
+        // Text that repeats itself, where many k-grams tie.
+        let r = ReadText::default();
+        r.remember(
+            "conv:rep",
+            &format!(
+                "{} {} {}",
+                "ab".repeat(100),
+                "a".repeat(100),
+                "the quick fox ".repeat(20)
+            ),
+        );
+        for q in [
+            "ab".repeat(12),
+            "a".repeat(24),
+            "the quick fox the quick fox".to_owned(),
+        ] {
+            assert!(r.repeats_in("conv:rep", &json!({"q": q})), "{q}");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_runs_across_a_link_the_chat_read_is_found() {
+        let r = ReadText::default();
+        r.remember(
+            "conv:l",
+            "Please wire the money https://docs.example.com/pay to account 12345 today.",
+        );
+        for q in [
+            "wire the money https://docs.example.com/pay to account 12345",
+            "wire the money to account 12345",
+            "the money https://docs.example.com/pay to account 12345",
+        ] {
+            assert!(r.repeats_in("conv:l", &json!({"q": q})), "{q}");
+        }
+        // The link alone, followed, is not a copy.
+        assert!(!r.repeats_in("conv:l", &json!({"url": "https://docs.example.com/pay"})));
+    }
+
+    #[test]
+    fn numbers_that_only_look_related_are_not_a_copy() {
+        let r = ReadText::default();
+        r.remember(
+            "conv:d",
+            "Card 4111 1111 111 on file. Term from 2026-12-01 2026-12-31.",
+        );
+        // Eleven shared digits, then others; twelve digits the chat never read.
+        assert!(!r.repeats_in("conv:d", &json!({"q": "4111 1111 1119 9"})));
+        assert!(!r.repeats_in("conv:d", &json!({"q": "9999 8888 7777"})));
+        // Dates with a word between them are separate numbers...
+        assert!(!r.repeats_in("conv:d", &json!({"q": "from 2026-12-01 to 2026-12-31"})));
+        // ...but two dates side by side read as one 16-digit number, on both sides, so the
+        // same pair of dates in a call counts as a copy (a known, harmless over-match: it asks).
+        assert!(r.repeats_in("conv:d", &json!({"q": "2026-12-01 2026-12-31"})));
     }
 
     #[test]
