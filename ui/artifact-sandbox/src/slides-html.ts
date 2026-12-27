@@ -511,7 +511,7 @@ function themeCss(t: SlideTheme): string {
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body { margin: 0; padding: var(--dn-space-6); background: var(--dn-color-surface-sunken); }
 main { display: flex; flex-direction: column; gap: var(--dn-space-6); max-width: 1280px; margin: 0 auto; }
-.slide { position: relative; aspect-ratio: 16 / 9; overflow: hidden; container-type: inline-size; border-radius: 4px; box-shadow: var(--dn-shadow-2); outline: 1px solid var(--dn-color-border); overflow-wrap: anywhere;
+.slide { position: relative; aspect-ratio: 16 / 9; overflow: hidden; container-type: inline-size; border-radius: var(--dn-radius-sm); box-shadow: var(--dn-shadow-2); outline: 1px solid var(--dn-color-border); overflow-wrap: anywhere;
   background: ${t.bg}; color: ${t.text}; font-family: ${FAMILY_CSS[t.body]}; --s-head: ${FAMILY_CSS[t.head]}; --s-muted: ${t.muted}; --s-accent: ${t.accent}; }
 .slide .in { position: absolute; inset: 0; padding: 6.5cqw 7cqw; display: flex; flex-direction: column; }
 :where(.slide h2, .slide h3, .slide p, .slide ul, .slide ol, .slide blockquote, .slide figure) { margin: 0; }
