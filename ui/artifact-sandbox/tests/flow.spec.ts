@@ -243,7 +243,7 @@ test.describe("every v1 type renders", () => {
     await openDemo(page);
     await page.getByRole("button", { name: "Mermaid" }).click();
     await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
-    await expect(frame(page).locator(".dn-vw-stage > svg")).toContainText("Sandbox frame");
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toContainText(/Sandbox\s*frame/);
   });
 
   test("mermaid syntax error is reported", async ({ page }) => {
