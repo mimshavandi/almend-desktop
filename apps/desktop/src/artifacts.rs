@@ -633,7 +633,8 @@ pub(crate) fn repair_request(
         )
     });
     fill(
-        REPAIR_PROMPT.trim_end(),
+        // A Windows checkout may turn the file's line ends into CRLF: the request is always LF.
+        REPAIR_PROMPT.replace("\r\n", "\n").trim_end(),
         &[
             ("title", &title),
             ("kind", "a React page in one file (JSX and TypeScript)"),
