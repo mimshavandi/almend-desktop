@@ -347,7 +347,7 @@ test("the keys work with focus on the toolbar, and a button at its limit keeps f
   await page.keyboard.press("1");
   await expect.poll(() => scale(f)).toBe(1);
   await zin.focus();
-  for (let i = 0; i < 12; i++) await zin.click();
+  for (let i = 0; i < 12; i++) await page.keyboard.press("Enter");
   await expect.poll(() => scale(f)).toBe(4);
   await expect(zin).toHaveAttribute("aria-disabled", "true");
   await expect(zin).toBeFocused();
@@ -391,11 +391,9 @@ test("the overview holds no id twice", async ({ page }) => {
   const f = frame(page);
   await expect(f.locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
   const dup = await f.locator("body").evaluate(() => {
-    const seen = new Set<string>();
-    const d: string[] = [];
-    for (const e of document.querySelectorAll("[id]")) (seen.has(e.id) ? d : (seen.add(e.id), d)).length;
-    for (const e of document.querySelectorAll("[id]")) { if (seen.has("\0" + e.id)) d.push(e.id); seen.add("\0" + e.id); }
-    return d;
+    const count = new Map<string, number>();
+    for (const e of document.querySelectorAll("[id]")) count.set(e.id, (count.get(e.id) ?? 0) + 1);
+    return [...count].filter(([, n]) => n > 1).map(([id]) => id);
   });
   expect(dup).toEqual([]);
 });
