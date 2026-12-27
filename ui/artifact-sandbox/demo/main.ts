@@ -69,6 +69,8 @@ const versionSelect = document.createElement("select");
 versionSelect.setAttribute("aria-label", "Version");
 versionSelect.dataset["testid"] = "version-select";
 
+// The host gives the view a height: the page scrolls inside it.
+Object.assign(panel.style, { height: "600px", display: "flex", flexDirection: "column" });
 const view = new ArtifactView(panel, {
   frameUrl,
   bridge: (a) => openBridge(a),
