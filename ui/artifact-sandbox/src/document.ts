@@ -239,6 +239,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       if (opts.fonts === undefined || opts.fonts.includes("<")) throw new Error("missing fonts for slides");
       const d = drawSlides(content);
       return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style id="dn-fonts">${opts.fonts}</style><style>${d.css}</style></head><body><main>${d.html}</main></body></html>`;
-    }
+    }    case "sheet":
+      // A workbook is drawn by its own viewer (ADR-0024 Amendment A, A.4a), never as a page.
+      throw new Error("a sheet isn't drawn as a page");
   }
 }

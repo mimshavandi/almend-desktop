@@ -85,6 +85,8 @@ export function typeLabel(t: ArtifactType): string {
       return "Document";
     case "slides":
       return "Slides";
+    case "sheet":
+      return "Sheet";
     case "code":
       return t.language;
   }

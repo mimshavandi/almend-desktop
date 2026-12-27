@@ -269,6 +269,7 @@ pub fn type_name(t: &ArtifactType) -> &'static str {
         ArtifactType::Code { .. } => "Code",
         ArtifactType::Doc => "Document",
         ArtifactType::Slides => "Slides",
+        ArtifactType::Sheet => "Sheet",
     }
 }
 
@@ -1729,13 +1730,17 @@ fn excerpt(text: &str) -> String {
 /// Every image it names must already be stored for this artifact (`id`; none for a new one).
 /// A typed artifact (ADR-0024 Amendment A): data the host checks and the app draws, with no code.
 pub(crate) fn is_typed(ty: &ArtifactType) -> bool {
-    matches!(ty, ArtifactType::Doc | ArtifactType::Slides)
+    matches!(
+        ty,
+        ArtifactType::Doc | ArtifactType::Slides | ArtifactType::Sheet
+    )
 }
 
 /// How a typed artifact is named in a refusal, and the tool argument that carries it.
 fn typed_noun(ty: &ArtifactType) -> &'static str {
     match ty {
         ArtifactType::Slides => "a deck",
+        ArtifactType::Sheet => "a sheet",
         _ => "a document",
     }
 }
@@ -1743,6 +1748,7 @@ fn typed_noun(ty: &ArtifactType) -> &'static str {
 fn typed_arg(ty: &ArtifactType) -> &'static str {
     match ty {
         ArtifactType::Slides => "deck",
+        ArtifactType::Sheet => "sheet",
         _ => "doc",
     }
 }
@@ -1762,6 +1768,12 @@ fn checked_typed(
                 .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
             let assets: Vec<String> = c.assets().into_iter().map(str::to_owned).collect();
             (c.to_json(), assets)
+        }
+        // A sheet names no pictures.
+        ArtifactType::Sheet => {
+            let c = crate::sheet::check(content.as_bytes(), author)
+                .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+            (c.to_json(), Vec::new())
         }
         _ => {
             let c = crate::doc::check(content.as_bytes(), author)
@@ -1805,7 +1817,10 @@ fn entry_name(ty: &ArtifactType) -> Option<&'static str> {
         ArtifactType::Svg => Some("index.svg"),
         ArtifactType::Mermaid => Some("index.mmd"),
         ArtifactType::Markdown => Some("index.md"),
-        ArtifactType::Code { .. } | ArtifactType::Doc | ArtifactType::Slides => None,
+        ArtifactType::Code { .. }
+        | ArtifactType::Doc
+        | ArtifactType::Slides
+        | ArtifactType::Sheet => None,
     }
 }
 
