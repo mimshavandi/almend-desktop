@@ -29,6 +29,7 @@
 
 pub mod chats;
 pub mod extract;
+pub mod find;
 pub mod read;
 #[macro_use]
 mod store;
@@ -111,6 +112,12 @@ CREATE INDEX memory_items_tagged ON memory_items (id) WHERE origins IS NOT NULL;
 "#,
         // ADR-0020 §4.3: entities, aliases and typed links.
         map::MIGRATION,
+        // ADR-0046 §4.1: the checked quote, on the source it was found in.
+        r#"
+ALTER TABLE memory_sources ADD COLUMN quote TEXT;
+ALTER TABLE memory_sources ADD COLUMN quote_start INTEGER;
+ALTER TABLE memory_sources ADD COLUMN quote_end INTEGER;
+"#,
     ]
 }
 

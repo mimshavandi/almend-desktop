@@ -24,6 +24,7 @@ import type {
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
+  MessageSearchResult,
   MessageSources,
   AppInfo,
   BlockAction,
@@ -95,6 +96,9 @@ import type {
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
+  PerformanceDisk,
+  PerformanceMachine,
+  PerformanceSample,
   ReportKind,
   McpServerInput,
   McpSandboxActivity,
@@ -183,6 +187,10 @@ interface Commands {
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
   set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
+  performance_machine: { args: Record<string, never>; ret: PerformanceMachine };
+  performance_sample: { args: Record<string, never>; ret: PerformanceSample };
+  performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
+  performance_stop: { args: Record<string, never>; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
@@ -317,6 +325,16 @@ interface Commands {
   send_message: {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
+  };
+  /** The app's repair of a page: like `send_message`, but this one turn has no tools. */
+  send_repair_message: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; error: string; last: string | null; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
+  /** Saves a repair as a new version, only while the latest version is still `baseVersion`. */
+  save_artifact_repair: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; oldText: string; newText: string; messageId: Id | null };
+    ret: ArtifactDetail;
   };
   regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
@@ -453,6 +471,8 @@ interface Commands {
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
   knowledge_download: { args: Record<string, never>; ret: null };
   knowledge_skip_setup: { args: Record<string, never>; ret: null };
+  // Search over message text and project files (message_search.rs, #1718).
+  search_messages: { args: { query: string }; ret: MessageSearchResult };
 }
 
 /** Where the artifact webview goes, in this webview's CSS pixels. */
@@ -497,6 +517,8 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeDownload: () => call("knowledge_download", {}),
   knowledgeSkipSetup: () => call("knowledge_skip_setup", {}),
+  /** Message text and project files that match what was typed in Search. */
+  searchMessages: (query: string) => call("search_messages", { query }),
   appInfo: () => call("app_info", {}),
   /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
   blockCheck: (args: unknown) => call("block_check", { arguments: args }),
@@ -519,6 +541,13 @@ export const api = {
   /** Deletes chats, settings, tool history, models, keychain entries and window storage. */
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
+  /** Settings › Performance: what this computer is. */
+  performanceMachine: () => call("performance_machine", {}),
+  /** One reading of Almend's use of the computer; asked every two seconds while the tab is open. */
+  performanceSample: () => call("performance_sample", {}),
+  performanceDisk: () => call("performance_disk", {}),
+  /** The tab closed: stop measuring the disk. */
+  performanceStop: () => call("performance_stop", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
   exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
@@ -739,6 +768,10 @@ export const api = {
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
+  sendRepairMessage: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, error: string, last: string | null, onEvent: (ev: ChatEvent) => void) =>
+    call("send_repair_message", { conversationId, artifactId, baseVersion, from, to, error, last, onEvent: channel(onEvent) }),
+  saveArtifactRepair: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, oldText: string, newText: string, messageId: Id | null) =>
+    call("save_artifact_repair", { conversationId, artifactId, baseVersion, from, to, oldText, newText, messageId }),
   // `model`: answer with it for this answer only; the chat keeps its own.
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
     call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),

@@ -75,6 +75,8 @@ unicode-general-category = "=1.1.0"
 unicode-normalization = "=0.1.26"
 unicode-security = "=0.1.3"
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
+# The battery row of Settings › Performance: charge and whether it is plugged in.
+starship-battery = "0.12"
 # The pairing QR code (modules only: no image or svg features).
 qrcode = { version = "=0.15.0", default-features = false }
 clap = { version = "4", features = ["derive"] }
