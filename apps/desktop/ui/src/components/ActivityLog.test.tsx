@@ -497,4 +497,11 @@ describe("ActivityLog, compact rows (#1687)", () => {
     expect(screen.getByText(/Not kept: the output isn't saved while “Keep full text” is off/)).toBeTruthy();
     expect(screen.getByText("00ff00ff00ff00ff")).toBeTruthy();
   });
+
+  it("labels the compact row of an incognito call too, and keeps the chat's name off it", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 8, incognito: true, chat_title: null })] })} />);
+    const line = (await screen.findByText("Create issue", { selector: "b" })).closest(".cr-name") as HTMLElement;
+    expect(line.textContent).toContain("Incognito · removed when you leave the chat");
+    expect(line.textContent).not.toContain("Planning");
+  });
 });

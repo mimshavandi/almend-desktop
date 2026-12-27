@@ -32,9 +32,9 @@ const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning
 
 const NO_FILTER: ActivityFilter = { who_kind: null, outcome: null, text: null, before_id: null };
 
-/** What the Node sent is isolated (<bdi>), so a right-to-left override in it can't reorder our words. */
 const INCOGNITO_NOTE = "Incognito · removed when you leave the chat";
 
+/** What the Node sent is isolated (<bdi>), so a right-to-left override in it can't reorder our words. */
 function B({ children }: { children: ReactNode }) {
   return <bdi>{children}</bdi>;
 }
