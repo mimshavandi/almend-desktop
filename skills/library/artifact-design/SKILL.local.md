@@ -8,6 +8,7 @@ license: Apache-2.0
 ---
 Rules for every `react` or `html` artifact:
 - It works like it looks: a list has real checkboxes. Ask for `capabilities: ["storage"]`, load from `window.almend.storage` on start, save (JSON text) on every change. Every call returns a promise: `await` it. Never `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: the page is refused.
+- A page that fills the window (game, canvas): `html, body { margin: 0; padding: 0; height: 100% }`, size to `100%`, not `100vh`.
 - Show empty, loading and error states; a failed save is shown and the list stays. Announce changes in a `role="status"` region.
 - Real `<button>`, `<input>` with a `<label>`, `<a>`. No click handlers on a `<div>`. Targets at least 24 px.
 - Look like the app, in light and dark: colour `var(--dn-color-bg)`, `-surface`, `-border`, `-text`, `-text-muted`, `-accent`, `-text-on-accent`, `-danger`; space `var(--dn-space-1)` to `-6`; `var(--dn-radius-md)`; `var(--dn-font-sans)`; `var(--dn-text-sm)` to `-2xl`. No other `--dn-` name exists. Colour is never the only signal.

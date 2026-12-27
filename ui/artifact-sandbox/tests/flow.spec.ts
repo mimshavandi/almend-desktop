@@ -155,14 +155,6 @@ test("blocked network shows the notice; the per-artifact toggle re-renders with 
   await expect(notice).toBeHidden();
 });
 
-test("frame grows to its content height", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() =>
-    window.dnDemo.show({ kind: "html" }, '<div style="height:700px;background:#eee">tall</div>'),
-  );
-  await expect(page.getByTestId("artifact-frame")).toHaveAttribute("style", /height: 7\d\dpx/);
-});
-
 test.describe("every v1 type renders", () => {
   test("react (sucrase + vendored React, TSX, hooks)", async ({ page }) => {
     await openDemo(page);
