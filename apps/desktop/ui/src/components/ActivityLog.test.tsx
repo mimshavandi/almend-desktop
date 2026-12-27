@@ -1,10 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { ActivityRow, ActivityView, NodeActivityStatus } from "../ipc/types";
 import { ActivityLog } from "./ActivityLog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+// The older tests read the two-line rows; the compact rows have their own tests below.
+beforeEach(() => localStorage.setItem("dn.activityDensity", "comfortable"));
 
 const NONE = { total: 0, by_result: [], by_tool: [] };
 const NOW = new Date(2026, 11, 15, 15, 0);
@@ -72,21 +78,20 @@ describe("ActivityLog", () => {
               { outcome: "done", count: 10 },
               { outcome: "failed", count: 2 },
             ],
-            by_tool: [{ capability_id: "mcp.issues.create", title: "Create issue", count: 12 }],
+            by_tool: [{ server_id: "issues", title: "Create issue", count: 12 }],
           },
         })}
       />,
     );
     const summary = await screen.findByTestId("activity-summary");
-    expect(summary.textContent).toContain("12 calls: 10 done, 2 failed");
-    expect(summary.textContent).toContain("Create issue12");
-    expect(summary.textContent).toContain("Latest 1");
+    expect(summary.textContent).toBe("12Calls in 90 days10Done2Failed");
+    expect(screen.getByText("Create issue", { selector: ".tool-line span" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("exports the log with the filters that are on, and is off when there is nothing to export", async () => {
     const exportActivity = vi.fn(async () => "/tmp/almend-activity.jsonl");
-    const full = { total: 1, by_result: [{ outcome: "done" as const, count: 1 }], by_tool: [{ capability_id: "c", title: "T", count: 1 }] };
+    const full = { total: 1, by_result: [{ outcome: "done" as const, count: 1 }], by_tool: [{ server_id: "c", title: "T", count: 1 }] };
     const { unmount } = render(<ActivityLog now={() => NOW} api={api({ entries: [row({})], summary: full }, { exportActivity } as Partial<Api>)} />);
     const button = await screen.findByRole("button", { name: "Export activity log" });
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
@@ -122,17 +127,18 @@ describe("ActivityLog", () => {
 
   it("shows arguments behind Show, and says a sensitive row keeps only a fingerprint", async () => {
     render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 2, arguments: null, fingerprint: "7f3a9c21d4e5b6a7", risk: "Sensitive" }), row({ id: 1 })] })} />);
-    const [first, second] = await screen.findAllByRole("button", { name: /^Show/ });
+    const [first, second] = await screen.findAllByRole("button", { name: /^What .* was given/ });
     fireEvent.click(second!);
     expect(screen.getByText('{"title":"Bug"}')).toBeTruthy();
     fireEvent.click(first!);
-    expect(screen.getByText(/Sensitive · fingerprint 7f3a9c21d4e5b6a7/)).toBeTruthy();
+    expect(screen.getByText(/Almend kept a fingerprint of what it was given/)).toBeTruthy();
+    expect(screen.getByText("7f3a9c21d4e5b6a7")).toBeTruthy();
   });
 
   it("waits for a pause in typing before it searches", async () => {
-    const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [row({ id: 1 })], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
-    await screen.findByText(/Almend.s own tools for/);
+    await screen.findByText("Create issue", { selector: "b" });
     const box = screen.getByLabelText("Search tools and chats");
     fireEvent.change(box, { target: { value: "z" } });
     fireEvent.change(box, { target: { value: "zz" } });
@@ -160,21 +166,27 @@ describe("ActivityLog", () => {
     expect(screen.getByText("Third")).toBeTruthy();
   });
 
-  it("says when nothing was recorded, and when a filter matches nothing", async () => {
+  it("says when nothing was recorded, with no filters to use", async () => {
     const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText(/Almend's own tools for/)).toBeTruthy();
+    expect(screen.queryByLabelText("Search tools and chats")).toBeNull();
+  });
+
+  it("says when a filter matches nothing, and clears it", async () => {
+    const some = { entries: [row({ id: 1 })], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 };
+    const list = vi.fn(async (f: { text: string | null }) => (f.text === "zzz" ? { ...some, entries: [] } : some));
+    render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText("Create issue", { selector: "b" });
     fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "zzz" } });
     expect(await screen.findByText("No activity matches.")).toBeTruthy();
-    // The filter is sent after a short delay; the empty text can show before it is.
-    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ text: "zzz" })));
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(screen.queryByText("No activity matches.")).toBeNull());
   });
 
   it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
-    const { container } = render(<ActivityLog api={api({})} />);
-    await screen.findByText(/Almend.s own tools for/);
+    const { container } = render(<ActivityLog api={api({ entries: [row({ id: 1 })] })} />);
+    await screen.findByText("Create issue", { selector: "b" });
     const filters = container.querySelector(".filter-bar")!;
     const fields = [...filters.children];
     expect(fields).toHaveLength(3);
@@ -188,7 +200,7 @@ describe("ActivityLog", () => {
     }
     const del = screen.getByRole("button", { name: "Delete activity" });
     expect(filters.contains(del)).toBe(false);
-    expect(del.closest(".card-head")).not.toBeNull();
+    expect(del.closest(".act-head")).not.toBeNull();
   });
 
   it("warns when calls couldn't be recorded, with the count, and hides it at zero", async () => {
@@ -335,7 +347,7 @@ describe("ActivityLog", () => {
     const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "Digest", job: null } });
     const list = vi.fn(async () => ({ entries: [copied], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
-    expect(await screen.findByText(whole(/ · Node · Digest · You \(this call\)/))).toBeTruthy();
+    expect(await screen.findByText(whole(/Node · Digest · You \(this call\)/))).toBeTruthy();
   });
 
   it("asks whether a call with an unknown outcome happened, saves the answer, and lets it be changed", async () => {
@@ -372,5 +384,91 @@ describe("ActivityLog", () => {
     fireEvent.click(await screen.findByRole("button", { name: /No, it didn't/ }));
     expect(await screen.findByText("Couldn't save your answer. Try again.")).toBeTruthy();
     expect((screen.getByRole("button", { name: /No, it didn't/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("ActivityLog, compact rows (#1687)", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("is compact by default: one line per call, with the chat in the muted part and the approver kept for the open row", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3 })] })} />);
+    expect(await screen.findByText("Create issue", { selector: "b" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Compact" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText(/You \(this call\)/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /What Create issue was given/ }));
+    expect(screen.getByText("Allowed by")).toBeTruthy();
+    expect(screen.getByText("You (this call)")).toBeTruthy();
+  });
+
+  it("remembers Comfortable, and shows who asked and who allowed it on the row", async () => {
+    const { unmount } = render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3 })] })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comfortable" }));
+    expect(localStorage.getItem("dn.activityDensity")).toBe("comfortable");
+    expect(screen.getByText(/You \(this call\)/)).toBeTruthy();
+    unmount();
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3 })] })} />);
+    await screen.findByText("Create issue", { selector: "b" });
+    expect(screen.getByRole("button", { name: "Comfortable" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("caps a long input with Show all, and copies it", async () => {
+    const long = "x".repeat(900);
+    const write = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3, arguments: long })] })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /What Create issue was given/ }));
+    const pre = screen.getByText(long);
+    expect(pre.className).toContain("cut");
+    fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
+    expect(pre.className).toContain("all");
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Copy input/ }));
+    expect(write).toHaveBeenCalledWith(long);
+  });
+
+  it("keeps a call that needs an answer's question on the row without opening it", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 5, title: "Send mail", outcome: "waiting", settle_key: "k", arguments: null })], waiting: 1 })} />);
+    expect(await screen.findByRole("button", { name: /Yes, it happened/ })).toBeTruthy();
+  });
+
+  it("asks for the next page with Show more", async () => {
+    const list = vi.fn(async (f: { before_id: number | null }) => ({ entries: [row({ id: f.before_id === null ? 9 : 4 })], more: f.before_id === null, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ before_id: 9 })));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /What Create issue was given/ })).toHaveLength(2));
+  });
+
+  it("sends the Who asked and Result filters, and resets to the first page", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const list = vi.fn(async () => ({ entries: [row({ id: 1 })], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText("Create issue", { selector: "b" });
+    fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Add-ons" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "addon", outcome: null, before_id: null })));
+    fireEvent.click(screen.getByRole("combobox", { name: /Result/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Failed" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "addon", outcome: "failed", before_id: null })));
+  });
+
+  it("says when Copy didn't work, and ties the chevron to the panel it opens", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => Promise.reject(new Error("no")) }, configurable: true });
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3 })] })} />);
+    const chevron = await screen.findByRole("button", { name: /What Create issue was given/ });
+    expect(chevron.getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(chevron.getAttribute("aria-controls")!)).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Copy input/ }));
+    expect(await screen.findByText("Couldn't copy")).toBeTruthy();
+  });
+
+  it("makes the expanded full text a labelled region that the keyboard can scroll", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3, arguments: "y".repeat(900) })] })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /What Create issue was given/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
+    const region = screen.getByRole("region", { name: "Input, full text" });
+    expect(region.tabIndex).toBe(0);
   });
 });
