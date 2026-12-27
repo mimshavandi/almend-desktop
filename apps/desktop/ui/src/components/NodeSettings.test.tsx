@@ -336,7 +336,7 @@ describe("Settings › Devices (ADR-0014)", () => {
 
   const SECS = Math.floor(NOW / 1000);
 
-  it("licence: an Almend Mesh licence shows who it's for, with no reminder", async () => {
+  it("licence: an Almend Pro licence shows who it's for, with no reminder", async () => {
     show(
       fake({
         ...paired,
@@ -344,7 +344,7 @@ describe("Settings › Devices (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Licence")).toBeTruthy();
-    expect(screen.getByText("Almend Mesh licence")).toBeTruthy();
+    expect(screen.getByText("Almend Pro licence")).toBeTruthy();
     expect(screen.getByText("Licensed to Jo Rivera")).toBeTruthy();
     expect(screen.queryByText("See licences")).toBeNull();
     expect(screen.getByText("Online")).toBeTruthy();

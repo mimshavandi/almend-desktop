@@ -282,7 +282,7 @@ pub async fn plan_check_payment(state: AppStateRef<'_>) -> IpcResult<bool> {
             forget_claim(st)?;
             Err(IpcError::new(
                 "plan_claim_expired",
-                "That checkout expired, and nothing was bought with it. Start again with Get Almend Mesh.",
+                "That checkout expired, and nothing was bought with it. Start again with Upgrade to Pro.",
             ))
         }
         Err(e) => Err(service_error(e)),

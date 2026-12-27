@@ -86,14 +86,14 @@ function show(api: Api) {
 }
 
 describe("Settings › Plan (#1486)", () => {
-  it("Free: what Almend Mesh adds, and the trial as the one primary action", async () => {
+  it("Free: what Pro includes, and the trial as the one primary action", async () => {
     const { api } = fakeApi(free);
     show(api);
-    expect(await screen.findByText("Mesh adds")).toBeTruthy();
+    expect(await screen.findByText("Pro includes")).toBeTruthy();
     expect(screen.getByText("Free")).toBeTruthy();
     const trial = screen.getByRole("button", { name: "Start 14-day trial" });
     expect(trial.className).toContain("dn-btn-primary");
-    expect(screen.getByRole("button", { name: "Get Almend Mesh, opens your browser" }).className).toContain("dn-btn-secondary");
+    expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" }).className).toContain("dn-btn-secondary");
     expect(screen.getByRole("button", { name: "Enter a licence" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Restore a purchase" })).toBeTruthy();
   });
@@ -112,7 +112,7 @@ describe("Settings › Plan (#1486)", () => {
     fireEvent.change(screen.getByLabelText("Code"), { target: { value: "12a345678" } });
     expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("12345678");
     fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
-    expect(await screen.findByText("Almend Mesh trial, 14 days left.")).toBeTruthy();
+    expect(await screen.findByText("Pro trial, 14 days left.")).toBeTruthy();
     expect(calls).toContainEqual(["code", "jo@example.com", false]);
     expect(calls).toContainEqual(["trial", "jo@example.com", "12345678"]);
   });
@@ -129,7 +129,7 @@ describe("Settings › Plan (#1486)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
     fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "12345678" } });
     fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
-    expect(await screen.findByText(/This email has already had a trial. To keep using Almend Mesh/)).toBeTruthy();
+    expect(await screen.findByText(/This email has already had a trial. To keep using Almend Pro/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Restore a purchase" }).at(-1)!);
     expect(await screen.findByRole("heading", { name: "Restore a purchase" })).toBeTruthy();
   });
@@ -138,7 +138,7 @@ describe("Settings › Plan (#1486)", () => {
     const { api } = fakeApi(active({ state: "valid", kind: "trial", licensee: "jo@example.com", expires_at: now() + 2 * DAY - 60 }));
     show(api);
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Get Almend Mesh, opens your browser" }).className).toContain("dn-btn-primary");
+    expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" }).className).toContain("dn-btn-primary");
   });
 
   it("after the trial: Free, paused, nothing deleted, and no second trial", async () => {
@@ -152,13 +152,13 @@ describe("Settings › Plan (#1486)", () => {
   it("a paid licence ended offers Renew", async () => {
     const { api } = fakeApi(active({ state: "ended", kind: "pro", licensee: "jo@example.com", ended_at: now() - DAY }));
     show(api);
-    expect(await screen.findByRole("button", { name: "Renew Almend Mesh, opens your browser" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Renew Pro, opens your browser" })).toBeTruthy();
   });
 
   it("buying opens the checkout in the browser and waits; Cancel stops waiting", async () => {
     const { api, calls } = fakeApi(free);
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Get Almend Mesh, opens your browser" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Upgrade to Pro, opens your browser" }));
     expect(await screen.findByText("Finish in your browser. This page updates by itself when the payment is done.")).toBeTruthy();
     expect(calls).toContainEqual(["open", "https://almend.ai/buy?claim=c1"]);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -183,7 +183,7 @@ describe("Settings › Plan (#1486)", () => {
     } as Partial<Api>);
     show(api);
     expect(await screen.findByText(/Still waiting for the payment/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Get Almend Mesh, opens your browser" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(await screen.findByText(/Not there yet/)).toBeTruthy();
     expect(asked).toBe(1);
@@ -214,7 +214,7 @@ describe("Settings › Plan (#1486)", () => {
     );
     show(api);
     expect(await screen.findByText("Renews")).toBeTruthy();
-    expect(screen.getByText("Almend Mesh")).toBeTruthy();
+    expect(screen.getByText("Almend Pro")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
     await waitFor(() => expect(calls).toContainEqual(["open", "https://portal.example/s"]));
   });
@@ -315,7 +315,7 @@ describe("The end-of-trial reminder", () => {
     const end = now() + 2 * DAY;
     const { api, calls } = fakeApi(active({ state: "valid", kind: "trial", licensee: "jo@example.com", expires_at: end }));
     remind(api);
-    expect(await screen.findByText(/Your trial ends on .*Get Almend Mesh to keep your Node and sync running/)).toBeTruthy();
+    expect(await screen.findByText(/Your trial ends on .*Upgrade to Pro to keep your Node and sync running/)).toBeTruthy();
     expect(calls).toContainEqual(["shown", `${end}:ending`]);
   });
 
