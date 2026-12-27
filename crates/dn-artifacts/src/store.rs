@@ -966,7 +966,8 @@ impl<'c> ArtifactStore<'c> {
     /// exactly `old_text`, become `new_text`; nothing else is touched, matched or normalised, so
     /// what is saved is the caller's own splice, byte for byte. Holds only while the latest
     /// version is still `base` (checked in the same write as the insert): a version that has
-    /// moved is refused and nothing is written. Single-file pages only.
+    /// moved is refused and nothing is written. Single-file pages only; a typed artifact is
+    /// refused.
     #[allow(clippy::too_many_arguments)]
     pub fn replace_lines_at(
         &self,
@@ -985,6 +986,16 @@ impl<'c> ArtifactStore<'c> {
         check_content("new_text", new_text)?;
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
+        // A typed artifact is checked as a whole (ADR-0024 Amendment A): a splice of its lines
+        // would skip the check, so it is refused, never stored or redone another way.
+        let ty = artifact_type_of(tx.conn, id)?;
+        if is_typed(&ty) {
+            return Err(ArtifactError::InvalidDoc(format!(
+                "{} can't be repaired by lines: give the whole `{}` to artifact_rewrite",
+                typed_noun(&ty),
+                typed_arg(&ty)
+            )));
+        }
         let latest = latest_version(tx.conn, id)?;
         if latest.n != base {
             return Err(ArtifactError::VersionMoved {
@@ -995,7 +1006,6 @@ impl<'c> ArtifactStore<'c> {
         }
         let from_origins = origins_of(tx.conn, id, latest.n)?;
         gate(&from_origins).map_err(ArtifactError::Blocked)?;
-        let ty = artifact_type_of(tx.conn, id)?;
         let (target, notes) = Target::of(&latest, None, entry_name(&ty))?;
         let text = target.text(&latest)?;
         let lines: Vec<&str> = text.split('\n').collect();
@@ -3040,6 +3050,58 @@ pub(crate) mod tests {
             "<h1>Hello</h1><p>world</p>"
         );
         assert_eq!(store.latest(id).unwrap().n, 2);
+    }
+
+    #[test]
+    fn replace_lines_at_refuses_every_typed_artifact_and_writes_nothing() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let doc = r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]}]}"#;
+        let deck = r#"{"schema":"almend.slides/1","lang":"en","title":"Deck","theme":"ink","slides":[{"id":"s1","layout":"title","title":"Hello"}]}"#;
+        let sheet = r#"{"schema":"almend.sheet/1","lang":"en","title":"T","sheets":[{"name":"S","cells":{"A1":{"t":"number","v":1}}}]}"#;
+        for (ty, content) in [
+            (ArtifactType::Doc, doc),
+            (ArtifactType::Slides, deck),
+            (ArtifactType::Sheet, sheet),
+        ] {
+            let id = store
+                .apply(
+                    conv,
+                    &ArtifactOp::Create {
+                        design: None,
+                        capabilities: Vec::new(),
+                        files: Vec::new(),
+                        artifact_type: ty.clone(),
+                        title: "Typed".into(),
+                        content: content.into(),
+                    },
+                    &OpContext::model(None),
+                )
+                .unwrap()
+                .artifact_id;
+            // The stored JSON is one line, so line 1 is all of it.
+            let stored = store.latest(id).unwrap().content;
+            for new_text in ["not json", "{}"] {
+                let e = store
+                    .replace_lines_at(
+                        1,
+                        conv,
+                        id,
+                        1,
+                        1,
+                        &stored,
+                        new_text,
+                        &OpContext::model(None),
+                        &|_| Ok(()),
+                    )
+                    .unwrap_err();
+                assert!(matches!(e, ArtifactError::InvalidDoc(_)), "{ty:?}: {e}");
+                assert!(e.to_string().contains("can't be repaired by lines"), "{e}");
+            }
+            assert_eq!(store.latest(id).unwrap().n, 1, "{ty:?}");
+            assert_eq!(store.latest(id).unwrap().content, stored);
+        }
     }
 
     #[test]

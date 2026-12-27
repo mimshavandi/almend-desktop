@@ -15,7 +15,7 @@ test-seams = []
 dn-store.workspace = true
 dn-core.workspace = true
 image.workspace = true
-# Formulas in sheets are parsed and evaluated at store time (ADR-0024 Amendment A, A.4a).
+# Formulas in sheets are parsed, never evaluated, at store time (ADR-0024 Amendment A, A.4a).
 ironcalc_base = { version = "=0.9.1", default-features = false }
 rusqlite.workspace = true
 sha2.workspace = true

@@ -766,6 +766,7 @@ pub enum Rule {
     ReachesPastData,
     Circular,
     TooManyReferences,
+    FormulasUnchecked,
 }
 
 impl Rule {
@@ -811,6 +812,7 @@ impl Rule {
             Rule::ReachesPastData => "reaches_past_data",
             Rule::Circular => "circular",
             Rule::TooManyReferences => "too_many_references",
+            Rule::FormulasUnchecked => "formulas_unchecked",
         }
     }
 
@@ -868,6 +870,9 @@ impl Rule {
             Rule::Circular => "the formula depends on its own result",
             Rule::TooManyReferences => {
                 "the formulas refer to too many cells to check; use smaller ranges"
+            }
+            Rule::FormulasUnchecked => {
+                "the formulas couldn't be checked, so the sheet wasn't saved; simplify them"
             }
         }
     }
@@ -1248,16 +1253,12 @@ impl Cx {
             // IronCalc parses by recursion: at the caps a debug build needs about 2 MB of stack,
             // which the caller's thread may not have, so formulas are read on a thread of their
             // own with room to spare.
-            std::thread::scope(|s| {
-                let reader = std::thread::Builder::new()
-                    .name("sheet-formulas".to_owned())
-                    .stack_size(FORMULA_STACK_BYTES)
-                    .spawn_scoped(s, || self.formulas(w))
-                    .expect("the formula reader's thread starts");
-                if let Err(panic) = reader.join() {
-                    std::panic::resume_unwind(panic);
-                }
-            });
+            // A panic in the parser, or a thread that can't start, is a typed refusal: the
+            // workbook is not stored.
+            if !on_big_stack(|| self.formulas(w)) {
+                self.errors.clear();
+                self.err("sheets", Rule::FormulasUnchecked);
+            }
         }
     }
 
@@ -1484,6 +1485,21 @@ impl Cx {
     }
 }
 
+/// Column letters from which IronCalc's column arithmetic overflows an `i32` (26^7 > 2^31).
+const OVERFLOWING_COLUMN_LETTERS: usize = 7;
+
+/// Runs `f` on a thread with a [`FORMULA_STACK_BYTES`] stack; `false` if the thread couldn't
+/// start or `f` panicked (the panic stays on that thread).
+fn on_big_stack(f: impl FnOnce() + Send) -> bool {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("sheet-formulas".to_owned())
+            .stack_size(FORMULA_STACK_BYTES)
+            .spawn_scoped(s, f)
+            .is_ok_and(|reader| reader.join().is_ok())
+    })
+}
+
 /// Checks the size of a formula before it is parsed: brackets and braces nested at most
 /// [`MAX_FORMULA_DEPTH`] deep and at most [`MAX_FORMULA_OPERATORS`] operators, outside text in
 /// double quotes and tab names in single quotes. IronCalc parses by recursion, and a formula of
@@ -1493,11 +1509,15 @@ fn prescan(f: &str) -> Result<(), Rule> {
     let mut operators = 0usize;
     let mut in_text = false;
     let mut in_name = false;
-    // Letters straight after `$`, `!` or `:`: IronCalc reads them as a column with arithmetic
-    // that overflows past six letters (a panic in a debug build), so a run of four or more that
-    // isn't a function's name is refused here; the caps stop at two (CV).
-    let mut after_mark = false;
-    let mut letters = 0usize;
+    // IronCalc reads letters as a column straight after `$`, `!` or `:`, and when a `$` ends the
+    // word they are in (`abcdefgh0$1`), even before a `(`, with arithmetic that overflows from
+    // seven letters (a panic in a debug build). Such a run is refused here; the caps stop at two
+    // letters (CV). A word is any run of letters, digits, `_` and `.`: at least what IronCalc's
+    // tokens are made of.
+    let mut run = 0usize;
+    let mut run_after_mark = false;
+    let mut long_run_in_word = false;
+    let mut prev_mark = false;
     for c in f.chars() {
         if in_text || in_name {
             match c {
@@ -1508,14 +1528,28 @@ fn prescan(f: &str) -> Result<(), Rule> {
             continue;
         }
         if c.is_ascii_alphabetic() {
-            letters += 1;
+            if run == 0 {
+                run_after_mark = prev_mark;
+            }
+            run += 1;
+            prev_mark = false;
             continue;
         }
-        if after_mark && letters >= 4 && c != '(' {
+        if run >= OVERFLOWING_COLUMN_LETTERS {
+            if run_after_mark {
+                return Err(Rule::ReferenceOutsideCaps);
+            }
+            long_run_in_word = true;
+        }
+        run = 0;
+        prev_mark = matches!(c, '$' | '!' | ':');
+        if c.is_alphanumeric() || c == '_' || c == '.' {
+            continue;
+        }
+        if long_run_in_word && c == '$' {
             return Err(Rule::ReferenceOutsideCaps);
         }
-        after_mark = matches!(c, '$' | '!' | ':');
-        letters = 0;
+        long_run_in_word = false;
         match c {
             '"' => in_text = true,
             '\'' => in_name = true,
@@ -1535,7 +1569,7 @@ fn prescan(f: &str) -> Result<(), Rule> {
             _ => {}
         }
     }
-    if after_mark && letters >= 4 {
+    if run >= OVERFLOWING_COLUMN_LETTERS && run_after_mark {
         return Err(Rule::ReferenceOutsideCaps);
     }
     Ok(())
@@ -2191,6 +2225,227 @@ mod tests {
         assert_eq!(
             codes(&refused(&one(Value::Array(rows_)))),
             ["too_many_cells"]
+        );
+    }
+
+    #[test]
+    fn a_panic_or_a_thread_that_cant_start_is_a_refusal_not_a_crash() {
+        assert!(!on_big_stack(|| panic!("the parser fell over")));
+        assert!(on_big_stack(|| {}));
+    }
+
+    /// Formulas built from the characters that change how IronCalc's lexer reads (quotes,
+    /// brackets, marks, letter runs): every one `prescan` lets through parses without a panic or a
+    /// stack overflow, in a debug build where IronCalc's integer overflow panics.
+    #[test]
+    fn whatever_prescan_lets_through_parses_without_a_panic() {
+        const PIECES: &[&str] = &[
+            "A",
+            "B",
+            "Z",
+            "a",
+            "AAAA",
+            "ABCDEFGH",
+            "abcdefgh",
+            "XFD",
+            "CV",
+            "1",
+            "0",
+            "20001",
+            "1048577",
+            "99999999999",
+            "$",
+            "!",
+            ":",
+            "'",
+            "\"",
+            "(",
+            ")",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ";",
+            "+",
+            "-",
+            "*",
+            "^",
+            "&",
+            "%",
+            "@",
+            "#",
+            "=",
+            "<",
+            ">",
+            " ",
+            "SUM(",
+            "LET(",
+            "INDEX(",
+            "Sheet1",
+            "'My tab'",
+            "_xlfn.",
+            "|",
+            "é",
+            "abcdefgh0",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut formulas = Vec::new();
+        for _ in 0..400_000 {
+            let n = 1 + next() % 40;
+            let f: String = (0..n)
+                .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
+                .collect();
+            if prescan(&f).is_ok() {
+                formulas.push(f);
+            }
+        }
+        for f in [
+            "ABCDEFGH:A",
+            "A:ABCDEFGH",
+            "ABCDEFGH$1",
+            "$ABCDEFGH1",
+            "Sheet1!ABCDEFGH1",
+            "ABCDEFGH!A1",
+            "A1:$ABCDEFGH$1",
+            "1:ABCDEFGH",
+        ] {
+            formulas.push(f.to_owned());
+        }
+        // Each of these reaches IronCalc's column arithmetic with eight letters: refused first.
+        for f in [
+            "A:ABCDEFGH",
+            "ABCDEFGH$1",
+            "$ABCDEFGH1",
+            "Sheet1!ABCDEFGH1",
+            "abcdefgh0$1",
+            "abcdefghé0$1",
+            "1048577abcdefgh0$1",
+            "A1:AVERAGEA(A1)",
+            "'My tab'!$abcdefgh$1",
+        ] {
+            assert_eq!(prescan(f), Err(Rule::ReferenceOutsideCaps), "{f}");
+        }
+        // A long word elsewhere is not IronCalc's column: still read, and refused as a name.
+        for f in ["ABCDEFGH:A", "ABCDEFGH!A1", "AVERAGEA(A1:A2)", "1+abcdefgh"] {
+            assert_eq!(prescan(f), Ok(()), "{f}");
+        }
+        assert!(formulas.len() > 1_000, "{}", formulas.len());
+        let ok = on_big_stack(|| {
+            let mut p = new_parser_english(
+                vec!["Sheet1".into(), "My tab".into()],
+                vec![],
+                HashMap::new(),
+            );
+            let at = CellReferenceRC {
+                sheet: "Sheet1".into(),
+                row: 5,
+                column: 5,
+            };
+            for f in &formulas {
+                if prescan(f).is_ok() {
+                    let mut walk = Walk {
+                        at: &at,
+                        areas: Vec::new(),
+                        found: Vec::new(),
+                        scope: Vec::new(),
+                    };
+                    walk.node(&p.parse(f, &at));
+                }
+            }
+        });
+        if !ok {
+            let culprit = formulas.iter().find(|f| {
+                !on_big_stack(|| {
+                    let mut p = new_parser_english(
+                        vec!["Sheet1".into(), "My tab".into()],
+                        vec![],
+                        HashMap::new(),
+                    );
+                    let at = CellReferenceRC {
+                        sheet: "Sheet1".into(),
+                        row: 5,
+                        column: 5,
+                    };
+                    p.parse(f, &at);
+                })
+            });
+            panic!("prescan accepted a formula that made IronCalc panic: {culprit:?}");
+        }
+    }
+
+    #[test]
+    fn review_edges_rows_keys_names_links_and_text() {
+        let empty: Vec<Value> = (0..=MAX_ROWS).map(|_| json!([])).collect();
+        assert_eq!(
+            codes(&refused(&one(Value::Array(empty)))),
+            ["too_many_rows"]
+        );
+        let stored = |key: &str| {
+            let w = json!({"schema": SCHEMA, "lang": "en", "title": "T", "sheets": [{"name": "S", "cells": {key: {"t": "number", "v": 1}}}]});
+            check(&serde_json::to_vec(&w).unwrap(), Author::User)
+        };
+        stored("CV20000").unwrap();
+        assert_eq!(codes(&stored("A20001").unwrap_err()), ["bad_cell_key"]);
+        // Function names in any case and with Excel's `_xlfn.` prefix are checked by IronCalc's
+        // own name.
+        for f in [
+            "sum(A1)",
+            "Sum(A1)",
+            "_xlfn.XLOOKUP(1,A1:A2,A1:A2)",
+            "_xlfn._xlws.FILTER(A1:A2,A1:A2)",
+        ] {
+            from_rows(&one(json!([[1], [2], [{"f": f}]])), Author::Model).unwrap();
+        }
+        for f in [
+            "indirect(\"A1\")",
+            "_xlfn.INDIRECT(\"A1\")",
+            "Offset(A1,1,1)",
+            "_xlfn.LAMBDA(x,x)(1)",
+        ] {
+            assert_eq!(
+                codes(&refused(&one(json!([[1], [2], [{"f": f}]])))),
+                ["function_not_allowed"],
+                "{f}"
+            );
+        }
+        // Other workbooks, links and DDE are refused, never read.
+        for f in [
+            "[1]Sheet1!A1",
+            "'[book.xlsx]Sheet1'!A1",
+            "'https://evil.example/[a.xlsx]Sheet1'!A1",
+            "cmd|'/c calc'!A0",
+            "WEBSERVICE(\"https://evil.example\")",
+        ] {
+            let r = refused(&one(json!([[1], [{"f": f}]])));
+            assert!(
+                !r.errors.is_empty() && !codes(&r).contains(&"formulas_unchecked"),
+                "{f}: {r}"
+            );
+            assert!(!r.to_string().contains("evil"), "{r}");
+        }
+        // Text and formulas at their limits.
+        from_rows(&one(json!([["x".repeat(MAX_TEXT_CHARS)]])), Author::Model).unwrap();
+        assert_eq!(
+            codes(&refused(&one(json!([["x".repeat(MAX_TEXT_CHARS + 1)]])))),
+            ["text_too_long"]
+        );
+        let lit = |n: usize| format!("LEN(\"{}\")", "x".repeat(n - 7));
+        assert_eq!(lit(MAX_FORMULA_CHARS).len(), MAX_FORMULA_CHARS);
+        from_rows(
+            &one(json!([[{"f": lit(MAX_FORMULA_CHARS)}]])),
+            Author::Model,
+        )
+        .unwrap();
+        assert_eq!(
+            codes(&refused(&one(json!([[{"f": lit(MAX_FORMULA_CHARS + 1)}]])))),
+            ["formula_too_long"]
         );
     }
 
