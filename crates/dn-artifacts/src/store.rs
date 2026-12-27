@@ -843,6 +843,23 @@ impl<'c> ArtifactStore<'c> {
         new_str: &str,
         ctx: &OpContext,
     ) -> Result<Applied> {
+        self.update_at(None, conversation_id, id, path, old_str, new_str, ctx)
+    }
+
+    /// [`update`](Self::update) that holds only while the latest version is still `base`: a
+    /// change made from a version that has since moved is refused, and nothing is written. The
+    /// app's repair of a page uses it, so it never lands on top of something newer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_at(
+        &self,
+        base: Option<u32>,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        old_str: &str,
+        new_str: &str,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
         if old_str.is_empty() {
             return Err(ArtifactError::EmptyOldStr);
         }
@@ -858,6 +875,13 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
+        if let Some(base) = base.filter(|b| *b != latest.n) {
+            return Err(ArtifactError::VersionMoved {
+                id,
+                base,
+                latest: latest.n,
+            });
+        }
         let ty = artifact_type_of(tx.conn, id)?;
         let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
         if ctx.author == Author::Model {
@@ -2882,6 +2906,42 @@ pub(crate) mod tests {
             "<h1>Hello</h1><p>world</p>"
         );
         assert_eq!(store.latest(id).unwrap().n, 2);
+    }
+
+    #[test]
+    fn update_at_holds_only_while_the_version_is_the_latest() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = create(&store, conv, "<h1>Hello</h1><p>world</p>");
+        let ctx = OpContext::model(None);
+        // From the latest version: it lands, like `update`.
+        let a = store
+            .update_at(Some(1), conv, id, None, "Hello", "Hi", &ctx)
+            .unwrap();
+        assert_eq!(a.version.n, 2);
+        // From a version that has moved: refused, and nothing is written.
+        let err = store
+            .update_at(Some(1), conv, id, None, "world", "all", &ctx)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ArtifactError::VersionMoved {
+                    base: 1,
+                    latest: 2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(store.latest(id).unwrap().n, 2);
+        assert_eq!(store.latest(id).unwrap().content, "<h1>Hi</h1><p>world</p>");
+        // Without a base it is `update`.
+        store
+            .update_at(None, conv, id, None, "world", "all", &ctx)
+            .unwrap();
+        assert_eq!(store.latest(id).unwrap().n, 3);
     }
 
     #[test]

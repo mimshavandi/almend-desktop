@@ -32,6 +32,10 @@ pub enum ArtifactError {
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
+    /// A change made from version `base` while the artifact is already at `latest`.
+    #[error("artifact {id} is at version {latest} now, not {base}: nothing was changed")]
+    VersionMoved { id: Id, base: u32, latest: u32 },
+
     #[error("old_str must not be empty; use artifact_rewrite to replace the whole content")]
     EmptyOldStr,
 

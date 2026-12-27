@@ -268,6 +268,10 @@ pub(crate) fn store_error(e: ArtifactError) -> IpcError {
             tracing::warn!("artifact store error: {e}");
             IpcError::new("storage", "Could not read or write local data.")
         }
+        ArtifactError::VersionMoved { .. } => IpcError::new(
+            "moved",
+            "The page changed while it was being repaired, so the repair was dropped.",
+        ),
         // The store's own text is written for the model; the user gets plain words.
         ArtifactError::TooMany { what, max } => IpcError::invalid(if what == "artifacts" {
             format!("This chat already has {max} artifacts, the most it can hold.")
@@ -567,6 +571,38 @@ pub fn rollback(
     get(state, conversation_id, artifact_id)
 }
 
+/// The app's repair of one page: `old_text` (the part the build error is in) becomes `new_text`,
+/// as a new version, only while the latest version is still `base_version` and only as far as
+/// `artifact_update` itself would go (the same checks and limits, the same one-match rule).
+/// Touches this one artifact of this one chat, nothing else. That the repaired page compiles is
+/// checked by the app's window before it asks, so it is a gate for the person's benefit, not a
+/// boundary: the page runs in the sandbox either way. Blocking.
+pub fn save_repair(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    path: Option<&str>,
+    old_text: &str,
+    new_text: &str,
+) -> IpcResult<ArtifactView> {
+    {
+        let db = state.db()?;
+        ArtifactStore::new(&db)
+            .update_at(
+                Some(base_version),
+                conversation_id,
+                artifact_id,
+                path,
+                old_text,
+                new_text,
+                &OpContext::model(None),
+            )
+            .map_err(store_error)?;
+    }
+    get(state, conversation_id, artifact_id)
+}
+
 /// The person's own name for an artifact (the library's Rename). Blocking.
 pub fn rename(
     state: &AppState,
@@ -606,6 +642,10 @@ pub enum ArtifactMode {
     Tools,
     /// The model has no tool calling: no artifact tools, so no artifacts (the pane says so).
     Unavailable,
+    /// The app's repair of one page (one turn, set by the app and by nothing the chat holds):
+    /// the model gets no tools at all, whatever it supports, and answers with text. The chat's
+    /// own settings are not touched, and the next turn is an ordinary one.
+    Repair,
 }
 
 impl ArtifactMode {
@@ -1580,6 +1620,32 @@ mod permission_tests {
             )
             .unwrap();
         (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn a_repair_saves_only_on_the_version_it_was_made_from_and_in_its_own_chat() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[]);
+            // The page is "x": a repair of it from version 1 lands as version 2.
+            let v = save_repair(st, conv, id, 1, None, "x", "y").unwrap();
+            assert_eq!(v.versions.last().unwrap().version.n, 2);
+            // From version 1 again, the page has moved: refused, nothing written.
+            let moved = save_repair(st, conv, id, 1, None, "y", "z").unwrap_err();
+            assert_eq!(moved.code, "moved");
+            assert_eq!(get(st, conv, id).unwrap().versions.len(), 2);
+            // Another chat's artifact is not reachable.
+            let (other, _) = artifact(st, false, &[]);
+            assert_eq!(
+                save_repair(st, other, id, 2, None, "y", "z")
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+            // The text must be found once, as `artifact_update` says, and a change is a change.
+            assert!(save_repair(st, conv, id, 2, None, "absent", "z").is_err());
+            assert!(save_repair(st, conv, id, 2, None, "y", "y").is_err());
+            assert_eq!(get(st, conv, id).unwrap().versions.len(), 2);
+        });
     }
 
     #[test]
