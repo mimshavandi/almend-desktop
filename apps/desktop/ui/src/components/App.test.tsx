@@ -5693,6 +5693,23 @@ describe("Search opens a message (#1718)", () => {
     expect(screen.queryByTestId("found-pill")).toBeNull();
   });
 
+  it("keys that belong to an open menu or dialog don't clear it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(marked()).toEqual(["m2"]);
+    } finally {
+      menu.remove();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
   it("the pill's × clears it", async () => {
     await openFromSearch("m2");
     await waitFor(() => expect(marked()).toEqual(["m2"]));

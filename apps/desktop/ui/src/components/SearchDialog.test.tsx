@@ -297,6 +297,40 @@ describe("SearchDialog", () => {
       expect(screen.getByText("Words")).toBeTruthy();
     });
 
+    it("keeps the previous answer, marked old, and the selected row while the next one is on its way", async () => {
+      const c = control();
+      const { input, opened } = setup([], [], c.search);
+      type(input, "tom");
+      await settle();
+      await reply(c.answer[0]!, { messages: [hit("m1", "a tomato"), hit("m2", "tomato again")], files: [], meanings: false });
+      type(input, "toma");
+      expect(options()).toHaveLength(2);
+      expect(screen.getByRole("listbox").className).toContain("is-old");
+      expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
+      expect(screen.getByRole("status").textContent).toBe("Searching messages…");
+      // The person moves on the old rows; the new answer doesn't take the selection away.
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(screen.getAllByRole("option")[1]!.getAttribute("aria-selected")).toBe("true");
+      await settle();
+      await reply(c.answer[1]!, { messages: [hit("m1", "a tomato"), hit("m2", "tomato again")], files: [], meanings: false });
+      expect(screen.getByRole("listbox").className).not.toContain("is-old");
+      expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("false");
+      expect(screen.getAllByRole("option")[1]!.getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(opened).toEqual(["message m2 in c1 for toma"]);
+    });
+
+    it("never shows an older failure under a new question", async () => {
+      const c = control();
+      const { input } = setup([], [], c.search);
+      type(input, "tom");
+      await settle();
+      await reply(c.answer[0]!, new Error("x"));
+      expect(screen.getByTestId("search-failed")).toBeTruthy();
+      type(input, "toma");
+      expect(screen.queryByTestId("search-failed")).toBeNull();
+    });
+
     it("opens the chat at the message with what was typed", async () => {
       const c = control();
       const { input, opened } = setup([], [], c.search);

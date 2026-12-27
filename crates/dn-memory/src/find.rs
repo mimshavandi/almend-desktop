@@ -30,6 +30,11 @@ const PER_CHUNK: usize = 3;
 /// The snippet's length in characters, and how far before the match it starts.
 const SNIPPET_CHARS: usize = 140;
 const SNIPPET_LEAD: usize = 40;
+/// A hit found by its meaning alone (no message of it holds a word of the question) counts only
+/// among the first [`MEANING_WINDOW`] results, and at most [`MEANING_ONLY_MAX`] of them are
+/// shown: without a floor every question would fill the list with loosely related messages.
+const MEANING_WINDOW: usize = 10;
+const MEANING_ONLY_MAX: usize = 5;
 
 /// A message found.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -90,9 +95,14 @@ pub fn search(
         .collect();
     let refs: Vec<&str> = chat_sources.iter().map(String::as_str).collect();
     let mut messages: Vec<MessageHit> = Vec::new();
+    let mut meaning_only = 0;
     // Each chat's messages are read once, however many of its chunks were found.
     let mut seen: HashMap<Id, Option<(Conversation, Vec<Entry>)>> = HashMap::new();
-    for h in index.search_with(&refs, query, MAX_HITS * 2, query_vector)? {
+    for (position, h) in index
+        .search_with(&refs, query, MAX_HITS * 2, query_vector)?
+        .into_iter()
+        .enumerate()
+    {
         let Some(id) = parse_id(&h.file_id) else {
             continue;
         };
@@ -108,17 +118,30 @@ pub fn search(
             .filter(|e| e.end_line >= h.start_line && e.start_line <= h.end_line)
             .collect();
         // The messages of the chunk that hold the words. With none, a chunk found by its meaning
-        // alone (there is a vector) gives its first message; without a vector the chunk matched
-        // on something that isn't in a message (the "Person:" and "Almend:" labels the index
-        // holds) or on a message that changed since, and gives nothing.
+        // alone (there is a vector) gives the message that begins in it, if it is still the
+        // message the index read: within the window and the cap above. Without a vector the chunk
+        // matched on something that isn't in a message (the "Person:" and "Almend:" labels the
+        // index holds) or on a message that changed since, and gives nothing.
         let mut chosen: Vec<&Entry> = in_chunk
             .iter()
             .copied()
             .filter(|e| first_match(&e.text, &words).is_some())
             .take(PER_CHUNK)
             .collect();
-        if chosen.is_empty() && query_vector.is_some() {
-            chosen.extend(in_chunk.first().copied());
+        let by_meaning = chosen.is_empty();
+        if by_meaning
+            && query_vector.is_some()
+            && position < MEANING_WINDOW
+            && meaning_only < MEANING_ONLY_MAX
+        {
+            let begins = in_chunk
+                .iter()
+                .copied()
+                .find(|e| e.start_line >= h.start_line && still_in(&h.text, &e.text));
+            chosen.extend(begins);
+        }
+        if by_meaning && !chosen.is_empty() {
+            meaning_only += 1;
         }
         for e in chosen {
             if messages.iter().any(|m| m.message_id == e.message_id) {
@@ -140,7 +163,12 @@ pub fn search(
         }
     }
 
-    // Files of projects that exist.
+    // Files of projects that exist: a file deleted from a live project has no hit either, and a
+    // file is named as it is now.
+    let live_files: HashMap<String, String> = project_store::list_all_files(conn)?
+        .into_iter()
+        .map(|f| (f.id.to_string(), f.name))
+        .collect();
     let project_sources: Vec<String> = projects.iter().map(|p| p.project.id.to_string()).collect();
     let refs: Vec<&str> = project_sources.iter().map(String::as_str).collect();
     let mut files: Vec<FileHit> = Vec::new();
@@ -151,16 +179,19 @@ pub fn search(
         let Some(project) = project_name(project_id) else {
             continue;
         };
+        let Some(file_name) = live_files.get(&h.file_id) else {
+            continue;
+        };
         if files
             .iter()
-            .any(|f| f.project_id == project_id && f.file_name == h.display_path)
+            .any(|f| f.project_id == project_id && &f.file_name == file_name)
         {
             continue;
         }
         files.push(FileHit {
             project_id,
             project,
-            file_name: h.display_path.clone(),
+            file_name: file_name.clone(),
             snippet: snippet(&h.text, &words),
         });
         if files.len() == MAX_HITS {
@@ -180,6 +211,15 @@ fn load_chat(conn: &Connection, id: Id) -> chats::Result<Option<(Conversation, V
         Ok(_) | Err(dn_store::StoreError::NotFound(_)) => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether the first line of `message` is in the index's `chunk`: the message hasn't been edited
+/// since the chat was indexed, so what the chunk means is still what the message says.
+fn still_in(chunk: &str, message: &str) -> bool {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = words(message.lines().next().unwrap_or(""));
+    let line: String = line.chars().take(60).collect();
+    !line.is_empty() && words(chunk).contains(&line)
 }
 
 fn parse_id(s: &str) -> Option<Id> {
@@ -481,11 +521,12 @@ mod tests {
     fn project_files_are_found_with_their_project_and_a_deleted_project_is_not() {
         let c = db();
         let p = project_store::create_project(&c, "Garden").unwrap();
+        let seeds = project_file(&c, p.id, "seed-list.md");
         Index::new(&c)
             .sync_source(
                 &p.id.to_string(),
                 &[dn_knowledge::SourceFile {
-                    file_id: "f1".into(),
+                    file_id: seeds.id.to_string(),
                     display_path: "seed-list.md".into(),
                     content: b"tomato, basil, mint\n".to_vec(),
                 }],
@@ -498,6 +539,194 @@ mod tests {
         assert_eq!(found.files[0].file_name, "seed-list.md");
         project_store::delete_project(&c, p.id).unwrap();
         assert!(search(&c, "basil", None).unwrap().files.is_empty());
+    }
+
+    fn project_file(c: &Connection, project: Id, name: &str) -> dn_store::project::ProjectFile {
+        dn_store::project::add_file(
+            c,
+            project,
+            dn_store::project::NewProjectFile {
+                id: Id::new(),
+                name: name.into(),
+                media_type: "text/markdown".into(),
+                size: 10,
+                sha256: "0".repeat(64),
+                source_path: None,
+            },
+            100,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_deleted_from_a_live_project_is_not_found_while_the_index_still_holds_it() {
+        let c = db();
+        let p = project_store::create_project(&c, "Garden").unwrap();
+        let keep = project_file(&c, p.id, "keep.md");
+        let gone = project_file(&c, p.id, "gone.md");
+        // One source holds both files; sync_source replaces a source's files, so index both at once.
+        Index::new(&c)
+            .sync_source(
+                &p.id.to_string(),
+                &[
+                    dn_knowledge::SourceFile {
+                        file_id: keep.id.to_string(),
+                        display_path: keep.name.clone(),
+                        content: b"basil on the left\n".to_vec(),
+                    },
+                    dn_knowledge::SourceFile {
+                        file_id: gone.id.to_string(),
+                        display_path: gone.name.clone(),
+                        content: b"basil on the right\n".to_vec(),
+                    },
+                ],
+                None,
+            )
+            .unwrap();
+        let names = |f: &Found| {
+            let mut n: Vec<String> = f.files.iter().map(|h| h.file_name.clone()).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(
+            names(&search(&c, "basil", None).unwrap()),
+            ["gone.md", "keep.md"]
+        );
+        project_store::delete_file(&c, p.id, gone.id).unwrap();
+        assert_eq!(names(&search(&c, "basil", None).unwrap()), ["keep.md"]);
+    }
+
+    #[test]
+    fn a_chat_in_a_deleted_project_is_not_found_while_the_index_still_holds_it() {
+        let c = db();
+        let p = project_store::create_project(&c, "Garden").unwrap();
+        let a = chat(&c, "Beds", Some(p.id), false);
+        say(&c, a, "the basil needs more sun");
+        chats::index_chat(&c, a, None).unwrap();
+        let found = search(&c, "basil", None).unwrap();
+        assert_eq!(found.messages.len(), 1);
+        assert_eq!(found.messages[0].project.as_deref(), Some("Garden"));
+        project_store::delete_project(&c, p.id).unwrap();
+        assert!(search(&c, "basil", None).unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn an_incognito_chat_with_an_entry_in_the_index_is_hidden_and_the_indexing_the_app_runs_removes_it()
+     {
+        // The store refuses to turn a chat incognito later ("from its creation, or never"), so an
+        // entry can only be there from before the chat was incognito or from a bug: put one in.
+        let c = db();
+        let a = chat(&c, "Plans", None, true);
+        say(&c, a, "the surprise party is on Friday");
+        Index::new(&c)
+            .sync_source(
+                &chats::source_id(a),
+                &[dn_knowledge::SourceFile {
+                    file_id: a.to_string(),
+                    display_path: a.to_string(),
+                    content: b"Person: the surprise party is on Friday\n\n".to_vec(),
+                }],
+                None,
+            )
+            .unwrap();
+        assert!(search(&c, "surprise", None).unwrap().messages.is_empty());
+        chats::index_chat(&c, a, None).unwrap();
+        let held: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM knowledge_files WHERE source_id = ?1",
+                [chats::source_id(a)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0);
+    }
+
+    /// Chunks about flights are near the question's vector; everything else is far from it.
+    struct Topic;
+    impl dn_knowledge::Embedder for Topic {
+        fn model_id(&self) -> &str {
+            "topic"
+        }
+        fn dimension(&self) -> usize {
+            2
+        }
+        fn embed(
+            &self,
+            texts: &[String],
+            _: dn_knowledge::EmbedKind,
+        ) -> std::result::Result<Vec<Vec<f32>>, String> {
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    if t.to_lowercase().contains("flight") {
+                        vec![1.0, 0.0]
+                    } else {
+                        vec![0.0, 1.0]
+                    }
+                })
+                .collect())
+        }
+    }
+
+    fn flight_question() -> QueryVector {
+        QueryVector {
+            model_id: "topic".into(),
+            values: vec![1.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn a_meaning_finds_a_message_with_no_word_of_the_question_but_only_a_few() {
+        let c = db();
+        for n in 0..8 {
+            let a = chat(&c, &format!("Trip {n}"), None, false);
+            say(
+                &c,
+                a,
+                &format!("My flight {n} leaves at 07:40 from gate B12"),
+            );
+            chats::index_chat(&c, a, Some(&Topic)).unwrap();
+        }
+        let q = "when does the plane depart";
+        assert!(search(&c, q, None).unwrap().messages.is_empty());
+        let found = search(&c, q, Some(&flight_question())).unwrap();
+        assert_eq!(found.messages.len(), MEANING_ONLY_MAX);
+        assert!(found.messages.iter().all(|m| m.snippet.contains("flight")));
+    }
+
+    #[test]
+    fn a_message_edited_since_the_chat_was_indexed_is_not_a_meaning_hit() {
+        let c = db();
+        let a = chat(&c, "Trip", None, false);
+        say(&c, a, "My flight leaves at 07:40 from gate B12");
+        // The index read another text for this message (as after an edit).
+        Index::new(&c)
+            .sync_source(
+                &chats::source_id(a),
+                &[dn_knowledge::SourceFile {
+                    file_id: a.to_string(),
+                    display_path: a.to_string(),
+                    content: b"Person: the flight was moved to Tuesday\n\n".to_vec(),
+                }],
+                Some(&Topic),
+            )
+            .unwrap();
+        let q = "when does the plane depart";
+        assert!(
+            search(&c, q, Some(&flight_question()))
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        // Indexed again, it is the message and is found.
+        chats::index_chat(&c, a, Some(&Topic)).unwrap();
+        assert_eq!(
+            search(&c, q, Some(&flight_question()))
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
     }
 
     #[test]

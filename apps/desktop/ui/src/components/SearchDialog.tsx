@@ -134,11 +134,14 @@ export function SearchDialog({
     };
   }, [open, asks, q, attempt]);
 
-  // The answer to the question as it is now (an older one is never shown under it).
+  // The answer to the question as it is now. While the next one is on its way the previous
+  // answer stays, marked as old, so the list doesn't flicker or lose the selection; an older
+  // failure is never shown under a new question.
   const current = asks && found?.query === q ? found : null;
+  const previous = asks && current === null && found?.kind === "done" ? found : null;
   const searching = asks && current === null;
   const failed = current?.kind === "error";
-  const result = current?.kind === "done" ? current.result : null;
+  const result = current?.kind === "done" ? current.result : (previous?.result ?? null);
 
   const marks = textWords(query);
 
@@ -337,7 +340,14 @@ export function SearchDialog({
         ) : sections.length === 0 ? (
           failed ? null : <p className="dn-help ss-none">Type to search your chats, messages and projects.</p>
         ) : (
-          <ul className="ss-list" id={listId} role="listbox" aria-label="Results" ref={listRef}>
+          <ul
+            className={previous === null ? "ss-list" : "ss-list is-old"}
+            id={listId}
+            role="listbox"
+            aria-label="Results"
+            aria-busy={searching}
+            ref={listRef}
+          >
             {sections.map((sec) => (
               <li key={sec.group} role="presentation">
                 <span className="ss-group">

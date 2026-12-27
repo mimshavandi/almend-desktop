@@ -451,7 +451,9 @@ export function ChatView(p: Props) {
     // Esc, and the keys that scroll the messages (not while typing somewhere).
     const SCROLLS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+      // A menu or a dialog that is open owns the keys (Esc closes it, the arrows move in it).
+      if (e.defaultPrevented || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]') !== null) return;
+      const typing =e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
       if (e.key === "Escape" || (SCROLLS.has(e.key) && !typing)) clear();
     };
     list.addEventListener("wheel", clear, { passive: true });
