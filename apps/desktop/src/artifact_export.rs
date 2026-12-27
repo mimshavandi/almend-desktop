@@ -52,7 +52,7 @@ pub fn extension(t: &ArtifactType) -> &'static str {
         ArtifactType::Svg => "svg",
         ArtifactType::Mermaid => "mmd",
         ArtifactType::Markdown => "md",
-        ArtifactType::Doc => "json",
+        ArtifactType::Doc | ArtifactType::Slides => "json",
         ArtifactType::Code { language } => match language.trim().to_lowercase().as_str() {
             "rust" | "rs" => "rs",
             "python" | "py" => "py",

@@ -921,8 +921,8 @@ fn guide_output(
     let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
         return ToolOutput::error("Give the `name` of the guide to read.");
     };
-    if name == dn_artifacts::protocol::GUIDE_DOC {
-        return ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE);
+    if let Some(text) = dn_artifacts::protocol::builtin_guide(name) {
+        return ToolOutput::text(text);
     }
     match skills.guide(name, local) {
         Ok(text) => ToolOutput::text(text),
@@ -941,10 +941,9 @@ pub fn preloaded_guide(
 ) -> Option<String> {
     use dn_artifacts::guidance;
     let name = guidance::guide_for(guidance::classify(request, chat_has_artifact))?;
-    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
-        dn_artifacts::protocol::DOC_GUIDE.to_owned()
-    } else {
-        skills.guide(name, true).ok()?
+    let text = match dn_artifacts::protocol::builtin_guide(name) {
+        Some(text) => text.to_owned(),
+        None => skills.guide(name, true).ok()?,
     };
     Some(guidance::preload_text(name, &text))
 }

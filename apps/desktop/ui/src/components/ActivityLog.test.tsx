@@ -36,6 +36,9 @@ function row(over: Partial<ActivityRow>): ActivityRow {
     confirmed: false,
     answered_at_ms: null,
     chat_title: "Planning",
+    incognito: false,
+    output: null,
+    output_fingerprint: null,
     ...over,
   };
 }
@@ -470,5 +473,35 @@ describe("ActivityLog, compact rows (#1687)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
     const region = screen.getByRole("region", { name: "Input, full text" });
     expect(region.tabIndex).toBe(0);
+  });
+
+  it("labels an incognito chat's call, and doesn't name the chat", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 7, incognito: true })] })} />);
+    expect(await screen.findByText(/Incognito · removed when you leave the chat/)).toBeTruthy();
+    expect(screen.queryByText("Planning")).toBeNull();
+  });
+
+  it("shows the kept output beside the input, and says plainly when it isn't kept", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 4, output: '{"rows":3}' }), row({ id: 3 })] })} />);
+    const [first, second] = await screen.findAllByRole("button", { name: /^What .* was given/ });
+    fireEvent.click(first!);
+    expect(await screen.findByText('{"rows":3}')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy output" })).toBeTruthy();
+    fireEvent.click(second!);
+    expect(screen.getByText("Output: not kept.")).toBeTruthy();
+  });
+
+  it("says a sensitive tool's output wasn't kept and shows its fingerprint", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 2, risk: "Sensitive", output_fingerprint: "00ff00ff00ff00ff" })] })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /What Create issue was given/ }));
+    expect(screen.getByText(/Not kept: the output isn't saved while “Keep full text” is off/)).toBeTruthy();
+    expect(screen.getByText("00ff00ff00ff00ff")).toBeTruthy();
+  });
+
+  it("labels the compact row of an incognito call too, and keeps the chat's name off it", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 8, incognito: true, chat_title: null })] })} />);
+    const line = (await screen.findByText("Create issue", { selector: "b" })).closest(".cr-name") as HTMLElement;
+    expect(line.textContent).toContain("Incognito · removed when you leave the chat");
+    expect(line.textContent).not.toContain("Planning");
   });
 });

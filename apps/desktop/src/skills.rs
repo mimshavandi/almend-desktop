@@ -285,7 +285,7 @@ impl Library {
 
     /// Whether a built-in skill, or a built-in guide, already has this name.
     pub fn is_builtin_name(&self, name: &str) -> bool {
-        name == dn_artifacts::protocol::GUIDE_DOC
+        dn_artifacts::protocol::builtin_guide(name).is_some()
             || self
                 .current()
                 .skills
@@ -331,7 +331,9 @@ impl Library {
                 _ => s.skill.instructions.clone(),
             }),
             None => {
-                let names: Vec<String> = std::iter::once(dn_artifacts::protocol::GUIDE_DOC.into())
+                let names: Vec<String> = dn_artifacts::protocol::BUILTIN_GUIDES
+                    .iter()
+                    .map(|(n, _)| (*n).to_owned())
                     .chain(self.guides().into_iter().map(|g| g.0))
                     .collect();
                 Err(format!(
@@ -428,7 +430,7 @@ fn scan_skill(
 /// Why a person's skill of this name can't load, apart from what is in its files: a built-in
 /// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
 fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
-    if name == dn_artifacts::protocol::GUIDE_DOC {
+    if dn_artifacts::protocol::builtin_guide(name).is_some() {
         return Some(format!(
             "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
         ));
@@ -948,7 +950,10 @@ mod tests {
         // Another skill, a path and the crate's own guide name are not served from here.
         for name in ["notes", "../notes", "artifact-doc", ""] {
             let e = lib.guide(name, false).unwrap_err();
-            assert!(e.contains("Guides: artifact-doc, artifact-recipe."), "{e}");
+            assert!(
+                e.contains("Guides: artifact-doc, artifact-slides, artifact-recipe."),
+                "{e}"
+            );
         }
         // A person's skill can't take the reserved name.
         assert!(
