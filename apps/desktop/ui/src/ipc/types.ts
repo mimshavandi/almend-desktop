@@ -1276,6 +1276,45 @@ export interface JoinStarted {
   address: string;
 }
 
+/** Settings › Performance: what this computer is, asked once when the tab opens. */
+export interface PerformanceMachine {
+  chip: string;
+  cores_logical: number;
+  cores_physical: number | null;
+  memory_bytes: number;
+  /** The processor and the graphics share one memory (Apple silicon). */
+  unified_memory: boolean;
+  system: string;
+  disk_free_bytes: number | null;
+}
+
+export type PowerState = "on_battery" | "charging" | "full" | "plugged_in" | "unknown";
+
+export interface PerformanceBattery {
+  percent: number;
+  state: PowerState;
+}
+
+/** One reading of Almend's own use of the computer. */
+export interface PerformanceSample {
+  /** Share of the whole processor, 0 to 100; null for the first reading. */
+  cpu_percent: number | null;
+  memory_bytes: number;
+  total_memory_bytes: number;
+  /** null: this computer has no battery. */
+  battery: PerformanceBattery | null;
+  /** There is a battery but it couldn't be read. */
+  battery_unreadable: boolean;
+}
+
+export interface PerformanceDisk {
+  models_bytes: number;
+  /** Chats, projects, files, artifacts, memory and the search index. */
+  data_bytes: number;
+  /** Some folders couldn't be read: the sizes are at least this much. */
+  partial: boolean;
+}
+
 export interface LocalDataSummary {
   conversations: number;
   projects: number;
