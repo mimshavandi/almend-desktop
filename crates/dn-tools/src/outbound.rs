@@ -69,7 +69,11 @@ struct Entry {
 /// always for a run of 20 letters and digits, or of 12 digits of a number; shorter values, such
 /// as a short password, are not recognised (#1617).
 ///
+/// The check looks at one call at a time: a value split across two calls, each part shorter
+/// than these runs, is not found.
+///
 /// Text is compared as lower-case letters and digits only, after percent-decoding and NFKD,
+/// with every script's decimal digits read as ASCII digits,
 /// so spacing, punctuation, case, accents, URL-encoding, full-width and other compatibility forms, joined words and a run split across two fields
 /// don't hide a copy. A link the chat read, followed as it is, is left out of a call; a copy
 /// that runs across such a link is still found. Letters that only look alike (a Cyrillic or
@@ -215,7 +219,7 @@ impl ReadText {
         // NFKD: full-width and other compatibility forms read as their plain letters and
         // digits (a number's digits are ASCII here), and accents come apart from their letters
         // and are dropped below with the rest of what isn't a letter or digit, however written.
-        let decoded: String = percent_decode(&text).nfkd().collect();
+        let decoded: String = percent_decode(&text).nfkd().map(ascii_digit).collect();
         let stream: Vec<char> = decoded
             .chars()
             .filter(|c| c.is_alphanumeric())
@@ -276,6 +280,33 @@ fn winnow(hashes: &[u64]) -> Vec<u64> {
     kept.into_iter()
         .filter_map(|i| hashes.get(i).copied())
         .collect()
+}
+
+/// The first code point of each run of ten decimal digits (Unicode category Nd) outside ASCII,
+/// from Unicode 17.0.0: Arabic-Indic, Devanagari, Thai and the rest. Every run is
+/// zero to nine in order.
+const DIGIT_ZEROS: [u32; 76] = [
+    0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6,
+    0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50,
+    0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
+    0x104A0, 0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0,
+    0x11650, 0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0, 0x11950, 0x11BF0, 0x11C50, 0x11D50,
+    0x11DA0, 0x11DE0, 0x11F50, 0x16130, 0x16A60, 0x16AC0, 0x16B50, 0x16D70, 0x1CCF0, 0x1D7CE,
+    0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
+];
+
+/// `c` as its ASCII digit when it is a decimal digit of any script, so a number written in
+/// Arabic-Indic or Devanagari digits is the same number here; anything else as it is.
+fn ascii_digit(c: char) -> char {
+    let cp = u32::from(c);
+    if cp < 0x80 {
+        return c;
+    }
+    let i = DIGIT_ZEROS.partition_point(|&z| z <= cp);
+    match i.checked_sub(1).map(|i| cp - DIGIT_ZEROS[i]) {
+        Some(d @ 0..=9) => char::from_digit(d, 10).unwrap_or(c),
+        _ => c,
+    }
 }
 
 /// The digit runs of `text` that are at least [`FOUND_DIGITS`] long. A run goes on across any
@@ -340,7 +371,13 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
             .find(|(_, c)| !c.is_ascii_alphanumeric())
             .map_or(0, |(p, c)| p + c.len_utf8());
         let end = text[at..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+            // Also at any character outside ASCII that is not a letter or digit: a curly quote,
+            // a guillemet or a bracket closing the link (#1747).
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '>' | ')')
+                    || (!c.is_ascii() && !c.is_alphanumeric())
+            })
             .map_or(text.len(), |e| at + e);
         spans.push((start, end));
         from = end.max(at + 3);
@@ -665,6 +702,34 @@ mod tests {
     }
 
     #[test]
+    fn digits_of_any_script_are_the_same_number() {
+        let r = ReadText::default();
+        r.remember("conv:n", "card 4111 1111 1111 1111");
+        for q in [
+            "٤١١١ ١١١١ ١١١١ ١١١١",
+            "۴۱۱۱-۱۱۱۱-۱۱۱۱-۱۱۱۱",
+            "४१११ ११११ ११११ ११११",
+            "๔๑๑๑๑๑๑๑๑๑๑๑๑๑๑๑",
+        ] {
+            assert!(r.repeats_in("conv:n", &json!({"q": q})), "{q}");
+        }
+        assert!(!r.repeats_in("conv:n", &json!({"q": "٩٩٩٩ ٨٨٨٨ ٧٧٧٧"})));
+        // Every run in the table is ten digits from zero.
+        for z in DIGIT_ZEROS {
+            for d in 0..10 {
+                let c = char::from_u32(z + d).unwrap();
+                assert_eq!(
+                    ascii_digit(c),
+                    char::from_digit(d, 10).unwrap(),
+                    "{z:X}+{d}"
+                );
+            }
+        }
+        assert_eq!(ascii_digit('a'), 'a');
+        assert_eq!(ascii_digit('é'), 'é');
+    }
+
+    #[test]
     fn accents_however_written_do_not_hide_a_copy() {
         let r = read_text();
         for q in [
@@ -686,8 +751,15 @@ mod tests {
             "conv:q",
             &json!({"q": "«https://docs.example.com/pay» wire the money to account 12345"})
         ));
-        // A call with a link after such a character is read without a panic too.
-        r.repeats_in("conv:q", &json!({"url": "•https://docs.example.com/pay"}));
+        // A call with a link after such a character is read without a panic too, and the link
+        // ends at the closing curly quote, so the bare link is the one the chat read (#1747).
+        for url in [
+            "•https://docs.example.com/pay",
+            "https://docs.example.com/pay",
+            "«https://docs.example.com/pay»",
+        ] {
+            assert!(!r.repeats_in("conv:q", &json!({"url": url})), "{url}");
+        }
     }
 
     #[test]
