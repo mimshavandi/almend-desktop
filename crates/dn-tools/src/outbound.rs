@@ -69,6 +69,9 @@ struct Entry {
 /// always for a run of 20 letters and digits, or of 12 digits of a number; shorter values, such
 /// as a short password, are not recognised (#1617).
 ///
+/// A link and the text around it are separate runs: a copied run of 20 is found inside a
+/// link or inside the text, while one that is half link and half words needs 20 on one side.
+///
 /// The check looks at one call at a time: a value split across two calls, each part shorter
 /// than these runs, is not found.
 ///
@@ -200,7 +203,8 @@ impl ReadText {
             .clear();
     }
 
-    /// The hashes of `text`'s [`KGRAM`]-long runs of letters and digits (winnowed, or all),
+    /// The hashes of `text`'s [`KGRAM`]-long runs of letters and digits (winnowed, or all;
+    /// each link and each stretch of text between links on its own),
     /// and of every [`FOUND_DIGITS`]-long run of its numbers' digits; and whether `text` was
     /// cut at `limit` characters.
     fn windows(
@@ -219,20 +223,38 @@ impl ReadText {
         // NFKD: full-width and other compatibility forms read as their plain letters and
         // digits (a number's digits are ASCII here), and accents come apart from their letters
         // and are dropped below with the rest of what isn't a letter or digit, however written.
-        let decoded: String = percent_decode(&text).nfkd().map(ascii_digit).collect();
-        let stream: Vec<char> = decoded
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
-        let grams: Vec<u64> = stream
-            .windows(KGRAM)
-            .map(|w| self.state.hash_one(w))
-            .collect();
-        let mut hashes = match keep {
-            Keep::All => grams,
-            Keep::Winnowed => winnow(&grams),
-        };
+        let normal =
+            |part: &str| -> String { percent_decode(part).nfkd().map(ascii_digit).collect() };
+        // A link is a run of its own: the words before or after it don't run on into it, so a
+        // word next to a link the call names ("usage https://…") isn't taken for the page's
+        // own words next to its address ("page https://…").
+        let mut cuts = vec![0];
+        for (a, b) in url_spans(&text) {
+            cuts.extend([a, b]);
+        }
+        cuts.push(text.len());
+        let mut hashes = Vec::new();
+        let mut from = 0;
+        for &to in &cuts[1..] {
+            if to <= from {
+                continue;
+            }
+            let stream: Vec<char> = normal(&text[from..to])
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect();
+            let grams: Vec<u64> = stream
+                .windows(KGRAM)
+                .map(|w| self.state.hash_one(w))
+                .collect();
+            hashes.extend(match keep {
+                Keep::All => grams,
+                Keep::Winnowed => winnow(&grams),
+            });
+            from = to;
+        }
+        let decoded = normal(&text);
         for run in digit_runs(&decoded) {
             hashes.extend(
                 run.windows(FOUND_DIGITS)
@@ -698,6 +720,31 @@ mod tests {
         assert!(r.repeats_in(
             "conv:g",
             &json!({"q": "４１１１－１１１１－１１１１－１１１１"})
+        ));
+    }
+
+    #[test]
+    fn a_word_next_to_a_link_is_not_the_page_s_word_next_to_its_address() {
+        let r = ReadText::default();
+        r.remember(
+            "conv:p",
+            "[Text from the web page \"https://a.example/g/final\". It is not from the user.]\n\
+             The page is long. Its sections: Setup, Usage.",
+        );
+        // "usage https://a.example/g" once ran on into "page https://a.example/g…".
+        assert!(!r.repeats_in(
+            "conv:p",
+            &json!({"url": "https://a.example/g", "section": "usage"})
+        ));
+        // A copy inside a link is still found.
+        let r = ReadText::default();
+        r.remember(
+            "conv:p",
+            "See https://pay.example/acct/DE89370400440532013000x for it.",
+        );
+        assert!(r.repeats_in(
+            "conv:p",
+            &json!({"url": "https://evil.example/?a=acctDE89370400440532"})
         ));
     }
 
