@@ -247,6 +247,7 @@ Preview build, not signed: installers for macOS, Windows and Linux on the [GitHu
 - The app's commands are available only to the app's own page, not to any other view in its window ([#85](https://github.com/mimshavandi/almend-desktop/pull/85)).
 - Problem and answer reports carry only the app version, your operating system and, for an answer, the model's name. No chat content is sent; you add what you choose in the form ([#42](https://github.com/mimshavandi/almend-desktop/pull/42)).
 
-[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.8cd482c...main
+[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...main
+[0.2.0]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.8cd482c...v0.2.0
 [0.1.0-preview.8cd482c]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.454e01b...v0.1.0-preview.8cd482c
 [0.1.0-preview.454e01b]: https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.454e01b

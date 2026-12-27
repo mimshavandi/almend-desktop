@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "dn-flows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-plugin-api",
