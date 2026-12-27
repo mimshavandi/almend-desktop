@@ -29,6 +29,7 @@
 
 pub mod chats;
 pub mod extract;
+pub mod find;
 pub mod read;
 #[macro_use]
 mod store;
