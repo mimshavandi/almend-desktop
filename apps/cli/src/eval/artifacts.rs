@@ -1010,7 +1010,12 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     }
     if task.reply_no_link && ends_with_link(o.reply) {
         content = false;
-        let last = o.reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let last = o
+            .reply
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
         reasons.push(format!(
             "the reply ends with a link: `{}`",
             last.chars().take(80).collect::<String>()
