@@ -291,11 +291,38 @@ struct Task {
 /// until that reply ends, then its weights are freed (no copies pile up).
 pub struct Resident<B: InferenceBackend> {
     model: Option<LoadedModel<B>>,
+    /// When a reply last started or ended with this model (unix ms), for the Performance tab.
+    last_used: Arc<AtomicU64>,
+}
+
+/// Stamps `last_used` when the reply it wraps ends or is dropped.
+struct Stamped {
+    inner: dn_core::chat::EventStream,
+    last_used: Arc<AtomicU64>,
+}
+
+impl futures_core::Stream for Stamped {
+    type Item = <dn_core::chat::EventStream as futures_core::Stream>::Item;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.inner.as_mut().poll_next(cx)
+    }
+}
+
+impl Drop for Stamped {
+    fn drop(&mut self) {
+        self.last_used.store(unix_ms(), Ordering::Relaxed);
+    }
 }
 
 impl<B: InferenceBackend> Resident<B> {
     pub fn new(model: LoadedModel<B>) -> Self {
-        Self { model: Some(model) }
+        Self {
+            model: Some(model),
+            last_used: Arc::new(AtomicU64::new(unix_ms())),
+        }
     }
 
     /// Unloads now and waits for it (used when nothing else holds the model).
@@ -318,7 +345,11 @@ impl<B: InferenceBackend> Resident<B> {
 
 impl<B: InferenceBackend> ChatModel for Resident<B> {
     fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
-        self.loaded().chat(req)
+        self.last_used.store(unix_ms(), Ordering::Relaxed);
+        Box::pin(Stamped {
+            inner: self.loaded().chat(req),
+            last_used: Arc::clone(&self.last_used),
+        })
     }
 
     fn limits<'a>(
@@ -431,6 +462,8 @@ pub enum UnloadError {
     NotLoaded,
     #[error("{name} is answering. Stop the answer or wait for it to finish, then unload it.")]
     Busy { name: String },
+    #[error("A model is loading or unloading. Try again in a moment.")]
+    Loading,
 }
 
 struct LoadedMeta {
@@ -441,7 +474,6 @@ struct LoadedMeta {
     kv_bytes: u64,
     n_ctx: u32,
     placement: &'static str,
-    last_used_unix_ms: u64,
 }
 
 fn unix_ms() -> u64 {
@@ -2374,9 +2406,6 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some((cur, m)) = loaded.as_ref()
             && cur == id
         {
-            if let Some(meta) = lock(&self.loaded_meta).as_mut().filter(|m| m.id == id) {
-                meta.last_used_unix_ms = unix_ms();
-            }
             let m: Arc<dyn ChatModel> = m.clone();
             return Ok(m);
         }
@@ -2431,7 +2460,6 @@ impl<B: InferenceBackend> LocalModels<B> {
             kv_bytes,
             n_ctx: opts.n_ctx.unwrap_or(0),
             placement,
-            last_used_unix_ms: unix_ms(),
         };
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
@@ -2465,9 +2493,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     /// again as for a first use. Not while a reply is being written with it, and not while
     /// a model is loading (both give `Busy`).
     pub async fn unload_chat(&self, id: &str) -> Result<(), UnloadError> {
-        let mut loaded = self.loaded.try_lock().map_err(|_| UnloadError::Busy {
-            name: "A model".into(),
-        })?;
+        let mut loaded = self.loaded.try_lock().map_err(|_| UnloadError::Loading)?;
         let Some((cur, m)) = loaded.take() else {
             return Err(UnloadError::NotLoaded);
         };
@@ -2478,6 +2504,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         match Arc::try_unwrap(m) {
             Ok(idle) => {
                 idle.unload_now().await;
+                *lock(&self.loaded_meta) = None;
                 Ok(())
             }
             Err(in_use) => {
@@ -2509,7 +2536,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             kv_bytes: meta.kv_bytes,
             n_ctx: meta.n_ctx,
             placement: meta.placement.into(),
-            last_used_unix_ms: meta.last_used_unix_ms,
+            last_used_unix_ms: m.last_used.load(Ordering::Relaxed),
             in_use: Arc::strong_count(m) > 1,
         }]
     }
@@ -4202,6 +4229,17 @@ mod tests {
         assert!(list[0].in_use);
         assert!(list[0].last_used_unix_ms > 0);
         drop(held);
+        // A reply stamps the time when it ends.
+        let before = lm.loaded_chat_models().await[0].last_used_unix_ms;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let m = lm.chat_model("a").await.unwrap();
+        let req: dn_core::chat::ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:a", "messages": [], "caller": "test"
+        }))
+        .unwrap();
+        drop(m.chat(req));
+        assert!(lm.loaded_chat_models().await[0].last_used_unix_ms > before);
+        drop(m);
         assert!(!lm.loaded_chat_models().await[0].in_use);
         drop(lm.chat_model("b").await.unwrap());
         let list = lm.loaded_chat_models().await;
@@ -4225,9 +4263,23 @@ mod tests {
         lm.unload_chat("a").await.unwrap();
         assert_eq!(*lock(&rec.0), ["load a", "unload a"]);
         assert!(lm.loaded_chat_models().await.is_empty());
+        // A second unload finds nothing.
+        assert_eq!(lm.unload_chat("a").await, Err(UnloadError::NotLoaded));
         // The next message loads it again, as for a first use.
         drop(lm.chat_model("a").await.unwrap());
         assert_eq!(*lock(&rec.0), ["load a", "unload a", "load a"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unloading_while_a_model_loads_says_so_and_changes_nothing() {
+        let (_d, rec, lm) = two_ready_models();
+        drop(lm.chat_model("a").await.unwrap());
+        let holding_the_slot = lm.loaded.lock().await;
+        let e = lm.unload_chat("a").await.unwrap_err();
+        assert_eq!(e, UnloadError::Loading);
+        assert!(e.to_string().contains("loading or unloading"), "{e}");
+        drop(holding_the_slot);
+        assert_eq!(*lock(&rec.0), ["load a"]);
     }
 
     // ---- #448: tests never reach the person's real models folder
