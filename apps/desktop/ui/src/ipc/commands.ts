@@ -95,6 +95,9 @@ import type {
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
+  PerformanceDisk,
+  PerformanceMachine,
+  PerformanceSample,
   ReportKind,
   McpServerInput,
   McpSandboxActivity,
@@ -183,6 +186,9 @@ interface Commands {
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
   set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
+  performance_machine: { args: Record<string, never>; ret: PerformanceMachine };
+  performance_sample: { args: Record<string, never>; ret: PerformanceSample };
+  performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
@@ -519,6 +525,11 @@ export const api = {
   /** Deletes chats, settings, tool history, models, keychain entries and window storage. */
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
+  /** Settings › Performance: what this computer is. */
+  performanceMachine: () => call("performance_machine", {}),
+  /** One reading of Almend's use of the computer; asked every two seconds while the tab is open. */
+  performanceSample: () => call("performance_sample", {}),
+  performanceDisk: () => call("performance_disk", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
   exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
