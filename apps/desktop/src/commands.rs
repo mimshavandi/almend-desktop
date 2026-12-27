@@ -2717,6 +2717,8 @@ mod tests {
             reason: None,
             arguments: Some("{}".into()),
             fingerprint: None,
+            output: None,
+            output_fingerprint: None,
             via_device: None,
             settle_key: None,
             confirmed: false,
