@@ -1487,6 +1487,8 @@ async fn repair_mode(
     item.task_grade = Some(TaskGrade {
         changed: fixed,
         content_ok: fixed,
+        tools_ok: true,
+        page_ok: fixed,
         clean_stop: stop == StopReason::Completed,
         reasons,
     });
@@ -1596,6 +1598,8 @@ fn patch_outcome(
     item.task_grade = Some(TaskGrade {
         changed: true,
         content_ok: ok,
+        tools_ok: true,
+        page_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
         reasons,
     });
