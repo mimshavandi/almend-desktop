@@ -5,6 +5,7 @@
 
 import { CHANNEL, isForwardedKey, type FrameMessage } from "../protocol";
 import type { SandboxIssue } from "../types";
+import { followPageScheme } from "./scheme";
 
 (() => {
   const script = document.currentScript as HTMLScriptElement | null;
@@ -329,4 +330,7 @@ import type { SandboxIssue } from "../types";
 
   // Renderers (markdown, mermaid, react) report their own failures through this hook.
   (window as unknown as { __dnIssue: typeof issue }).__dnIssue = issue;
+
+  // Native controls and inherited text follow a page that paints itself light or dark (#1685).
+  followPageScheme();
 })();

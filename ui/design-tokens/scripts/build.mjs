@@ -95,10 +95,15 @@ if (allowFail) process.exit(1);
 const block = (m) => allowlist.map((n) => `${n}:${byMode[m].get(n)};`).join("");
 const motion = allowlist.filter((n) => /^--dn-motion-(fast|base|slow)$/.test(n));
 const reduced = motion.length ? `@media (prefers-reduced-motion:reduce){:root{${motion.map((n) => `${n}:0ms;`).join("")}}}` : "";
+const differ = (m) => allowlist.filter((n) => byMode.light.get(n) !== byMode.dark.get(n)).map((n) => `${n}:${byMode[m].get(n)};`).join("");
+// A page that paints itself light in the dark app, or dark in the light app, gets its own scheme:
+// the frame's bridge sets data-dn-scheme on <html> (runtime/scheme.ts, #1685). Same names, so the
+// set stays the 64 of ADR-0010 Amendment A; only the theme's colours and shadows change.
+const pageScheme = `:root[data-dn-scheme=light]{${differ("light")}color-scheme:light}:root[data-dn-scheme=dark]{${differ("dark")}color-scheme:dark}`;
 const artifact = {
-  system: `:root{${block("light")}color-scheme:light dark}@media (prefers-color-scheme:dark){:root{${allowlist.filter((n) => byMode.light.get(n) !== byMode.dark.get(n)).map((n) => `${n}:${byMode.dark.get(n)};`).join("")}}}${reduced}`,
-  light: `:root{${block("light")}color-scheme:light}${reduced}`,
-  dark: `:root{${block("dark")}color-scheme:dark}${reduced}`,
+  system: `:root{${block("light")}color-scheme:light dark}@media (prefers-color-scheme:dark){:root{${differ("dark")}}}${pageScheme}${reduced}`,
+  light: `:root{${block("light")}color-scheme:light}${pageScheme}${reduced}`,
+  dark: `:root{${block("dark")}color-scheme:dark}${pageScheme}${reduced}`,
 };
 // The Design System card (docs/design/artifact-starter.html) shows the same values: its token
 // blocks must equal the generated ones, name for name. A missing card fails the build.
