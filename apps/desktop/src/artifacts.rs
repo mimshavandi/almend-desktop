@@ -765,6 +765,9 @@ pub struct ArtifactTools {
     /// [`dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES`] a large artifact may be rewritten.
     /// A saved write of the artifact starts the count again.
     pub failed_updates: std::sync::Mutex<std::collections::HashMap<Id, u32>>,
+    /// The lines `artifact_view` showed in this run: the same lines of the same version are not
+    /// sent twice.
+    pub views: Arc<std::sync::Mutex<dn_artifacts::ViewLedger>>,
 }
 
 /// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
@@ -1029,14 +1032,18 @@ impl RunTools {
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
             if call.name == dn_artifacts::protocol::TOOL_VIEW {
+                let views = Arc::clone(&a.views);
                 // Read-only: the artifact's latest text with line numbers. It carries the
                 // version's origins, so a run that reads what came from outside is tainted.
                 let shown = tauri::async_runtime::spawn_blocking(move || {
                     let db = state.db().map_err(|e| e.message)?;
-                    Ok::<_, String>(dn_artifacts::execute_view(
+                    let mut ledger = views.lock().unwrap_or_else(|p| p.into_inner());
+                    Ok::<_, String>(dn_artifacts::execute_view_tracked(
                         &ArtifactStore::new(&db),
                         conversation_id,
                         &owned,
+                        None,
+                        &mut ledger,
                     ))
                 })
                 .await
@@ -1112,15 +1119,42 @@ impl RunTools {
                 }
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            let out = if result.is_ok() {
-                ToolOutput::text(text)
-            } else {
-                ToolOutput::error(text)
+            let out = match &result {
+                Ok(ap) if ap.changed.is_some() => {
+                    // The result carries lines of the page (`changed`), so it carries the page's
+                    // origins like `artifact_view` does: reading what came from outside taints
+                    // the run.
+                    let (state, id) = (Arc::clone(&a.state), ap.artifact_id);
+                    let origins = tauri::async_runtime::spawn_blocking(move || {
+                        let db = state.db().map_err(|e| e.message)?;
+                        ArtifactStore::new(&db)
+                            .view_origins(id)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                    update_output(text, origins)
+                }
+                Ok(_) => ToolOutput::text(text),
+                Err(_) => ToolOutput::error(text),
             };
             // An artifact is made in this chat, from this chat: its kept copy goes with the
             // chat, like the artifact itself.
             Ok(capped(&a.state, call, ctx, out))
         })
+    }
+}
+
+/// The result of a saved update that carries lines of the page: with the page's origins, or an
+/// error when they cannot be read (the lines must not reach the model untagged).
+fn update_output(text: String, origins: Result<dn_core::origin::Origins, String>) -> ToolOutput {
+    match origins {
+        Ok(o) => ToolOutput::text(text).with_origins(o),
+        Err(e) => {
+            tracing::warn!("artifact origins failed: {e}");
+            ToolOutput::error("The artifact was saved, but its origins couldn't be read.")
+        }
     }
 }
 
@@ -1134,6 +1168,61 @@ fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_result_with_page_lines_carries_the_pages_origins() {
+        use dn_artifacts::{ArtifactStore, OpContext};
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let store = ArtifactStore::new(&conn);
+        let mail = OriginId::mcp("gmail").unwrap();
+        let tagged = OpContext::model(None).with_origins(Origins::one(
+            mail.clone(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 1_000,
+            },
+        ));
+        let conv = dn_core::Id::new();
+        let a = store
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "T",
+                "<p>one</p>\n",
+                &[],
+                &[],
+                &tagged,
+            )
+            .unwrap();
+        let done = store
+            .update(
+                conv,
+                a.artifact_id,
+                None,
+                "one",
+                "two",
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert!(done.changed.is_some());
+        let out = update_output(
+            "saved".into(),
+            store
+                .view_origins(done.artifact_id)
+                .map_err(|e| e.to_string()),
+        );
+        assert!(!out.is_error);
+        assert!(
+            out.origins.get(&mail).is_some(),
+            "the update result must be tagged"
+        );
+        let failed = update_output("saved".into(), Err("db".into()));
+        assert!(failed.is_error && failed.origins.get(&mail).is_none());
+    }
 
     #[test]
     fn the_guide_tool_serves_the_doc_guide_and_refuses_what_it_does_not_know() {
