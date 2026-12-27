@@ -188,6 +188,44 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
     .await
 }
 
+/// Settings › Performance: what this computer is (asked once when the tab opens).
+#[tauri::command]
+pub async fn performance_machine(state: AppStateRef<'_>) -> IpcResult<crate::performance::Machine> {
+    blocking(&state, |_| {
+        Ok(crate::performance::machine(crate::data_dir().as_deref()))
+    })
+    .await
+}
+
+/// One reading of Almend's use of the computer (the tab asks every two seconds while open).
+#[tauri::command]
+pub async fn performance_sample(state: AppStateRef<'_>) -> IpcResult<crate::performance::Sample> {
+    blocking(&state, |_| {
+        crate::performance::sample()
+            .ok_or_else(|| IpcError::new("internal", "Almend's own use couldn't be read."))
+    })
+    .await
+}
+
+/// Where Almend's disk use goes. Reused for a minute; closing the tab stops it.
+#[tauri::command]
+pub async fn performance_disk(state: AppStateRef<'_>) -> IpcResult<crate::performance::DiskUse> {
+    blocking(&state, |s| {
+        let dir = crate::data_dir()
+            .ok_or_else(|| IpcError::new("storage", "Almend's folder couldn't be found."))?;
+        let local = s.models.local.as_ref();
+        crate::performance::disk_use(&dir, local.map(|l| l.dir()))
+            .map_err(|_| IpcError::new("cancelled", "Stopped: the tab was closed."))
+    })
+    .await
+}
+
+/// The Performance tab closed: stop measuring the disk.
+#[tauri::command]
+pub fn performance_stop() {
+    crate::performance::stop();
+}
+
 /// "Delete all local data" (T-STORE-11): stops replies and downloads, then deletes chats,
 /// settings, tool history, downloaded models, keychain entries and webview storage. It
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.
@@ -719,6 +757,42 @@ pub async fn send_message(
     }
     let sink = channel_sink(on_event);
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
+}
+
+/// The app's repair of lines of a page: a marked user message and an answer like
+/// `send_message`, but this one turn has no tools and none of the chat (`ArtifactMode::Repair`),
+/// and the request is built from the stored page. The chat is the artifact's own.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_repair_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    error: String,
+    last: Option<String>,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if error.len() > 20_000 || last.as_ref().is_some_and(|l| l.len() > 20_000) {
+        return Err(IpcError::invalid("The error text is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &error,
+            last.as_deref(),
+            sink,
+        )
+    })
+    .await
 }
 
 /// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
@@ -1636,6 +1710,40 @@ pub async fn rollback_artifact(
 ) -> IpcResult<crate::artifacts::ArtifactView> {
     blocking(&state, move |s| {
         crate::artifacts::rollback(s, conversation_id, artifact_id, to_version)
+    })
+    .await
+}
+
+/// Saves the app's repair of a page as a new version, if the latest version is still
+/// `base_version` (see [`crate::artifacts::save_repair`]).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn save_artifact_repair(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    old_text: String,
+    new_text: String,
+    message_id: Option<Id>,
+) -> IpcResult<crate::artifacts::ArtifactView> {
+    if old_text.len() > 200_000 || new_text.len() > 200_000 {
+        return Err(IpcError::invalid("That text is too long to repair."));
+    }
+    blocking(&state, move |s| {
+        crate::artifacts::save_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &old_text,
+            &new_text,
+            message_id,
+        )
     })
     .await
 }

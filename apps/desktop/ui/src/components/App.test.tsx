@@ -305,6 +305,7 @@ function fakeApi() {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
     knowledgeStatus: async () => ({ setup: false, model: null, embedding: null }),
     titlebarDoubleClick: async () => null,
     knowledgeDownload: async () => null,
@@ -376,6 +377,10 @@ function fakeApi() {
       reports.push([kind, messageId ?? null]);
       return null;
     },
+    performanceMachine: async () => ({ chip: "", cores_logical: 8, cores_physical: 8, memory_bytes: 16 * 2 ** 30, unified_memory: false, system: "", disk_free_bytes: null }),
+    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
+    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
+    performanceStop: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,
@@ -706,6 +711,12 @@ function fakeApi() {
       const sk = chatSkills.get(cid);
       return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
+    sendRepairMessage: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
+    saveArtifactRepair: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
@@ -960,7 +971,7 @@ describe("App", () => {
     act(() => {
       emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
       emit({ type: "text_delta", message_id: assistantId, offset: 0, text: "Made it." });
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const card = await screen.findByTestId("artifact-card");
     expect(card.textContent).toContain("Fake artifact");
@@ -1180,7 +1191,7 @@ describe("App", () => {
     });
     expect((await screen.findByText("there")).tagName).toBe("STRONG");
     act(() => {
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
@@ -1202,7 +1213,7 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
     act(() => {
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
@@ -1214,7 +1225,7 @@ describe("App", () => {
 
   it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
     const { api, emit, msgs } = fakeApi();
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
     render(<App api={api} />);
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
     const box = screen.getByLabelText("Message");
@@ -1417,7 +1428,7 @@ describe("App", () => {
     await screen.findByRole("button", { name: "Stop answer" });
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const answer = await screen.findByTestId("message-assistant");
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
@@ -1457,7 +1468,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "an answer" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     // Wait until the chat has settled (the list reloads after the answer ends).
     await waitFor(() => expect(screen.getByRole("button", { name: "private question" })).toBeTruthy());
@@ -1589,7 +1600,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Where?" })).toBeTruthy());
     const before = window.location.href;
@@ -2138,7 +2149,7 @@ describe("App", () => {
     });
   });
 
-  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
   it("shows the turn at once and says Loading <model>, then Thinking; the message box's stop works at each stage", async () => {
     const { api, emit } = fakeApi();
@@ -2400,7 +2411,7 @@ describe("App", () => {
   });
 
   describe("Retry keeps the answer before it, and Retry with another model", () => {
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
     /** Opens the arrow's menu the way a keyboard does. */
     async function openRetryMenu() {
@@ -5340,7 +5351,7 @@ describe("No silent fallbacks (#141)", () => {
     api.listMessages = async () => fail();
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
@@ -5374,10 +5385,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "Plan", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Activity", "Performance", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -5414,6 +5425,8 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Voice",
         "Tools",
+        "Activity",
+        "Performance",
         "Skills",
         "Memory",
         "Devices",
@@ -5640,5 +5653,102 @@ describe("KeychainNotice (#200)", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
     expect(checkKeys).toHaveBeenCalledTimes(1);
     expect(onCatalog).toHaveBeenCalledWith(answered);
+  });
+});
+
+describe("Search opens a message (#1718)", () => {
+  const chord = (key: string) => fireEvent.keyDown(window, { key, metaKey: true, ctrlKey: true });
+  const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+    id,
+    conversation_id: "c1",
+    role,
+    content: [{ type: "text", text }],
+    tool_calls: [],
+    tool_call_id: null,
+    model: null,
+    status: "complete",
+    finish_reason: null,
+    error: null,
+    created_at: 0,
+    updated_at: 0,
+  });
+  const hit = (message_id: string) => ({
+    conversation_id: "c1",
+    message_id,
+    chat_title: "Garden plan",
+    project: null,
+    from_person: true,
+    snippet: "Which tomato varieties?",
+    at: 0,
+  });
+
+  async function openFromSearch(messageId: string) {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "Cherry tomato.")]);
+    api.searchMessages = async () => ({ messages: [hit(messageId)], files: [], meanings: false });
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    chord("k");
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+  }
+  const marked = () => [...document.querySelectorAll('[data-found="true"]')].map((e) => e.getAttribute("data-message-id"));
+
+  it("opens the chat with that message highlighted and a pill; Esc clears both", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("Found by search: tomato");
+    expect(screen.getByText("Showing the message found by search")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("keys that belong to an open menu or dialog don't clear it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(marked()).toEqual(["m2"]);
+    } finally {
+      menu.remove();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("the pill's × clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("scrolling in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.wheel(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("a click in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.pointerDown(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("says so, and opens the chat as usual, when the message is no longer in it", async () => {
+    await openFromSearch("gone");
+    expect(await screen.findByText("That message is no longer in the chat")).toBeTruthy();
+    expect(marked()).toEqual([]);
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+    expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Garden plan");
   });
 });

@@ -1,4 +1,4 @@
-import { Activity, BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Activity, BadgeCheck, Gauge, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, ListChecks, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -48,6 +48,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { PerformancePage } from "./PerformancePage";
 import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
@@ -68,7 +69,7 @@ import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
-export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "plan" | "addons" | "about";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "activity" | "performance" | "skills" | "memory" | "node" | "plan" | "addons" | "about";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -92,6 +93,8 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "models", label: "Models", icon: Boxes },
   { id: "voice", label: "Voice", icon: Mic },
   { id: "tools", label: "Tools", icon: Wrench },
+  { id: "activity", label: "Activity", icon: ListChecks },
+  { id: "performance", label: "Performance", icon: Gauge },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
   { id: "node", label: "Devices", icon: MonitorSmartphone },
@@ -327,7 +330,7 @@ export function SettingsView({
             ))}
           </ul>
         </nav>
-        <div className="settings-column">
+        <div className={`settings-column${section === "activity" ? " wide" : ""}`}>
           {/* Narrow windows: the section list becomes this select (CSS shows one of the two). */}
           <div className="settings-select">
             <label htmlFor="settings-section" className="dn-visually-hidden">
@@ -385,9 +388,13 @@ export function SettingsView({
             </>
           )}
 
+          {section === "performance" && <PerformancePage api={api} />}
+
           {section === "skills" && <SkillsCard api={api} />}
 
           {section === "voice" && <VoicePage api={api} />}
+          {section === "activity" && <ActivityLog api={api} />}
+
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
@@ -1362,8 +1369,6 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
   return (
     <>
       <AnswerLimit api={api} />
-      <ActivityLog api={api} />
-
       <StoredOnThisComputer api={api} />
 
       <section className="card card-danger" aria-labelledby="delete-h">

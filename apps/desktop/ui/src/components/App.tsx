@@ -334,6 +334,12 @@ function Shell({
   const [artifactProblems, setArtifactProblems] = useState<Record<Id, string>>({});
   const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // Search opened a chat at a message (#1718): the chat shows it highlighted until dismissed.
+  const [foundMessage, setFoundMessage] = useState<{ chat: Id; message: Id; query: string } | null>(null);
+  // Leaving the chat view ends it: coming back shows the chat as it is.
+  useEffect(() => {
+    if (view.kind !== "chat") setFoundMessage(null);
+  }, [view.kind]);
   // The artifact tabs that are open, per chat, in the order they were opened (this session only).
   const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
   const tabsByChatRef = useRef(tabsByChat);
@@ -720,6 +726,8 @@ function Shell({
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
+      // Opening a chat any way but from a found message shows it as it is.
+      setFoundMessage(null);
       void refreshUnknowns(id);
       openIdRef.current = id;
       setOpenArtifact(null);
@@ -1114,6 +1122,58 @@ function Shell({
       catalog,
       devFake,
     ],
+  );
+
+  // The answer of each artifact's repair turn in flight, so the version a repair saves points at it.
+  // Per artifact, so two pages never share one.
+  const repairAnswers = useRef(new Map<Id, Id>());
+  /**
+   * One model turn for the app's repair of lines of a page, in the artifact's own chat (not whichever
+   * chat is open now): the request is built by the app from the stored page, the turn has no tools
+   * and none of the chat. Resolves with the answer's text when it finished, `null` when it did not,
+   * and does not start when the person has left that chat.
+   */
+  const askRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined): Promise<string | null> => {
+      if (openIdRef.current !== conversationId) return null;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      repairAnswers.current.delete(aid);
+      let acc = "";
+      let settle: (v: string | null) => void = () => {};
+      const answer = new Promise<string | null>((r) => (settle = r));
+      const wrapped = (ev: ChatEvent) => {
+        onEvent(ev);
+        if (ev.type === "text_delta") acc += ev.text;
+        else if (ev.type === "done") settle(ev.finish_reason === "stop" && ev.stop !== "length" ? acc : null);
+        else if (ev.type === "error") settle(null);
+      };
+      try {
+        const turn = await api.sendRepairMessage(conversationId, aid, base, from, to, error, last ?? null, wrapped);
+        repairAnswers.current.set(aid, turn.assistant_message.id);
+        dispatch({ kind: "turn_started", conversationId, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return null;
+      }
+      return answer;
+    },
+    [api, onEvent, refreshConversations, noteAnswerSkill],
+  );
+
+  /** The app's repair, saved in the artifact's own chat as a new version if the page is still at `base`; throws when it is not, or when the person has left that chat. */
+  const saveRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
+      if (openIdRef.current !== conversationId) throw new Error("You left the chat, so the repair was dropped.");
+      const d = await api.saveArtifactRepair(conversationId, aid, base, from, to, oldText, newText, repairAnswers.current.get(aid) ?? null);
+      setArtifactDetails((all) => ({ ...all, [d.id]: d }));
+      setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
+    },
+    [api],
   );
 
   /** A click on an inline block: the engine sends the message built from the stored block. */
@@ -2013,8 +2073,13 @@ function Shell({
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
+        searchMessages={api.searchMessages}
         // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
         onOpenChat={(id) => void open(id)}
+        onOpenMessage={(chat, message, query) => {
+          void open(chat);
+          setFoundMessage({ chat, message, query });
+        }}
         onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
@@ -2168,6 +2233,12 @@ function Shell({
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
+            found={foundMessage}
+            onFoundClear={() => setFoundMessage(null)}
+            onFoundGone={() => {
+              setFoundMessage(null);
+              toast({ tone: "info", title: "That message is no longer in the chat" });
+            }}
             loading={loadingMessages}
             ready={chatReady}
             catalog={catalog}
@@ -2391,6 +2462,8 @@ function Shell({
           focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          askRepair={askRepair}
+          saveRepair={saveRepair}
           busy={chat.awaiting || chat.streamingId !== null}
           chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}

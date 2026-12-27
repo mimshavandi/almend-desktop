@@ -104,6 +104,27 @@
         "guide": "artifact-doc",
         "contains": ["sales"]
       }
+    },
+    {
+      "id": "pitch-deck",
+      "kind": "slides",
+      "ask": "Make a ten-slide pitch deck for a robotics startup that fixes warehouse picking errors, with a chart of revenue growth.",
+      "task": {
+        "type": "slides",
+        "guide": "artifact-slides",
+        "contains": ["\"chart\"", "\"categories\""],
+        "absent_tool": "artifact_update"
+      }
+    },
+    {
+      "id": "training-deck",
+      "kind": "slides",
+      "ask": "Make a short training presentation for new staff on how to lift boxes safely, with speaker notes on each slide.",
+      "task": {
+        "type": "slides",
+        "guide": "artifact-slides",
+        "contains": ["\"notes\""]
+      }
     }
   ]
 }
