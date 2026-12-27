@@ -740,6 +740,7 @@ mod tests {
                 conversation_id: Some("c1".into()),
                 title: "Trip to Lisbon".into(),
                 at: 1,
+                quote: None,
             }],
             origins: Origins::new(),
         }

@@ -94,7 +94,7 @@ B matches how `search_chats` already works, and the citations let the answer lin
 
 ## 4. Decision
 
-1. **3.1 B:** `memory_sources` gains `quote TEXT`, `quote_start INTEGER`, `quote_end INTEGER` (characters in the message's text as extracted), and `matched INTEGER` (1 for the excerpt the quote was found in). Extraction stores the quote it already checks. Existing rows keep `NULL`, shown as "No quote kept (made before this version)".
+1. **3.1 B:** `memory_sources` gains `quote TEXT`, `quote_start INTEGER`, `quote_end INTEGER` (characters in the message's text as extracted), and `matched INTEGER` (1 for the excerpt the quote was found in). Extraction stores the quote it already checks. Existing rows keep `NULL`, shown as "No quote kept (made before this version)". *Implemented without `matched` (#1773):* only the source the quote was found in keeps one, so a quote already marks it; slice 3 or 4 may add a marker to tell a quote cleared by redaction from one made before quotes were kept.
 2. **3.2 C:** a source check runs when Why opens, when the profile is rebuilt, and before recall returns an item. It looks up the message and re-runs the quote check on its current text. Results are **Found**, **Source changed** or **Source gone**. Flagged memories leave the profile and recall until the person keeps (the quote is cleared and the item gets a `settings` source) or deletes them. Regenerate and edit don't delete memories; they lead to the flag.
 3. **3.3 B:** chats are indexed per message in `dn-knowledge`, with message id, conversation id and character range per chunk. The `transcript()` file form is retired once the re-index finishes (no two indexes kept side by side).
 4. **3.4 B:** one `recall` tool, with cited results.
