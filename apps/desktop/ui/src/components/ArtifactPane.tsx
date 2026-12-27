@@ -636,7 +636,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           {loadError !== null && <InlineMessage tone="error">{loadError}</InlineMessage>}
           <div
             ref={hostRef}
-            className={`artifact-host${usesArtifactWebview ? " artifact-host--webview" : ""}`}
+            className="artifact-host artifact-host--fill"
             hidden={!hasDetail}
             data-testid="artifact-host"
             // The version shown, as the menu's Versions list names it (end-to-end tests read it).
