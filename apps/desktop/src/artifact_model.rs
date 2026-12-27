@@ -430,7 +430,7 @@ fn prepare(
             tracing::info!(%artifact, "artifact model: {}", e.message);
             err(
                 "unavailable",
-                "Your Chat model can't run right now: choose one that works in Settings › Models",
+                "Your Chat model can't run right now: choose one that works in a chat's model menu",
             )
         })?;
     let db = app
@@ -484,7 +484,7 @@ fn prepare(
         tracing::info!(%artifact, "artifact model: {}", crate::agent::model_error(e).message);
         err(
             "unavailable",
-            "Your Chat model can't run right now: choose one that works in Settings › Models",
+            "Your Chat model can't run right now: choose one that works in a chat's model menu",
         )
     })?;
     let measured = crate::chat::measured_context(app, &model);

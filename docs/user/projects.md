@@ -43,23 +43,15 @@ Under each answer, a list shows the sources the model was given, for example "[S
 
 The passages are sent to the model with your question. With a model on this device, nothing leaves your computer. With a provider's model, the passages go to that provider. See [Privacy and your data](privacy.md).
 
-### Better search
+### The search model
 
-At first, files are searched by keywords, and the sources under an answer say "Keyword search". To also find passages by meaning, download the search model, nomic-embed-text v2 (about 371 MB, licence Apache-2.0). It also finds passages written in another language than your question, for example a German file for an English question.
+Project search uses one model, nomic-embed-text v2 (about 371 MB, licence Apache-2.0). It finds passages by meaning, also in another language than your question, for example a German file for an English question.
 
-- The first time a project has files, its settings ask **Turn on better search?** with the model's size and licence. Choose **Download** or **Not now**. After **Not now**, it doesn't ask again.
-- You can also download it any time under **Settings → Models → On this device**, where it is marked **Recommended**, and choose it for **Project search** at the top of that page. If it's your first search model, it's chosen for you.
+- The first time Almend starts, a **Getting ready** screen downloads it, checks the file, and opens the app by itself. It is done once.
+- **Skip for now** opens the app without it. Until the model is downloaded, your project's files are not searched, and the sources under an answer say so. A project that has files then shows "Project search needs its search model (371 MB)." with **Download**, and the same progress bar.
+- If the download stops (no connection, no room on the disk, a file that doesn't match its checksum), the screen says why and offers **Retry** and **Skip for now**.
 
-While the model downloads and your files are prepared, Sources show the progress, and keyword search keeps working.
-
-#### If you used the earlier search model
-
-Earlier versions offered a smaller, English-only search model (nomic-embed-text v1.5, 84 MB). Its results can't be mixed with the new model's, so Almend doesn't use it any more:
-
-- The project's settings ask once whether to download the new model. Until you do, search uses keywords only, and the sources under an answer say so.
-- After the download, the passages of your projects are re-indexed with the new model from the text Almend already stored. Your files aren't read again.
-- The earlier model isn't used any more. You can remove it from the model list to free 84 MB.
-
+While your files are prepared for the model, Sources show the progress.
 
 ## Chats in a project
 

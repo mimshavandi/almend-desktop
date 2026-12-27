@@ -3,7 +3,7 @@
 
 import importMap from "runtime:importmap";
 import { ARTIFACT_BASE } from "../../design-tokens/artifact-base";
-import { ARTIFACT_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
+import { ARTIFACT_STYLE, SCROLLBAR_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
@@ -179,6 +179,9 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
+    // The scroll bar colour (token color.scrollbar); the page's own CSS comes later. A typed
+    // document is always a light paper page, so it gets the light bar whatever the app's theme.
+    `<style id="dn-scrollbar">${SCROLLBAR_STYLE[type.kind === "html" || type.kind === "react" ? (opts.theme ?? "system") : "light"]}</style>`,
     // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
     type.kind === "html" || type.kind === "react"
       ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
