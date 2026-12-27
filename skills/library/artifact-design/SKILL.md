@@ -49,6 +49,8 @@ A slide deck, pitch, presentation or slides is never a `react` or `html` page: m
 
 **What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB; every call returns a promise, so `await` it), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` do not work in the sandbox, and a page that names one is refused: use `window.almend.storage`. There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
 
+**Diagrams already have zoom.** A `mermaid` artifact and an `svg` artifact open in a viewer that fits the diagram to the pane, with zoom (25% to 400%), fit, 100%, drag to pan, an overview for big diagrams and full screen. Do not rebuild a diagram as a React page to get zoom or panning, and do not point to an outside site; make a `mermaid` artifact (start with the diagram type, for example `graph TD`, no ``` fences) or an `svg` artifact with a `viewBox`. Keep node text short so it stays readable when the diagram is large, and split a very large diagram into several.
+
 **Before you finish, check the page against this list:**
 - It works without a mouse; its changes are saved; it looks right in dark; nothing from storage is shown as HTML.
 - Text contrast at least 4.5:1; use the tokens, never raw hex.

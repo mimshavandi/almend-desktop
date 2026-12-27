@@ -144,8 +144,9 @@ export class ArtifactFrame implements FrameLike {
     const iframe = document.createElement("iframe");
     // Attributes must be set before the frame is inserted (the sandbox applies at navigation).
     iframe.setAttribute("sandbox", SANDBOX);
+    // No permissions, except full screen for the diagram viewer, which is the only page that uses it.
+    iframe.setAttribute("allow", type.kind === "mermaid" || type.kind === "svg" ? "fullscreen" : "");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");
     iframe.setAttribute("data-testid", "artifact-frame");
     // As tall as the area it sits in (the host gives that area a height) and the page scrolls
