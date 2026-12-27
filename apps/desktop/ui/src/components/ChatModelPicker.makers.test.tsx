@@ -139,6 +139,8 @@ function picker(model: string | null = "local:hf/bart", onPick = vi.fn(), c = ca
       onOpenChange={() => {}}
       onPick={onPick}
       onSetDefault={() => {}}
+      backgroundModel={null}
+      onSetBackground={() => {}}
       onSetUp={onSetUp}
     />
   );
@@ -255,6 +257,8 @@ describe("the picker by maker", () => {
         onOpenChange={() => {}}
         onPick={() => {}}
         onSetDefault={() => {}}
+        backgroundModel={null}
+        onSetBackground={() => {}}
         onSetUp={() => {}}
       />,
     );
@@ -321,7 +325,7 @@ describe("the picker by maker", () => {
     const c = catalog();
     render(
       <ChatModelPicker catalog={c} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
-        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} backgroundModel={null} onSetBackground={() => {}} onSetUp={() => {}} />,
     );
     let menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Anthropic, 1 model" }));
@@ -331,7 +335,7 @@ describe("the picker by maker", () => {
     const without = { ...c, models: c.models.filter((m) => !m.model_ref.includes("anthropic")) } as ModelCatalog;
     render(
       <ChatModelPicker catalog={without} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
-        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} backgroundModel={null} onSetBackground={() => {}} onSetUp={() => {}} />,
     );
     menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     expect(within(menu).getByRole("menuitem", { name: "Llama, 2 models" })).toBeTruthy();

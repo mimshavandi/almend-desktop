@@ -920,9 +920,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // Chat, Background (saved as "fast") and Project search, in that order.
+        // Chat and Background (saved as "fast"), in that order: project search has no slot.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "fast", "embed"]);
+        assert_eq!(ids, ["chat", "fast"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         // Not listed yet: no models, and none made up.
