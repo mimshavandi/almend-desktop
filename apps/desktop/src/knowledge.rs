@@ -747,9 +747,7 @@ pub fn status(state: &AppState) -> Result<KnowledgeStatus, String> {
         None
     };
     Ok(KnowledgeStatus {
-        // The canned dev model's build never downloads a real search model (its end-to-end runs
-        // start from a fresh data folder).
-        setup: !cfg!(fake_model) && model.is_some() && !ready && !skipped,
+        setup: model.is_some() && !ready && !skipped,
         model,
         embedding,
     })
