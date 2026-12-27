@@ -2,7 +2,7 @@
 
 **Status:** Proposed · **Date:** 2026-12-27 · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0011](0011-model-sources.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0039](0039-curated-local-model-catalogue.md)
 
-Nothing below is built. §9 lists what a trial must measure before any build decision, and §8 lists questions the maintainers have to answer.
+Nothing below is built. §9 lists what a trial must measure before any build decision, and §8 records the maintainers' decisions on the open questions. The status stays Proposed until the trial reports.
 
 ## Context
 
@@ -40,9 +40,9 @@ Routing between SVG and the image tool: a request for an illustration, icon, log
 
 In paraphrase (not the legal text): Article 50(2) makes providers of systems that generate images mark outputs in a machine-readable format; Article 50(4) makes deployers label deepfakes. The Commission's code of practice (final, 10 June 2026) is voluntary and, per its FAQ, imposes nothing beyond the Act. The Commission pages read for this ADR name no technique for images; the code document itself was not readable by our tools, so what it requires for images is not verified.
 
-- **Machine-readable:** every generated or edited image is written with (a) C2PA Content Credentials: a manifest with a `c2pa.created` (or `c2pa.edited`) action whose `digitalSourceType` is IPTC's `trainedAlgorithmicMedia`, and (b) the same source type in the file's own IPTC/XMP metadata, so tools that don't read C2PA still see it. The C2PA manifest is unsigned or signed with a key held in the keychain; the choice is an open question (§8). The Rust SDK `c2pa` (c2pa-rs) is the candidate library: MIT-or-Apache-2.0 per its LICENSE-MIT and LICENSE-APACHE files, supports PNG; it is a new dependency, so it needs the maintainers' approval and an entry in `docs/dependencies.md` before any code, and its whole dependency tree must pass `cargo-deny`.
+- **Machine-readable:** every generated or edited image is written with (a) C2PA Content Credentials: a manifest with a `c2pa.created` (or `c2pa.edited`) action whose `digitalSourceType` is IPTC's `trainedAlgorithmicMedia`, and (b) the same source type in the file's own IPTC/XMP metadata, so tools that don't read C2PA still see it. The C2PA manifest is unsigned for now; signing with a key held in the keychain comes later (§8). The Rust SDK `c2pa` (c2pa-rs) is the candidate library: MIT-or-Apache-2.0 per its LICENSE-MIT and LICENSE-APACHE files, supports PNG; it is a new dependency, so it needs the maintainers' approval and an entry in `docs/dependencies.md` before any code, and its whole dependency tree must pass `cargo-deny`.
 - **Metadata can be stripped.** The code asks for markings that are hard to remove; metadata alone is not. A pixel-level watermark is a second layer to evaluate in the trial (licences of candidate watermarkers are unchecked). Until then the wording in the app says "marked in the file", not "cannot be removed".
-- **Visible:** the app shows an "AI-generated" badge on the image in chat and in documents. Whether a visible mark must be baked into exported files is an open question (§8): the Commission pages read tie visible labels to deepfakes, not to every generated image. The EU icons (basic, fully AI-generated, partially AI-modified) are free to use and optional; using them doesn't establish compliance by itself.
+- **Visible:** the app shows an "AI-generated" badge on the image in chat and in documents. Whether a visible mark must be baked into exported files is decided in §8 (not by default, opt-in): the Commission pages read tie visible labels to deepfakes, not to every generated image. The EU icons (basic, fully AI-generated, partially AI-modified) are free to use and optional; using them doesn't establish compliance by itself.
 - Whether a local app that runs someone else's open weights is the "provider" of the system, and what the transition date means for a new product, are legal questions this ADR does not answer; counsel should.
 
 ### 6. Downloads, disk and memory next to chat models
@@ -53,13 +53,15 @@ Image models use ADR-0011's sources, ADR-0039 §3's catalogue entry and the same
 
 On CPU-only machines the app shows the estimated time before the first render ("about N minutes for a 512 px image") from the trial's numbers, offers a smaller size or a smaller model, and keeps working in chat meanwhile. It does not hide the wait behind a spinner.
 
-### 8. Open questions for the maintainers
+### 8. Decisions on the open questions (maintainers, 2026-12-27)
 
-1. Unsigned or signed C2PA manifest (a signed one needs a certificate and a key the app holds; unsigned still carries the source type).
-2. Bake a visible mark into exported files, or only badge in the app?
-3. Add the `c2pa` crate (MIT or Apache-2.0) once the trial passes?
-4. Which sizes and models count as the bar for "default" (§9)?
-5. Safety: which prompts the app refuses, and whether local models get a filter at all (an image-safety classifier is another model to ship).
+1. **Manifest:** unsigned C2PA plus the IPTC source type in the file; signing comes later.
+2. **Visible mark:** an in-app badge, and no burned-in mark by default (opt-in). A pixel watermark is a trial item (§5).
+3. **Marking library:** the `c2pa` crate is approved after the trial, provided its whole dependency tree passes `cargo-deny`; until then no dependency is added.
+4. **Default-model bar:** the thresholds of §9 as written.
+5. **Safety:** the defaults of §3b.
+
+**Working position on the AI Act:** the project treats Almend as the Art. 50(2) provider and complies by design. Counsel's confirmation of that reading and of the dates in the Context is a **launch gate**: image generation does not ship before it.
 
 ### 9. The trial (before any build decision)
 
