@@ -1,0 +1,480 @@
+//! Automations (ADR-0043): a **flow** is one trigger, then a small acyclic graph of typed steps.
+//!
+//! This crate holds the flow model and the host's checks on it (§1, §4.3). A flow comes from a
+//! model's proposal or an imported file, so nothing in it is trusted: [`validate`] returns every
+//! problem it finds, in words, and a flow with any problem is never stored or run. There is no
+//! repair step and no partial apply.
+//!
+//! The first version has the step types of the first slice: a time trigger, a `tool` step (any
+//! capability the [`Catalogue`] knows), a `model` step on the chat model, and `notify`. Storage,
+//! versions and the runner come with the `flow_` tables.
+
+use dn_core::capability::RiskTier;
+use dn_plugin_api::{Schedule, Weekday};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+#[cfg(test)]
+mod tests;
+
+/// The most steps a flow may have (ADR-0043 §5).
+pub const MAX_STEPS: usize = 50;
+/// The longest step id.
+pub const MAX_ID_LEN: usize = 40;
+/// The longest instruction a `model` step may give.
+pub const MAX_INSTRUCTION_CHARS: usize = 4000;
+/// The longest notification title.
+pub const MAX_TITLE_CHARS: usize = 100;
+/// The id edges and references use for the trigger. No step may take it.
+pub const TRIGGER: &str = "trigger";
+
+/// A flow: one trigger, its steps, and the edges between them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flow {
+    pub trigger: Trigger,
+    pub steps: Vec<Step>,
+    pub edges: Vec<Edge>,
+}
+
+/// What starts a run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Trigger {
+    /// A time, on `dn-jobs`' scheduler. `days` limits a daily time to some days of the week;
+    /// absent means every day.
+    Time {
+        schedule: Schedule,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<Vec<Weekday>>,
+    },
+}
+
+/// One step of a flow. Unknown keys are refused here and in [`StepKind`], so a proposal can't add
+/// a field that looks like it grants something.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub id: String,
+    pub kind: StepKind,
+}
+
+/// What a step does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StepKind {
+    /// Calls one capability, with arguments checked against its input schema.
+    Tool {
+        capability: String,
+        #[serde(default)]
+        args: BTreeMap<String, Arg>,
+    },
+    /// Asks the chat model. Its output is `{ "text": string }`.
+    Model {
+        instruction: String,
+        #[serde(default)]
+        inputs: BTreeMap<String, Arg>,
+    },
+    /// A notification on this device. It returns nothing.
+    Notify { title: Arg, body: Arg },
+}
+
+/// An edge: `to` runs after `from`. `from` is a step id or [`TRIGGER`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+}
+
+/// A step's argument: a fixed value, or a field of an earlier step's output that the host fills
+/// in at run time. Text is never joined into code; there is no expression language.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Arg {
+    Value(Value),
+    Ref(Ref),
+}
+
+/// A field of an earlier step's output (or the trigger's).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ref {
+    pub step: String,
+    pub field: String,
+}
+
+/// What the host knows about a capability a `tool` step may call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capability {
+    /// JSON Schema of its arguments (an object schema).
+    pub input: Value,
+    /// JSON Schema of its result (an object schema).
+    pub output: Value,
+    pub tier: RiskTier,
+}
+
+/// The capabilities a flow may name. The app passes the tool catalogue; tests pass a map.
+pub trait Catalogue {
+    fn capability(&self, name: &str) -> Option<Capability>;
+}
+
+/// One thing wrong with a flow: the step it is about (none for the flow or its trigger), and
+/// what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub step: Option<String>,
+    pub kind: ProblemKind,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.step {
+            Some(s) => write!(f, "Step “{s}”: {}", self.kind),
+            None => write!(f, "{}", self.kind),
+        }
+    }
+}
+
+/// What is wrong, in words a person can act on.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProblemKind {
+    #[error("a flow can have at most {MAX_STEPS} steps; this one has {0}")]
+    TooManySteps(usize),
+    #[error("a flow needs at least one step")]
+    NoSteps,
+    #[error(
+        "a step id must be 1 to {MAX_ID_LEN} lowercase letters, digits, '-' or '_', and not “{TRIGGER}”"
+    )]
+    BadId,
+    #[error("two steps have this id")]
+    DuplicateId,
+    #[error("the time is wrong: {0}")]
+    BadSchedule(String),
+    #[error("days of the week need a daily time, and at least one day")]
+    BadDays,
+    #[error("no capability is called “{0}”")]
+    UnknownCapability(String),
+    #[error("an edge goes from “{0}”, which isn't a step")]
+    EdgeFromUnknown(String),
+    #[error("an edge goes to “{0}”, which isn't a step")]
+    EdgeToUnknown(String),
+    #[error("the steps form a loop; a flow can't go back to an earlier step")]
+    Cycle,
+    #[error("nothing leads to this step from the trigger")]
+    Unreachable,
+    #[error("“{0}” isn't one of its inputs")]
+    UnknownArgument(String),
+    #[error("“{0}” is required")]
+    MissingArgument(String),
+    #[error("“{0}” has a value of the wrong kind: {1}")]
+    BadValue(String, String),
+    #[error("“{arg}” refers to “{step}”, which doesn't run before it")]
+    RefNotBefore { arg: String, step: String },
+    #[error("“{arg}” refers to “{field}”, which “{step}” doesn't give back")]
+    UnknownField {
+        arg: String,
+        step: String,
+        field: String,
+    },
+    #[error("“{arg}” needs {wanted}, but “{step}” gives {got}")]
+    TypeMismatch {
+        arg: String,
+        step: String,
+        wanted: String,
+        got: String,
+    },
+    #[error("the instruction is empty or longer than {MAX_INSTRUCTION_CHARS} characters")]
+    BadInstruction,
+    #[error("the title is empty or longer than {MAX_TITLE_CHARS} characters")]
+    BadTitle,
+}
+
+/// Checks a flow against the catalogue and returns every problem, or nothing.
+pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Problem>> {
+    let mut out = Vec::new();
+    let flow_problem = |out: &mut Vec<Problem>, kind| out.push(Problem { step: None, kind });
+
+    if flow.steps.is_empty() {
+        flow_problem(&mut out, ProblemKind::NoSteps);
+    }
+    if flow.steps.len() > MAX_STEPS {
+        flow_problem(&mut out, ProblemKind::TooManySteps(flow.steps.len()));
+    }
+    let Trigger::Time { schedule, days } = &flow.trigger;
+    if let Err(e) = schedule.validate() {
+        flow_problem(&mut out, ProblemKind::BadSchedule(e.to_string()));
+    }
+    if let Some(days) = days
+        && (days.is_empty() || !matches!(schedule, Schedule::DailyAt { .. }))
+    {
+        flow_problem(&mut out, ProblemKind::BadDays);
+    }
+
+    // Ids, and the output schema of everything that can be referred to.
+    let mut outputs: HashMap<&str, Value> = HashMap::from([(TRIGGER, trigger_output())]);
+    let mut seen = HashSet::new();
+    let mut inputs: Vec<(&Step, Option<Value>)> = Vec::new();
+    for step in &flow.steps {
+        let at = |kind| Problem {
+            step: Some(step.id.clone()),
+            kind,
+        };
+        if !good_id(&step.id) {
+            out.push(at(ProblemKind::BadId));
+        } else if !seen.insert(step.id.as_str()) {
+            out.push(at(ProblemKind::DuplicateId));
+        }
+        let (input, output) = match &step.kind {
+            StepKind::Tool { capability, .. } => match catalogue.capability(capability) {
+                Some(c) => (Some(c.input), c.output),
+                None => {
+                    out.push(at(ProblemKind::UnknownCapability(capability.clone())));
+                    (None, json!({}))
+                }
+            },
+            StepKind::Model { .. } => (None, model_output()),
+            StepKind::Notify { .. } => (Some(notify_input()), json!({})),
+        };
+        outputs.entry(step.id.as_str()).or_insert(output);
+        inputs.push((step, input));
+    }
+
+    // Edges, loops and reachability.
+    let ids: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in &flow.edges {
+        let from_ok = e.from == TRIGGER || ids.contains(e.from.as_str());
+        let to_ok = ids.contains(e.to.as_str());
+        if !from_ok {
+            flow_problem(&mut out, ProblemKind::EdgeFromUnknown(e.from.clone()));
+        }
+        if !to_ok {
+            flow_problem(&mut out, ProblemKind::EdgeToUnknown(e.to.clone()));
+        }
+        if from_ok && to_ok {
+            next.entry(e.from.as_str()).or_default().push(e.to.as_str());
+        }
+    }
+    let Some(order) = topological(&ids, &next) else {
+        flow_problem(&mut out, ProblemKind::Cycle);
+        return Err(out);
+    };
+    let before = ancestors(&order, &next);
+    for step in &flow.steps {
+        if !before
+            .get(step.id.as_str())
+            .is_some_and(|a| a.contains(TRIGGER))
+        {
+            out.push(Problem {
+                step: Some(step.id.clone()),
+                kind: ProblemKind::Unreachable,
+            });
+        }
+    }
+
+    // Arguments.
+    for (step, input) in inputs {
+        let earlier = before.get(step.id.as_str()).cloned().unwrap_or_default();
+        let mut check = Args {
+            step: &step.id,
+            earlier: &earlier,
+            outputs: &outputs,
+            out: &mut out,
+        };
+        match &step.kind {
+            StepKind::Tool { args, .. } => {
+                if let Some(schema) = input {
+                    check.against(args, &schema);
+                }
+            }
+            StepKind::Model {
+                instruction,
+                inputs,
+            } => {
+                let n = instruction.trim().chars().count();
+                if n == 0 || instruction.chars().count() > MAX_INSTRUCTION_CHARS {
+                    check.problem(ProblemKind::BadInstruction);
+                }
+                for (name, arg) in inputs {
+                    check.one(name, arg, &json!({}));
+                }
+            }
+            StepKind::Notify { title, body } => {
+                if let Arg::Value(Value::String(t)) = title {
+                    let n = t.trim().chars().count();
+                    if n == 0 || t.chars().count() > MAX_TITLE_CHARS {
+                        check.problem(ProblemKind::BadTitle);
+                    }
+                }
+                let args = BTreeMap::from([
+                    ("title".to_owned(), title.clone()),
+                    ("body".to_owned(), body.clone()),
+                ]);
+                check.against(&args, &input.unwrap_or_default());
+            }
+        }
+    }
+
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// The trigger's output: when the run was due, as an RFC 3339 time.
+fn trigger_output() -> Value {
+    json!({"type": "object", "properties": {"scheduled_at": {"type": "string"}}, "required": ["scheduled_at"]})
+}
+
+fn model_output() -> Value {
+    json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+}
+
+fn notify_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+        "required": ["title", "body"],
+        "additionalProperties": false
+    })
+}
+
+fn good_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id != TRIGGER
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// The steps in run order from the trigger, or `None` if there is a loop.
+fn topological<'a>(
+    ids: &HashSet<&'a str>,
+    next: &HashMap<&'a str, Vec<&'a str>>,
+) -> Option<Vec<&'a str>> {
+    let mut indegree: HashMap<&str, usize> = ids.iter().map(|&i| (i, 0)).collect();
+    indegree.insert(TRIGGER, 0);
+    for tos in next.values() {
+        for &t in tos {
+            *indegree.entry(t).or_default() += 1;
+        }
+    }
+    let mut ready: VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, d)| **d == 0)
+        .map(|(&i, _)| i)
+        .collect();
+    let mut order = Vec::with_capacity(indegree.len());
+    while let Some(n) = ready.pop_front() {
+        order.push(n);
+        for &t in next.get(n).into_iter().flatten() {
+            let d = indegree.get_mut(t)?;
+            *d -= 1;
+            if *d == 0 {
+                ready.push_back(t);
+            }
+        }
+    }
+    (order.len() == indegree.len()).then_some(order)
+}
+
+/// For each node, every node that runs before it on some path from the trigger.
+fn ancestors<'a>(
+    order: &[&'a str],
+    next: &HashMap<&'a str, Vec<&'a str>>,
+) -> HashMap<&'a str, BTreeSet<&'a str>> {
+    let mut before: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for &n in order {
+        let mine = before.get(n).cloned().unwrap_or_default();
+        for &t in next.get(n).into_iter().flatten() {
+            let theirs = before.entry(t).or_default();
+            theirs.insert(n);
+            theirs.extend(mine.iter().copied());
+        }
+    }
+    before
+}
+
+/// Checks one step's arguments.
+struct Args<'a, 'b> {
+    step: &'a str,
+    earlier: &'a BTreeSet<&'b str>,
+    outputs: &'a HashMap<&'b str, Value>,
+    out: &'a mut Vec<Problem>,
+}
+
+impl Args<'_, '_> {
+    fn problem(&mut self, kind: ProblemKind) {
+        self.out.push(Problem {
+            step: Some(self.step.to_owned()),
+            kind,
+        });
+    }
+
+    /// Every argument against an object schema: no unknown ones, every required one given.
+    fn against(&mut self, args: &BTreeMap<String, Arg>, schema: &Value) {
+        let empty = Map::new();
+        let props = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        for (name, arg) in args {
+            match props.get(name) {
+                Some(p) => self.one(name, arg, p),
+                None => self.problem(ProblemKind::UnknownArgument(name.clone())),
+            }
+        }
+        let required = schema.get("required").and_then(Value::as_array);
+        for name in required.into_iter().flatten().filter_map(Value::as_str) {
+            if !args.contains_key(name) {
+                self.problem(ProblemKind::MissingArgument(name.to_owned()));
+            }
+        }
+    }
+
+    /// One argument against its property schema.
+    fn one(&mut self, name: &str, arg: &Arg, schema: &Value) {
+        match arg {
+            Arg::Value(v) => match jsonschema::validator_for(schema) {
+                Ok(validator) => {
+                    if let Some(e) = validator.iter_errors(v).next() {
+                        self.problem(ProblemKind::BadValue(name.to_owned(), e.to_string()));
+                    }
+                }
+                Err(e) => self.problem(ProblemKind::BadValue(name.to_owned(), e.to_string())),
+            },
+            Arg::Ref(r) => {
+                if !self.earlier.contains(r.step.as_str()) {
+                    self.problem(ProblemKind::RefNotBefore {
+                        arg: name.to_owned(),
+                        step: r.step.clone(),
+                    });
+                    return;
+                }
+                let field = self
+                    .outputs
+                    .get(r.step.as_str())
+                    .and_then(|o| o.get("properties"))
+                    .and_then(|p| p.get(&r.field));
+                let Some(field) = field else {
+                    self.problem(ProblemKind::UnknownField {
+                        arg: name.to_owned(),
+                        step: r.step.clone(),
+                        field: r.field.clone(),
+                    });
+                    return;
+                };
+                if let (Some(wanted), Some(got)) = (schema.get("type"), field.get("type"))
+                    && wanted != got
+                {
+                    self.problem(ProblemKind::TypeMismatch {
+                        arg: name.to_owned(),
+                        step: r.step.clone(),
+                        wanted: wanted.to_string(),
+                        got: got.to_string(),
+                    });
+                }
+            }
+        }
+    }
+}
