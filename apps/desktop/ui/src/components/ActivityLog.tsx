@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronUp, Copy } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -102,19 +103,53 @@ function timeLabel(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-const SEARCH_DELAY_MS = 250;
-const TOAST_MS = 4000;
-const PREVIEW_CHARS = 80;
-const NODE_POLL_MS = 30_000;
+type Density = "compact" | "comfortable";
+const DENSITY_KEY = "dn.activityDensity";
 
-function preview(text: string): string {
-  const one = text.replace(/\s+/g, " ");
-  return one.length > PREVIEW_CHARS ? `${one.slice(0, PREVIEW_CHARS)}…` : one;
+function readDensity(): Density {
+  try {
+    return localStorage.getItem(DENSITY_KEY) === "comfortable" ? "comfortable" : "compact";
+  } catch {
+    return "compact";
+  }
 }
 
+const TEXT_LINES = 8;
+const TEXT_CHARS = 700;
+
+/** An input shown as text in a capped block, with Copy and, for a long one, Show all. */
+function TextBlock({ title, text, onCopied }: { title: string; text: string; onCopied: () => void }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > TEXT_CHARS || text.split("\n").length > TEXT_LINES;
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(onCopied, () => undefined);
+  };
+  return (
+    <div className="blk">
+      <div className="blk-h">
+        <span>{title}</span>
+        <Button variant="ghost" size="sm" aria-label={`Copy ${title.toLowerCase()}`} onClick={copy}>
+          <Copy size={14} aria-hidden="true" /> Copy
+        </Button>
+      </div>
+      <pre className={`tool-args${long && !all ? " cut" : ""}${all ? " all" : ""}`}>{text}</pre>
+      {long && !all && (
+        <div className="all">
+          <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
+            Show all ({text.length < 1024 ? `${text.length} characters` : `${(text.length / 1024).toFixed(1)} KB`})
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SEARCH_DELAY_MS = 250;
+const TOAST_MS = 4000;
+const NODE_POLL_MS = 30_000;
+
 /**
- * Settings, the Activity card below Privacy (#897): a card of its own, with a
- * read-only list of what tools did, who asked and who allowed it. Kept 90 days on this
+ * Settings › Activity (#897, #1687): a read-only list of what tools did, who asked and who allowed it. Kept 90 days on this
  * computer. The only way to remove entries is "Delete activity".
  */
 export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: () => Date }) {
@@ -129,6 +164,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const [toast, setToast] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [density, setDensity] = useState<Density>(readDensity);
   const [node, setNode] = useState<NodeActivityStatus | null>(null);
   const [retrying, setRetrying] = useState(false);
   const copied = useRef<number | null>(null);
@@ -248,6 +284,15 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
     else days.push({ label, rows: [r] });
   }
 
+  const chooseDensity = (d: Density) => {
+    setDensity(d);
+    try {
+      localStorage.setItem(DENSITY_KEY, d);
+    } catch {
+      // A convenience only.
+    }
+  };
+
   const toggle = (id: number) =>
     setOpen((s) => {
       const n = new Set(s);
@@ -299,98 +344,189 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   };
 
   const empty = view !== null && rows.length === 0;
+  const count = (o: ActivityResult) => view?.summary.by_result.find((r) => r.outcome === o)?.count ?? 0;
+  const topTools = view?.summary.by_tool.slice(0, 5) ?? [];
+  const topMax = Math.max(1, ...topTools.map((x) => x.count));
+  const compact = density === "compact";
+
+  const question = (r: ActivityRow) =>
+    r.outcome === "waiting" &&
+    r.settle_key !== null && (
+      <div className="cr-question" role="group" aria-label={`Did ${r.title} happen?`}>
+        <span>Did {r.title} happen?</span>{" "}
+        <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, true)}>
+          Yes, it happened
+          <span className="dn-visually-hidden">: {r.title} happened</span>
+        </Button>{" "}
+        <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, false)}>
+          No, it didn't
+          <span className="dn-visually-hidden">: {r.title} didn't happen</span>
+        </Button>
+        <span className="dn-help"> Almend won't run it again by itself.</span>
+        {answering.get(r.id) === false && <InlineMessage tone="error">Couldn't save your answer. Try again.</InlineMessage>}
+      </div>
+    );
+
+  const notes = (r: ActivityRow) => (
+    <>
+      {r.confirmed && <span className="dn-help">you confirmed</span>}
+      {r.outcome === "waiting" && (
+        <span className="dn-help">
+          Almend closed, or lost the connection, before {service(r)} answered, so it isn't known whether this happened.
+        </span>
+      )}
+      {r.reason !== null && r.outcome !== "waiting" && <span className="dn-help">{r.reason}</span>}
+      {r.confirmed && r.answered_at_ms !== null && (
+        <span className="dn-help">
+          {r.outcome === "done"
+            ? `You said this happened, ${timeLabel(r.answered_at_ms)}.`
+            : `You said this didn't happen, ${timeLabel(r.answered_at_ms)}. Almend hasn't run it again.`}
+        </span>
+      )}
+      {r.confirmed && r.settle_key !== null && (
+        <Button variant="ghost" disabled={answering.get(r.id) === true} onClick={() => void settle(r, null)}>
+          Change answer
+          <span className="dn-visually-hidden"> for {r.title}</span>
+        </Button>
+      )}
+    </>
+  );
+
+  const detail = (r: ActivityRow) => (
+    <div className="cx">
+      <dl className="cx-meta">
+        <div>
+          <dt>When</dt>
+          <dd>
+            {dayLabel(r.at_ms, now())} {timeLabel(r.at_ms)}
+          </dd>
+        </div>
+        <div>
+          <dt>Asked by</dt>
+          <dd>{whoLabel(r, node?.name ?? null)}</dd>
+        </div>
+        <div>
+          <dt>Allowed by</dt>
+          <dd>{r.approval !== null ? approvedBy({ ...r, approval: r.approval }) : "Not recorded"}</dd>
+        </div>
+        <div>
+          <dt>Service</dt>
+          <dd>{service(r)}</dd>
+        </div>
+      </dl>
+      {r.arguments !== null ? (
+        <TextBlock title="Input" text={r.arguments} onCopied={() => setToast("Copied")} />
+      ) : r.fingerprint !== null ? (
+        <div className="fp">
+          <span>
+            The text isn't kept, because this tool is marked sensitive and “Keep full text” is off. Almend kept a fingerprint
+            of what it was given.
+          </span>
+          <span>
+            Fingerprint <code>{r.fingerprint}</code>
+          </span>
+        </div>
+      ) : (
+        <p className="dn-help">No arguments are kept for this call.</p>
+      )}
+    </div>
+  );
+
+  const callRow = (r: ActivityRow) => {
+    const isOpen = open.has(r.id);
+    return (
+      <li
+        key={r.id}
+        className={`cr${isOpen ? " open" : ""}`}
+        ref={r.outcome === "waiting" && r === rows.find((x) => x.outcome === "waiting") ? firstWaiting : undefined}
+      >
+        <div className="cr-line">
+          <span className="cr-name">
+            <b>{r.title}</b>
+            <span>
+              {service(r)}
+              {compact && r.chat_title !== null && (
+                <>
+                  {" · "}
+                  <B>{r.chat_title}</B>
+                </>
+              )}
+            </span>
+          </span>
+          <span className="cr-time">{timeLabel(r.at_ms)}</span>
+          <span className="cr-pill">
+            <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
+          </span>
+          <Button
+            variant="ghost"
+            className="cr-chev"
+            aria-expanded={isOpen}
+            ref={(el) => {
+              if (el === null) showButtons.current.delete(r.id);
+              else showButtons.current.set(r.id, el);
+            }}
+            onClick={() => toggle(r.id)}
+          >
+            {isOpen ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+            <span className="dn-visually-hidden">
+              {isOpen ? "Hide" : "Show"} what {r.title} was given
+            </span>
+          </Button>
+        </div>
+        {!compact && (
+          <p className="dn-help cr-meta">
+            {whoLabel(r, node?.name ?? null)}
+            {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
+          </p>
+        )}
+        {(!compact || isOpen) && <div className="cr-notes">{notes(r)}</div>}
+        {question(r)}
+        {isOpen && detail(r)}
+      </li>
+    );
+  };
+
   return (
-    <section className="card" aria-labelledby="activity-h">
-      <div className="card-head">
-        <h2 id="activity-h">
-          Activity
-          {view !== null && view.waiting > 0 && (
-            <>
-              {" "}
-              <Badge tone="warning">{view.waiting} need your answer</Badge>
-            </>
-          )}
-        </h2>
-        <Button
-          variant="secondary"
-          loading={exporting}
-          disabled={view === null || view.summary.total === 0 || exporting}
-          onClick={() => void exportLog()}
-        >
-          Export activity log
-        </Button>
-        <Button
-          ref={deleteRef}
-          variant="secondary"
-          disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)}
-          onClick={() => setConfirming(true)}
-        >
-          Delete activity
-        </Button>
+    <>
+      <div className="act-head">
+        <p className="dn-help">
+          What your tools did, with who asked and who allowed it. Kept for 90 days on this computer. The whole log is in the
+          file you export.
+        </p>
+        <div className="row-actions">
+          <Button
+            variant="secondary"
+            loading={exporting}
+            disabled={view === null || view.summary.total === 0 || exporting}
+            onClick={() => void exportLog()}
+          >
+            Export activity log
+          </Button>
+          <Button
+            ref={deleteRef}
+            variant="secondary"
+            disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)}
+            onClick={() => setConfirming(true)}
+          >
+            Delete activity
+          </Button>
+        </div>
       </div>
-      <p className="dn-help">
-        What your tools did, with who asked and who allowed it. Kept for 90 days on this computer. The whole log is in the
-        file you export.
-      </p>
-      <div className="filter-bar">
-        <SearchField
-          wide
-          label="Search tools and chats"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+
+      <div className="keeps">
+        <Switch
+          label="Keep full text for sensitive tools"
+          description={
+            view?.keep_full_text === true
+              ? "On: sensitive calls keep their full text for 90 days, on this computer only."
+              : "Off: sensitive calls keep only a fingerprint of what they were given."
+          }
+          checked={view?.keep_full_text ?? false}
+          disabled={view === null}
+          onCheckedChange={(v) => void setFullText(v)}
         />
-        <div className="dn-field">
-          <label htmlFor="activity-who">Who asked</label>
-          <Select
-            id="activity-who"
-            value={filter.who_kind ?? "all"}
-            placeholder="All"
-            emptyText="None"
-            groups={[
-              {
-                label: "Who asked",
-                options: [
-                  { value: "all", label: "All" },
-                  { value: "chat", label: "Chats" },
-                  { value: "addon", label: "Add-ons" },
-                  { value: "node", label: "Node" },
-                ],
-              },
-            ]}
-            onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
-          />
-        </div>
-        <div className="dn-field">
-          <label htmlFor="activity-result">Result</label>
-          <Select
-            id="activity-result"
-            value={filter.outcome ?? "all"}
-            placeholder="All"
-            emptyText="None"
-            groups={[
-              {
-                label: "Result",
-                options: [
-                  { value: "all", label: "All" },
-                  { value: "done", label: "Done" },
-                  { value: "refused", label: "Refused" },
-                  { value: "failed", label: "Failed" },
-                  { value: "not_done", label: "Not done" },
-                  { value: "waiting", label: "Needs your answer" },
-                ],
-              },
-            ]}
-            onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
-          />
-        </div>
       </div>
-      <Switch
-        label="Keep full text for sensitive tools"
-        description="Off: sensitive calls keep only a fingerprint of what they were given."
-        checked={view?.keep_full_text ?? false}
-        disabled={view === null}
-        onCheckedChange={(v) => void setFullText(v)}
-      />
+
       {node?.paired === true && <NodeNotice node={node} now={now().getTime()} retrying={retrying} onRetry={() => void retry()} />}
       {error !== null && (
         <InlineMessage tone="error" action={<Button onClick={() => void load({ ...filter, before_id: null }, false)}>Retry</Button>}>
@@ -430,138 +566,155 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           <Skeleton /> <Skeleton /> <Skeleton />
         </div>
       )}
-      {view !== null && loading && (
-        <p className="dn-help" role="status">
-          Loading…
-        </p>
-      )}
-      {empty && !filtered && (
-        <EmptyState title="Nothing yet">
-          Each time a chat or an add-on uses a tool, it shows up here: tool servers you've connected, and Almend's own tools for
-          artifacts, charts, data files and searching your chats.
-        </EmptyState>
-      )}
-      {empty && filtered && (
-        <div>
-          <p className="dn-help">No activity matches.</p>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setSearch("");
-              setFilter(NO_FILTER);
-            }}
-          >
-            Clear filters
-          </Button>
-        </div>
-      )}
+
       {view !== null && view.summary.total > 0 && (
-        <div data-testid="activity-summary">
-          <p>
-            <B>{view.summary.total}</B> {view.summary.total === 1 ? "call" : "calls"}
-            {filtered ? " match" : ""}:{" "}
-            {view.summary.by_result.map((r, i) => (
-              <span key={r.outcome}>
-                {i > 0 && ", "}
-                {r.count} {RESULT[r.outcome].label.toLowerCase()}
-              </span>
-            ))}
-          </p>
-          <ul className="link-list">
-            {view.summary.by_tool.map((t) => (
-              <li key={t.capability_id} className="row">
-                <span className="row-title">{t.title}</span>
-                <span className="dn-help">{t.count}</span>
+        <>
+          <ul className="stats" data-testid="activity-summary" aria-label="Totals">
+            <li className="stat">
+              <b>{view.summary.total}</b>
+              <span>{filtered ? (view.summary.total === 1 ? "Call matches" : "Calls match") : "Calls in 90 days"}</span>
+            </li>
+            <li className="stat">
+              <b>{count("done")}</b>
+              <span>Done</span>
+            </li>
+            {count("failed") > 0 && (
+              <li className="stat bad">
+                <b>{count("failed")}</b>
+                <span>Failed</span>
               </li>
-            ))}
+            )}
+            {count("waiting") > 0 && (
+              <li className="stat warn">
+                <b>{count("waiting")}</b>
+                <span>Needs your answer</span>
+              </li>
+            )}
           </ul>
-          {view.summary.total > rows.length && (
-            <h3 className="card-subhead">Latest {rows.length}</h3>
-          )}
-        </div>
+          <section className="card" aria-labelledby="activity-top-h">
+            <h2 id="activity-top-h">Most used</h2>
+            <div className="tools-top">
+              {topTools.map((x) => (
+                <div className="tool-line" key={`${x.server_id}\u0000${x.title}`}>
+                  <span>{x.title}</span>
+                  <span className="meter" aria-hidden="true">
+                    <i style={{ width: `${Math.round((x.count / topMax) * 100)}%` }} />
+                  </span>
+                  <span className="n">{x.count}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
       )}
-      {days.map((d) => (
-        <div key={d.label}>
-          <h3 className="card-subhead">{d.label}</h3>
-          <ul className="link-list">
-            {d.rows.map((r) => (
-              <li
-                key={r.id}
-                className="row"
-                ref={r.outcome === "waiting" && r === rows.find((x) => x.outcome === "waiting") ? firstWaiting : undefined}
+
+      {empty && !filtered && (
+        <section className="card">
+          <EmptyState title="Nothing yet">
+            Each time a chat or an add-on uses a tool, it shows up here: tool servers you've connected, and Almend's own tools
+            for artifacts, charts, data files and searching your chats.
+          </EmptyState>
+        </section>
+      )}
+
+      {!(empty && !filtered) && (
+        <section className="card" aria-labelledby="activity-latest-h">
+          <div className="lc-head">
+            <h2 id="activity-latest-h">Latest calls</h2>
+            <div className="seg" role="group" aria-label="Density">
+              {(["compact", "comfortable"] as const).map((d) => (
+                <button key={d} type="button" aria-pressed={density === d} onClick={() => chooseDensity(d)}>
+                  {d === "compact" ? "Compact" : "Comfortable"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="filter-bar act">
+            <SearchField wide label="Search tools and chats" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <div className="dn-field">
+              <label htmlFor="activity-who">Who asked</label>
+              <Select
+                id="activity-who"
+                value={filter.who_kind ?? "all"}
+                placeholder="All"
+                emptyText="None"
+                groups={[
+                  {
+                    label: "Who asked",
+                    options: [
+                      { value: "all", label: "All" },
+                      { value: "chat", label: "Chats" },
+                      { value: "addon", label: "Add-ons" },
+                      { value: "node", label: "Node" },
+                    ],
+                  },
+                ]}
+                onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
+              />
+            </div>
+            <div className="dn-field">
+              <label htmlFor="activity-result">Result</label>
+              <Select
+                id="activity-result"
+                value={filter.outcome ?? "all"}
+                placeholder="All"
+                emptyText="None"
+                groups={[
+                  {
+                    label: "Result",
+                    options: [
+                      { value: "all", label: "All" },
+                      { value: "done", label: "Done" },
+                      { value: "refused", label: "Refused" },
+                      { value: "failed", label: "Failed" },
+                      { value: "not_done", label: "Not done" },
+                      { value: "waiting", label: "Needs your answer" },
+                    ],
+                  },
+                ]}
+                onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
+              />
+            </div>
+          </div>
+          {loading && (
+            <p className="dn-help" role="status">
+              Loading…
+            </p>
+          )}
+          {empty && filtered && (
+            <div>
+              <p className="dn-help">No activity matches.</p>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setSearch("");
+                  setFilter(NO_FILTER);
+                }}
               >
-                <span className="row-title">
-                  <span>{r.title}</span> <span className="dn-help">{service(r)}</span>
-                </span>
-                <span className="dn-help">
-                  {timeLabel(r.at_ms)} · {whoLabel(r, node?.name ?? null)}
-                  {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
-                </span>
-                <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
-                {r.confirmed && <span className="dn-help">you confirmed</span>}
-                {r.outcome === "waiting" && (
-                  <span className="dn-help">
-                    Almend closed, or lost the connection, before {service(r)} answered, so it isn't known whether this
-                    happened.
-                  </span>
-                )}
-                {r.reason !== null && r.outcome !== "waiting" && <span className="dn-help">{r.reason}</span>}
-                {r.confirmed && r.answered_at_ms !== null && (
-                  <span className="dn-help">
-                    {r.outcome === "done"
-                      ? `You said this happened, ${timeLabel(r.answered_at_ms)}.`
-                      : `You said this didn't happen, ${timeLabel(r.answered_at_ms)}. Almend hasn't run it again.`}
-                  </span>
-                )}
-                {r.outcome === "waiting" && r.settle_key !== null && (
-                  <div role="group" aria-label={`Did ${r.title} happen?`}>
-                    <span>Did {r.title} happen?</span>{" "}
-                    <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, true)}>
-                      Yes, it happened
-                      <span className="dn-visually-hidden">: {r.title} happened</span>
-                    </Button>{" "}
-                    <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, false)}>
-                      No, it didn't
-                      <span className="dn-visually-hidden">: {r.title} didn't happen</span>
-                    </Button>
-                    <span className="dn-help"> Almend won't run it again by itself.</span>
-                    {answering.get(r.id) === false && (
-                      <InlineMessage tone="error">Couldn't save your answer. Try again.</InlineMessage>
-                    )}
-                  </div>
-                )}
-                {r.confirmed && r.settle_key !== null && (
-                  <Button variant="ghost" disabled={answering.get(r.id) === true} onClick={() => void settle(r, null)}>
-                    Change answer
-                    <span className="dn-visually-hidden"> for {r.title}</span>
-                  </Button>
-                )}
-                {r.arguments !== null && !open.has(r.id) && <span className="dn-help">{preview(r.arguments)}</span>}
-                <Button
-                  variant="ghost"
-                  aria-expanded={open.has(r.id)}
-                  ref={(el) => {
-                    if (el === null) showButtons.current.delete(r.id);
-                    else showButtons.current.set(r.id, el);
-                  }}
-                  onClick={() => toggle(r.id)}
-                >
-                  {open.has(r.id) ? "Hide" : "Show"}
-                  <span className="dn-visually-hidden"> what {r.title} was given</span>
-                </Button>
-                {open.has(r.id) &&
-                  (r.arguments !== null ? (
-                    <pre className="tool-args">{r.arguments}</pre>
-                  ) : r.fingerprint !== null ? (
-                    <p className="dn-help">Sensitive · fingerprint {r.fingerprint}. The full text isn't kept.</p>
-                  ) : (
-                    <p className="dn-help">No arguments are kept for this call.</p>
-                  ))}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+                Clear filters
+              </Button>
+            </div>
+          )}
+          {days.map((d) => (
+            <div key={d.label}>
+              <h3 className="card-subhead">{d.label}</h3>
+              <ul className="cr-list">{d.rows.map(callRow)}</ul>
+            </div>
+          ))}
+          {view?.more === true && rows.length > 0 && (
+            <div className="more">
+              <Button
+                variant="ghost"
+                disabled={loading}
+                onClick={() => void load({ ...filter, before_id: rows[rows.length - 1]!.id }, true)}
+              >
+                Show more
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+
       <p className="dn-visually-hidden" role="status">
         {announce}
       </p>
@@ -601,7 +754,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           </>
         )}
       </ConfirmDialog>
-    </section>
+    </>
   );
 }
 

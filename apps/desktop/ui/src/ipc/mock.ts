@@ -2322,9 +2322,9 @@ export function createMockApi(): Api {
         summary: {
           total: rows.length,
           by_result: count((r) => r.outcome).map(([outcome, n]) => ({ outcome, count: n })),
-          by_tool: count((r) => r.capability_id).map(([capability_id, n]) => ({
-            capability_id,
-            title: rows.find((r) => r.capability_id === capability_id)!.title,
+          by_tool: count((r) => `${r.server_id}\u0000${r.title}`).map(([key, n]) => ({
+            server_id: key.split("\u0000")[0]!,
+            title: key.split("\u0000")[1]!,
             count: n,
           })),
         },

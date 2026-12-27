@@ -2111,7 +2111,8 @@ export interface NodeActivityStatus {
 export interface ActivitySummary {
   total: number;
   by_result: { outcome: ActivityResult; count: number }[];
-  by_tool: { capability_id: string; title: string; count: number }[];
+  /** One line per listed name (and service): Almend's artifact tools count as one. */
+  by_tool: { server_id: string; title: string; count: number }[];
 }
 
 export interface ActivityView {
