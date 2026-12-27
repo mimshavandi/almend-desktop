@@ -29,6 +29,15 @@ draft_accepted_tokens: number,
  */
 reasoning_tokens: number, 
 /**
+ * Milliseconds a local model spent reading the prompt it did not already have cached.
+ * 0 when the backend doesn't report it (providers). ADR-0003 Amendment C.
+ */
+prompt_ms: number, 
+/**
+ * Milliseconds a local model spent writing the answer, reasoning included; 0 as above.
+ */
+gen_ms: number, 
+/**
  * The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
  * say it. `None`: the model has no levels, or the backend doesn't report one.
  */

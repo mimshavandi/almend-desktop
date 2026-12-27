@@ -281,6 +281,13 @@ pub struct Usage {
     /// analysis channel). 0 when there was none, or when the backend doesn't report it.
     #[serde(default)]
     pub reasoning_tokens: u32,
+    /// Milliseconds a local model spent reading the prompt it did not already have cached.
+    /// 0 when the backend doesn't report it (providers). ADR-0003 Amendment C.
+    #[serde(default)]
+    pub prompt_ms: u32,
+    /// Milliseconds a local model spent writing the answer, reasoning included; 0 as above.
+    #[serde(default)]
+    pub gen_ms: u32,
     /// The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
     /// say it. `None`: the model has no levels, or the backend doesn't report one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +304,8 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
+        self.prompt_ms += o.prompt_ms;
+        self.gen_ms += o.gen_ms;
         // A run's level is the highest any of its calls was sent with (a continuation
         // that couldn't think doesn't lower it).
         self.thinking = self.thinking.max(o.thinking);
@@ -445,7 +454,14 @@ mod tests {
         let old = r#"{"input_tokens":5,"output_tokens":7,"cached_input_tokens":0,"cache_write_tokens":0,"draft_tokens":0,"draft_accepted_tokens":0,"reasoning_tokens":0}"#;
         let u: super::Usage = serde_json::from_str(old).unwrap();
         assert_eq!(u.thinking, None);
-        assert_eq!(serde_json::to_string(&u).unwrap(), old);
+        assert_eq!((u.prompt_ms, u.gen_ms), (0, 0));
+        assert_eq!(
+            serde_json::to_string(&u).unwrap(),
+            old.replace(
+                r#""reasoning_tokens":0}"#,
+                r#""reasoning_tokens":0,"prompt_ms":0,"gen_ms":0}"#
+            )
+        );
         let with = super::Usage {
             thinking: Some(super::ThinkingLevel::High),
             ..u
@@ -453,6 +469,18 @@ mod tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
         assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn a_run_sums_the_time_its_calls_spent_reading_and_writing() {
+        let call = |p, g| super::Usage {
+            prompt_ms: p,
+            gen_ms: g,
+            ..Default::default()
+        };
+        let mut run = call(100, 2000);
+        run.add(&call(40, 500));
+        assert_eq!((run.prompt_ms, run.gen_ms), (140, 2500));
     }
 
     #[test]
