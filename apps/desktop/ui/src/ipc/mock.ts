@@ -935,6 +935,8 @@ export function createMockApi(): Api {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
+    // Browser preview only: the real search is Rust (dn-memory `find`).
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
     // The search model: a simulated download, then "improving search".
     knowledgeStatus: async () => {
       const k = knowledge;
