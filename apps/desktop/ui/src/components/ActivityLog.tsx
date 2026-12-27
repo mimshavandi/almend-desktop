@@ -479,7 +479,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
             {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
           </p>
         )}
-        {(!compact || isOpen) && <div className="cr-notes">{notes(r)}</div>}
+        <div className="cr-notes">{notes(r)}</div>
         {question(r)}
         {isOpen && detail(r)}
       </li>
@@ -543,7 +543,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
               onClick={() => {
                 setSearch("");
                 setFilter({ ...NO_FILTER, outcome: "waiting" });
-                window.setTimeout(() => firstWaiting.current?.querySelector("button")?.focus(), 300);
+                window.setTimeout(() => (firstWaiting.current?.querySelector<HTMLElement>(".cr-question button") ?? firstWaiting.current?.querySelector<HTMLElement>("button"))?.focus(), 300);
               }}
             >
               Show them
@@ -617,7 +617,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         </section>
       )}
 
-      {!(empty && !filtered) && (
+      {view !== null && !(empty && !filtered) && (
         <section className="card" aria-labelledby="activity-latest-h">
           <div className="lc-head">
             <h2 id="activity-latest-h">Latest calls</h2>
