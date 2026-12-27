@@ -1,12 +1,12 @@
 # ADR-0044: Image generation: a local engine, a commercial-use default model, own-key cloud models, and marked output
 
-**Status:** Proposed · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0011](0011-model-sources.md), [ADR-0039](0039-curated-local-model-catalogue.md)
+**Status:** Proposed · **Date:** 2026-12-27 · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0011](0011-model-sources.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0039](0039-curated-local-model-catalogue.md)
 
-Nothing below is built. §9 lists what a trial must measure before any build decision, and §8 lists questions the owner has to answer.
+Nothing below is built. §9 lists what a trial must measure before any build decision, and §8 lists questions the maintainers have to answer.
 
 ## Context
 
-Chat models are text-only. Asked "Can you make images?", a local model draws an SVG and calls it an image. People expect real pictures, and the EU AI Act's transparency duties for generated images apply from 2 August 2026 (Art. 50, with a transition to 2 December 2026 for systems already on the market, per the Commission's FAQ on the code of practice).
+Chat models are text-only. Asked "Can you make images?", a local model draws an SVG and calls it an image. People expect real pictures, and the EU AI Act's transparency duties for generated images (Art. 50), as we read the Commission's pages, apply from 2 August 2026, with a transition to 2 December 2026 for systems already on the market; to be confirmed by counsel.
 
 ## Decision
 
@@ -16,11 +16,19 @@ Image models implement an `ImageModel` trait next to `dn_core::chat::ChatModel`:
 
 ### 2. A default model whose licence allows commercial use
 
-The default is the smallest model that passes the quality bar of §9 and whose licence allows commercial use of the outputs and redistribution of the weights. **FLUX.1 schnell** is the first candidate (Apache-2.0 per the Hugging Face model cards of its GGUF conversions; the original card is gated and I could not read it, so the licence text must be checked at the source before listing). Models with non-commercial or revenue-limited terms (FLUX.1 dev, FLUX.2 dev, some SD3 variants) are never the default; they appear only after the person has read their terms in the app and accepted them. Listing follows ADR-0039: a model is listed after it passes a recorded test (§9's fixed prompt set, speed and memory) and shows its licence, size and memory need.
+The default is the smallest model that passes the quality bar of §9 and whose licence allows commercial use of the outputs and redistribution of the weights. **FLUX.1 schnell** is the first candidate (Apache-2.0 per the Hugging Face model cards of its GGUF conversions; the original card is gated and was not read, so the licence text is not verified at the source and must be before listing). The engine's licence and the model's licence are separate checks; passing one says nothing about the other. Models with non-commercial or revenue-limited terms (FLUX.1 dev, FLUX.2 dev, some SD3 variants) are never the default; they appear only after the person has read their terms in the app and accepted them. Listing follows ADR-0039, including §3's catalogue entry: a model is listed after it passes a recorded test (§9's fixed prompt set, speed and memory) and shows its licence, size and memory need.
 
 ### 3. Own-key cloud image models, same contract, no fallback
 
 A provider that offers image generation implements the same `ImageModel` trait with the person's own key (kept in the OS keychain, as for chat). Sending a prompt to a cloud model needs the same consent as sending chat to one. No central Almend service sits between them, and no cloud model is used when a local one fails: the error is shown.
+
+### 3a. Privacy and risk class
+
+For local models, no prompt and no image leaves the device; this is a rule, tested by running the trial's prompts with the network blocked. In ADR-0006's terms, `image_generate` with a local model is `low_write` (it writes a file into the app's store). With a cloud model it is `external_write`: it costs money and sends the prompt (and, for an edit, the input image) off the device, so it is never auto-approved and asks every time, showing the provider and the prompt. Prompts and generated images are conversation data under ADR-0022 and ADR-0027: they follow the conversation's retention and deletion, and an incognito conversation stores neither.
+
+### 3b. Safety defaults
+
+For cloud models, the provider's own filter applies, and the app shows its refusals as they come. For local models the engine has no filter of its own and the app's defaults are: the app refuses prompts asking for sexual images of minors, and for realistic images of a named real person in a way that could deceive (a deepfake); it does not claim to catch everything, and says in the model list that a local model has only this basic check. Whether the check is a keyword list or a small classifier model is decided by the trial: it measures one candidate classifier's false-refusal and miss rates on a fixed set and its size and speed cost, and reports them; a classifier is another model to ship and list under ADR-0039.
 
 ### 4. An image artifact in chat
 
@@ -30,22 +38,22 @@ Routing between SVG and the image tool: a request for an illustration, icon, log
 
 ### 5. Marking AI-made images: visible and machine-readable
 
-Article 50(2) makes providers of systems that generate images mark outputs in a machine-readable format; Article 50(4) makes deployers label deepfakes. The Commission's code of practice (final, 10 June 2026) is voluntary and, per its FAQ, imposes nothing beyond the Act. The pages I could read name no technique for images; the code PDF itself I could not read.
+In paraphrase (not the legal text): Article 50(2) makes providers of systems that generate images mark outputs in a machine-readable format; Article 50(4) makes deployers label deepfakes. The Commission's code of practice (final, 10 June 2026) is voluntary and, per its FAQ, imposes nothing beyond the Act. The Commission pages read for this ADR name no technique for images; the code document itself was not readable by our tools, so what it requires for images is not verified.
 
-- **Machine-readable:** every generated or edited image is written with (a) C2PA Content Credentials: a manifest with a `c2pa.created` (or `c2pa.edited`) action whose `digitalSourceType` is IPTC's `trainedAlgorithmicMedia`, and (b) the same source type in the file's own IPTC/XMP metadata, so tools that don't read C2PA still see it. The C2PA manifest is unsigned or signed with a key held in the keychain; the choice is an open question (§8). The Rust SDK `c2pa` (c2pa-rs) is the candidate library: MIT-or-Apache-2.0 per its LICENSE-MIT and LICENSE-APACHE files, supports PNG; it is a new dependency, so it needs the owner's yes and an entry in `docs/dependencies.md` before any code.
+- **Machine-readable:** every generated or edited image is written with (a) C2PA Content Credentials: a manifest with a `c2pa.created` (or `c2pa.edited`) action whose `digitalSourceType` is IPTC's `trainedAlgorithmicMedia`, and (b) the same source type in the file's own IPTC/XMP metadata, so tools that don't read C2PA still see it. The C2PA manifest is unsigned or signed with a key held in the keychain; the choice is an open question (§8). The Rust SDK `c2pa` (c2pa-rs) is the candidate library: MIT-or-Apache-2.0 per its LICENSE-MIT and LICENSE-APACHE files, supports PNG; it is a new dependency, so it needs the maintainers' approval and an entry in `docs/dependencies.md` before any code, and its whole dependency tree must pass `cargo-deny`.
 - **Metadata can be stripped.** The code asks for markings that are hard to remove; metadata alone is not. A pixel-level watermark is a second layer to evaluate in the trial (licences of candidate watermarkers are unchecked). Until then the wording in the app says "marked in the file", not "cannot be removed".
-- **Visible:** the app shows an "AI-generated" badge on the image in chat and in documents. Whether a visible mark must be baked into exported files is an open question (§8): the pages I read tie visible labels to deepfakes, not to every generated image. The EU icons (basic, fully AI-generated, partially AI-modified) are free to use and optional; using them doesn't establish compliance by itself.
+- **Visible:** the app shows an "AI-generated" badge on the image in chat and in documents. Whether a visible mark must be baked into exported files is an open question (§8): the Commission pages read tie visible labels to deepfakes, not to every generated image. The EU icons (basic, fully AI-generated, partially AI-modified) are free to use and optional; using them doesn't establish compliance by itself.
 - Whether a local app that runs someone else's open weights is the "provider" of the system, and what the transition date means for a new product, are legal questions this ADR does not answer; counsel should.
 
 ### 6. Downloads, disk and memory next to chat models
 
-Image models use ADR-0011's sources and the same download, checksum, disk and delete screens, in a separate "Image" section of the model list. The list shows size, memory need and a speed estimate for this machine. Only one image model is loaded at a time, and it is unloaded when idle so a chat model keeps its memory. The fit estimate (ADR-0039's) gains an image-model term.
+Image models use ADR-0011's sources, ADR-0039 §3's catalogue entry and the same download, checksum, disk and delete screens, in a separate "Image" section of the model list. The list shows size, memory need and a speed estimate for this machine. Only one image model is loaded at a time, and it is unloaded when idle so a chat model keeps its memory. The fit estimate (ADR-0039's) gains an image-model term.
 
 ### 7. Honest wording on machines without a GPU
 
 On CPU-only machines the app shows the estimated time before the first render ("about N minutes for a 512 px image") from the trial's numbers, offers a smaller size or a smaller model, and keeps working in chat meanwhile. It does not hide the wait behind a spinner.
 
-### 8. Open questions for the owner
+### 8. Open questions for the maintainers
 
 1. Unsigned or signed C2PA manifest (a signed one needs a certificate and a key the app holds; unsigned still carries the source type).
 2. Bake a visible mark into exported files, or only badge in the app?
@@ -55,7 +63,7 @@ On CPU-only machines the app shows the estimated time before the first render ("
 
 ### 9. The trial (before any build decision)
 
-A fixed set of 20 prompts (objects, scenes, people-free and with people, text in image, a follow-up edit chain) run at 512 px and 1024 px on an M3 Max (Metal) and CPU-only (the same machine with the GPU off, and one older Intel/AMD laptop if available), for each candidate engine and model at its quantisations. Report: seconds per image, peak memory, disk size, and a quality score from a blind pairwise comparison of the same prompt across models; failures and licence checks are listed. Downloads are kept outside the repos and deleted afterwards. No code ships from this trial.
+A fixed set of 20 prompts (objects, scenes, people-free and with people, text in image, a follow-up edit chain), each with a fixed seed, run at 512 px and 1024 px on a named M3 Max (Metal) and a CPU-only setup (the same machine with the GPU off, plus an older Intel/AMD laptop if available), for each candidate engine and model at its quantisations. The report gives, per engine, model and size: seconds per image, peak memory, disk size, and a blind pairwise quality comparison of the same prompt across models. Pass thresholds for a default model, set before the run: at most 60 s per 512 px image on the named M3 Max and at most 10 minutes on CPU-only; peak memory within the machine's free memory with a chat model loaded (the fit estimate); and, from at least 5 raters judging 20 prompts each, a win rate of at least 50% against the best candidate. A model that misses a threshold may still be listed as an option with its numbers shown, but not as the default. The safety classifier of §3b is measured the same way. Downloads are kept outside the repositories and deleted afterwards. No code ships from this trial.
 
 ## Options considered
 
@@ -64,13 +72,13 @@ A fixed set of 20 prompts (objects, scenes, people-free and with people, text in
 | stable-diffusion.cpp as the engine | First candidate: MIT, one binary, all backends. Compared in §9. |
 | candle or MLX diffusion | Compared; MLX is Mac-only. |
 | Cloud only | Rejected as the only path: breaks the offline promise; stays as §3. |
-| Let the chat model draw SVG | Rejected: it is what the owner reported. |
+| Let the chat model draw SVG | Rejected: it is the failure that prompted this ADR. |
 | A central Almend image service | Rejected: no central fallback, no prompts leave the device for local models. |
 
 ## Consequences
 
-A second model family to test, list and download, a new tool in the agent loop, and a marking step on every image. Image files carry a prompt and model id, which are personal data if the prompt is; they are stored with the conversation under ADR-0038. The marking library is a new dependency, and the engine, if bundled, another; both need the owner's yes after the trial.
+A second model family to test, list and download, a new tool in the agent loop, and a marking step on every image. Image files carry a prompt and model id, which are personal data if the prompt is; they are stored with the conversation under ADR-0038. The marking library is a new dependency, and the engine, if bundled, another; both need the maintainers' approval after the trial.
 
 ## Action items
 
-Trial → report numbers → owner decides on engine, default model, marking dependency. Then: `ImageModel` trait and `dn-image` crate; engine process; `image_generate` tool and artifact type; model list section; marking step; wording tests on CPU-only.
+Trial → report numbers → maintainers decide on engine, default model, marking dependency. Then: `ImageModel` trait and `dn-image` crate; engine process; `image_generate` tool and artifact type; model list section; marking step; wording tests on CPU-only.
