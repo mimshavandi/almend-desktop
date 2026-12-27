@@ -127,7 +127,7 @@ describe("ActivityLog", () => {
 
   it("shows arguments behind Show, and says a sensitive row keeps only a fingerprint", async () => {
     render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 2, arguments: null, fingerprint: "7f3a9c21d4e5b6a7", risk: "Sensitive" }), row({ id: 1 })] })} />);
-    const [first, second] = await screen.findAllByRole("button", { name: /^Show/ });
+    const [first, second] = await screen.findAllByRole("button", { name: /^What .* was given/ });
     fireEvent.click(second!);
     expect(screen.getByText('{"title":"Bug"}')).toBeTruthy();
     fireEvent.click(first!);
@@ -395,7 +395,7 @@ describe("ActivityLog, compact rows (#1687)", () => {
     expect(await screen.findByText("Create issue", { selector: "b" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Compact" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByText(/You \(this call\)/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Show what Create issue was given/ }));
+    fireEvent.click(screen.getByRole("button", { name: /What Create issue was given/ }));
     expect(screen.getByText("Allowed by")).toBeTruthy();
     expect(screen.getByText("You (this call)")).toBeTruthy();
   });
@@ -416,7 +416,7 @@ describe("ActivityLog, compact rows (#1687)", () => {
     const write = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
     render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3, arguments: long })] })} />);
-    fireEvent.click(await screen.findByRole("button", { name: /Show what Create issue was given/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /What Create issue was given/ }));
     const pre = screen.getByText(long);
     expect(pre.className).toContain("cut");
     fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
@@ -436,6 +436,39 @@ describe("ActivityLog, compact rows (#1687)", () => {
     render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ before_id: 9 })));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: /Show what Create issue was given/ })).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /What Create issue was given/ })).toHaveLength(2));
+  });
+
+  it("sends the Who asked and Result filters, and resets to the first page", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const list = vi.fn(async () => ({ entries: [row({ id: 1 })], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText("Create issue", { selector: "b" });
+    fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Add-ons" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "addon", outcome: null, before_id: null })));
+    fireEvent.click(screen.getByRole("combobox", { name: /Result/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Failed" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "addon", outcome: "failed", before_id: null })));
+  });
+
+  it("says when Copy didn't work, and ties the chevron to the panel it opens", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => Promise.reject(new Error("no")) }, configurable: true });
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3 })] })} />);
+    const chevron = await screen.findByRole("button", { name: /What Create issue was given/ });
+    expect(chevron.getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(chevron.getAttribute("aria-controls")!)).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Copy input/ }));
+    expect(await screen.findByText("Couldn't copy")).toBeTruthy();
+  });
+
+  it("makes the expanded full text a labelled region that the keyboard can scroll", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 3, arguments: "y".repeat(900) })] })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /What Create issue was given/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
+    const region = screen.getByRole("region", { name: "Input, full text" });
+    expect(region.tabIndex).toBe(0);
   });
 });

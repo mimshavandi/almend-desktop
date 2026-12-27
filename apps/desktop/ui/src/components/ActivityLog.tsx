@@ -118,11 +118,12 @@ const TEXT_LINES = 8;
 const TEXT_CHARS = 700;
 
 /** An input shown as text in a capped block, with Copy and, for a long one, Show all. */
-function TextBlock({ title, text, onCopied }: { title: string; text: string; onCopied: () => void }) {
+function TextBlock({ title, text, onCopied, onCopyFailed }: { title: string; text: string; onCopied: () => void; onCopyFailed: () => void }) {
   const [all, setAll] = useState(false);
   const long = text.length > TEXT_CHARS || text.split("\n").length > TEXT_LINES;
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(onCopied, () => undefined);
+    if (navigator.clipboard === undefined) onCopyFailed();
+    else void navigator.clipboard.writeText(text).then(onCopied, onCopyFailed);
   };
   return (
     <div className="blk">
@@ -132,7 +133,12 @@ function TextBlock({ title, text, onCopied }: { title: string; text: string; onC
           <Copy size={14} aria-hidden="true" /> Copy
         </Button>
       </div>
-      <pre className={`tool-args${long && !all ? " cut" : ""}${all ? " all" : ""}`}>{text}</pre>
+      <pre
+        className={`tool-args${long && !all ? " cut" : ""}${all ? " all" : ""}`}
+        {...(all ? { tabIndex: 0, role: "region", "aria-label": `${title}, full text` } : {})}
+      >
+        {text}
+      </pre>
       {long && !all && (
         <div className="all">
           <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
@@ -393,7 +399,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   );
 
   const detail = (r: ActivityRow) => (
-    <div className="cx">
+    <div className="cx" id={`cr-detail-${r.id}`}>
       <dl className="cx-meta">
         <div>
           <dt>When</dt>
@@ -415,7 +421,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         </div>
       </dl>
       {r.arguments !== null ? (
-        <TextBlock title="Input" text={r.arguments} onCopied={() => setToast("Copied")} />
+        <TextBlock title="Input" text={r.arguments} onCopied={() => setToast("Copied")} onCopyFailed={() => setToast("Couldn't copy")} />
       ) : r.fingerprint !== null ? (
         <div className="fp">
           <span>
@@ -461,6 +467,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
             variant="ghost"
             className="cr-chev"
             aria-expanded={isOpen}
+            aria-controls={isOpen ? `cr-detail-${r.id}` : undefined}
             ref={(el) => {
               if (el === null) showButtons.current.delete(r.id);
               else showButtons.current.set(r.id, el);
@@ -468,9 +475,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
             onClick={() => toggle(r.id)}
           >
             {isOpen ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-            <span className="dn-visually-hidden">
-              {isOpen ? "Hide" : "Show"} what {r.title} was given
-            </span>
+            <span className="dn-visually-hidden">What {r.title} was given</span>
           </Button>
         </div>
         {!compact && (
