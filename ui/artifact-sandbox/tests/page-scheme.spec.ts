@@ -148,7 +148,7 @@ const cases = [
 ] as const;
 
 for (const c of cases) {
-  test(`${c.name}: controls and text follow the page (${c.want})`, async ({ page }) => {
+  test(`${c.name}: controls and text follow the page (${c.want})`, async ({ page, browserName }) => {
     await page.goto(`/demo/index.html?theme=${c.theme}`);
     await show(page, c.type, c.src);
     const f = frame(page);
@@ -166,7 +166,11 @@ for (const c of cases) {
     if (c.want === "light") {
       expect(box.dark, "#box drawn dark").toBeLessThan(0.1);
       expect((await greys(page, f.locator("#range"))).dark, "#range drawn dark").toBeLessThan(0.1);
-    } else expect(box.light, "#box drawn light").toBeLessThan(0.1);
+    } else if (browserName === "chromium" || process.platform === "darwin") {
+      // WebKit on Linux draws checkboxes light whatever the color-scheme (its own control
+      // theme), so there the computed scheme above is the check.
+      expect(box.light, "#box drawn light").toBeLessThan(0.1);
+    }
   });
 }
 
