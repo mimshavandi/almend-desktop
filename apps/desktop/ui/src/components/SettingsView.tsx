@@ -50,6 +50,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AppearanceSetting } from "./AppearanceSetting";
 import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
@@ -1485,6 +1486,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
 
   return (
     <>
+      <AppearanceSetting />
       <AnswerLimit api={api} />
       <ActivityLog api={api} />
 

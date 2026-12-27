@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./components/App";
 import { StartGate } from "./components/StartGate";
 import { api, type Api } from "./ipc/commands";
+import { applyAppearance, readAppearance } from "./appearance";
 import "./styles.css";
 
 async function pickApi(): Promise<Api> {
@@ -17,6 +18,7 @@ async function pickApi(): Promise<Api> {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("missing #root");
+applyAppearance(readAppearance());
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (import.meta.env.DEV && (theme === "light" || theme === "dark")) {
   document.documentElement.dataset["theme"] = theme;
