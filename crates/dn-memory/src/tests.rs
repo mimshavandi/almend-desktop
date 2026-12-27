@@ -1119,3 +1119,56 @@ mod addon {
         assert_eq!(delete_addon(&c, "mailer").unwrap(), 0);
     }
 }
+
+#[test]
+fn an_edit_records_when_and_export_and_undo_keep_it() {
+    let c = db();
+    let it = suggest(
+        &c,
+        suggestion(
+            Scope::Account,
+            "Flies from Hamburg",
+            false,
+            Kind::Preference,
+        ),
+    )
+    .unwrap();
+    assert_eq!(it.edited_at, None);
+    let e = edit(
+        &c,
+        &it.id,
+        Edit {
+            text: "Flies from Bremen".into(),
+            kind: Kind::Preference,
+            subject: "you".into(),
+            scope: Scope::Account,
+        },
+    )
+    .unwrap();
+    assert_eq!(e.edited_at, Some(e.updated_at));
+    let exported = export(&c).unwrap();
+    assert_eq!(exported["items"][0]["item"]["edited_at"], e.updated_at);
+    let d = delete(&c, &it.id).unwrap();
+    restore(&c, &d, |_| true).unwrap();
+    assert_eq!(get(&c, &it.id).unwrap().unwrap().edited_at, e.edited_at);
+}
+
+#[test]
+fn a_database_from_before_the_edit_date_migrates_and_its_memories_read_as_never_edited() {
+    let c = dn_store::open_in_memory(&[]).unwrap();
+    let all = migrations();
+    for m in &all[..all.len() - 1] {
+        c.execute_batch(m).unwrap();
+    }
+    c.execute(
+        "INSERT INTO memory_items (id, scope, kind, subject, text, status, trust, third_party, \
+         created_by, valid_from, created_at, updated_at) \
+         VALUES ('old', 'account', 'fact', 'you', 'Lives in Graz', 'active', 3, 0, 'user', 1, 1, 1)",
+        [],
+    )
+    .unwrap();
+    c.execute_batch(all[all.len() - 1]).unwrap();
+    let it = get(&c, "old").unwrap().unwrap();
+    assert_eq!(it.edited_at, None);
+    assert_eq!(it.text, "Lives in Graz");
+}
