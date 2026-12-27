@@ -5706,6 +5706,33 @@ describe("Search opens a message (#1718)", () => {
     expect(screen.queryByTestId("found-pill")).toBeNull();
   });
 
+  it("opens from a memory's Why at its message, marked more quietly, with its own pill (ADR-0046)", async () => {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
+    const memory = {
+      id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, created_by: "model:m@memory-extract-v3",
+      valid_from: 0, updated_at: 0,
+      source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
+    };
+    api.getMemory = async () => ({ enabled: true, remember_automatically: false, from_paid_models: false, scopes: [{ scope: "account", label: "Everywhere" }] });
+    api.listMemories = async () => ({ items: [memory], total: 1 });
+    api.listPendingMemories = async () => [];
+    api.listWaitingMap = async () => ({ links: [], merges: [] });
+    api.listMemoryEntities = async () => [];
+    api.memoryWhy = async () => ({ memory, sources: [memory.source], versions: [] });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Why Almend remembers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open in chat/ }));
+    await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
+    expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+  });
+
   it("keys that belong to an open menu or dialog don't clear it", async () => {
     await openFromSearch("m2");
     await waitFor(() => expect(marked()).toEqual(["m2"]));

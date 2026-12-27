@@ -118,6 +118,8 @@ ALTER TABLE memory_sources ADD COLUMN quote TEXT;
 ALTER TABLE memory_sources ADD COLUMN quote_start INTEGER;
 ALTER TABLE memory_sources ADD COLUMN quote_end INTEGER;
 "#,
+        // ADR-0046 slice 2: when the person last edited a memory (the Edited tag).
+        "ALTER TABLE memory_items ADD COLUMN edited_at INTEGER;",
     ]
 }
 

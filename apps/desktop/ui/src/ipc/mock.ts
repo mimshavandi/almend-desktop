@@ -173,7 +173,7 @@ export function createMockApi(): Api {
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 5 * 86_400_000,
       updated_at: Date.now() - 5 * 86_400_000,
-      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat", message_id: "mock-message", quote: { text: "I fly to Lisbon on the 12th", start: 0, end: 27 }, gone: false },
     },
   ];
   const memoryPending: MemoryItem[] = [
@@ -191,7 +191,7 @@ export function createMockApi(): Api {
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 2 * 3_600_000,
       updated_at: Date.now() - 2 * 3_600_000,
-      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat", gone: false },
     },
   ];
   // The people, organisations and projects in memory.
@@ -234,7 +234,7 @@ export function createMockApi(): Api {
       trust: "third_party",
       created_by: "model:qwen3-8b@3",
       updated_at: NOW - 2 * 3_600_000,
-      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000 },
+      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000, gone: false },
     }),
   ];
   let merges: MergeProposalView[] = [

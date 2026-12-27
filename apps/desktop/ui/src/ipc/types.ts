@@ -1882,6 +1882,12 @@ export interface MemorySource {
   title: string;
   at: number;
   conversation_id?: string;
+  /** The message it came from (message sources). */
+  message_id?: string;
+  /** The words it came from, as written; offsets are characters in the message (ADR-0046). */
+  quote?: { text: string; start: number; end: number };
+  /** The message isn't stored any more: Source gone. */
+  gone: boolean;
 }
 
 export interface MemoryItem {
@@ -1901,6 +1907,8 @@ export interface MemoryItem {
   valid_from: number;
   updated_at: number;
   source?: MemorySource;
+  /** When the person edited it: the Edited tag. */
+  edited_at?: number;
 }
 
 export interface MemoryList {

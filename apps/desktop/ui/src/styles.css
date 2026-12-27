@@ -1209,6 +1209,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .memory-why h3 { font-size: var(--dn-text-sm); font-weight: var(--dn-weight-semibold); }
 .memory-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-2); }
 .memory-sources li { display: flex; gap: var(--dn-space-2); align-items: flex-start; }
+.memory-sources li > svg { flex: none; margin-top: calc(var(--dn-space-1) / 2); }
+.memory-source { display: grid; gap: var(--dn-space-1); min-width: 0; }
+.memory-quote { margin: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
+.memory-quote .web-sources-quote { margin: 0; }
+.memory-tags { display: flex; gap: var(--dn-space-1); flex-wrap: wrap; }
 @media (max-width: 1023px) { .memory-why { width: 100%; } }
 @media (max-width: 720px) { .memory-form-row { grid-template-columns: 1fr; } }
 .memory-open { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
@@ -1459,6 +1464,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* The message Search opened a chat at (design MessageSearch): a band with an accent bar, the found words marked. */
 .msg[data-found] { background: var(--dn-color-warning-soft); border-inline-start: var(--dn-space-1) solid var(--dn-color-accent); border-radius: var(--dn-radius-md); padding: var(--dn-space-2) var(--dn-space-3); }
 ::highlight(search-found) { background-color: var(--dn-color-warning); color: inherit; }
+/* A memory's source (ADR-0046): quieter than a search hit, the quoted words in the accent tint. */
+.msg[data-found="memory"] { background: transparent; }
+::highlight(memory-quote) { background-color: var(--dn-color-accent-soft); color: inherit; }
 .found-pill-wrap { position: sticky; bottom: var(--dn-space-3); display: flex; justify-content: center; margin-top: var(--dn-space-3); pointer-events: none; }
 .found-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: 80%; padding: var(--dn-space-1) var(--dn-space-1) var(--dn-space-1) var(--dn-space-3); border-radius: var(--dn-radius-full); background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border-strong); box-shadow: var(--dn-shadow-2); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .found-pill > svg { color: var(--dn-color-text-muted); flex: none; }
