@@ -1,14 +1,24 @@
 // A page that draws itself light inside the dark app, or dark inside the light app, gets native
 // controls and inherited text in its own scheme, without styling each control (#1685).
 import { expect, test, type FrameLocator, type Locator, type Page } from "@playwright/test";
+// @ts-expect-error the built bundle has no types next to it; the exported names are the source's
+import { buildDocument } from "../dist/index.js";
 import { frame, show } from "./helpers";
+
+type Build = (type: unknown, content: string, rt: { bridge: string; renderer?: string }, opts: Record<string, unknown>) => string;
+const build = buildDocument as Build;
 
 const CONTROLS = `<p>Income <input id="num" type="number" value="52000"></p>
 <p><select id="sel"><option>Single</option><option>Married</option></select></p>
 <p><label><input id="box" type="checkbox"> Church tax</label> <label><input id="radio" type="radio" name="r"> Yes</label></p>
 <p><input id="range" type="range" min="0" max="10" value="3"></p>
 <p id="plain">Text with no colour of its own.</p>`;
+const REACT_CONTROLS = `<input id="num" type="number" defaultValue="52000" />
+    <select id="sel"><option>2026</option></select>
+    <label><input id="box" type="checkbox" /> Audited</label> <label><input id="radio" type="radio" name="r" /> Yes</label>
+    <input id="range" type="range" min="0" max="10" defaultValue="3" />`;
 
+const page = (body: string, controls = CONTROLS): string => `<style>body{${body}}</style><h1>Income tax</h1>${controls}`;
 const LIGHT_HTML = `<style>body{background:#ffffff}</style><h1 style="color:#111827">Income tax</h1>${CONTROLS}`;
 const DARK_HTML = `<style>body{background:#0f172a}</style><h1 style="color:#f8fafc">Income tax</h1>${CONTROLS}`;
 // The owner's balance sheet: Tailwind, a white card on the frame's own page, cells with no colour.
@@ -16,20 +26,16 @@ const LIGHT_TAILWIND = `import "tailwindcss";
 export default function App() {
   return <div className="max-w-xl mx-auto bg-white rounded-lg shadow p-6">
     <h1 className="text-2xl font-bold text-gray-900">Balance sheet</h1>
-    <table className="w-full"><tbody><tr className="border-b border-gray-200"><td id="cell" className="py-2">Cash</td><td className="py-2 text-right">$125,000</td></tr></tbody></table>
-    <label><input id="box" type="checkbox" /> Audited</label>
-    <input id="range" type="range" min="0" max="10" defaultValue="3" />
-    <select id="sel"><option>2026</option></select>
+    <table className="w-full"><tbody><tr className="border-b border-gray-200"><td id="plain" className="py-2">Cash</td><td className="py-2 text-right">$125,000</td></tr></tbody></table>
+    ${REACT_CONTROLS}
   </div>;
 }`;
 const DARK_TAILWIND = `import "tailwindcss";
 export default function App() {
   return <div className="min-h-screen bg-slate-900 p-6">
     <h1 className="text-2xl font-bold text-white">Budget</h1>
-    <p id="cell">Rent</p>
-    <label><input id="box" type="checkbox" /> Paid</label>
-    <input id="range" type="range" min="0" max="10" defaultValue="3" />
-    <select id="sel"><option>2026</option></select>
+    <p id="plain">Rent</p>
+    ${REACT_CONTROLS}
   </div>;
 }`;
 // A page that draws with the tokens follows the app, as before.
@@ -49,13 +55,11 @@ const ratio = (a: string, b: string): number => {
   return (x + 0.05) / (y + 0.05);
 };
 
-/** The colour painted behind an element: its own or the nearest ancestor's opaque background. */
+/** An element's text colour and the colour painted behind it, both as sRGB (Tailwind writes oklch). */
 async function textAndGround(f: FrameLocator, sel: string): Promise<[string, string]> {
   return f.locator(sel).evaluate((el) => {
-    let e: Element | null = el;
-    let bg = "rgb(255, 255, 255)";
-    // As sRGB, whatever the colour space (Tailwind writes oklch).
     const g = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D;
+    const rgbOf = (s: string): number[] => (/\d+, \d+, \d+/.exec(s)?.[0] ?? "0, 0, 0").split(", ").map(Number);
     const srgb = (c: string): [string, number] => {
       g.clearRect(0, 0, 1, 1);
       g.fillStyle = c;
@@ -63,18 +67,37 @@ async function textAndGround(f: FrameLocator, sel: string): Promise<[string, str
       const d = g.getImageData(0, 0, 1, 1).data;
       return [`rgb(${d[0]}, ${d[1]}, ${d[2]})`, d[3] as number];
     };
-    while (e) {
+    // Translucent grounds over what is below them, down to the frame's own page colour.
+    const layers: [number[], number][] = [];
+    let under = rgbOf(srgb(getComputedStyle(document.documentElement).getPropertyValue("--dn-color-bg").trim())[0]);
+    for (let e: Element | null = el; e; e = e.parentElement) {
       const [c, a] = srgb(getComputedStyle(e).backgroundColor);
-      if (a >= 250) { bg = c; break; }
-      e = e.parentElement;
+      if (a < 5) continue;
+      if (a >= 250) { under = rgbOf(c); break; }
+      layers.push([rgbOf(c), a / 255]);
     }
-    return [srgb(getComputedStyle(el).color)[0], bg] as [string, string];
+    for (const [c, a] of layers.reverse()) under = under.map((v, i) => (c[i] as number) * a + v * (1 - a));
+    return [srgb(getComputedStyle(el).color)[0], `rgb(${under.map(Math.round).join(", ")})`] as [string, string];
   });
 }
-const scheme = (f: FrameLocator, sel: string): Promise<string> => f.locator(sel).evaluate((el) => getComputedStyle(el).colorScheme);
+/** The scheme `sel` is drawn in: its color-scheme, with "light dark" resolved by the system's. */
+const scheme = (f: FrameLocator, sel: string): Promise<string> =>
+  f.locator(sel).evaluate((el) => {
+    const s = getComputedStyle(el).colorScheme;
+    return s === "light dark" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : s;
+  });
 
-/** Share of a control's pixels that are dark grey, the colour of a native control drawn dark. */
-async function darkGrey(page: Page, control: Locator): Promise<number> {
+/** Waits until `sel`'s scheme is `want`, then checks it stays so past two looks of the frame (250 ms apart). */
+async function settles(f: FrameLocator, sel: string, want: string): Promise<void> {
+  await expect.poll(() => scheme(f, sel), sel).toBe(want);
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await scheme(f, sel), `${sel} stays`).toBe(want);
+  }
+}
+
+/** Share of a control's pixels that are grey and dark (a control drawn dark) or light (drawn light). */
+async function greys(page: Page, control: Locator): Promise<{ dark: number; light: number }> {
   const png = (await control.screenshot()).toString("base64");
   const blank = await page.context().newPage();
   try {
@@ -87,12 +110,16 @@ async function darkGrey(page: Page, control: Locator): Promise<number> {
       const g = c.getContext("2d") as CanvasRenderingContext2D;
       g.drawImage(img, 0, 0);
       const px = g.getImageData(0, 0, c.width, c.height).data;
-      let n = 0;
+      let [dark, light] = [0, 0];
       for (let i = 0; i < px.length; i += 4) {
         const [r, gr, b] = [px[i] as number, px[i + 1] as number, px[i + 2] as number];
-        if (Math.max(r, gr, b) < 100 && Math.max(r, gr, b) - Math.min(r, gr, b) < 24) n++;
+        const [hi, lo] = [Math.max(r, gr, b), Math.min(r, gr, b)];
+        if (hi - lo >= 24) continue;
+        if (hi < 100) dark++;
+        else if (lo > 200) light++;
       }
-      return n / (px.length / 4);
+      const n = px.length / 4;
+      return { dark: dark / n, light: light / n };
     }, png);
   } finally {
     await blank.close();
@@ -100,12 +127,20 @@ async function darkGrey(page: Page, control: Locator): Promise<number> {
 }
 
 const cases = [
-  { name: "a light html page in the dark app", theme: "dark", type: { kind: "html" }, src: LIGHT_HTML, want: "light", text: "#plain" },
-  { name: "a light Tailwind page in the dark app", theme: "dark", type: { kind: "react" }, src: LIGHT_TAILWIND, want: "light", text: "#cell" },
-  { name: "a dark html page in the light app", theme: "light", type: { kind: "html" }, src: DARK_HTML, want: "dark", text: "#plain" },
-  { name: "a dark Tailwind page in the light app", theme: "light", type: { kind: "react" }, src: DARK_TAILWIND, want: "dark", text: "#cell" },
-  { name: "a page drawn with the tokens in the dark app", theme: "dark", type: { kind: "html" }, src: TOKENS_HTML, want: "dark", text: "#plain" },
-  { name: "a page drawn with the tokens in the light app", theme: "light", type: { kind: "html" }, src: TOKENS_HTML, want: "light", text: "#plain" },
+  { name: "a light html page in the dark app", theme: "dark", type: { kind: "html" }, src: LIGHT_HTML, want: "light" },
+  { name: "a light Tailwind page in the dark app", theme: "dark", type: { kind: "react" }, src: LIGHT_TAILWIND, want: "light" },
+  { name: "a dark html page in the light app", theme: "light", type: { kind: "html" }, src: DARK_HTML, want: "dark" },
+  { name: "a dark Tailwind page in the light app", theme: "light", type: { kind: "react" }, src: DARK_TAILWIND, want: "dark" },
+  { name: "a page drawn with the tokens in the dark app", theme: "dark", type: { kind: "html" }, src: TOKENS_HTML, want: "dark" },
+  { name: "a page drawn with the tokens in the light app", theme: "light", type: { kind: "html" }, src: TOKENS_HTML, want: "light" },
+  // Gradients count by the page's own text colour; translucent grounds are composited.
+  { name: "a light gradient page with dark text in the dark app", theme: "dark", type: { kind: "html" }, src: page("background:linear-gradient(#ffffff,#f3f4f6);color:#111827"), want: "light" },
+  { name: "an almost opaque white page in the dark app", theme: "dark", type: { kind: "html" }, src: page("background:rgba(255,255,255,0.95)"), want: "light" },
+  { name: "a faint white wash on the dark app's page", theme: "dark", type: { kind: "html" }, src: page("background:rgba(255,255,255,0.08)"), want: "dark" },
+  // A picture is unknown, not light.
+  { name: "a page with a background picture in the dark app", theme: "dark", type: { kind: "html" }, src: page("background:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' height='8' fill='white'/%3E%3C/svg%3E\")"), want: "dark", picture: true },
+  // A token page with one white panel is still a token page.
+  { name: "a token page with a white chart panel in the dark app", theme: "dark", type: { kind: "html" }, src: `<div style="display:flex;gap:16px"><div style="flex:3">${CONTROLS}</div><div style="flex:1;background:#ffffff;min-height:200px"></div></div>`, want: "dark" },
 ] as const;
 
 for (const c of cases) {
@@ -114,21 +149,60 @@ for (const c of cases) {
     await show(page, c.type, c.src);
     const f = frame(page);
     await expect(f.locator("#range")).toBeVisible();
-    for (const sel of ["#box", "#range", "#sel"]) await expect.poll(() => scheme(f, sel), sel).toBe(c.want);
-    if (c.type.kind === "html") for (const sel of ["#num", "#radio"]) expect(await scheme(f, sel), sel).toBe(c.want);
-    const [fg, bg] = await textAndGround(f, c.text);
-    expect(ratio(fg, bg), `${c.text}: ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-    // Drawn, not only computed: an unchecked box and a range track are not dark grey on a light page.
+    await settles(f, "#box", c.want);
+    for (const sel of ["#num", "#sel", "#radio", "#range"]) expect(await scheme(f, sel), sel).toBe(c.want);
+    // Over a picture nothing is known, so nothing is promised about how text and controls look.
+    if ("picture" in c) return;
+    const [fg, bg] = await textAndGround(f, "#plain");
+    expect(ratio(fg, bg), `#plain: ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    // Drawn, not only computed: an unchecked box is not dark grey on a light page, nor light
+    // grey on a dark one; a range track is not dark grey on a light page (a dark-drawn range
+    // has a light thumb, so it is checked one way only).
+    const box = await greys(page, f.locator("#box"));
     if (c.want === "light") {
-      for (const sel of ["#box", "#range"]) expect(await darkGrey(page, f.locator(sel)), sel).toBeLessThan(0.1);
-    }
+      expect(box.dark, "#box drawn dark").toBeLessThan(0.1);
+      expect((await greys(page, f.locator("#range"))).dark, "#range drawn dark").toBeLessThan(0.1);
+    } else expect(box.light, "#box drawn light").toBeLessThan(0.1);
   });
 }
 
-test("the page's scheme follows a page that changes its look after it loads", async ({ page }) => {
+test("the scheme follows a page that changes its look after it loads", async ({ page }) => {
   await page.goto("/demo/index.html?theme=dark");
-  await show(page, { kind: "html" }, `${CONTROLS}<script>setTimeout(() => { document.body.style.background = "#ffffff"; }, 300);</script>`);
+  await show(page, { kind: "html" }, CONTROLS);
   const f = frame(page);
-  await expect.poll(() => scheme(f, "#box")).toBe("dark");
-  await expect.poll(() => scheme(f, "#box")).toBe("light");
+  await settles(f, "#box", "dark");
+  await f.locator("body").evaluate((b) => { (b as HTMLElement).style.background = "#ffffff"; });
+  await settles(f, "#box", "light");
+  await f.locator("body").evaluate((b) => { (b as HTMLElement).style.background = "#0f172a"; });
+  await settles(f, "#box", "dark");
+});
+
+test("with the system theme, the page keeps its own scheme when the system changes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/demo/index.html");
+  await show(page, { kind: "html" }, LIGHT_HTML);
+  const f = frame(page);
+  await settles(f, "#box", "light");
+  await page.emulateMedia({ colorScheme: "light" });
+  await settles(f, "#box", "light");
+  await show(page, { kind: "html" }, DARK_HTML);
+  await settles(f, "#box", "dark");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await settles(f, "#box", "dark");
+  const [fg, bg] = await textAndGround(f, "#plain");
+  expect(ratio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+});
+
+test("a custom design keeps its colours when the page's scheme flips", async ({ page }) => {
+  const design = ":root{--dn-color-bg:#1E3A5F;--dn-color-text:#FDF6E3}";
+  const doc = build({ kind: "html" }, "<p>x</p>", { bridge: "" }, { nonce: "n", theme: "dark", designCss: design });
+  await page.setContent(doc);
+  const read = (): Promise<Record<string, string>> => page.evaluate(() => {
+    const s = getComputedStyle(document.documentElement);
+    return { bg: s.getPropertyValue("--dn-color-bg").trim(), text: s.getPropertyValue("--dn-color-text").trim(), surface: s.getPropertyValue("--dn-color-surface").trim(), scheme: s.colorScheme };
+  });
+  expect(await read()).toMatchObject({ bg: "#1E3A5F", text: "#FDF6E3", surface: "#18181D", scheme: "dark" });
+  await page.evaluate(() => document.documentElement.setAttribute("data-dn-scheme", "light"));
+  // The design's own values win; the rest of the theme and color-scheme follow the page.
+  expect(await read()).toMatchObject({ bg: "#1E3A5F", text: "#FDF6E3", surface: "#FFFFFF", scheme: "light" });
 });

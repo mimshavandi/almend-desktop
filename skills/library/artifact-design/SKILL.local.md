@@ -7,10 +7,10 @@ allowed-tools:
 license: Apache-2.0
 ---
 Rules for every `react` or `html` artifact:
-- It works like it looks: a list has real checkboxes. Ask for `capabilities: ["storage"]`, load from `window.almend.storage` on start, save (JSON text) on every change. Every storage call returns a promise: `await` it, or you get a Promise, not the value. Never `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and the page is refused.
+- It works like it looks. Ask for `capabilities: ["storage"]`, load from `window.almend.storage` on start, save (JSON text) on every change. Every storage call returns a promise: `await` it. Never `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and the page is refused.
 - Show an empty state, a loading state and an error state. A failed save is shown, and the list stays on screen. Announce changes in a `role="status"` region.
 - Real `<button>`, `<input>` with a `<label>`, `<a>`. No click handlers on a `<div>`. Targets at least 24 px.
-- Look like the app, in light and dark: use the app's variables, which switch by themselves: colour `var(--dn-color-bg)`, `-surface`, `-border`, `-text`, `-text-muted`, `-accent`, `-text-on-accent`, `-danger`; space `var(--dn-space-1)` to `-6`; corners `var(--dn-radius-md)`; font `var(--dn-font-sans)`; sizes `var(--dn-text-sm)` to `-2xl`. No other `--dn-` name exists. Colour is never the only signal.
+- Look like the app, in light and dark: use the app's variables, which switch by themselves: colour `var(--dn-color-bg)`, `-surface`, `-border`, `-text`, `-text-muted`, `-accent`, `-text-on-accent`, `-danger`; space `var(--dn-space-1)` to `-6`; corners `var(--dn-radius-md)`; font `var(--dn-font-sans)`; sizes `var(--dn-text-sm)` to `-2xl`. No other `--dn-` name exists. A page or card you paint yourself sets its text colour too. Colour is never the only signal.
 - `<form onSubmit>` never fires in the sandbox: use `<button type="button" onClick>` and Enter on the input. No `alert`, `confirm` or `prompt`.
 - Show stored and model text as text (`{value}`). Never `dangerouslySetInnerHTML` or `innerHTML`. If stored JSON is missing or wrong, start empty.
 - No network. Say so on the page if a feature needs it.

@@ -52,9 +52,9 @@ test("the style holds exactly the allowlist, in every theme, and no app-only nam
 // Pinned: a change to a token value, the allowlist or the generator changes these and must be
 // made on purpose (rerun `node ui/design-tokens/scripts/build.mjs`, then update the hashes).
 const GOLDEN: Record<string, string> = {
-  system: "1c5b1e685a19e64ee6a15c2ea38f97bd303799bd4dac5c91e1a7948c30c17ab7",
-  light: "4228d57d58f502ed4389811f60fd7daf893c1649f5f0bb2dcf3b0639cde79317",
-  dark: "6716225086b407a26dfb2c0a0968fa5ada4f7df8586a4f1a93fd7efccf43456d",
+  system: "aad4c5a6bff2f7fcb705e174d4385059b74e0b1f4e9ee6572ac3be4467f45282",
+  light: "0caabc1361d1b54a2912192d7915567c871095afa8f30a46427009ea4f9941a1",
+  dark: "3aea6120ea44cf08eb77724ca98913158fbcbe5fc512ab334d55a756f30f2381",
 };
 
 test("the style is the pinned one, whatever else the app settings are", () => {

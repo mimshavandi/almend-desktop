@@ -98,8 +98,10 @@ const reduced = motion.length ? `@media (prefers-reduced-motion:reduce){:root{${
 const differ = (m) => allowlist.filter((n) => byMode.light.get(n) !== byMode.dark.get(n)).map((n) => `${n}:${byMode[m].get(n)};`).join("");
 // A page that paints itself light in the dark app, or dark in the light app, gets its own scheme:
 // the frame's bridge sets data-dn-scheme on <html> (runtime/scheme.ts, #1685). Same names, so the
-// set stays the 64 of ADR-0010 Amendment A; only the theme's colours and shadows change.
-const pageScheme = `:root[data-dn-scheme=light]{${differ("light")}color-scheme:light}:root[data-dn-scheme=dark]{${differ("dark")}color-scheme:dark}`;
+// set stays the 64 of ADR-0010 Amendment A; only the theme's colours and shadows change. The
+// attribute sits in :where() so these blocks weigh as much as :root: they follow the theme above,
+// and a custom design's own :root (the dn-design style, later in the document) still wins.
+const pageScheme = `:root:where([data-dn-scheme=light]){${differ("light")}color-scheme:light}:root:where([data-dn-scheme=dark]){${differ("dark")}color-scheme:dark}`;
 const artifact = {
   system: `:root{${block("light")}color-scheme:light dark}@media (prefers-color-scheme:dark){:root{${differ("dark")}}}${pageScheme}${reduced}`,
   light: `:root{${block("light")}color-scheme:light}${pageScheme}${reduced}`,
@@ -140,6 +142,8 @@ const artifactTs = `// GENERATED from tokens.json and artifact-tokens.allowlist 
 /** The style text an html or react artifact document gets, by the app's theme: following the system, or forced. */
 export const ARTIFACT_STYLE = ${JSON.stringify(artifact, null, 2)} as const;
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
+/** The colour names of the allowlist, for the frame's page-scheme check (runtime/scheme.ts). */
+export const ARTIFACT_COLORS = ${JSON.stringify(allowlist.filter((n) => n.startsWith("--dn-color-")))} as const;
 `;
 
 // The base layer (ADR-0024 Amendment D, D.8 item 1): one @layer dn-base block, :where() selectors only,
