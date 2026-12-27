@@ -53,6 +53,25 @@ test.describe("a deck is drawn as escaped slides", () => {
     }
   });
 
+  test("a chart whose numbers can't be put on an axis is refused, never drawn with NaN", () => {
+    const line = (values: number[]) => ({ type: "line", alt: "A", categories: values.map((_, i) => `c${i}`), series: [{ name: "n", values }] });
+    const scatter = (points: number[][]) => ({ type: "scatter", alt: "A", series: [{ name: "n", points }] });
+    for (const chart of [
+      line([-1e308, 1e308]),
+      line([0, 5e-324]),
+      { ...line([1e308, -1e308]), type: "bar" },
+      scatter([[-1e308, 0], [1e308, 1]]),
+      scatter([[0, 0], [1, 5e-324]]),
+    ]) {
+      const draw = () => drawSlides(deck({ slides: [{ id: "s1", layout: "content", title: "T", chart }] }));
+      expect(draw, JSON.stringify(chart)).toThrow("This deck can't be shown");
+    }
+    // A long series is measured by a loop, not a spread call that runs out of stack.
+    const many = Array.from({ length: 200_000 }, (_, i) => i % 7);
+    const { html } = drawSlides(deck({ slides: [{ id: "s1", layout: "content", title: "T", chart: line(many) }] }));
+    expect(html).not.toContain("NaN");
+  });
+
   test("hostile text in every place stays text", () => {
     const EVIL = `<script>alert(1)</script><img src=x onerror=alert(1)>"'&`;
     const evil = (v: unknown): unknown =>

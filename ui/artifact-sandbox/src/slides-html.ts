@@ -288,6 +288,29 @@ function ticks(lo: number, hi: number): number[] {
 
 const MAX_TICKS = 12;
 
+/**
+ * The ticks of an axis over [lo, hi], or a refusal when none can be drawn: a span that isn't a
+ * finite number (±1e308) or too small to step through (5e-324) would put NaN in the drawing.
+ */
+function axisTicks(lo: number, hi: number): number[] {
+  const ts = ticks(lo, hi);
+  if (!Number.isFinite(hi - lo) || ts.length < 2 || !ts.every(Number.isFinite) || ts[0] === ts[ts.length - 1]) {
+    throw new Error("a chart's numbers can't be drawn on an axis");
+  }
+  return ts;
+}
+
+/** The smallest and largest of `xs`, by a loop: a spread call overflows the stack on long lists. */
+function extent(xs: readonly number[]): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const x of xs) {
+    if (x < lo) lo = x;
+    if (x > hi) hi = x;
+  }
+  return [lo, hi];
+}
+
 const r1 = (n: number): string => String(Math.round(n * 10) / 10);
 /** A rough width of a label, for room and rotation (the SVG can't measure). */
 const textWidth = (s: string, size = FS): number => s.length * size * 0.56;
@@ -352,11 +375,11 @@ function series(c: Obj, n: number): { name: string; values: number[] }[] {
 
 /** A value axis down the left with faint grid lines; returns the scale and where the plot starts. */
 function valueAxis(lo: number, hi: number, top: number, bottom: number, w: number, ctx: Ctx, includeZero: boolean) {
-  const ts = ticks(includeZero ? Math.min(0, lo) : lo, includeZero ? Math.max(0, hi) : hi);
+  const ts = axisTicks(includeZero ? Math.min(0, lo) : lo, includeZero ? Math.max(0, hi) : hi);
   const min = ts[0] as number;
   const max = ts[ts.length - 1] as number;
   const y = (v: number) => bottom - ((v - min) / (max - min)) * (bottom - top);
-  const left = Math.max(...ts.map((t) => textWidth(ctx.fmt.format(t)))) + 20;
+  const left = extent(ts.map((t) => textWidth(ctx.fmt.format(t))))[1] + 20;
   const svg = ts
     .map(
       (t) =>
@@ -376,8 +399,8 @@ function categorical(type: "bar" | "line", c: Obj, w: number, ctx: Ctx): string 
   const top = key.h + 44;
   const band0 = w / cats.length;
   const rotate = cats.some((k) => textWidth(k, 24) > band0 * 0.95);
-  const bottom = CHART_H - (rotate ? Math.min(150, Math.max(...cats.map((k) => textWidth(k, 24))) * 0.6 + 30) : 44);
-  const axis = valueAxis(Math.min(...all), Math.max(...all), top, bottom, w, ctx, type === "bar");
+  const bottom = CHART_H - (rotate ? Math.min(150, extent(cats.map((k) => textWidth(k, 24)))[1] * 0.6 + 30) : 44);
+  const axis = valueAxis(...extent(all), top, bottom, w, ctx, type === "bar");
   const band = (w - axis.left) / cats.length;
   const cx = (i: number) => axis.left + band * (i + 0.5);
   const xs = cats
@@ -468,8 +491,8 @@ function scatter(c: Obj, w: number, ctx: Ctx): string {
   const key = legend(ss.map((s) => s.name), w, t);
   const top = key.h + 20;
   const bottom = CHART_H - 44;
-  const axis = valueAxis(Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[1])), top, bottom, w, ctx, false);
-  const xt = ticks(Math.min(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[0])));
+  const axis = valueAxis(...extent(pts.map((p) => p[1])), top, bottom, w, ctx, false);
+  const xt = axisTicks(...extent(pts.map((p) => p[0])));
   const x0 = xt[0] as number;
   const x1 = xt[xt.length - 1] as number;
   const x = (v: number) => axis.left + 20 + ((v - x0) / (x1 - x0)) * (w - axis.left - 40);
