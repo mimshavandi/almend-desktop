@@ -6,6 +6,8 @@ allowed-tools:
   - contrast.check
 license: Apache-2.0
 ---
+**Make an artifact only when it is wanted.** Make one when the person asks you to make something, or when the answer is a substantial standalone piece they will use or change. A question about what you can do ("can you make images?"), a short answer, or an explanation gets a plain answer in the chat, plus an offer to make it. Do not make one to show an example. Never name an internal tool or function to the person: say what you did or will do. When you make one, the card is the result: do not add a link to it afterwards.
+
 Read this once before you write a `react` or `html` artifact. If the page is a list, tracker, table, dashboard, form or plan, also call `artifact_guide` for that kind, when there is one.
 
 **A page is a small app, not a picture.** It does what it looks like it does. A list has checkboxes you can tick, a tracker keeps its entries, a form checks its fields. If the person changes something and it is gone after a reload, the page is not finished: ask for `capabilities: ["storage"]` and save through `window.almend.storage` (values are strings, so use JSON; load on start, save on every change).
