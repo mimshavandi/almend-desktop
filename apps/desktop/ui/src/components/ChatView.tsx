@@ -1,4 +1,4 @@
-import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Sparkles, Square, Wrench, X } from "lucide-react";
+import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
@@ -21,6 +21,8 @@ import {
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
+import { markWords } from "../foundMarks";
+import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, chatSlotUsable, describeModel } from "../models";
@@ -74,6 +76,12 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /** Search opened this chat at a message (#1718): it is scrolled to, highlighted and its words marked. */
+  found?: { chat: Id; message: Id; query: string } | null;
+  /** The highlight was dismissed (a click, a scroll, Esc, a message sent, or its ×). */
+  onFoundClear?: () => void;
+  /** The message found isn't in the chat any more. */
+  onFoundGone?: () => void;
   /** The models Retry can use instead (the picker's list); none: Retry has no arrow. */
   retryGroups?: PickerGroup[] | undefined;
   /** Answers again with `ref`, which the chat keeps. */
@@ -417,6 +425,60 @@ export function ChatView(p: Props) {
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
   }, [p.state.messages]);
 
+  // Opened from Search at a message: scroll it a third of the way down with its neighbours
+  // around it, highlight it and mark the words. It stays until the person clicks, scrolls, presses
+  // Esc or sends something; it never fades while it is being read.
+  const found = p.found ?? null;
+  const foundKey = found === null ? null : `${found.chat}:${found.message}:${found.query}`;
+  const [foundShown, setFoundShown] = useState(false);
+  const foundCount = useRef<number | null>(null);
+  useEffect(() => {
+    if (found === null || p.loading || p.state.conversationId !== found.chat) return;
+    const list = listRef.current;
+    if (list === null) return;
+    const el = [...list.querySelectorAll<HTMLElement>("[data-message-id]")].find((e) => e.dataset["messageId"] === found.message);
+    if (el === undefined) {
+      p.onFoundGone?.();
+      return;
+    }
+    const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    list.scrollTop = Math.max(0, top - list.clientHeight / 3);
+    el.setAttribute("data-found", "true");
+    const unmark = markWords(el, textWords(found.query));
+    foundCount.current = p.state.messages.length;
+    setFoundShown(true);
+    const clear = () => p.onFoundClear?.();
+    // Esc, and the keys that scroll the messages (not while typing somewhere).
+    const SCROLLS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      // A menu or a dialog that is open owns the keys (Esc closes it, the arrows move in it).
+      if (e.defaultPrevented || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]') !== null) return;
+      const typing =e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+      if (e.key === "Escape" || (SCROLLS.has(e.key) && !typing)) clear();
+    };
+    list.addEventListener("wheel", clear, { passive: true });
+    list.addEventListener("touchmove", clear, { passive: true });
+    list.addEventListener("pointerdown", clear);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      el.removeAttribute("data-found");
+      unmark();
+      foundCount.current = null;
+      setFoundShown(false);
+      list.removeEventListener("wheel", clear);
+      list.removeEventListener("touchmove", clear);
+      list.removeEventListener("pointerdown", clear);
+      window.removeEventListener("keydown", onKey);
+    };
+    // Only a new place to jump to, or the chat's messages arriving, starts it again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foundKey, p.loading, p.state.conversationId]);
+  // Sending a message ends it.
+  useEffect(() => {
+    if (foundCount.current !== null && p.state.messages.length !== foundCount.current) p.onFoundClear?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.state.messages.length]);
+
   // The first-run card is the first thing to read: show it from its top.
   useEffect(() => {
     if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
@@ -661,6 +723,21 @@ export function ChatView(p: Props) {
             </InlineMessage>
           )}
         </div>
+        {/* There before its text, so a screen reader announces the change. */}
+        <span className="dn-visually-hidden" role="status">
+          {found !== null && foundShown ? "Showing the message found by search" : ""}
+        </span>
+        {found !== null && foundShown && (
+          <div className="found-pill-wrap">
+            <span className="found-pill" data-testid="found-pill">
+              <Search {...ICON} aria-hidden="true" />
+              <span className="found-pill-text">Found by search: {found.query}</span>
+              <IconButton label="Clear highlight" onClick={() => p.onFoundClear?.()}>
+                <X {...ICON} aria-hidden="true" />
+              </IconButton>
+            </span>
+          </div>
+        )}
       </div>
 
       <div ref={setVoicePanel} className="dictation-panel" />
@@ -1061,11 +1138,11 @@ export function Message({
   );
   const text = raw;
   const fix = m.role === "user" ? parseFixMessage(text) : null;
-  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} id={m.id} />;
   if (m.role === "user") {
     if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
-      <article className="msg msg-user" aria-label="You" data-testid="message-user">
+      <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={m.id}>
         <div className="bubble">{text}</div>
       </article>
     );
@@ -1079,6 +1156,7 @@ export function Message({
       data-generator={m.model ?? undefined}
       aria-busy={streaming}
       data-testid="message-assistant"
+      data-message-id={m.id}
       data-status={m.status}
     >
       {text === "" && streaming && calls.length === 0 && activity?.writing == null ? (
@@ -1439,13 +1517,13 @@ function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCa
  * A message the app sent to have the model repair an artifact: one line, with the report folded
  * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
  */
-function FixRow({ fix }: { fix: FixMessage }) {
+function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
   const label =
     fix.auto !== null
       ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
       : `Asked to fix ${fix.what} error`;
   return (
-    <article className="msg msg-user" aria-label="You" data-testid="message-user">
+    <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
         <div className="fixrow-line">
           <Wrench {...ICON} aria-hidden="true" />

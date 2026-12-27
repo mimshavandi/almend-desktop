@@ -1703,6 +1703,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-flows"
+version = "0.1.0"
+dependencies = [
+ "dn-core",
+ "dn-plugin-api",
+ "dn-store",
+ "jsonschema",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "dn-inference"
 version = "0.1.0"
 dependencies = [

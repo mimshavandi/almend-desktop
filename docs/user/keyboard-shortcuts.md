@@ -31,7 +31,7 @@ Press Esc to close the pane, also while the artifact has focus. From inside an a
 
 ## In search
 
-Type to find chats and projects by their titles and names (message text isn't searched). Up and Down move through the results, Enter opens the one selected, and Esc closes. With nothing typed it lists your latest chats.
+Type to find chats and projects by their titles and names, and words in your messages and your projects' files. Titles show at once; messages and files follow a moment later. Up and Down move through the results, Enter opens the one selected, and Esc closes. With nothing typed it lists your latest chats.
 
 ## In Settings
 
