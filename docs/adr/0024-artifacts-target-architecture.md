@@ -1105,3 +1105,138 @@ The match error now lists the matching lines, so a call that fails on ambiguity 
 
 The stored versions, the pane, rollback, the 24,000-character write limit, the write size message and every type's rules. Whole-artifact undo still works through versions.
 
+
+## Amendment G (proposed, 2026-12-27): Slides as a presentation editor, with present mode
+
+**Issue:** #1743. **Changes:** rollout step A6 and the Slides lines of A.2, A.7 and A.13. A's other decisions for Slides stay: the typed model, fixed layouts with no free positioning, fixed themes, `.pptx` from Rust, PDF and images from the engine, and the patch ops.
+
+### G.1 Why
+
+Asked for a pitch deck, a model writes a React page: plain white cards with bullets and its own previous and next buttons. Nothing in it can be edited as a slide, presented with notes or saved as a `.pptx`. In dark mode the page's own buttons can come out blank (#1746). A.7 planned a form-based editor for Slides, and nothing presents a deck. People expect what a presentation app gives them: type on the slide, drag slides into order, switch layout and theme, present full screen with notes on their own screen, and save a file that PowerPoint, Keynote and Google Slides open with the text still editable.
+
+### G.2 The document the model writes
+
+`almend.slides/1`: A.2's shape, with each layout's fields named so a small model fills a layout without guessing where text goes.
+
+```json
+{"schema": "almend.slides/1", "title": "Acme Robotics: seed round", "lang": "en", "theme": "paper",
+ "slides": [
+  {"id": "s1", "layout": "title", "title": "Acme Robotics", "subtitle": "Seed round · December 2026", "notes": "20 minutes, then questions."},
+  {"id": "s2", "layout": "content", "title": "Picking errors cost warehouses 12% of orders",
+   "bullets": ["Every wrong pick is a return and a refund", {"text": "Labour is short everywhere", "sub": ["1.2 million open roles in the EU"]}]},
+  {"id": "s3", "layout": "big-number", "value": "€4.1B", "label": "lost to picking errors in the EU each year", "source": "Sector survey, 2025"},
+  {"id": "s4", "layout": "content", "title": "Revenue grows 3× a year",
+   "chart": {"type": "bar", "title": "Revenue, € thousands", "alt": "Revenue rose from 120 in 2024 to 410 in 2025, with 1,250 forecast for 2026",
+             "categories": ["2024", "2025", "2026 (forecast)"], "series": [{"name": "Revenue", "values": [120, 410, 1250]}]}},
+  {"id": "s5", "layout": "two-columns", "title": "Why now",
+   "left": {"heading": "Then", "bullets": ["Fixed robots", "Six-month installs"]},
+   "right": {"heading": "Now", "bullets": ["Mobile arms", "Live in a week"]}},
+  {"id": "s6", "layout": "quote", "quote": "We cut mis-picks by 80% in the first month.", "by": "Operations lead, pilot customer"},
+  {"id": "s7", "layout": "closing", "title": "€2M to reach 40 sites", "subtitle": "hello@acme.example"}]}
+```
+
+- **Layouts:** A.2's twelve, named `title`, `section`, `content`, `two-columns`, `comparison`, `image-left`, `image-right`, `big-number`, `quote`, `agenda`, `closing` and `title-only`. Each takes only its own fields. An unknown field is refused, and the error names the fields that layout takes. `content` holds bullets, a table, a chart, or bullets with a chart beside them.
+- **Bullets** are strings, or `{text, sub[]}` for one level under them (depth 2, inside A.2's cap of 3). Text is plain in this version (G.9, question 4).
+- **Charts** use the Sheets chart spec with the data inline (A.2): `bar`, `line`, `pie` and `scatter`, with `categories`, `series` and a required `alt`. One chart component in the artifact UI kit draws them for Sheets and Slides alike (on Recharts, already in the library set), and the `.pptx` writer turns the same spec into a chart part. A chart therefore looks the same in a sheet, a slide and an export.
+- **Theme** is a name from the fixed set (G.5). No hex colours anywhere in the document.
+- **Checks**, added to A.3's: a title on every slide except `title-only`, `quote` and `big-number`; at most 6 bullets and about 40 words of body text on a slide; `alt` on every chart and image; notes up to 5,000 characters. As in A.2, they are errors for a model's write and warnings for a person's edit. An error names the slide and the field ("slide s4, chart: `alt` is missing") and never repeats document text.
+
+### G.3 Rendering
+
+- **Our own renderer**, in the typed frame, which runs only our code and never the model's (as for Docs and Sheets). A layout is a React component on a fixed 1920 × 1080 stage, scaled to fit with a CSS transform. The same component draws the slide in the pane, the thumbnails, the sorter, present mode, the presenter view and the print page, so those views can't disagree.
+- **Why not a slide engine.** reveal.js (MIT) is the strongest candidate. It would give us a stage, keys and print. But its speaker view opens with `window.open`, which a sandboxed frame can't do, and its full screen needs a permission our frame doesn't have (`allow=""`). Editing in place needs the DOM, which it manages itself. Slidev is a build tool (Vue and Vite) with no run-time use in a frame. Marp turns Markdown into slides and carries no layout per slide. Both stay possible imports later (A.10a).
+- **CSP:** the typed frame's, unchanged. `connect-src 'none'`; scripts only from the hashed `/lib/` modules; images and fonts from `data:` and `blob:`. Slides need no `'wasm-unsafe-eval'`.
+- **The pane follows the app's theme; the slide follows the deck's theme** (A.3). Print and exports use the deck's theme, which is the deck's look and not the reader's setting.
+- **Motion:** a 150 ms cross-fade between slides in present mode only. It is off under reduced motion and isn't exported (A.4: no transitions in `.pptx`).
+
+### G.4 Editing in the pane
+
+This replaces A.7's "form-based editor" for Slides. The rest of A.7 holds: the working draft, saving it as one version, the bridge's typed operations, and the host trusting the render record and not the operation.
+
+- **Text in place.** Every text field on the slide can be edited where it is drawn: title, subtitle, a bullet, a heading, a quote and its source, a big number and its label. Each field is a `contenteditable="plaintext-only"` element whose state React holds. Enter after a bullet makes a new bullet, Tab and Shift+Tab move it in or out one level, and paste is plain text. A field that overflows its box shows a warning mark and the layout report's note (A.6). Text never shrinks to fit without telling.
+- **The strip and the sorter.** Thumbnails down the left of the pane, and a sorter view (a grid of all slides) for longer decks. Slides are dragged into order with the mouse or touch, or moved with Alt+↑ and Alt+↓, and a live region announces each move. Selecting several slides moves them together. Add (with the layout picked first), duplicate and delete are on the strip's menu and on keys.
+- **Layout and theme pickers.** Changing a slide's layout keeps the text that fits the new layout's fields. Anything left over is listed in the picker before the change ("The chart won't fit Quote"), and undo brings it back. Changing the theme applies to the whole deck.
+- **Speaker notes** sit under the slide, in a field the person can open or close.
+- **Undo and redo** cover the editing session. Each edit is one of A.2's ops with its inverse. Typing in one field counts as one step until the field loses focus or a second passes. After the session, earlier states are the versions in the pane's history.
+- **No free positioning**, as A decided: layouts keep a deck looking designed, export as placeholders and keep a reading order.
+- **Our own code, not new libraries:** the sort is about 200 lines of pointer events, and the undo stack is the ops' inverses. `@dnd-kit/core` with `@dnd-kit/sortable` (MIT) is the fallback for drag if ours proves fiddly on touch screens.
+- **A model's patch while the person edits** follows A.2: it is rebased onto the person's version if it touches other slides, and fails with the slide ids if it touches the same ones.
+
+### G.5 Themes
+
+Six themes to start, each a fixed background and foreground pair, an accent, a title font role and a body font role:
+
+| Theme | Look |
+| --- | --- |
+| `paper` (default) | White, near-black text, the app's indigo accent; sans titles |
+| `ink` | Near-black, light text, soft indigo accent; sans titles |
+| `editorial` | Warm off-white, brown-black text, terracotta accent; serif titles |
+| `forest` | Deep green, pale text, mint accent; sans titles |
+| `signal` | White, black text, heavy titles, orange accent |
+| `mist` | Pale blue-grey, navy text, blue accent; sans titles |
+
+A build test checks every text pair in every theme at 4.5:1, and 3:1 for large text (A.3). Each theme also maps to a `.pptx` theme (`theme1.xml`'s colours and fonts), so changing the theme in PowerPoint keeps working. The fonts are bundled (question 6), so the screen, the PDF and the images match. A `.pptx` names its fonts rather than carrying them, so it falls back to Calibri and Georgia on a computer without them.
+
+### G.6 Present mode and the presenter view
+
+- **Present** is a button in the pane bar. It opens a menu with the display to present on and whether to show the presenter view. It starts from the selected slide, or from the first with Shift.
+- **The host opens the presentation window.** A sandboxed frame can't go full screen or open a window, so the host opens a full-screen window on the chosen display and draws the same renderer in it, in the same kind of typed frame with the same CSP. The presenter view stays in the app's own window. The host keeps the two in step (slide number, timer). The two frames never talk to each other.
+- **Presenter view:** the current slide, the next slide, the notes in large text (a size control beside them), the elapsed time with pause and reset, the clock, "Slide 3 of 10", and a row of thumbnails to jump with. With a single display it opens beside the presentation window, which the person can switch to.
+- **Keys:** →, Space, Page Down and ↓ go forward; ←, Page Up and ↑ go back; Home and End; a number then Enter jumps to that slide; B or . blacks out the screen, W whites it out; Esc ends. Presentation clickers send these keys, so they work with no setup.
+- **Links** on a slide don't open during the presentation; outside it they open through the host as A.4b says.
+
+### G.7 Export
+
+The Export menu (the Docs pane's, A1) offers three choices in a small dialog:
+
+- **PowerPoint (.pptx).** Written by `dn-office` in Rust, as A.4 decided: a slide master with the twelve layouts, title and body placeholders filled in (so Outline view and the reading order work), the theme's colours and fonts in `theme1.xml`, tables as tables, charts as chart parts with their data in an embedded workbook (so "Edit data" works), speaker notes, and alt text. PptxGenJS (MIT) stays option B as in A.12. It is not recommended now: its last commit was 2025-06-26, its bytes would come from a webview, and the Node would lose `.pptx`.
+- **PDF.** The engine's print of the whole deck, one 16:9 page per slide (A.3). An option prints notes pages instead: the slide above its notes, on A4 or Letter by the person's region.
+- **Images (.png).** Each slide at 1920 × 1080, from the engine's capture (A.6, `dn-print`). One slide saves as one file. More than one goes into a folder the person picks, with files named `01 Title.png`.
+
+All three can cover all slides, the current slide or a range. They go through the host's save dialog and the save confirmation (A1), as every export does.
+
+### G.8 The guide
+
+- `prompts/slides-v1.md` (A.6), served by `artifact_guide` as a skill (Amendment C), with a shorter version for local models. It covers one idea per slide, titles that make a point ("Revenue grows 3× a year", not "Revenue"), at most 6 bullets, a chart over a table of numbers, notes for what is said aloud, and which layout to use when.
+- The create tool's description and the `artifact-design` guide route **any deck, pitch, presentation or slides to `slides`, never a React page**, the way Amendment A routes documents to `doc`. The eval gains the cases A.6 lists: a ten-slide pitch deck with a chart, and a short training deck with notes. Each also runs a check that no React deck was written.
+- A React deck that already exists stays as it is. Asked to change one, a model may offer to remake it as slides.
+
+### G.9 Options considered
+
+| Option | For | Against | Verdict |
+| --- | --- | --- | --- |
+| **A. Our renderer, editing in place, present mode in a host window, Rust `.pptx`** | One component for every view; editing works with the DOM; no new libraries; the Node can make `.pptx` | Our code to write: layouts, sort, undo and the `.pptx` writer with charts | **Recommended** |
+| B. reveal.js as the stage | Proven keys, scaling and print | Speaker view, full screen and editing all fight the sandbox; a `<style>` element and its own DOM | Runner-up for the stage only |
+| C. A's form-based editor | Least code | Not what people expect from a presentation editor; the owner asked for more | Superseded by A |
+| D. PptxGenJS for `.pptx` | Masters, placeholders, notes and charts already written | Quiet since 2025-06; bytes from a webview; no `.pptx` on the Node | Kept as option B (A.12) |
+| E. Slidev or Marp | Popular authoring tools | Build-time Vue and Vite, or Markdown with no layouts; neither runs in our frame | Not chosen; possible imports later |
+
+### G.10 Rollout
+
+A6 becomes four steps, each behind its own screens:
+
+1. **G1:** the format, the validator, the renderer in the pane (read-only), the six themes, the guide and the routing, and the eval cases. Models stop writing React decks from this step.
+2. **G2:** editing (text in place, the strip, the sorter, the pickers, notes, undo), with the working draft (A.7).
+3. **G3:** present mode and the presenter view.
+4. **G4:** export: `.pptx`, PDF and images. PDF and images use the engine path A1 builds; `.pptx` needs the `dn-office` crate, which the Sheets step starts.
+
+### G.11 Threat model
+
+- **The presentation window** is a new host window. It holds a typed frame with the same sandbox, CSP and origin rules as the pane, and no bridge capabilities: it gets the slide number and the document from the host and sends back only "next", "previous" and "end". It shows only artifacts already in the pane.
+- **Edits** from the frame are typed ops checked by the same Rust validator as a model's write (A.7). A forged op from a bug in the frame can change only the draft of the deck shown, which is what the person could do by typing.
+- **The `.pptx` writer** writes only what the schema holds: no macros, no external links, no OLE. Its output is checked in CI with python-pptx and OOXML-Validator (A.10a).
+- No new network access: nothing in this amendment fetches.
+
+### G.12 Questions for the owner, with recommended answers
+
+1. **Edit slides in place (type on the slide, drag to reorder, a sorter, pickers, undo) instead of A.7's form?** Recommended: yes, with no free positioning, as A decided.
+2. **Present mode in a host window on a chosen display, with a presenter view in the app (notes, timer, next slide)?** Recommended: yes.
+3. **Keep `.pptx` in Rust (A.4) rather than PptxGenJS?** Recommended: yes, for the reasons in G.7.
+4. **Plain text in this version (no bold, italic or links inside bullets)?** Recommended: yes. Formatted text can come later through Tiptap, which Docs already uses.
+5. **Six themes to start (G.5), not eight?** Recommended: yes; more can be added later without a format change.
+6. **Bundle Inter and Source Serif 4 (both SIL Open Font License 1.1) as the themes' fonts?** Recommended: yes. Without them, the screen, the PDF and the images change with the computer's fonts.
+7. **Our own drag and undo instead of a library?** Recommended: yes. `@dnd-kit` is the fallback.
+8. **Route every new deck to `slides` and leave existing React decks alone?** Recommended: yes.
+9. **Rollout G1 to G4 as in G.10?** Recommended: yes.
+
+Screens for each step are in the Design System entry **SlidesEditor** (the deck in the pane, editing a slide, the sorter, present mode with the presenter view, the export dialog and three themes, each in light and dark).
