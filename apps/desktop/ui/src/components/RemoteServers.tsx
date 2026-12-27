@@ -14,7 +14,6 @@ import {
 import { Dialog } from "./Dialog";
 import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Switch, TextField } from "./primitives";
 import { ContextSize } from "./ContextSize";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine, usePresets } from "./FreePlans";
 
@@ -673,9 +672,6 @@ function ModelRow({
           {size}
         </div>
         <CloudBadge model={m} />
-        <span className="row-actions">
-          <SetDefault modelRef={m.model_ref} name={m.id} />
-        </span>
       </div>
     );
   }
@@ -696,9 +692,6 @@ function ModelRow({
       ) : (
         <Badge tone="neutral">No tool calls</Badge>
       )}
-      <span className="row-actions">
-        <SetDefault modelRef={m.model_ref} name={m.id} />
-      </span>
     </div>
   );
 }
