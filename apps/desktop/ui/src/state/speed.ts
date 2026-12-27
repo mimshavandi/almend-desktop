@@ -13,7 +13,7 @@ export interface AnswerSpeed {
 /** Fewest tokens an answer needs to count: the time is whole milliseconds. */
 const MIN_TOKENS = 8;
 /** More tokens a second than any model on a computer writes: the time is missing or partial. */
-const MAX_RATE = 3000;
+const MAX_RATE = 1000;
 
 let last: AnswerSpeed | null = null;
 const listeners = new Set<() => void>();
