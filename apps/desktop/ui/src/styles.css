@@ -708,6 +708,28 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-card-title { font-weight: var(--dn-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-card-meta { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
 
+/* ---------- file cards (ADR-0047) ---------- */
+.file-list { display: grid; gap: var(--dn-space-2); list-style: none; margin: var(--dn-space-2) 0 0; padding: 0; max-width: 28rem; }
+.file-card {
+  display: flex; align-items: center; gap: var(--dn-space-3); min-width: 0;
+  padding: var(--dn-space-2) var(--dn-space-3);
+  background: var(--dn-color-surface); border: 1px solid var(--dn-color-border);
+  border-radius: var(--dn-radius-lg); box-shadow: var(--dn-shadow-1);
+}
+.file-card-icon {
+  display: grid; place-items: center; flex: none; width: var(--dn-space-10); height: var(--dn-space-10);
+  border-radius: var(--dn-radius-md); background: var(--dn-color-accent-soft); color: var(--dn-color-accent-text);
+}
+.file-card-icon.is-warn { background: var(--dn-color-warning-soft); color: var(--dn-color-warning); }
+.file-card-icon.is-quiet { background: var(--dn-color-surface-sunken); color: var(--dn-color-text-subtle); }
+.file-card-text { flex: 1; min-width: 0; display: grid; }
+.file-card-name { display: flex; min-width: 0; font-weight: var(--dn-weight-medium); }
+.file-card-stem { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 6ch; }
+.file-card-ext { flex: none; white-space: pre; }
+.file-card-version { flex: none; margin-inline-start: var(--dn-space-2); color: var(--dn-color-text-muted); font-weight: var(--dn-weight-regular); }
+.file-card-line { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text); }
+@media (pointer: coarse) { .file-card .dn-iconbtn { width: 44px; height: 44px; } }
+
 /* ---------- settings ---------- */
 .settings { flex: 1; overflow-y: auto; padding: var(--dn-space-6); }
 .settings-column { max-width: var(--dn-chat-max-width); margin: 0 auto; display: grid; gap: var(--dn-space-4); }

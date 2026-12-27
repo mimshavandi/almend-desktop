@@ -15,6 +15,7 @@ pub const LABELS: &[(&str, &str)] = &[
     ("contrast.check", "Contrast check"),
     ("data.aggregate", "Data figures"),
     ("data.profile", "Data profile"),
+    ("files.create", "Make files"),
     ("memory.search_chats", "Search chats"),
 ];
 
