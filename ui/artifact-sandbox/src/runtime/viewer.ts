@@ -25,7 +25,7 @@ const icon = (k: keyof typeof ICONS): string => `<svg viewBox="0 0 24 24" width=
 
 // Only token variables (the exposed set): the glass is the surface colour at 82%. The artifact
 // frame has no shadow token, so the bar is lifted by its border and the blur alone.
-export const VIEWER_CSS = `
+const VIEWER_CSS = `
 html.dn-vw-on, html.dn-vw-on body { margin: 0; height: 100%; overflow: hidden; background: var(--dn-color-surface); }
 .dn-vw { position: fixed; inset: 0; font: var(--dn-weight-regular) var(--dn-text-sm)/var(--dn-leading-sm) var(--dn-font-sans); color: var(--dn-color-text); }
 .dn-vw-view { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; background-image: radial-gradient(circle, var(--dn-color-border) 1px, transparent 1.2px); background-size: 18px 18px; outline: none; }
@@ -40,6 +40,7 @@ html.dn-vw-on, html.dn-vw-on body { margin: 0; height: 100%; overflow: hidden; b
 .dn-vw-ctl button:hover:not([aria-disabled=true]) { background: var(--dn-color-surface-sunken); }
 .dn-vw-ctl button[aria-disabled=true] { color: var(--dn-color-text-subtle); cursor: default; }
 .dn-vw-ctl button[aria-pressed=true] { background: var(--dn-color-accent-soft); color: var(--dn-color-accent-text); }
+.dn-vw-ctl button[hidden] { display: none; }
 .dn-vw-ctl button:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 1px; }
 .dn-vw-ctl .dn-vw-pct { display: inline-block; text-align: center; min-width: 48px; font-size: var(--dn-text-xs); font-variant-numeric: tabular-nums; color: var(--dn-color-text-muted); cursor: default; }
 .dn-vw-sep { width: 1px; height: 18px; background: var(--dn-color-border); margin: 0 var(--dn-space-1); }
@@ -75,11 +76,10 @@ function natural(svg: SVGSVGElement): Natural {
 
 /**
  * The smallest text on the page, in pixels when the diagram is shown at 100%: the font size in user
- * units, times the scale of the groups it sits in, times the scale of the viewBox. 16 when there is none.
+ * units times the scale from user units to pixels, which getCTM() gives whole (the groups the text
+ * sits in and the viewBox together, so neither is counted twice). 16 when there is none.
  */
-function smallestText(svg: SVGSVGElement, w: number): number {
-  const vbw = svg.viewBox.baseVal.width || w;
-  const viewScale = w / vbw;
+function smallestText(svg: SVGSVGElement): number {
   let min = Number.POSITIVE_INFINITY;
   for (const t of svg.querySelectorAll<SVGGraphicsElement>("text, tspan")) {
     if (!(t.textContent ?? "").trim()) continue;
@@ -87,7 +87,7 @@ function smallestText(svg: SVGSVGElement, w: number): number {
     if (!(size > 0)) continue;
     const m = t.getCTM();
     const local = m ? Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) : 1;
-    min = Math.min(min, size * (local > 0 ? local : 1) * viewScale);
+    min = Math.min(min, size * (local > 0 ? local : 1));
   }
   return Number.isFinite(min) ? min : 16;
 }
@@ -185,7 +185,7 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   root.replaceChildren(vw);
 
   // The smallest text is measured where the diagram now is: in the document, with its final size.
-  const minText = smallestText(svg, w);
+  const minText = smallestText(svg);
 
   const pz = Panzoom(stage, {
     maxScale: MAX_SCALE,
@@ -307,6 +307,16 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   vw.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
+    // On a toolbar button the arrows move between the buttons; they pan only from the pane.
+    if (e.target instanceof HTMLElement && ctl.contains(e.target) && k.startsWith("Arrow")) {
+      if (k === "ArrowLeft" || k === "ArrowRight") {
+        const bs = Array.from(ctl.querySelectorAll<HTMLButtonElement>("button")).filter((b) => !b.hidden);
+        const i = bs.indexOf(e.target as HTMLButtonElement);
+        const next = bs[(i + (k === "ArrowRight" ? 1 : -1) + bs.length) % bs.length];
+        if (i >= 0 && next) { next.focus(); e.preventDefault(); }
+      }
+      return;
+    }
     if (k === "+" || k === "=") zoomBy(STEP);
     else if (k === "-" || k === "_") zoomBy(1 / STEP);
     else if (k === "0") doFit(true);
@@ -326,18 +336,21 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   act(zin, () => zoomBy(STEP));
   act(fit, () => doFit(true));
   act(one, actual);
+  let onFullscreen: (() => void) | null = null;
   // Full screen is the frame's own: shown only where the frame is allowed it and the engine has it.
   if (document.fullscreenEnabled) {
     act(full, () => {
-      if (document.fullscreenElement) void document.exitFullscreen();
-      else void vw.requestFullscreen();
+      // The engine can refuse after all (a policy, a missing gesture): then there is no button.
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => { full.hidden = true; });
+      else void vw.requestFullscreen().catch(() => { full.hidden = true; });
     });
-    document.addEventListener("fullscreenchange", () => {
+    onFullscreen = (): void => {
       const on = document.fullscreenElement !== null;
       full.setAttribute("aria-pressed", String(on));
       full.setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
       full.setAttribute("data-tip", on ? "Exit full screen (Esc)" : "Full screen");
-    });
+    };
+    document.addEventListener("fullscreenchange", onFullscreen);
   } else {
     full.hidden = true;
   }
@@ -362,6 +375,7 @@ export function mountViewer(root: HTMLElement, svg: SVGSVGElement, title: string
   return () => {
     ro.disconnect();
     motion.removeEventListener("change", onMotion);
+    if (onFullscreen) document.removeEventListener("fullscreenchange", onFullscreen);
     pz.destroy();
     style.remove();
   };

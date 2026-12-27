@@ -197,13 +197,20 @@ test("the 10 px rule: text that would be just under 10 px opens at 100%, just ov
   await expect.poll(() => scale(f)).toBe(1);
 });
 
-test("text in a scaled group and in a viewBox that is smaller than the size counts at its drawn size", async ({ page }) => {
+test("text is counted once for the viewBox and once for its groups: the boundary is at the drawn size", async ({ page }) => {
   await openDemo(page);
-  // 3000 × 1500 drawn at 6000 × 3000 (viewBox 3000 × 1500 ⇒ ×2) and text 6 units in a group scaled ×2: 24 px at 100%.
-  await show(page, { kind: "svg" }, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500" width="6000" height="3000"><g transform="scale(2)"><text x="1" y="9" font-size="6">t</text></g></svg>');
+  // Drawn at 6000 × 3000 from a 3000 × 1500 viewBox (×2), text in a group scaled ×2: a font of f units is 4f px at 100%.
+  const doc = (f: number): string =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1500" width="6000" height="3000"><g transform="scale(2)"><text x="1" y="9" font-size="${f}">t</text></g></svg>`;
+  await show(page, { kind: "svg" }, doc(20));
   const f = frame(page);
   await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
-  // 24 px × fit (≈0.15) is under 10 px, so it opens at 100%.
+  const { cw, ch } = await f.locator(".dn-vw-view").evaluate((e) => ({ cw: e.clientWidth, ch: e.clientHeight }));
+  const s = Math.min((cw - 48) / 6000, (ch - 48) / 3000, 1);
+  // At the fit scale s, 4f px becomes 4fs px. Just over 10 px: fitted. Just under: 100%.
+  await show(page, { kind: "svg" }, doc(Math.ceil((10 / (4 * s)) * 1.05)));
+  await expect.poll(() => scale(f)).toBeLessThan(1);
+  await show(page, { kind: "svg" }, doc(Math.floor((10 / (4 * s)) * 0.95)));
   await expect.poll(() => scale(f)).toBe(1);
 });
 
@@ -408,4 +415,81 @@ test("a mermaid diagram is drawn again, in the new colours, when the system them
   const light = await fill();
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(fill, { timeout: 15_000 }).not.toBe(light);
+});
+
+// The stub is a script inside the SVG: it runs before the viewer does, in the frame, on every engine.
+const withScript = (js: string): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><script>${js}</script><text x="10" y="50" font-size="16">s</text></svg>`;
+
+test("where full screen is not available, there is no button", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, withScript('Object.defineProperty(Document.prototype, "fullscreenEnabled", { get: function () { return false; } });'));
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage svg")).toBeVisible();
+  await expect(f.getByRole("button", { name: "Full screen" })).toBeHidden();
+});
+
+test("a refused full screen request hides the button", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, withScript('Object.defineProperty(Document.prototype, "fullscreenEnabled", { get: function () { return true; } }); Element.prototype.requestFullscreen = function () { return Promise.reject(new TypeError("refused")); };'));
+  const f = frame(page);
+  const full = f.getByRole("button", { name: "Full screen" });
+  await expect(full).toBeVisible();
+  await full.click();
+  await expect(full).toBeHidden();
+});
+
+test("a pinch zooms: Safari's gesture events and a trackpad pinch (Ctrl + wheel)", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, wide);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBeLessThan(0.5);
+  await settled(f);
+  const s0 = await scale(f);
+  await f.locator(".dn-vw-view").evaluate((v) => {
+    const send = (type: string, scale: number): void => {
+      const e = new Event(type, { cancelable: true, bubbles: true });
+      Object.assign(e, { scale, clientX: 300, clientY: 200 });
+      v.dispatchEvent(e);
+    };
+    send("gesturestart", 1);
+    send("gesturechange", 1.6);
+  });
+  await expect.poll(() => scale(f)).toBeGreaterThan(s0 * 1.4);
+  await f.getByRole("button", { name: "Fit to pane" }).click();
+  await expect.poll(() => scale(f)).toBe(s0);
+  const box = (await f.locator(".dn-vw-view").boundingBox())!;
+  await page.mouse.move(box.x + 200, box.y + 100);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(() => scale(f)).toBeGreaterThan(s0);
+});
+
+test("mermaid runs at securityLevel strict: click directives and HTML in labels do nothing", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "mermaid" }, 'flowchart LR\n  A["x"] --> B["<b onmouseover=alert(1)>y</b>"]\n  click A href "javascript:alert(1)"\n  click B call alert()');
+  const f = frame(page);
+  await expect(f.locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+  expect(await f.locator('.dn-vw-stage a[href^="javascript"], .dn-vw-stage a[*|href^="javascript"]').count().catch(() => 0)).toBe(0);
+  const html = await f.locator(".dn-vw-stage").innerHTML();
+  expect(html).not.toMatch(/javascript:/i);
+  expect(html).not.toMatch(/onmouseover|<b[ >]/i);
+});
+
+test("the arrow keys on a toolbar button move between the buttons and do not pan", async ({ page }) => {
+  await openDemo(page);
+  await show(page, { kind: "svg" }, big);
+  const f = frame(page);
+  await expect.poll(() => scale(f)).toBe(1);
+  await settled(f);
+  const x = async (): Promise<number> => (await f.locator(".dn-vw-stage svg").boundingBox())!.x;
+  const before = await x();
+  await f.getByRole("button", { name: "Zoom out" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(f.getByRole("button", { name: "Zoom in" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(f.getByRole("button", { name: "Zoom out" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  expect(await x()).toBe(before);
 });
