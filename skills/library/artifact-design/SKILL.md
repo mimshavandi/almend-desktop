@@ -25,7 +25,7 @@ A slide deck, pitch, presentation or slides is never a `react` or `html` page: m
 **Colour and themes.**
 - The page works in light and in dark, and looks like the app. In an `html` or `react` artifact the app's design tokens are already defined as CSS variables, and they switch with light and dark by themselves: use them for every colour, space, corner and font instead of fixed values. Colour: `--dn-color-bg`, `-surface`, `-surface-sunken`, `-border`, `-border-strong`, `-text`, `-text-muted`, `-text-subtle`, `-accent`, `-accent-hover`, `-accent-soft`, `-accent-text`, `-text-on-accent`, `-danger`, `-success`, `-warning` (each `-soft` too), `-focus`. Space: `--dn-space-1` to `-6`, `-8`, `-10`, `-12`, `-16`. Corners: `--dn-radius-sm`, `-md`, `-lg`, `-xl`, `-full`. Type: `--dn-font-sans`, `--dn-font-mono`, `--dn-text-xs` to `-2xl`, `--dn-weight-regular`, `-medium`, `-semibold`. Depth: `--dn-shadow-1` to `-3`. Put the page's look in its own style file (a multi-file React artifact), so a restyle rewrites only that file. Other `--dn-` names do not exist.
 - Never state a contrast ratio you worked out yourself. If a colour pair is a choice you made (a badge, a chart colour), keep text at least 4.5:1 (large text 3:1) and borders and icons at least 3:1 against what is next to them.
-- If you set a button's background, set its text colour too.
+- If you set a button's background, set its text colour too. The same goes for a page or card you paint yourself (a white card, a dark page): give it a text colour too, so nothing inside it is left with the app's.
 - Colour is never the only signal. An error has words and an icon, not only red.
 
 **Every part that can be empty, slow or fail has a designed state.**
