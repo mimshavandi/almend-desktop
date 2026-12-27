@@ -2788,6 +2788,69 @@ mod tests {
     }
 
     #[test]
+    fn the_export_has_no_result_for_a_service_with_a_data_rule_and_no_incognito_row_at_all() {
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        use dn_tools::activity::{self, Filter, NewEntry, Outcome};
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        activity::set_keep_full_text(c, true).unwrap();
+        let open = store::create_conversation_with(c, "Open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "Hidden", None, true).unwrap();
+        let new = |who, title: &str, origins| NewEntry {
+            capability_id: "mcp.s.t".into(),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: Some(dn_core::capability::RiskTier::Read),
+            who,
+            approval: None,
+            outcome: Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({}),
+            origins,
+            via_device: None,
+            ledger_key: None,
+            output: Some(serde_json::json!("the result text")),
+        };
+        let ruled = Origins::one(
+            OriginId::new("mcp:gmail").unwrap(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 5,
+            },
+        );
+        activity::record(
+            c,
+            &new(chat_who(open.id), "plain", Origins::new()),
+            10,
+            None,
+        )
+        .unwrap();
+        activity::record(c, &new(chat_who(open.id), "ruled", ruled), 11, None).unwrap();
+        activity::record(
+            c,
+            &new(chat_who(hidden.id), "hidden", Origins::new()),
+            12,
+            None,
+        )
+        .unwrap();
+        let rows = activity::list(c, &Filter::default(), 10).unwrap();
+        let text = export_text(c, &rows);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "the incognito call is not in the file");
+        for l in &lines {
+            match l["tool"].as_str().unwrap() {
+                "plain" => assert_eq!(l["output"], "\"the result text\""),
+                "ruled" => assert!(l["output"].is_null(), "a data rule keeps its content out"),
+                other => panic!("unexpected {other}"),
+            }
+        }
+        assert!(!text.contains("hidden"));
+    }
+
+    #[test]
     fn the_title_search_matches_ordinary_chats_and_never_an_incognito_ones() {
         let st = AppState::in_memory().unwrap();
         let (open, hidden) = {

@@ -443,7 +443,9 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       ) : r.output_fingerprint !== null ? (
         <div className="fp">
           <span>
-            Not kept: the output isn't saved while “Keep full text” is off. Almend kept a fingerprint of what the tool returned.
+            {view?.keep_full_text === true
+              ? "Not kept: “Keep full text” was off when this ran. Almend kept a fingerprint of what the tool returned."
+              : "Not kept: the output isn't saved while “Keep full text” is off. Almend kept a fingerprint of what the tool returned."}
           </span>
           <span>
             Fingerprint <code>{r.output_fingerprint}</code>
@@ -543,11 +545,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
 
       <div className="keeps">
         <Switch
-          label="Keep full text for sensitive tools"
+          label="Keep full text"
           description={
             view?.keep_full_text === true
-              ? "On: sensitive calls keep their full text for 90 days, on this computer only."
-              : "Off: sensitive calls keep only a fingerprint of what they were given."
+              ? "On: sensitive calls keep their full text, and every call's result is saved (up to 64 KB each), for 90 days, on this computer only. Turning it off removes the saved results; fingerprints stay."
+              : "Off: sensitive calls keep only a fingerprint of what they were given, and no results are saved."
           }
           checked={view?.keep_full_text ?? false}
           disabled={view === null}

@@ -43,6 +43,10 @@ pub const MAX_ARGUMENT_CHARS: usize = 4000;
 /// The longest result text kept, in bytes. A longer one is cut and says so.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
 
+/// The most result text kept in all, in bytes. Past it the oldest results are dropped first
+/// (their rows stay, saying "not kept").
+pub const MAX_RESULTS_TOTAL_BYTES: i64 = 200 * 1024 * 1024;
+
 /// The statements that create the table; the ledger's migrations include them.
 pub(crate) const MIGRATION: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_activity (
@@ -464,7 +468,8 @@ pub(crate) fn record_in(
     let result_fingerprint = key
         .filter(|_| sensitive && !keep_result)
         .zip(output_text.as_deref())
-        .map(|(k, text)| fingerprint(k, text));
+        // A different message from the arguments', so equal text in both gives different prints.
+        .map(|(k, text)| fingerprint(k, &format!("result\0{text}")));
     let result_text = if keep_result {
         output_text.as_deref().map(truncate_result)
     } else {
@@ -501,7 +506,23 @@ pub(crate) fn record_in(
         ],
     )?;
     sweep(tx, now_ms)?;
+    if result_text.is_some() {
+        trim_results(tx, MAX_RESULTS_TOTAL_BYTES)?;
+    }
     Ok(())
+}
+
+/// Keeps the newest results whose text adds up to at most `cap` bytes and clears the text of
+/// the older ones.
+fn trim_results(conn: &Connection, cap: i64) -> Result<usize, ActivityError> {
+    Ok(conn.execute(
+        "UPDATE tool_activity SET result_text = NULL WHERE id IN (
+             SELECT id FROM (
+                 SELECT id, SUM(length(CAST(result_text AS BLOB))) OVER (ORDER BY id DESC) AS run
+                 FROM tool_activity WHERE result_text IS NOT NULL)
+             WHERE run > ?1)",
+        [cap],
+    )?)
 }
 
 /// Where `truncate` says it cut.
@@ -1710,6 +1731,32 @@ mod tests {
                 .arguments
                 .is_some()
         );
+    }
+
+    #[test]
+    fn results_past_the_total_cap_lose_their_oldest_text_first() {
+        let c = db();
+        for (i, text) in ["aaaa", "bbbb", "cccc"].iter().enumerate() {
+            c.execute(
+                "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
+                     result, result_text)
+                 VALUES (?1, 'x', 'x', 's', 'Read', 'chat', 'done', ?2)",
+                params![i as i64, text],
+            )
+            .unwrap();
+        }
+        // 12 bytes held; a cap of 8 keeps the newest two.
+        assert_eq!(trim_results(&c, 8).unwrap(), 1);
+        let kept: Vec<Option<String>> = c
+            .prepare("SELECT result_text FROM tool_activity ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, [None, Some("bbbb".into()), Some("cccc".into())]);
+        assert_eq!(trim_results(&c, 8).unwrap(), 0, "nothing more to trim");
+        assert_eq!(trim_results(&c, 0).unwrap(), 2);
     }
 
     #[test]
