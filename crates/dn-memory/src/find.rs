@@ -107,14 +107,17 @@ pub fn search(
             .iter()
             .filter(|e| e.end_line >= h.start_line && e.start_line <= h.end_line)
             .collect();
-        // The messages of the chunk that hold the words; with none (a close meaning), the first.
+        // The messages of the chunk that hold the words. With none, a chunk found by its meaning
+        // alone (there is a vector) gives its first message; without a vector the chunk matched
+        // on something that isn't in a message (the "Person:" and "Almend:" labels the index
+        // holds) or on a message that changed since, and gives nothing.
         let mut chosen: Vec<&Entry> = in_chunk
             .iter()
             .copied()
             .filter(|e| first_match(&e.text, &words).is_some())
             .take(PER_CHUNK)
             .collect();
-        if chosen.is_empty() {
+        if chosen.is_empty() && query_vector.is_some() {
             chosen.extend(in_chunk.first().copied());
         }
         for e in chosen {
@@ -190,6 +193,8 @@ fn fold_char(c: char) -> char {
         .nfd()
         .find(|d| !unicode_normalization::char::is_combining_mark(*d))
         .and_then(|d| d.to_lowercase().next())
+        // A final sigma is a sigma, as in the index and in the page.
+        .map(|d| if d == 'ς' { 'σ' } else { d })
         .unwrap_or(c)
 }
 
@@ -197,11 +202,12 @@ fn fold(text: &str) -> Vec<char> {
     text.chars().map(fold_char).collect()
 }
 
-/// The words of a question, folded: split where the index splits (letters, digits, `_`).
+/// The words of a question, folded: split where the index splits them (anything that isn't a
+/// letter or a digit).
 fn fold_words(query: &str) -> Vec<Vec<char>> {
     let mut out: Vec<Vec<char>> = Vec::new();
     for w in query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .take(32)
     {
@@ -213,13 +219,26 @@ fn fold_words(query: &str) -> Vec<Vec<char>> {
     out
 }
 
-/// The character position of the first place any of `words` occurs in `text`.
+/// The character position of the first word of `text` that is one of `words`. Whole words, as
+/// the index finds them: "art" is not in "party".
 fn first_match(text: &str, words: &[Vec<char>]) -> Option<usize> {
     let folded = fold(text);
-    words
-        .iter()
-        .filter_map(|w| folded.windows(w.len()).position(|x| x == w.as_slice()))
-        .min()
+    let mut at = 0;
+    while at < folded.len() {
+        if !folded[at].is_alphanumeric() {
+            at += 1;
+            continue;
+        }
+        let len = folded[at..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric())
+            .count();
+        if words.iter().any(|w| w.as_slice() == &folded[at..at + len]) {
+            return Some(at);
+        }
+        at += len;
+    }
+    None
 }
 
 /// About [`SNIPPET_CHARS`] characters of `text` around the first match, as one line, cut at
@@ -323,6 +342,40 @@ mod tests {
             m.snippet
         );
         assert!(!m.snippet.contains('\n'));
+    }
+
+    #[test]
+    fn the_labels_in_the_index_are_not_message_text() {
+        let c = db();
+        let a = chat(&c, "Hello", None, false);
+        say(&c, a, "hello there");
+        chats::index_chat(&c, a, None).unwrap();
+        // The index holds "Person: hello there"; no message says "person" or "almend".
+        assert!(search(&c, "person", None).unwrap().messages.is_empty());
+        assert!(search(&c, "almend", None).unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn whole_words_only_so_a_part_of_a_word_is_not_a_hit() {
+        let c = db();
+        let a = chat(&c, "Words", None, false);
+        say(&c, a, "a party on Friday");
+        let art = say(&c, a, "the art of the deal");
+        chats::index_chat(&c, a, None).unwrap();
+        let found = search(&c, "art", None).unwrap();
+        assert_eq!(found.messages.len(), 1);
+        assert_eq!(found.messages[0].message_id, art);
+    }
+
+    #[test]
+    fn a_word_with_an_underscore_is_two_words_as_in_the_index() {
+        let c = db();
+        let a = chat(&c, "Names", None, false);
+        let m = say(&c, a, "call foo bar later");
+        chats::index_chat(&c, a, None).unwrap();
+        let found = search(&c, "foo_bar", None).unwrap();
+        assert_eq!(found.messages.len(), 1);
+        assert_eq!(found.messages[0].message_id, m);
     }
 
     #[test]

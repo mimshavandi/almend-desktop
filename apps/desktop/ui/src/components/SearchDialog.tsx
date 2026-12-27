@@ -83,7 +83,9 @@ export function SearchDialog({
   returnFocusTo,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(0);
+  // The row the arrows are on, by what it is: rows arrive and leave as answers come in, and the
+  // selection stays on the same one.
+  const [selKey, setSelKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Group[]>([]);
   const [found, setFound] = useState<Found | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -100,7 +102,7 @@ export function SearchDialog({
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setSelected(0);
+      setSelKey(null);
       setExpanded([]);
       setFound(null);
     } else {
@@ -201,7 +203,12 @@ export function SearchDialog({
 
   const ws = words(query);
   const last = rows.length - 1;
-  const cur = Math.min(selected, Math.max(last, 0));
+  const keyed = selKey === null ? -1 : rows.findIndex((r) => rowKey(r) === selKey);
+  const cur = keyed >= 0 ? keyed : 0;
+  const select = (i: number) => {
+    const row = rows[i];
+    setSelKey(row === undefined ? null : rowKey(row));
+  };
 
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -226,10 +233,10 @@ export function SearchDialog({
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || rows.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelected(Math.min(cur + 1, last));
+      select(Math.min(cur + 1, last));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelected(Math.max(cur - 1, 0));
+      select(Math.max(cur - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
       choose(rows[cur]);
@@ -240,7 +247,7 @@ export function SearchDialog({
   // is there while messages are being searched or couldn't be, even with no row in it.
   const sections = ORDER.flatMap((group) => {
     const own = rows.flatMap((row, index) => (row.group === group ? [{ row, index }] : []));
-    const note = group === "messages" && own.length === 0 ? (searching ? "searching" : failed ? "failed" : null) : null;
+    const note = group === "messages" && own.length === 0 && searching ? "searching" : null;
     return own.length > 0 || note !== null ? [{ group, rows: own, note }] : [];
   });
   const shown = rows.filter((r) => r.kind !== "more").length;
@@ -296,7 +303,7 @@ export function SearchDialog({
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setSelected(0);
+              setSelKey(null);
               setExpanded([]);
             }}
             onKeyDown={onKeyDown}
@@ -306,13 +313,29 @@ export function SearchDialog({
         <span className="ss-status dn-help" role="status">
           {status}
         </span>
+        {/* Outside the list: a button isn't something a listbox may hold. Titles keep working. */}
+        {failed && (
+          <div className="ss-fail" data-testid="search-failed">
+            <span>Messages couldn't be searched just now.</span>
+            <button
+              type="button"
+              className="dn-link"
+              onClick={() => {
+                setFound(null);
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        )}
         {noResults ? (
           <div className="dn-empty">
             <p className="ss-empty-title">No results for “{q}”</p>
             <p>Search covers titles and names, and the text of your chats and project files.</p>
           </div>
         ) : sections.length === 0 ? (
-          <p className="dn-help ss-none">Type to search your chats, messages and projects.</p>
+          failed ? null : <p className="dn-help ss-none">Type to search your chats, messages and projects.</p>
         ) : (
           <ul className="ss-list" id={listId} role="listbox" aria-label="Results" ref={listRef}>
             {sections.map((sec) => (
@@ -330,7 +353,7 @@ export function SearchDialog({
                       aria-selected={index === cur}
                       aria-label={optionLabel(row)}
                       className={`${index === cur ? "ss-item is-sel" : "ss-item"}${row.kind === "message" || row.kind === "file" ? " ss-two" : ""}`}
-                      onMouseMove={() => setSelected(index)}
+                      onMouseMove={() => select(index)}
                       onClick={() => choose(row)}
                       data-testid="search-result"
                     >
@@ -376,14 +399,6 @@ export function SearchDialog({
                         <i />
                         <i />
                       </span>
-                    </li>
-                  )}
-                  {sec.note === "failed" && (
-                    <li role="presentation" className="ss-fail" data-testid="search-failed">
-                      <span>Messages couldn't be searched just now.</span>
-                      <button type="button" className="dn-link" onClick={() => setAttempt((n) => n + 1)}>
-                        Try again
-                      </button>
                     </li>
                   )}
                 </ul>

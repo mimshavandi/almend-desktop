@@ -30,6 +30,21 @@ describe("markWords", () => {
     expect(set.has(FOUND_HIGHLIGHT)).toBe(false);
   });
 
+  it("marks every place a word occurs, and none in a button's label", () => {
+    const set = new Map<string, unknown>();
+    g.CSS = { highlights: { set: (k: string, v: unknown) => set.set(k, v), delete: (k: string) => set.delete(k) } };
+    g.Highlight = class {
+      ranges: Range[];
+      constructor(...r: Range[]) {
+        this.ranges = r;
+      }
+    };
+    document.body.innerHTML = "<article><p>copy one, Copy two, COPY three</p><button>Copy</button></article>";
+    markWords(document.querySelector("article") as HTMLElement, ["copy"]);
+    const made = set.get(FOUND_HIGHLIGHT) as { ranges: Range[] };
+    expect(made.ranges.map((r) => r.toString())).toEqual(["copy", "Copy", "COPY"]);
+  });
+
   it("marks nothing where the browser has no highlight registry, and for no words", () => {
     document.body.innerHTML = "<article>tomato</article>";
     const article = document.querySelector("article") as HTMLElement;

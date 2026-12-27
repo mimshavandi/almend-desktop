@@ -325,6 +325,34 @@ describe("SearchDialog", () => {
       expect(screen.queryByTestId("search-failed")).toBeNull();
     });
 
+    it("shows that Try again is working, and the notice is not inside the list", async () => {
+      const c = control();
+      const { input } = setup([chat("c1", "Tomato plan")], [], c.search);
+      type(input, "tomato");
+      await settle();
+      await reply(c.answer[0]!, new Error("x"));
+      expect(within(screen.getByRole("listbox")).queryByTestId("search-failed")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(screen.queryByTestId("search-failed")).toBeNull();
+      expect(screen.getByRole("status").textContent).toBe("Searching messages…");
+      await settle();
+      await reply(c.answer[1]!, new Error("again"));
+      expect(screen.getByTestId("search-failed")).toBeTruthy();
+    });
+
+    it("keeps the arrows on the same row when an answer adds rows above it", async () => {
+      const c = control();
+      const { input, opened } = setup([chat("c1", "Tomato plan")], [project("p1", "Tomato trials", 2)], c.search);
+      type(input, "tomato");
+      await settle();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(screen.getAllByRole("option")[1]!.getAttribute("aria-selected")).toBe("true");
+      await reply(c.answer[0]!, { messages: [hit("m1", "a tomato"), hit("m2", "tomato again")], files: [], meanings: false });
+      expect(screen.getByRole("option", { name: /Tomato trials/ }).getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(opened).toEqual(["project p1"]);
+    });
+
     it("says so when only the messages failed and no title matched", async () => {
       const c = control();
       const { input } = setup([], [], c.search);

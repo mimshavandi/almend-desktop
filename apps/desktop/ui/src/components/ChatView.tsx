@@ -448,8 +448,11 @@ export function ChatView(p: Props) {
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();
+    // Esc, and the keys that scroll the messages (not while typing somewhere).
+    const SCROLLS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") clear();
+      const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+      if (e.key === "Escape" || (SCROLLS.has(e.key) && !typing)) clear();
     };
     list.addEventListener("wheel", clear, { passive: true });
     list.addEventListener("touchmove", clear, { passive: true });
@@ -718,6 +721,10 @@ export function ChatView(p: Props) {
             </InlineMessage>
           )}
         </div>
+        {/* There before its text, so a screen reader announces the change. */}
+        <span className="dn-visually-hidden" role="status">
+          {found !== null && foundShown ? "Showing the message found by search" : ""}
+        </span>
         {found !== null && foundShown && (
           <div className="found-pill-wrap">
             <span className="found-pill" data-testid="found-pill">
@@ -726,9 +733,6 @@ export function ChatView(p: Props) {
               <IconButton label="Clear highlight" onClick={() => p.onFoundClear?.()}>
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
-            </span>
-            <span className="dn-visually-hidden" role="status">
-              Showing the message found by search
             </span>
           </div>
         )}
@@ -1132,7 +1136,7 @@ export function Message({
   );
   const text = raw;
   const fix = m.role === "user" ? parseFixMessage(text) : null;
-  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} id={m.id} />;
   if (m.role === "user") {
     if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
@@ -1511,13 +1515,13 @@ function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCa
  * A message the app sent to have the model repair an artifact: one line, with the report folded
  * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
  */
-function FixRow({ fix }: { fix: FixMessage }) {
+function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
   const label =
     fix.auto !== null
       ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
       : `Asked to fix ${fix.what} error`;
   return (
-    <article className="msg msg-user" aria-label="You" data-testid="message-user">
+    <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
         <div className="fixrow-line">
           <Wrench {...ICON} aria-hidden="true" />
