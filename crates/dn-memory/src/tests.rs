@@ -17,6 +17,7 @@ fn msg(id: &str, conv: &str) -> Source {
         conversation_id: Some(conv.into()),
         title: "Trip to Lisbon".into(),
         at: 1,
+        quote: None,
     }
 }
 

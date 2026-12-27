@@ -242,8 +242,8 @@ test.describe("every v1 type renders", () => {
   test("mermaid", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "Mermaid" }).click();
-    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
-    await expect(frame(page).locator("#root svg")).toContainText("Sandbox frame");
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toContainText(/Sandbox\s*frame/);
   });
 
   test("mermaid syntax error is reported", async ({ page }) => {
@@ -256,7 +256,7 @@ test.describe("every v1 type renders", () => {
     await openDemo(page);
     for (const c of ["```mermaid\ngraph TD\n  A --> B\n```", "mermaid graph LR\n  A --> B"]) {
       await page.evaluate((src) => window.dnDemo.show({ kind: "mermaid" }, src), c);
-      await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+      await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId("artifact-issues")).toBeHidden();
     }
   });
@@ -266,7 +266,7 @@ test.describe("every v1 type renders", () => {
     const stored =
       "graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        B -->|Learns from| C";
     await page.evaluate((c) => window.dnDemo.show({ kind: "mermaid" }, c), stored);
-    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("artifact-issues")).toBeHidden();
   });
 
@@ -280,7 +280,7 @@ test.describe("every v1 type renders", () => {
   test("svg", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "SVG" }).click();
-    await expect(frame(page).locator("svg text")).toHaveText("sandboxed");
+    await expect(frame(page).locator(".dn-vw-stage svg text")).toHaveText("sandboxed");
   });
 
   test("code is escaped, not executed", async ({ page }) => {

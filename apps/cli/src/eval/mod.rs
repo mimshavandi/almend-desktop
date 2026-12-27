@@ -39,6 +39,7 @@ mod references;
 mod roles;
 mod roles_run;
 mod speed;
+mod stream_log;
 mod tools;
 
 use crate::LoadArgs;
