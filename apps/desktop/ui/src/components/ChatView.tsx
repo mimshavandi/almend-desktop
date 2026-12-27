@@ -569,7 +569,7 @@ export function ChatView(p: Props) {
               <InlineMessage
                 tone="warning"
                 action={
-                  <Button size="sm" onClick={p.onConnect}>
+                  <Button size="sm" onClick={p.onChooseModel ?? p.onConnect}>
                     Choose a model
                   </Button>
                 }
@@ -828,7 +828,7 @@ export function ChatView(p: Props) {
               <ArrowUp {...ICON} aria-hidden="true" />
             </IconButton>
           ) : (
-            <Button ref={connectRef} variant="primary" size="sm" onClick={p.onConnect}>
+            <Button ref={connectRef} variant="primary" size="sm" onClick={choose ? (p.onChooseModel ?? p.onConnect) : p.onConnect}>
               {choose ? "Choose a model" : "Connect a model"}
             </Button>
           )}

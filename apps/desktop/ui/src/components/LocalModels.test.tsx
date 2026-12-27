@@ -94,7 +94,7 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await screen.findByText("Qwen3 8B removed (5.0 GB)");
     expect(calls).toEqual(["remove qwen3-8b"]);
     expect(changed).toBe(1);
-    // The row says so and offers Undo too; Remove and Set as default are gone meanwhile.
+    // The row says so and offers Undo too; Remove is gone meanwhile.
     expect(await screen.findByText("Removed. The file is deleted in a few seconds.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Remove Qwen3 8B/ })).toBeNull();
     // The toast's Undo (the row's is "Undo removing Qwen3 8B").
@@ -234,6 +234,24 @@ describe("On this device: the download controls are icon buttons on the progress
     const dl = await screen.findByRole("button", { name: "Download model" });
     expect(dl.textContent).toContain("Download model");
     expect(screen.queryByTestId("dl-strip")).toBeNull();
+  });
+
+  it("the built-in search model is a plain row: what it is for, no Recommended chip, Download only while it is missing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, recommended: false });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByText("Recommended")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" }).textContent).toBe("Download");
+    expect(screen.queryByRole("button", { name: "Download model" })).toBeNull();
+  });
+
+  it("the built-in search model after the download has no Download or Retry", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Download|Retry)/ })).toBeNull();
   });
 
   it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
