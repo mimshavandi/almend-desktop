@@ -73,7 +73,7 @@ export function typeLabel(t: ArtifactType): string {
     case "react":
       return "React";
     case "svg":
-      return "SVG";
+      return "Drawing (SVG)";
     case "mermaid":
       return "Diagram";
     case "markdown":

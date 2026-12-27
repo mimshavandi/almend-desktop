@@ -284,6 +284,7 @@
     "allow-knowledge-status",
     "allow-knowledge-download",
     "allow-knowledge-skip-setup",
+    "allow-search-messages",
     "allow-artifact-child-open",
     "allow-artifact-child-render",
     "allow-artifact-child-bounds",

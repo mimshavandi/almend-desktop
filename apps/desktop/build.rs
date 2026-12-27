@@ -298,6 +298,8 @@ const COMMANDS: &[&str] = &[
     "knowledge_status",
     "knowledge_download",
     "knowledge_skip_setup",
+    // Search over message text and project files (#1718).
+    "search_messages",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",

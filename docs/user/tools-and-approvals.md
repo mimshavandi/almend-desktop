@@ -136,7 +136,7 @@ A folder that holds one of these places (say `~/.config`) is allowed, and the pr
 
 ## Activity
 
-In Settings, the Activity card below Privacy lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
+**Settings › Activity** lists what your tools did, newest first, grouped by day: when, which tool and service, the chat that asked, and whether it worked. Reads are listed too. A row is one line (**Compact**, the default; **Comfortable** shows who asked and how it was allowed on the row too). The arrow on a row opens it: when, who asked, how it was allowed, and what the tool was given, with **Copy** and **Show all** for a long one. A refused or failed call says why. Above the list, a few totals and the tools you use most.
 
 - It is kept on this computer for 90 days, then dropped. A deleted chat takes its entries with it, and **Delete activity** removes all of them.
 - The text a tool returned is never kept. Secrets are removed from what it was given: the values its tool server knows, anything shaped like a known key or token (for example a GitHub or Stripe key), a password in a web address, an `Authorization` header or `Bearer` token, `name=value` pairs for names such as `api_key`, `token`, `secret` and `password` (a value of fewer than four characters is kept), and anything under an argument named like a password or token. A secret in a shape we don't recognise can still be kept, so don't paste one into a chat.
