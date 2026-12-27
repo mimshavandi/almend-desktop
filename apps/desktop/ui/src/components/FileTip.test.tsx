@@ -62,10 +62,9 @@ describe("FileTip in a menu row", () => {
     expect((await screen.findByRole("tooltip")).textContent).toContain("File size");
   });
 
-  it("does not open a row's tooltip because the pointer moved over it, and Esc closes the tooltip before the menu", async () => {
-    const onMenuKey = vi.fn();
+  it("does not open a row's tooltip because the pointer moved over it, only because the keyboard moved to it", async () => {
     render(
-      <div role="menu" onKeyDown={onMenuKey}>
+      <div role="menu">
         <div role="menuitemradio" aria-checked="false" tabIndex={0} aria-describedby="t4" data-testid="row">
           Qwen3 30B A3B
           <FileTip kind="menu" id="t4" label="" details={details} />
@@ -78,12 +77,9 @@ describe("FileTip in a menu row", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(screen.queryByRole("tooltip")).toBeNull();
     row.blur();
-    // The arrow keys then open it, and Esc closes only the tooltip.
     fireEvent.keyDown(row, { key: "ArrowDown" });
     row.focus();
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    fireEvent.keyDown(document.activeElement ?? row, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("opens the row's tooltip after the keyboard rests on the row for a moment", async () => {

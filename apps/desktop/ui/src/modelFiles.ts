@@ -48,7 +48,8 @@ function gigabytes(bytes: number): string {
 export function plainLabels(files: FileCopy[]): Map<string, string> {
   const out = new Map<string, string>();
   const groups = new Map<string, FileCopy[]>();
-  for (const f of files) groups.set(f.group, [...(groups.get(f.group) ?? []), f]);
+  // A size that isn't known (0) is not a size: such a file is left out of the comparison.
+  for (const f of files.filter((x) => x.size > 0)) groups.set(f.group, [...(groups.get(f.group) ?? []), f]);
   for (const copies of groups.values()) {
     if (copies.length < 2) continue;
     const sorted = [...copies].sort((a, b) => b.size - a.size || rank(a.quant) - rank(b.quant) || a.id.localeCompare(b.id));
@@ -71,7 +72,8 @@ export function plainLabels(files: FileCopy[]): Map<string, string> {
 
 /** The size of a file against the largest copy of its model, for the sentence that ends the details; `null` for a lone copy. */
 export function compareSentence(file: FileCopy, files: FileCopy[]): string | null {
-  const copies = files.filter((f) => f.group === file.group);
+  if (file.size <= 0) return null;
+  const copies = files.filter((f) => f.group === file.group && f.size > 0);
   if (copies.length < 2) return null;
   const best = [...copies].sort((a, b) => b.size - a.size || rank(a.quant) - rank(b.quant) || a.id.localeCompare(b.id))[0]!;
   if (best.id === file.id) return "The largest copy of this model here.";
@@ -143,8 +145,8 @@ export function fileDetails(o: {
     const words = describeQuant(o.quant);
     lines.push(["Format", `GGUF · ${o.quant}${words === null ? "" : ` (${words})`}`]);
   }
-  if (o.paramsB !== null && o.paramsB > 0) lines.push(["Bits per weight", ((o.size * 8) / (o.paramsB * GB)).toFixed(1)]);
-  lines.push(["File size", `${(o.size / GB).toFixed(1)} GB`]);
+  if (o.size > 0 && o.paramsB !== null && o.paramsB > 0) lines.push(["Bits per weight", ((o.size * 8) / (o.paramsB * GB)).toFixed(1)]);
+  if (o.size > 0) lines.push(["File size", `${(o.size / GB).toFixed(1)} GB`]);
   if (o.fit !== null && o.fit.need_bytes > 0) {
     lines.push(["Memory needed", `about ${memoryGB(o.fit.need_bytes)} (with a ${o.fit.n_ctx.toLocaleString("en-US")}-token chat)`]);
   }

@@ -193,6 +193,25 @@ describe("the picker by maker", () => {
     expect(onPick).toHaveBeenCalledWith("remote:groq:llama-3.3-70b-versatile");
   });
 
+  it("shows a file's details after the arrow keys rest on its row, and Esc closes the details before the menu", async () => {
+    picker();
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const qwen = within(menu).getByRole("menuitem", { name: /^Qwen,/ });
+    qwen.focus();
+    fireEvent.keyDown(qwen, { key: "ArrowRight" });
+    const sub = await screen.findByRole("menu", { name: /^Qwen,/ });
+    const row = within(sub).getAllByRole("menuitemradio")[1]!;
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    row.focus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const tip = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(tip.textContent).toContain("GGUF · IQ4_XS");
+    fireEvent.keyDown(document.activeElement ?? row, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    // The menu is still there; the next Esc is the menu's.
+    expect(screen.getByRole("menu", { name: /^Model for this chat/ })).toBeTruthy();
+  });
+
   it("checks this chat's model inside its maker", async () => {
     picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });

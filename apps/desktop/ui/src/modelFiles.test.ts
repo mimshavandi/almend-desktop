@@ -39,6 +39,15 @@ describe("plainLabels", () => {
     expect(l.get("z")).toBe("About the same size");
   });
 
+  it("leaves a file whose size isn't known (0) out of the comparison", () => {
+    const l = plainLabels([f("a", "m", "Q4_K_M", 4), f("b", "m", "Q8_0", 0)]);
+    expect(l.size).toBe(0);
+    const three = plainLabels([f("a", "m", "Q8_0", 8), f("b", "m", "Q4_K_M", 4), f("z", "m", "Q2_K", 0)]);
+    expect(three.get("a")).toBe("Best quality");
+    expect(three.get("b")).toBe("Smaller · uses about 4 GB less memory");
+    expect(three.has("z")).toBe(false);
+  });
+
   it("says nothing when the copies are one format at one size (the same file from two uploaders)", () => {
     expect(plainLabels([f("a", "m", "Q4_K_M", 18.6), f("b", "m", "Q4_K_M", 18.6)]).size).toBe(0);
   });
@@ -107,6 +116,13 @@ describe("fileDetails", () => {
       ["Memory needed", "about 21 GB (with a 4,096-token chat)"],
       ["Runs on", "Graphics, Apple M3 Max (shared memory)"],
     ]);
+  });
+
+  it("has no size line, and no comparison, for a file whose size isn't known", () => {
+    const files = [f("a", "m", "Q4_K_M", 4), f("z", "m", "Q8_0", 0)];
+    const d = fileDetails({ name: "x", quant: "Q8_0", size: 0, paramsB: 8, fit: null, compute: null, compare: compareSentence(files[1]!, files) });
+    expect(d.lines.map(([k]) => k)).toEqual(["Format"]);
+    expect(d.compare).toBeNull();
   });
 
   it("leaves out a line it has no number for instead of guessing", () => {
