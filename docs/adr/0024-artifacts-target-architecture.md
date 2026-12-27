@@ -1106,9 +1106,9 @@ The match error now lists the matching lines, so a call that fails on ambiguity 
 The stored versions, the pane, rollback, the 24,000-character write limit, the write size message and every type's rules. Whole-artifact undo still works through versions.
 
 
-## Amendment G (proposed, 2026-12-27): Slides as a presentation editor, with present mode
+## Amendment G (accepted, 2026-12-27): Slides as a presentation editor, with present mode
 
-**Issue:** #1743. **Changes:** rollout step A6 and the Slides lines of A.2, A.7 and A.13. A's other decisions for Slides stay: the typed model, fixed layouts with no free positioning, fixed themes, `.pptx` from Rust, PDF and images from the engine, and the patch ops.
+**Status:** Accepted (2026-12-27). **Issue:** #1743. **Changes:** rollout step A6 and the Slides lines of A.2, A.7 and A.13. A's other decisions for Slides stay: the typed model, fixed layouts with no free positioning, fixed themes, `.pptx` from Rust, PDF and images from the engine, and the patch ops.
 
 ### G.1 Why
 
@@ -1164,18 +1164,51 @@ This replaces A.7's "form-based editor" for Slides. The rest of A.7 holds: the w
 
 ### G.5 Themes
 
-Six themes to start, each a fixed background and foreground pair, an accent, a title font role and a body font role:
+Twelve themes. Each is a fixed background and text pair, a muted text colour, an accent, a title font and a body font (G.5a):
 
-| Theme | Look |
-| --- | --- |
-| `paper` (default) | White, near-black text, the app's indigo accent; sans titles |
-| `ink` | Near-black, light text, soft indigo accent; sans titles |
-| `editorial` | Warm off-white, brown-black text, terracotta accent; serif titles |
-| `forest` | Deep green, pale text, mint accent; sans titles |
-| `signal` | White, black text, heavy titles, orange accent |
-| `mist` | Pale blue-grey, navy text, blue accent; sans titles |
+| Theme | Background | Text | Muted | Accent | Titles / body | Contrast: text / muted / accent |
+| --- | --- | --- | --- | --- | --- | --- |
+| `paper` (default) | #FFFFFF | #16161D | #4B4B58 | #5658DD | Inter / Inter | 18.0 / 8.6 / 5.5 |
+| `ink` | #111115 | #EDEDF2 | #B6B6C2 | #A1AAEF | Inter / Inter | 16.1 / 9.4 / 8.5 |
+| `editorial` | #F7F3EC | #2B2118 | #5C4A3C | #A3461F | Source Serif 4 / Inter | 14.2 / 7.6 / 5.5 |
+| `forest` | #0F2A22 | #E8F1EC | #A9C4B8 | #4DEABE | Space Grotesk / Inter | 13.3 / 8.2 / 10.1 |
+| `signal` | #FFFFFF | #0B0B0F | #3D3D46 | #C2410C | Inter, heavy / Inter | 19.6 / 10.8 / 5.2 |
+| `mist` | #EEF1F6 | #14213D | #44506A | #2B5FC7 | IBM Plex Sans / IBM Plex Sans | 14.1 / 7.1 / 5.2 |
+| `ledger` | #FBFAF7 | #1C2430 | #4A5463 | #0F6E6E | IBM Plex Serif / IBM Plex Sans | 15.0 / 7.3 / 5.8 |
+| `bloom` | #FFF4F1 | #3A1E2B | #6B4553 | #B3264F | Fraunces / Atkinson Hyperlegible Next | 13.9 / 7.5 / 5.9 |
+| `midnight` | #0B1020 | #E6EAF5 | #A9B1C7 | #FFC857 | Space Grotesk / Inter | 15.7 / 8.8 / 12.3 |
+| `terminal` | #0E1311 | #D8F3E3 | #9DBFAC | #5BE49B | JetBrains Mono / Inter | 15.9 / 9.4 / 11.6 |
+| `clear` | #FFFFFF | #111111 | #3B3B3B | #0055CC | Atkinson Hyperlegible Next, larger / the same | 18.9 / 11.2 / 6.6 |
+| `plum` | #1A1226 | #F1EAF7 | #C3B5D1 | #E7A6FF | Fraunces / Inter | 15.4 / 9.4 / 9.8 |
 
-A build test checks every text pair in every theme at 4.5:1, and 3:1 for large text (A.3). Each theme also maps to a `.pptx` theme (`theme1.xml`'s colours and fonts), so changing the theme in PowerPoint keeps working. The fonts are bundled (question 6), so the screen, the PDF and the images match. A `.pptx` names its fonts rather than carrying them, so it falls back to Calibri and Georgia on a computer without them.
+- **Contrast:** every pair is at least 4.5:1 by the WCAG formula. A build test keeps it so (A.3), and fails on a new theme that doesn't meet it.
+- **`clear`** is for reading at a distance and for low vision: the hyperlegible font, body text a step larger, and at most 5 bullets in its checks.
+- **`.pptx`:** each theme maps to `theme1.xml`'s colours and fonts, so changing the theme in PowerPoint keeps working.
+- **Adding a theme** later is a new name in the fixed set with its contrast test; documents don't change.
+
+### G.5a Fonts
+
+Eight open font families, shipped inside the app and never fetched from a font service, so the screen, the PDF and the images look the same on every computer:
+
+| Family | Role | Licence | Version | Files shipped (WOFF2) | Size |
+| --- | --- | --- | --- | --- | --- |
+| Inter | sans, the default | SIL OFL 1.1 | 4.001 | variable weight 100–900: Latin, Latin italic, Latin Extended | 174 KB |
+| Source Serif 4 | serif | SIL OFL 1.1 | 4.004 | variable 200–900: the same three | 139 KB |
+| IBM Plex Sans | sans | SIL OFL 1.1, Reserved Font Name "Plex" | 3.201 | variable 100–700: the same three | 123 KB |
+| IBM Plex Serif | serif | SIL OFL 1.1, Reserved Font Name "Plex" | 2.6 | 400 and 600, upright and italic, Latin; Latin Extended upright | 107 KB |
+| Fraunces | display serif | SIL OFL 1.1 | 1.000 | variable 100–900: the same three | 107 KB |
+| Space Grotesk | display sans | SIL OFL 1.1 | 2.000 | variable 300–700: Latin and Latin Extended (it has no italic) | 39 KB |
+| Atkinson Hyperlegible Next | legible sans | SIL OFL 1.1 | 2.001 | variable 200–800: the same three | 86 KB |
+| JetBrains Mono | monospace | SIL OFL 1.1 | 2.211 | variable 100–800: the same three | 90 KB |
+
+About 865 KB in all (WOFF2 is already compressed). Each upstream repository states OFL-1.1 (checked 2026-12-27): `rsms/inter`, `adobe-fonts/source-serif`, `IBM/plex`, `undercasetype/Fraunces`, `floriankarsten/space-grotesk`, `googlefonts/atkinson-hyperlegible-next` and `JetBrains/JetBrainsMono`. Each file's own name table carries its family's copyright line and version, read from the files above.
+
+- **Source:** the Fontsource npm packages (`@fontsource-variable/*` and `@fontsource/ibm-plex-serif`, 6.0.0). They carry the upstream files and each family's licence text with its copyright line, and are pinned and locked like the sandbox's other libraries.
+- **Licence in the app:** OFL-1.1 is accepted for these eight packages only, as a scoped exception, the way `licenses-extra.json` scopes other exceptions. Each family's licence text appears in Settings › About › Open-source licences, as every bundled library's does.
+- **The files ship unmodified:** no re-subsetting, renaming or conversion. IBM Plex has a Reserved Font Name, which the OFL forbids on a modified version, so this matters for it in particular.
+- **Loading:** the typed frame's CSP allows fonts only from `data:` and `blob:` (G.3). The host passes in the deck's theme's two families, about 250 KB at most, never all eight. The export webview does the same.
+- **In a `.pptx`** the theme names its fonts with a fallback: Inter, IBM Plex Sans, Space Grotesk and Atkinson Hyperlegible Next fall back to Calibri; Source Serif 4, IBM Plex Serif and Fraunces to Georgia; JetBrains Mono to Consolas. A `.pptx` names fonts rather than carrying them (A.10), so a computer without them shows the fallback.
+- **Scripts beyond Latin** use the system's fonts, as B.9 says: the theme's colours stay and only the font changes.
 
 ### G.6 Present mode and the presenter view
 
@@ -1205,9 +1238,9 @@ All three can cover all slides, the current slide or a range. They go through th
 
 | Option | For | Against | Verdict |
 | --- | --- | --- | --- |
-| **A. Our renderer, editing in place, present mode in a host window, Rust `.pptx`** | One component for every view; editing works with the DOM; no new libraries; the Node can make `.pptx` | Our code to write: layouts, sort, undo and the `.pptx` writer with charts | **Recommended** |
+| **A. Our renderer, editing in place, present mode in a host window, Rust `.pptx`** | One component for every view; editing works with the DOM; no new code libraries; the Node can make `.pptx` | Our code to write: layouts, sort, undo and the `.pptx` writer with charts | **Chosen** |
 | B. reveal.js as the stage | Proven keys, scaling and print | Speaker view, full screen and editing all fight the sandbox; a `<style>` element and its own DOM | Runner-up for the stage only |
-| C. A's form-based editor | Least code | Not what people expect from a presentation editor; the owner asked for more | Superseded by A |
+| C. A's form-based editor | Least code | Not what people expect from a presentation editor | Superseded by A |
 | D. PptxGenJS for `.pptx` | Masters, placeholders, notes and charts already written | Quiet since 2025-06; bytes from a webview; no `.pptx` on the Node | Kept as option B (A.12) |
 | E. Slidev or Marp | Popular authoring tools | Build-time Vue and Vite, or Markdown with no layouts; neither runs in our frame | Not chosen; possible imports later |
 
@@ -1215,7 +1248,7 @@ All three can cover all slides, the current slide or a range. They go through th
 
 A6 becomes four steps, each behind its own screens:
 
-1. **G1:** the format, the validator, the renderer in the pane (read-only), the six themes, the guide and the routing, and the eval cases. Models stop writing React decks from this step.
+1. **G1:** the format, the validator, the renderer in the pane (read-only), the twelve themes and the eight fonts, the guide and the routing, and the eval cases. Models stop writing React decks from this step.
 2. **G2:** editing (text in place, the strip, the sorter, the pickers, notes, undo), with the working draft (A.7).
 3. **G3:** present mode and the presenter view.
 4. **G4:** export: `.pptx`, PDF and images. PDF and images use the engine path A1 builds; `.pptx` needs the `dn-office` crate, which the Sheets step starts.
@@ -1227,16 +1260,16 @@ A6 becomes four steps, each behind its own screens:
 - **The `.pptx` writer** writes only what the schema holds: no macros, no external links, no OLE. Its output is checked in CI with python-pptx and OOXML-Validator (A.10a).
 - No new network access: nothing in this amendment fetches.
 
-### G.12 Questions for the owner, with recommended answers
+### G.12 Questions and answers (accepted 2026-12-27)
 
-1. **Edit slides in place (type on the slide, drag to reorder, a sorter, pickers, undo) instead of A.7's form?** Recommended: yes, with no free positioning, as A decided.
-2. **Present mode in a host window on a chosen display, with a presenter view in the app (notes, timer, next slide)?** Recommended: yes.
-3. **Keep `.pptx` in Rust (A.4) rather than PptxGenJS?** Recommended: yes, for the reasons in G.7.
-4. **Plain text in this version (no bold, italic or links inside bullets)?** Recommended: yes. Formatted text can come later through Tiptap, which Docs already uses.
-5. **Six themes to start (G.5), not eight?** Recommended: yes; more can be added later without a format change.
-6. **Bundle Inter and Source Serif 4 (both SIL Open Font License 1.1) as the themes' fonts?** Recommended: yes. Without them, the screen, the PDF and the images change with the computer's fonts.
-7. **Our own drag and undo instead of a library?** Recommended: yes. `@dnd-kit` is the fallback.
-8. **Route every new deck to `slides` and leave existing React decks alone?** Recommended: yes.
-9. **Rollout G1 to G4 as in G.10?** Recommended: yes.
+1. **Edit slides in place (type on the slide, drag to reorder, a sorter, pickers, undo) instead of A.7's form?** Accepted: yes, with no free positioning, as A decided.
+2. **Present mode in a host window on a chosen display, with a presenter view in the app (notes, timer, next slide)?** Accepted: yes.
+3. **Keep `.pptx` in Rust (A.4) rather than PptxGenJS?** Accepted: yes, for the reasons in G.7.
+4. **Plain text in this version (no bold, italic or links inside bullets)?** Accepted: yes. Formatted text can come later through Tiptap, which Docs already uses.
+5. **Six themes to start (G.5), not eight?** Accepted with more: twelve themes (G.5).
+6. **Bundle Inter and Source Serif 4 (both SIL Open Font License 1.1) as the themes' fonts?** Accepted with more: eight open families (G.5a).
+7. **Our own drag and undo instead of a library?** Accepted: yes. `@dnd-kit` is the fallback.
+8. **Route every new deck to `slides` and leave existing React decks alone?** Accepted: yes.
+9. **Rollout G1 to G4 as in G.10?** Accepted: yes.
 
-Screens for each step are in the Design System entry **SlidesEditor** (the deck in the pane, editing a slide, the sorter, present mode with the presenter view, the export dialog and three themes, each in light and dark).
+Screens for each step are in the Design System entry **SlidesEditor** (the deck in the pane, editing a slide, the sorter, present mode with the presenter view, the export dialog and the themes, each in light and dark), with a card that shows all twelve themes in their fonts.
