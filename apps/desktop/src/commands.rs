@@ -1353,6 +1353,9 @@ pub struct ActivityRow {
     pub entry: dn_tools::activity::Entry,
     /// The chat's title when the caller was a chat that still exists.
     pub chat_title: Option<String>,
+    /// The caller was an incognito chat: its rows go when the chat is left, and an export
+    /// never carries them.
+    pub incognito: bool,
 }
 
 fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
@@ -1371,12 +1374,36 @@ fn with_chat_ids(
     filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
         Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
             .into_iter()
-            .filter(|c| c.title.to_lowercase().contains(&t))
+            .filter(|c| !c.incognito && c.title.to_lowercase().contains(&t))
             .map(|c| c.id.to_string())
             .collect(),
         _ => Vec::new(),
     };
     Ok(filter)
+}
+
+/// `Some(true)` when the caller was an incognito chat, also one in the trash waiting for its
+/// purge; `None` when it was a chat that has no row at all, or the lookup failed.
+fn incognito_state(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Option<bool> {
+    match who {
+        dn_tools::activity::Who::Chat { id: Some(id) } => {
+            let id = serde_json::from_value::<Id>(serde_json::Value::String(id.clone())).ok()?;
+            store::is_incognito_chat(db, id).ok()
+        }
+        _ => Some(false),
+    }
+}
+
+/// For the list's label.
+fn chat_is_incognito(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    incognito_state(db, who) == Some(true)
+}
+
+/// An export carries a chat's call only when the chat is known not to be incognito: one whose
+/// row is gone, or can't be read, may be an incognito chat whose purge didn't finish, so its
+/// rows stay out.
+fn exportable(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    incognito_state(db, who) == Some(false)
 }
 
 /// The chat's title when the caller was a chat that still exists.
@@ -1413,7 +1440,12 @@ pub async fn list_activity(
             .into_iter()
             .map(|entry| {
                 let chat_title = chat_title_of(&db, &entry.who);
-                ActivityRow { entry, chat_title }
+                let incognito = chat_is_incognito(&db, &entry.who);
+                ActivityRow {
+                    entry,
+                    chat_title,
+                    incognito,
+                }
             })
             .collect();
         Ok(ActivityView {
@@ -1445,7 +1477,7 @@ pub async fn export_activity(
             .map_err(activity_error)?;
         let db = s.db()?;
         let mut text = String::new();
-        for e in &rows {
+        for e in rows.iter().filter(|e| exportable(&db, &e.who)) {
             text.push_str(&crate::activity_export::line(
                 e,
                 chat_title_of(&db, &e.who).as_deref(),
@@ -2624,6 +2656,31 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_export_keeps_out_incognito_chats_trashed_ones_and_chats_whose_row_is_gone() {
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        let open = store::create_conversation_with(c, "open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "hidden", None, true).unwrap();
+        let trashed = store::create_conversation_with(c, "trashed", None, true).unwrap();
+        store::delete_conversation(c, trashed.id).unwrap();
+        let chat = |id: String| dn_tools::activity::Who::Chat { id: Some(id) };
+        assert!(super::exportable(c, &chat(open.id.to_string())));
+        assert!(!super::exportable(c, &chat(hidden.id.to_string())));
+        assert!(super::chat_is_incognito(c, &chat(hidden.id.to_string())));
+        // In the trash and waiting for its purge: still incognito.
+        assert!(!super::exportable(c, &chat(trashed.id.to_string())));
+        assert!(super::chat_is_incognito(c, &chat(trashed.id.to_string())));
+        // No row at all (a purge that didn't finish): kept out, but not labelled.
+        assert!(!super::exportable(c, &chat(Id::new().to_string())));
+        assert!(!super::chat_is_incognito(c, &chat(Id::new().to_string())));
+        // A chat with no id: nothing to hide.
+        assert!(super::exportable(
+            c,
+            &dn_tools::activity::Who::Chat { id: None }
+        ));
+    }
+
     #[test]
     fn a_gemini_key_needs_a_region_first() {
         use crate::settings::Settings;

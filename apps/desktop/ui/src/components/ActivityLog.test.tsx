@@ -36,6 +36,7 @@ function row(over: Partial<ActivityRow>): ActivityRow {
     confirmed: false,
     answered_at_ms: null,
     chat_title: "Planning",
+    incognito: false,
     ...over,
   };
 }
@@ -470,5 +471,11 @@ describe("ActivityLog, compact rows (#1687)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
     const region = screen.getByRole("region", { name: "Input, full text" });
     expect(region.tabIndex).toBe(0);
+  });
+
+  it("labels an incognito chat's call, and doesn't name the chat", async () => {
+    render(<ActivityLog now={() => NOW} api={api({ entries: [row({ id: 7, incognito: true })] })} />);
+    expect(await screen.findByText(/Incognito · removed when you leave the chat/)).toBeTruthy();
+    expect(screen.queryByText("Planning")).toBeNull();
   });
 });

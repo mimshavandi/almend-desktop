@@ -33,6 +33,8 @@ const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning
 const NO_FILTER: ActivityFilter = { who_kind: null, outcome: null, text: null, before_id: null };
 
 /** What the Node sent is isolated (<bdi>), so a right-to-left override in it can't reorder our words. */
+const INCOGNITO_NOTE = "Incognito · removed when you leave the chat";
+
 function B({ children }: { children: ReactNode }) {
   return <bdi>{children}</bdi>;
 }
@@ -60,6 +62,7 @@ function whoLabel(r: ActivityRow, node: string | null): ReactNode {
       </>
     );
   }
+  if (r.incognito) return INCOGNITO_NOTE;
   return r.chat_title === null ? "Chat" : `Chat · ${r.chat_title}`;
 }
 
@@ -451,7 +454,13 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
             <b>{r.title}</b>
             <span>
               {service(r)}
-              {compact && r.chat_title !== null && (
+              {compact && r.incognito && (
+                <>
+                  {" · "}
+                  {INCOGNITO_NOTE}
+                </>
+              )}
+              {compact && !r.incognito && r.chat_title !== null && (
                 <>
                   {" · "}
                   <B>{r.chat_title}</B>

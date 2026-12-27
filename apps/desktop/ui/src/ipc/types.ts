@@ -2082,6 +2082,8 @@ export interface ActivityRow {
   /** When they answered (ms). */
   answered_at_ms: number | null;
   chat_title: string | null;
+  /** The caller was an incognito chat: removed when the chat is left, never exported. */
+  incognito: boolean;
 }
 
 export interface ActivityFilter {
