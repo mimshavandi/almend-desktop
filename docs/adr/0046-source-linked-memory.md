@@ -1,6 +1,6 @@
 # ADR-0046: Source-linked memory: every memory points at the words it came from, and recall cites the message
 
-**Status:** Proposed · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766
+**Status:** Proposed · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766, #1768, #1769
 
 No code changes with this document, and no new dependency.
 
@@ -22,9 +22,9 @@ From the code on `main`:
 
 **Why** (`memory_why`). It returns the memory, its sources (kind, chat title as it was at extraction, date, conversation id), its versions and when it was last used. The message id is in the database but isn't passed to the UI.
 
-**Messages can disappear under a memory.** With message versions off, regenerate and edit delete the message and everything after it (`truncate_from` in `dn-store`). Nothing updates `memory_sources` when that happens, so a memory can point at a message id that no longer exists. Deleting a whole chat is handled: the purge removes that chat's sources, and a memory left with none is deleted (ADR-0013 §5).
+**Messages can disappear under a memory.** With message versions off, regenerate and edit delete the message and everything after it (`truncate_from` in `dn-store`). Nothing updates `memory_sources` when that happens, so a memory can point at a message id that no longer exists (#1769). Deleting a whole chat is handled: the purge removes that chat's sources, and a memory left with none is deleted (ADR-0013 §5).
 
-**How memory reaches the model.** A frozen core profile (active, trust ≥ 2, not third-party) sits in the cached prefix and is cited as `[M1]`, `[M2]`, … Per-request retrieval of further memory items, which ADR-0020 §4.1 describes, isn't wired in the app (`read::retrieve` is called only from its tests). Past chats are pulled through the `search_chats` tool.
+**How memory reaches the model.** A frozen core profile (active, trust ≥ 2, not third-party) sits in the cached prefix and is cited as `[M1]`, `[M2]`, … Per-request retrieval of further memory items, which ADR-0020 §4.1 describes, isn't wired in the app (`read::retrieve` is called only from its tests; #1768). Past chats are pulled through the `search_chats` tool.
 
 **Search** (`dn-knowledge`). FTS5 BM25, plus a brute-force dot product over stored embeddings (nomic-embed-text v2 by default, computed locally), fused by RRF with k = 60. There's no reranker. A past chat is one "file" (`transcript()`: `Person: …` and `Almend: …` paragraphs of finished user and assistant messages), chunked by line, so chunks keep line numbers but no message ids. Tool results and incognito chats aren't indexed. Memory items have their own keyword-only FTS table.
 
@@ -139,10 +139,10 @@ Each is one PR with its own tests, in this order:
 
 1. **Store the quote.** `memory_sources` migration; extraction stores quote, range and `matched`; export includes it; the new memory-extract checks.
 2. **Why shows it.** `memory_why` returns the message id, quote and range; the UI shows the quote and opens the chat at the message.
-3. **Source check.** The check, the **Source changed** / **Source gone** flags, keep or delete, exclusion from the profile; the regenerate and edit path stops leaving dangling sources unflagged.
+3. **Source check.** The check, the **Source changed** / **Source gone** flags, keep or delete, exclusion from the profile; the regenerate and edit path stops leaving dangling sources unflagged (#1769).
 4. **Follow redaction.** ADR-0022 redaction and expiry clear quotes.
 5. **Per-message chat index.** `dn-knowledge` chunks with message ids; re-index; `search_chats` results cite the message; retire the transcript form; bench and LongMemEval numbers.
-6. **One `recall` tool.** Memory items and messages, cited; ADR-0020 §4.1 amended.
+6. **One `recall` tool.** Memory items and messages, cited; ADR-0020 §4.1 amended (replaces the unwired per-request retrieval, #1768).
 7. **Reranker trial.** Only if `dn-inference` can run one with no new dependency; adopt on the §6 numbers.
 
 ## 8. Open questions
