@@ -971,7 +971,7 @@ describe("App", () => {
     act(() => {
       emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
       emit({ type: "text_delta", message_id: assistantId, offset: 0, text: "Made it." });
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const card = await screen.findByTestId("artifact-card");
     expect(card.textContent).toContain("Fake artifact");
@@ -1191,7 +1191,7 @@ describe("App", () => {
     });
     expect((await screen.findByText("there")).tagName).toBe("STRONG");
     act(() => {
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
@@ -1213,7 +1213,7 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
     act(() => {
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
@@ -1225,7 +1225,7 @@ describe("App", () => {
 
   it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
     const { api, emit, msgs } = fakeApi();
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
     render(<App api={api} />);
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
     const box = screen.getByLabelText("Message");
@@ -1428,7 +1428,7 @@ describe("App", () => {
     await screen.findByRole("button", { name: "Stop answer" });
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const answer = await screen.findByTestId("message-assistant");
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
@@ -1468,7 +1468,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "an answer" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     // Wait until the chat has settled (the list reloads after the answer ends).
     await waitFor(() => expect(screen.getByRole("button", { name: "private question" })).toBeTruthy());
@@ -1600,7 +1600,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Where?" })).toBeTruthy());
     const before = window.location.href;
@@ -2149,7 +2149,7 @@ describe("App", () => {
     });
   });
 
-  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
   it("shows the turn at once and says Loading <model>, then Thinking; the message box's stop works at each stage", async () => {
     const { api, emit } = fakeApi();
@@ -2411,7 +2411,7 @@ describe("App", () => {
   });
 
   describe("Retry keeps the answer before it, and Retry with another model", () => {
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
     /** Opens the arrow's menu the way a keyboard does. */
     async function openRetryMenu() {
@@ -5351,7 +5351,7 @@ describe("No silent fallbacks (#141)", () => {
     api.listMessages = async () => fail();
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
