@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./components/App";
+import { SetupGate } from "./components/GettingReady";
 import { StartGate } from "./components/StartGate";
 import { api, type Api } from "./ipc/commands";
 import "./styles.css";
@@ -24,7 +25,18 @@ if (import.meta.env.DEV && (theme === "light" || theme === "dark")) {
 void pickApi().then((chosen) => {
   createRoot(root).render(
     <StrictMode>
-      <StartGate api={chosen}>{(notice, offerRecovery) => <App api={chosen} startNotice={notice} offerRecovery={offerRecovery} />}</StartGate>
+      <StartGate api={chosen}>
+        {(notice, offerRecovery) => (
+          // First launch: the search model is downloaded before the app opens (#1667).
+          <SetupGate api={chosen}>
+            <App
+              api={chosen}
+              startNotice={notice}
+              offerRecovery={offerRecovery}
+            />
+          </SetupGate>
+        )}
+      </StartGate>
     </StrictMode>,
   );
 });
