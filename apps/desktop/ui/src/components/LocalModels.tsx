@@ -11,7 +11,6 @@ import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, t
 import { cachedName, uploadLine } from "../models";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
 import { Dialog } from "./Dialog";
@@ -469,6 +468,7 @@ function LocalModelRowView({
             </>
           )}
         </span>
+        {row.built_in === true && <span className="dn-help">Built in · used for project search</span>}
         {blocked && (
           <span className="dn-help" data-testid="blocked-note">
             Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
@@ -551,7 +551,7 @@ function LocalModelRowView({
             aria-describedby={nameId}
             {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
-            Download model
+            {row.built_in === true ? "Download" : "Download model"}
           </Button>
         )}
         {s.state === "failed" && !blocked && (
@@ -566,7 +566,6 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            {!blocked && <SetDefault modelRef={row.model_ref} name={row.name} />}
             <IconButton
               size="sm"
               label="Remove model"
