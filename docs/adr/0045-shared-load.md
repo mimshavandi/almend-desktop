@@ -28,7 +28,7 @@ The inference queue (ADR-0032) already decides, on one computer, what runs next,
 - **Only computers of the same device group** take part: the person's own desktops, laptops and a headless Node (ADR-0014 §2, ADR-0025). The membership chain says who they are. No Almend server is involved, and no list of helpers exists anywhere else.
 - **Every computer in the group already holds the group key** and can read the person's synced chats (ADR-0014 §3). A helper sees the prompts it serves (§5), which are content of the same kind it already holds. That is why the trust boundary is the device group.
 - **Phones don't take part.** A phone is a member without the group key (ADR-0019 §3) and runs no models. Requests that come from a phone or from a paired app (ADR-0030) are left to phase 2 (§12), which amends ADR-0030 in its own ADR.
-- **Other people's computers are out of scope.** Members of a shared space (ADR-0035) are different people: a helper would see a colleague's prompts, which is a new trust decision. Team helpers are left to a later ADR (§12, O2).
+- **Other people's computers are out of scope.** Members of a shared space (ADR-0035) are different people: a helper would see a colleague's prompts, which is a new trust decision. Team helpers are left to a later ADR (§12, Q2).
 - **Removal takes effect on each computer when it holds the `Remove` entry** of the membership chain (ADR-0014 §2). So that a computer with an old copy of the chain can't keep using a removed one, every capacity notice and every call carries the sender's chain head. A computer refuses a peer whose chain head is behind its own, and fetches the newest chain from the Node before its first call to a helper in a session.
 
 ### 3. Each helper agrees, on itself, with its own limits
@@ -43,7 +43,7 @@ The inference queue (ADR-0032) already decides, on one computer, what runs next,
   - **only while idle:** no shared work while someone uses this computer (input in the last 5 minutes). On by default on laptops, off on desktops and servers. Where the operating system doesn't report idle time to a program without `unsafe` code (ADR-0009), the setting isn't offered and Settings says why;
   - **a memory cap:** at most a set share of the computer's memory (default half) and of its GPU memory (default half), checked with the fit estimator before a model is loaded for a requester (ADR-0032 §4);
   - **a compute cap:** one shared call at a time, and on CPU-only computers at most a set number of threads.
-- **The helper's own person comes first, always.** Work from another computer runs below the helper's own tier-1 work, whatever tier order the person set (ADR-0032 O1). Unlike other running work (ADR-0032 §3), a running remote call **is stopped** when tier-1 work starts on the helper, and ends with the reason "Someone is using the studio desktop" (§6).
+- **The helper's own person comes first, always.** Work from another computer runs below the helper's own tier-1 work, whatever tier order the person set (ADR-0032 §3). Unlike other running work (ADR-0032 §3), a running remote call **is stopped** when tier-1 work starts on the helper, and ends with the reason "Someone is using the studio desktop" (§6).
 - **A requester can keep its own requests at home:** "Keep this computer's requests on it", a device-scoped setting on the requester (for example on a work laptop). With it on, nothing that starts on this computer goes to a helper.
 
 ### 4. Choosing where a chat turn runs
@@ -145,8 +145,8 @@ We looked at the current open-source projects for sharing inference between mach
 ### 12. Phases
 
 1. **Chat turns** between the computers of one group, on direct routes: capacity notices, the address record, choosing, the answer mark, and §6.
-2. **Background work, phones and paired apps,** in its own ADR. Add-on jobs and long-job segments may opt in to run on an idle helper (tiers 3 and 4); that ADR says who is asked before a long job starts (ADR-0032 O2). Requests that arrive from a phone or a paired app may go to a helper; that ADR amends ADR-0030 §2 and §3, and says which models an app is offered and what its estimates include.
-3. **Team helpers,** in a separate ADR: a computer that a team designates, such as an office desktop or a server, serves members of a shared space, with its own consent, limits and trust wording (O2).
+2. **Background work, phones and paired apps,** in its own ADR. Add-on jobs and long-job segments may opt in to run on an idle helper (tiers 3 and 4); that ADR says who is asked before a long job starts (ADR-0032 §6). Requests that arrive from a phone or a paired app may go to a helper; that ADR amends ADR-0030 §2 and §3, and says which models an app is offered and what its estimates include.
+3. **Team helpers,** in a separate ADR: a computer that a team designates, such as an office desktop or a server, serves members of a shared space, with its own consent, limits and trust wording (Q2).
 
 ## Threat model
 
@@ -197,17 +197,17 @@ We looked at the current open-source projects for sharing inference between mach
 - `dn node share` on a headless Node.
 - Settings › Devices, the Activity panel, the chat's model menu and the answer mark change (§8), after Design System review.
 
-## Questions for the owner
+## Open questions
 
-- **O1. Default:** should helpers stay off until turned on on each computer (recommended), or should a plugged-in desktop offer its models by default once Mesh is active?
-- **O2. Team helpers:** design them now as phase 3 in a separate ADR, or wait until people ask?
-- **O3. Continue after a helper stops:** offer Continue (recommended), or only Try again from the start?
-- **O4. Licence:** keep shared load in Mesh (recommended), or in Team only?
+- **Q1. Default:** should helpers stay off until turned on on each computer (recommended), or should a plugged-in desktop offer its models by default once Mesh is active?
+- **Q2. Team helpers:** design them now as phase 3 in a separate ADR, or wait until people ask?
+- **Q3. Continue after a helper stops:** offer Continue (recommended), or only Try again from the start?
+- **Q4. Licence:** keep shared load in Mesh (recommended), or in Team only?
 
 ## Action items
 
-1. Owner decisions O1 to O4.
+1. Decisions Q1 to Q4.
 2. Design System: the screens of §8.
 3. Phase 1: the address record and the helper's listener; capacity notices and the call on the paired channel; remote candidates in `dn-queue`; the answer mark; §6.
 4. Phase 2, in its own ADR: background work, phones and paired apps (amends ADR-0030).
-5. Phase 3 (if O2): a separate ADR for team helpers.
+5. Phase 3 (if Q2): a separate ADR for team helpers.
