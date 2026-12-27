@@ -12,12 +12,15 @@ const HISTORY = 30;
 
 const GIB = 2 ** 30;
 
-function gb(bytes: number): string {
-  return bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 2 ** 20))} MB`;
+// Memory is counted in binary units (GiB, MiB), disk in decimal (GB, MB), and each says which.
+function gib(bytes: number): { n: string; unit: string } {
+  return bytes >= GIB
+    ? { n: (bytes / GIB).toFixed(1), unit: "GiB" }
+    : { n: String(Math.round(bytes / 2 ** 20)), unit: "MiB" };
 }
 
-function gbWhole(bytes: number): string {
-  return `${Math.round(bytes / GIB)} GB`;
+function gibWhole(bytes: number): string {
+  return `${Math.round(bytes / GIB)} GiB`;
 }
 
 function diskBytes(b: number): string {
@@ -90,7 +93,13 @@ export function PerformancePage({ api }: { api: Api }) {
       if (s.cpu_percent !== null) setCpu((h) => [...h, s.cpu_percent as number].slice(-HISTORY));
       setMem((h) => [...h, s.memory_bytes].slice(-HISTORY));
     } catch {
-      if (alive.current) setFailed(true);
+      if (alive.current) {
+        // Old numbers aren't kept on screen as if they were current.
+        setFailed(true);
+        setSample(null);
+        setCpu([]);
+        setMem([]);
+      }
     } finally {
       inFlight.current = false;
     }
@@ -120,8 +129,9 @@ export function PerformancePage({ api }: { api: Api }) {
     return () => {
       alive.current = false;
       window.clearInterval(id);
+      void api.performanceStop().catch(() => undefined);
     };
-  }, [loadStatic, readSample]);
+  }, [api, loadStatic, readSample]);
 
   const cores = machine?.cores_logical ?? null;
   const memPct = sample === null || sample.total_memory_bytes === 0 ? null : (sample.memory_bytes / sample.total_memory_bytes) * 100;
@@ -130,7 +140,9 @@ export function PerformancePage({ api }: { api: Api }) {
     <>
       <p className="dn-help perf-intro">
         How much of this computer Almend is using. It is measured only while this tab is open, every 2 seconds, and never leaves
-        this computer.
+        this computer. The processor and memory figures are for the Almend app itself; programs it starts, such as the dictation
+        helper, tool servers, add-ons and other model servers, aren't counted. Memory is what the app holds in RAM; on Apple
+        silicon the graphics memory a model uses isn't included.
       </p>
 
       {(failed || machineFailed || diskFailed) && (
@@ -172,7 +184,7 @@ export function PerformancePage({ api }: { api: Api }) {
                 : String(machine.cores_logical)}
             </Fact>
             <Fact label="Memory">
-              {gbWhole(machine.memory_bytes)}
+              {gibWhole(machine.memory_bytes)}
               {machine.unified_memory ? ", shared with the graphics" : ""}
             </Fact>
             <Fact label="Free disk">{machine.disk_free_bytes === null ? "Not reported" : diskBytes(machine.disk_free_bytes)}</Fact>
@@ -189,20 +201,20 @@ export function PerformancePage({ api }: { api: Api }) {
             <small>{sample?.cpu_percent == null ? "" : " %"}</small>
           </span>
           <span className="dn-help">
-            Almend and its models{cores !== null ? `, of ${cores} cores` : ""}
+            Almend (this app), including its models{cores !== null ? `, of ${cores} cores` : ""}
           </span>
           <Spark values={cpu} max={100} />
         </li>
         <li className="perf-tile">
           <span className="perf-label">Memory</span>
           <span className="perf-value">
-            {sample === null ? "—" : gb(sample.memory_bytes).replace(" GB", "").replace(" MB", "")}
-            <small>{sample === null ? "" : gb(sample.memory_bytes).endsWith("MB") ? " MB" : " GB"}</small>
+            {sample === null ? "—" : gib(sample.memory_bytes).n}
+            <small>{sample === null ? "" : ` ${gib(sample.memory_bytes).unit}`}</small>
           </span>
           <span className="dn-help">
             {sample === null || memPct === null
-              ? "Held by Almend"
-              : `of ${gbWhole(sample.total_memory_bytes)} · ${memPct < 1 ? "under 1" : Math.round(memPct)}% of this computer`}
+              ? "Held by Almend (this app)"
+              : `Held by Almend (this app), of ${gibWhole(sample.total_memory_bytes)} · ${memPct < 1 ? "under 1" : Math.round(memPct)}% of this computer`}
           </span>
           <Spark values={mem} max={Math.max(sample?.total_memory_bytes ?? 1, 1)} />
         </li>
@@ -217,7 +229,9 @@ export function PerformancePage({ api }: { api: Api }) {
         ) : (
           <>
             <p className="dn-help">
+              {disk.partial ? "At least " : ""}
               {diskBytes(disk.models_bytes + disk.data_bytes)} in Almend's folder on this computer.
+              {disk.partial ? " Some folders couldn't be read, so this may be more." : ""}
             </p>
             <div
               className="perf-bar"
@@ -249,15 +263,19 @@ export function PerformancePage({ api }: { api: Api }) {
         )}
       </section>
 
-      {sample?.battery != null && (
+      {(sample?.battery != null || sample?.battery_unreadable === true) && (
         <section className="card" aria-labelledby="perf-power-h">
           <h2 id="perf-power-h">Battery</h2>
-          <ul className="perf-rows">
-            <li>
-              <span>Power</span>
-              <span>{powerText(sample.battery)}</span>
-            </li>
-          </ul>
+          {sample.battery !== null ? (
+            <ul className="perf-rows">
+              <li>
+                <span>Power</span>
+                <span>{powerText(sample.battery)}</span>
+              </li>
+            </ul>
+          ) : (
+            <p className="dn-help">Couldn't read the battery.</p>
+          )}
         </section>
       )}
     </>

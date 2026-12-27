@@ -207,20 +207,23 @@ pub async fn performance_sample(state: AppStateRef<'_>) -> IpcResult<crate::perf
     .await
 }
 
-/// Where Almend's disk use goes.
+/// Where Almend's disk use goes. Reused for a minute; closing the tab stops it.
 #[tauri::command]
 pub async fn performance_disk(state: AppStateRef<'_>) -> IpcResult<crate::performance::DiskUse> {
     blocking(&state, |s| {
         let dir = crate::data_dir()
             .ok_or_else(|| IpcError::new("storage", "Almend's folder couldn't be found."))?;
         let local = s.models.local.as_ref();
-        Ok(crate::performance::disk_use(
-            &dir,
-            local.map(|l| l.dir()),
-            local.map_or(0, |l| l.disk_usage()),
-        ))
+        crate::performance::disk_use(&dir, local.map(|l| l.dir()))
+            .map_err(|_| IpcError::new("cancelled", "Stopped: the tab was closed."))
     })
     .await
+}
+
+/// The Performance tab closed: stop measuring the disk.
+#[tauri::command]
+pub fn performance_stop() {
+    crate::performance::stop();
 }
 
 /// "Delete all local data" (T-STORE-11): stops replies and downloads, then deletes chats,

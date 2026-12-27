@@ -1301,14 +1301,18 @@ export interface PerformanceSample {
   cpu_percent: number | null;
   memory_bytes: number;
   total_memory_bytes: number;
-  /** null: no battery, or it can't be read. */
+  /** null: this computer has no battery. */
   battery: PerformanceBattery | null;
+  /** There is a battery but it couldn't be read. */
+  battery_unreadable: boolean;
 }
 
 export interface PerformanceDisk {
   models_bytes: number;
   /** Chats, projects, files, artifacts, memory and the search index. */
   data_bytes: number;
+  /** Some folders couldn't be read: the sizes are at least this much. */
+  partial: boolean;
 }
 
 export interface LocalDataSummary {

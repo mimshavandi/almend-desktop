@@ -189,6 +189,7 @@ interface Commands {
   performance_machine: { args: Record<string, never>; ret: PerformanceMachine };
   performance_sample: { args: Record<string, never>; ret: PerformanceSample };
   performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
+  performance_stop: { args: Record<string, never>; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
@@ -530,6 +531,8 @@ export const api = {
   /** One reading of Almend's use of the computer; asked every two seconds while the tab is open. */
   performanceSample: () => call("performance_sample", {}),
   performanceDisk: () => call("performance_disk", {}),
+  /** The tab closed: stop measuring the disk. */
+  performanceStop: () => call("performance_stop", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
   exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),

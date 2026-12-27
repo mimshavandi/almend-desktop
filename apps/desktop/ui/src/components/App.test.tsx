@@ -377,8 +377,9 @@ function fakeApi() {
       return null;
     },
     performanceMachine: async () => ({ chip: "", cores_logical: 8, cores_physical: 8, memory_bytes: 16 * 2 ** 30, unified_memory: false, system: "", disk_free_bytes: null }),
-    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null }),
-    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0 }),
+    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
+    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
+    performanceStop: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,

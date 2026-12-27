@@ -18,11 +18,13 @@ const SAMPLE: PerformanceSample = {
   memory_bytes: 2.5 * 2 ** 30,
   total_memory_bytes: 128 * 2 ** 30,
   battery: { percent: 63, state: "on_battery" },
+  battery_unreadable: false,
 };
-const DISK: PerformanceDisk = { models_bytes: 31e9, data_bytes: 1.9e9 };
+const DISK: PerformanceDisk = { models_bytes: 31e9, data_bytes: 1.9e9, partial: false };
 
-function api(over: Partial<Record<"performanceMachine" | "performanceSample" | "performanceDisk", unknown>> = {}): Api {
+function api(over: Partial<Record<"performanceMachine" | "performanceSample" | "performanceDisk" | "performanceStop", unknown>> = {}): Api {
   return {
+    performanceStop: vi.fn(async () => null),
     performanceMachine: vi.fn(async () => MACHINE),
     performanceSample: vi.fn(async () => SAMPLE),
     performanceDisk: vi.fn(async () => DISK),
@@ -40,13 +42,64 @@ describe("PerformancePage (#1694)", () => {
   it("says what this computer is and how much of it Almend uses", async () => {
     render(<PerformancePage api={api()} />);
     expect(await screen.findByText("Apple M3 Max")).toBeTruthy();
-    expect(screen.getByText("128 GB, shared with the graphics")).toBeTruthy();
+    expect(screen.getByText("128 GiB, shared with the graphics")).toBeTruthy();
     expect(screen.getByText("macOS 15.2")).toBeTruthy();
     expect(screen.getByText("612.0 GB")).toBeTruthy();
-    expect(await screen.findByText("Almend and its models, of 16 cores")).toBeTruthy();
-    expect(screen.getByText(/of 128 GB · 2% of this computer/)).toBeTruthy();
+    expect(await screen.findByText("Almend (this app), including its models, of 16 cores")).toBeTruthy();
+    expect(screen.getByText(/of 128 GiB · 2% of this computer/)).toBeTruthy();
     expect(screen.getByText("Live · every 2 seconds")).toBeTruthy();
     expect(screen.getByText("On battery, 63%")).toBeTruthy();
+    expect(screen.getByText(/aren't counted/)).toBeTruthy();
+  });
+
+  it("stops measuring the disk when the tab closes", async () => {
+    const a = api();
+    const { unmount } = render(<PerformancePage api={a} />);
+    await screen.findByText("Apple M3 Max");
+    unmount();
+    expect(a.performanceStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't measure while the window is hidden", async () => {
+    const a = api();
+    render(<PerformancePage api={a} />);
+    await screen.findByText("Apple M3 Max");
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAMPLE_EVERY_MS * 3);
+    });
+    expect(a.performanceSample).toHaveBeenCalledTimes(1);
+    state.mockReturnValue("visible");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAMPLE_EVERY_MS);
+    });
+    expect(a.performanceSample).toHaveBeenCalledTimes(2);
+    state.mockRestore();
+  });
+
+  it("drops the old numbers when a reading fails", async () => {
+    const sample = vi.fn().mockResolvedValueOnce(SAMPLE).mockRejectedValue(new Error("no"));
+    render(<PerformancePage api={api({ performanceSample: sample })} />);
+    expect(await screen.findByText("Live · every 2 seconds")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAMPLE_EVERY_MS);
+    });
+    expect(await screen.findByText("Couldn't read this computer's numbers.")).toBeTruthy();
+    expect(screen.queryByText("Live · every 2 seconds")).toBeNull();
+    expect(screen.queryByText("On battery, 63%")).toBeNull();
+  });
+
+  it("says when the battery can't be read, and when the disk figure is partial", async () => {
+    render(
+      <PerformancePage
+        api={api({
+          performanceSample: vi.fn(async () => ({ ...SAMPLE, battery: null, battery_unreadable: true })),
+          performanceDisk: vi.fn(async () => ({ ...DISK, partial: true })),
+        })}
+      />,
+    );
+    expect(await screen.findByText("Couldn't read the battery.")).toBeTruthy();
+    expect(await screen.findByText(/At least 32.9 GB/)).toBeTruthy();
   });
 
   it("measures again every two seconds while open and stops when it closes", async () => {
@@ -70,7 +123,7 @@ describe("PerformancePage (#1694)", () => {
       />,
     );
     await screen.findByText("Apple M3 Max");
-    await waitFor(() => expect(screen.getByText("Almend and its models, of 16 cores")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Almend (this app), including its models, of 16 cores")).toBeTruthy());
     expect(screen.queryByText("Battery")).toBeNull();
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });

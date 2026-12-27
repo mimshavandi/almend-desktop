@@ -626,6 +626,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::performance_machine,
             commands::performance_sample,
             commands::performance_disk,
+            commands::performance_stop,
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
