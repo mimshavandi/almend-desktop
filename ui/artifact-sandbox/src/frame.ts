@@ -145,6 +145,7 @@ export class ArtifactFrame implements FrameLike {
     const iframe = document.createElement("iframe");
     // Attributes must be set before the frame is inserted (the sandbox applies at navigation).
     iframe.setAttribute("sandbox", SANDBOX);
+    iframe.setAttribute("allow", "fullscreen");
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");

@@ -149,7 +149,7 @@ export function neutraliseDeclarativeShadow(html: string): string {
 }
 
 /** Which inline renderer (if any) a type needs. */
-export type RendererName = "markdown" | "mermaid" | "react";
+export type RendererName = "markdown" | "mermaid" | "drawing" | "react";
 
 export function rendererFor(t: ArtifactType): RendererName | null {
   switch (t.kind) {
@@ -157,6 +157,8 @@ export function rendererFor(t: ArtifactType): RendererName | null {
       return "markdown";
     case "mermaid":
       return "mermaid";
+    case "svg":
+      return "drawing";
     case "react":
       return "react";
     default:
@@ -200,7 +202,9 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       // The artifact's own document follows our head; the parser folds its <html>/<head> into ours.
       return `${head}${neutraliseDeclarativeShadow(content)}`;
     case "svg":
-      return `${head}<style>${CENTER_CSS}</style></head><body>${neutraliseDeclarativeShadow(content)}</body></html>`;
+      // In the diagram viewer (a light paper page, like the other typed documents); without an
+      // <svg> element in the text it is shown as it is.
+      return `${head}<style>${paperTokens}</style><style>${CENTER_CSS}</style></head><body><div id="root">${neutraliseDeclarativeShadow(content)}</div>${renderer()}</body></html>`;
     case "code": {
       const lines = content.replace(/\r\n?/g, "\n").split("\n");
       const body = lines.map((l) => `<span>${escapeHtml(l)}</span>`).join("");
@@ -209,7 +213,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     case "markdown":
       return `${head}<style>${RENDERED_CSS}${DOC_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
     case "mermaid":
-      return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
+      // The app's tokens for its theme (mermaid reads them), then the diagram viewer.
+      return `${head}<style id="dn-vars">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
       return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
     case "doc": {

@@ -13,7 +13,7 @@ import { buildLibs } from "./libs.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "build", "runtime");
 const dist = join(root, "dist");
-const RUNTIMES = { boot: "boot.ts", bridge: "bridge.ts", markdown: "markdown.ts", mermaid: "mermaid.ts", react: "react.tsx" };
+const RUNTIMES = { boot: "boot.ts", bridge: "bridge.ts", markdown: "markdown.ts", mermaid: "mermaid.ts", drawing: "drawing.ts", react: "react.tsx" };
 
 await rm(join(root, "build"), { recursive: true, force: true });
 await rm(dist, { recursive: true, force: true });

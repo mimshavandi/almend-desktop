@@ -63,6 +63,7 @@ async function render(n: number, t: string): Promise<void> {
   const f = document.createElement("iframe");
   // Attributes before insertion: the sandbox applies at navigation (as in ArtifactFrame).
   f.setAttribute("sandbox", SANDBOX);
+  f.setAttribute("allow", "fullscreen");
   f.setAttribute("referrerpolicy", "no-referrer");
   f.setAttribute("allow", "");
   f.setAttribute("title", doc.title ? `Artifact: ${doc.title}` : "Artifact");
