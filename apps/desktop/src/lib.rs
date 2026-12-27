@@ -409,6 +409,13 @@ fn finish_start(
     // From here on only work that keeps running on its own is started: everything that can
     // fail or panic is above, so a start that fails leaves nothing running behind its window.
     knowledge::start(state);
+    if let Some(local) = state.models.local.as_ref() {
+        local.on_ready(std::sync::Arc::new(|id| {
+            if id == knowledge::DEFAULT_EMBED_MODEL {
+                knowledge::model_ready();
+            }
+        }));
+    }
     if let Err(e) = state
         .db()
         .map_err(|e| e.message)
@@ -843,7 +850,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             voice::voice_cancel,
             voice::voice_transcribe,
             knowledge::knowledge_status,
-            knowledge::knowledge_offer,
+            knowledge::knowledge_download,
+            knowledge::knowledge_skip_setup,
             artifact_child::artifact_child_open,
             artifact_child::artifact_child_render,
             artifact_child::artifact_child_bounds,
