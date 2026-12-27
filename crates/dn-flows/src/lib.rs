@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 pub mod store;
 #[cfg(test)]
+mod store_tests;
+#[cfg(test)]
 mod tests;
 
 /// This crate's tables, for `dn-store` to run (set name `flow`).
@@ -33,6 +35,18 @@ pub const MAX_ID_LEN: usize = 40;
 pub const MAX_INSTRUCTION_CHARS: usize = 4000;
 /// The longest notification title.
 pub const MAX_TITLE_CHARS: usize = 100;
+/// The longest notification body given as a fixed value.
+pub const MAX_BODY_CHARS: usize = 2000;
+/// The most edges a flow may have.
+pub const MAX_EDGES: usize = 200;
+/// The most arguments a `tool` step, or inputs a `model` step, may have.
+pub const MAX_ARGS: usize = 30;
+/// The longest argument or input name.
+pub const MAX_ARG_NAME_CHARS: usize = 64;
+/// The largest fixed value, as JSON.
+pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+/// The largest flow, as JSON (what a version stores).
+pub const MAX_FLOW_BYTES: usize = 256 * 1024;
 /// The id edges and references use for the trigger. No step may take it.
 pub const TRIGGER: &str = "trigger";
 
@@ -170,6 +184,18 @@ impl std::fmt::Display for Problem {
 pub enum ProblemKind {
     #[error("a flow can have at most {MAX_STEPS} steps; this one has {0}")]
     TooManySteps(usize),
+    #[error("a flow can be at most {MAX_FLOW_BYTES} bytes; this one is {0}")]
+    FlowTooLarge(usize),
+    #[error("a flow can have at most {MAX_EDGES} edges; this one has {0}")]
+    TooManyEdges(usize),
+    #[error("a step can have at most {MAX_ARGS} inputs; this one has {0}")]
+    TooManyArguments(usize),
+    #[error("an input name must be 1 to {MAX_ARG_NAME_CHARS} characters")]
+    BadArgumentName,
+    #[error("“{0}” is longer than {MAX_VALUE_BYTES} bytes")]
+    ValueTooLarge(String),
+    #[error("the message is longer than {MAX_BODY_CHARS} characters")]
+    BadBody,
     #[error("a flow needs at least one step")]
     NoSteps,
     #[error(
@@ -180,7 +206,7 @@ pub enum ProblemKind {
     DuplicateId,
     #[error("the time is wrong: {0}")]
     BadSchedule(String),
-    #[error("days of the week need a daily time, and at least one day")]
+    #[error("days of the week need a daily time, and at least one day, each named once")]
     BadDays,
     #[error("no capability is called “{0}”")]
     UnknownCapability(String),
@@ -242,6 +268,16 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
     let mut out = Vec::new();
     let flow_problem = |out: &mut Vec<Problem>, kind| out.push(Problem { step: None, kind });
 
+    // Too big to look at further.
+    let size = serde_json::to_vec(flow).map_or(usize::MAX, |v| v.len());
+    if size > MAX_FLOW_BYTES {
+        flow_problem(&mut out, ProblemKind::FlowTooLarge(size));
+        return Err(out);
+    }
+    if flow.edges.len() > MAX_EDGES {
+        flow_problem(&mut out, ProblemKind::TooManyEdges(flow.edges.len()));
+    }
+
     if flow.steps.is_empty() {
         flow_problem(&mut out, ProblemKind::NoSteps);
     }
@@ -253,7 +289,9 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
         flow_problem(&mut out, ProblemKind::BadSchedule(e.to_string()));
     }
     if let Some(days) = days
-        && (days.is_empty() || !matches!(schedule, Schedule::DailyAt { .. }))
+        && (days.is_empty()
+            || days.iter().collect::<HashSet<_>>().len() != days.len()
+            || !matches!(schedule, Schedule::DailyAt { .. }))
     {
         flow_problem(&mut out, ProblemKind::BadDays);
     }
@@ -331,7 +369,9 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
         };
         match &step.kind {
             StepKind::Tool { args, .. } => {
-                if let Some(schema) = input {
+                if check.names(args)
+                    && let Some(schema) = input
+                {
                     check.against(args, &schema);
                 }
             }
@@ -343,8 +383,10 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
                 if n == 0 || instruction.chars().count() > MAX_INSTRUCTION_CHARS {
                     check.problem(ProblemKind::BadInstruction);
                 }
-                for (name, arg) in inputs {
-                    check.one(name, arg, &json!({}));
+                if check.names(inputs) {
+                    for (name, arg) in inputs {
+                        check.one(name, arg, &json!({}));
+                    }
                 }
             }
             StepKind::Notify { title, body } => {
@@ -353,6 +395,11 @@ pub fn validate(flow: &Flow, catalogue: &dyn Catalogue) -> Result<(), Vec<Proble
                     if n == 0 || t.chars().count() > MAX_TITLE_CHARS {
                         check.problem(ProblemKind::BadTitle);
                     }
+                }
+                if let Arg::Value(Value::String(b)) = body
+                    && b.chars().count() > MAX_BODY_CHARS
+                {
+                    check.problem(ProblemKind::BadBody);
                 }
                 let args = BTreeMap::from([
                     ("title".to_owned(), title.clone()),
@@ -458,20 +505,33 @@ fn with_defs(prop: &Value, root: &Value) -> Value {
     p
 }
 
-/// A schema that is only a local `$ref` (with its root's definitions beside it), replaced by
-/// what it points to; anything else as it is.
-fn resolve(schema: &Value) -> Value {
-    let target = schema
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|r| r.strip_prefix('#'))
-        .and_then(|ptr| schema.pointer(ptr));
-    let mut out = target.unwrap_or(schema).clone();
-    if let Some(o) = out.as_object_mut() {
-        o.remove("$defs");
-        o.remove("definitions");
+/// The keywords of an input's schema that a reference must meet, with a local `$ref` followed
+/// once. `None` when that can't be shown: a `$ref` with other rules beside it, one that points
+/// nowhere, or a schema that is neither an object nor `true`.
+fn resolve(schema: &Value) -> Option<Map<String, Value>> {
+    const BESIDE_REF: &[&str] = &["$ref", "$defs", "definitions"];
+    let rules = |v: &Value| match v {
+        Value::Bool(true) => Some(Map::new()),
+        Value::Object(o) => {
+            let mut o = o.clone();
+            o.remove("$defs");
+            o.remove("definitions");
+            Some(o)
+        }
+        _ => None,
+    };
+    let Some(r) = schema.get("$ref") else {
+        return rules(schema);
+    };
+    let o = schema.as_object()?;
+    if o.keys()
+        .any(|k| !ANNOTATIONS.contains(&k.as_str()) && !BESIDE_REF.contains(&k.as_str()))
+    {
+        return None;
     }
-    out
+    let target = schema.pointer(r.as_str()?.strip_prefix('#')?)?;
+    // A `$ref` in the target is left as a rule, so it isn't checkable either.
+    rules(target)
 }
 
 /// Whether a field of type `got` can fill an input whose `type` is `wanted`.
@@ -521,8 +581,28 @@ impl Args<'_, '_> {
         }
     }
 
+    /// Whether a step's arguments are few enough and have names of a good length; says why not.
+    fn names(&mut self, args: &BTreeMap<String, Arg>) -> bool {
+        if args.len() > MAX_ARGS {
+            self.problem(ProblemKind::TooManyArguments(args.len()));
+            return false;
+        }
+        let bad = |n: &String| n.is_empty() || n.chars().count() > MAX_ARG_NAME_CHARS;
+        if args.keys().any(bad) {
+            self.problem(ProblemKind::BadArgumentName);
+            return false;
+        }
+        true
+    }
+
     /// One argument against its property schema.
     fn one(&mut self, name: &str, arg: &Arg, schema: &Value) {
+        if let Arg::Value(v) = arg
+            && serde_json::to_vec(v).map_or(usize::MAX, |b| b.len()) > MAX_VALUE_BYTES
+        {
+            self.problem(ProblemKind::ValueTooLarge(name.to_owned()));
+            return;
+        }
         match arg {
             Arg::Value(v) => match jsonschema::validator_for(schema) {
                 Ok(validator) => {
@@ -555,11 +635,14 @@ impl Args<'_, '_> {
                 };
                 // Fail closed: a reference is accepted only where the input asks for nothing
                 // but a type (or nothing at all), and the field gives that type.
-                let target = resolve(schema);
+                let Some(target) = resolve(schema) else {
+                    self.problem(ProblemKind::RefNotCheckable {
+                        arg: name.to_owned(),
+                    });
+                    return;
+                };
                 let rules: Vec<&String> = target
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|o| o.keys())
+                    .keys()
                     .filter(|k| !ANNOTATIONS.contains(&k.as_str()))
                     .collect();
                 let got = field.get("type").and_then(Value::as_str).unwrap_or("");

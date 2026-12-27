@@ -1,6 +1,9 @@
-use super::*;
+use crate::ValidFlow;
+use crate::store::*;
 use crate::tests::{Cat, slice};
+use dn_core::Id;
 use dn_store::{DbKey, MigrationSet};
+use rusqlite::Connection;
 
 const OTHER: MigrationSet = MigrationSet::new("other", &["CREATE TABLE other_things (id TEXT)"]);
 const TABLES: [&str; 4] = ["flow_flows", "flow_versions", "flow_runs", "flow_run_steps"];
@@ -111,8 +114,11 @@ fn an_encrypted_copy_holds_every_flow_table() {
     let key = || DbKey::from_bytes(zeroize::Zeroizing::new([7u8; 32]));
     let report = dn_store::encrypt_copy(&plain, &to, &key()).unwrap();
     assert!(report.tables >= 4, "{report:?}");
+    let mut want: Vec<String> = TABLES.iter().map(|t| t.to_string()).collect();
+    want.sort();
     assert!(!String::from_utf8_lossy(&std::fs::read(&to).unwrap()).contains("Morning notes"));
     let c = dn_store::open_keyed(&to, &key(), &sets()).unwrap();
+    assert_eq!(tables(&c), want);
     assert_eq!(get_flow(&c, id).unwrap().unwrap().name, "Morning notes");
     assert_eq!(
         get_version(&c, id, 1).unwrap().unwrap().flow,
@@ -141,8 +147,8 @@ fn a_flow_is_created_off_with_its_first_version() {
     .unwrap();
     let f = get_flow(&c, id).unwrap().unwrap();
     assert_eq!(
-        (f.name.as_str(), f.enabled, f.version),
-        ("Morning notes", false, 1)
+        (f.name.as_str(), f.on_version, f.version),
+        ("Morning notes", None, 1)
     );
     let v = get_version(&c, id, 1).unwrap().unwrap();
     assert_eq!(
@@ -153,23 +159,45 @@ fn a_flow_is_created_off_with_its_first_version() {
     assert!(get_version(&c, id, 2).unwrap().is_none());
     assert!(matches!(
         create_flow(&c, " ", &valid(), MadeBy::Person, ""),
-        Err(StoreError::NoName)
+        Err(StoreError::BadName)
+    ));
+    let long_name = "n".repeat(MAX_NAME_CHARS + 1);
+    assert!(matches!(
+        create_flow(&c, &long_name, &valid(), MadeBy::Person, ""),
+        Err(StoreError::BadName)
+    ));
+    let long_summary = "s".repeat(MAX_RECORD_CHARS + 1);
+    assert!(matches!(
+        create_flow(&c, "Ok", &valid(), MadeBy::Person, &long_summary),
+        Err(StoreError::TextTooLong)
+    ));
+    assert!(matches!(
+        add_version(&c, id, &valid(), MadeBy::Person, &long_summary),
+        Err(StoreError::TextTooLong)
     ));
     assert_eq!(list_flows(&c).unwrap().len(), 1);
 }
 
 #[test]
-fn a_new_version_turns_the_flow_off() {
+fn a_flow_is_on_only_for_its_newest_reviewed_version() {
     let c = db();
     let id = create_flow(&c, "Morning notes", &valid(), MadeBy::Built, "").unwrap();
-    set_enabled(&c, id, true).unwrap();
-    assert!(get_flow(&c, id).unwrap().unwrap().enabled);
+    turn_on(&c, id, 1).unwrap();
+    assert_eq!(get_flow(&c, id).unwrap().unwrap().on_version, Some(1));
     assert_eq!(
         add_version(&c, id, &valid(), MadeBy::Person, "Moved to 7:30").unwrap(),
         2
     );
     let f = get_flow(&c, id).unwrap().unwrap();
-    assert_eq!((f.enabled, f.version), (false, 2));
+    assert_eq!((f.on_version, f.version), (None, 2));
+    // The old version can't be turned back on; the new one, once reviewed, can.
+    assert!(matches!(
+        turn_on(&c, id, 1),
+        Err(StoreError::NotNewest(f, 1)) if f == id
+    ));
+    turn_on(&c, id, 2).unwrap();
+    turn_off(&c, id).unwrap();
+    assert_eq!(get_flow(&c, id).unwrap().unwrap().on_version, None);
     assert_eq!(
         add_version(&c, id, &valid(), MadeBy::Restored, "").unwrap(),
         3
@@ -184,9 +212,10 @@ fn a_new_version_turns_the_flow_off() {
         Err(StoreError::NoFlow(m)) if m == missing
     ));
     assert!(matches!(
-        set_enabled(&c, missing, true),
+        turn_on(&c, missing, 1),
         Err(StoreError::NoFlow(_))
     ));
+    assert!(matches!(turn_off(&c, missing), Err(StoreError::NoFlow(_))));
 }
 
 #[test]
@@ -261,6 +290,42 @@ fn records_are_short_and_name_what_exists() {
         finish_run(&c, Id::new(), Outcome::Done, None),
         Err(StoreError::NoRun(_))
     ));
+}
+
+#[test]
+fn an_ended_step_or_run_is_never_changed_again() {
+    let c = db();
+    let (id, ended) = with_a_run(&c);
+    // The first run has ended: its steps and outcome stay as they were.
+    assert!(matches!(
+        record_step(&c, ended, "tell", StepState::Running, None, None),
+        Err(StoreError::RunEnded(r)) if r == ended
+    ));
+    assert!(matches!(
+        finish_run(&c, ended, Outcome::Failed, Some("late")),
+        Err(StoreError::RunEnded(_))
+    ));
+    assert_eq!(list_runs(&c, id, 1).unwrap()[0].outcome, Outcome::Done);
+    // In a running run, a step that has ended keeps its state.
+    let run = start_run(&c, id, 1, StartedBy::RunNow, None).unwrap();
+    record_step(
+        &c,
+        run,
+        "read",
+        StepState::Done,
+        Some("Read 1 artifact"),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        record_step(&c, run, "read", StepState::Running, None, None),
+        Err(StoreError::StepEnded(r, s)) if r == run && s == "read"
+    ));
+    let s = &run_steps(&c, run).unwrap()[0];
+    assert_eq!(
+        (s.state, s.summary.as_deref()),
+        (StepState::Done, Some("Read 1 artifact"))
+    );
 }
 
 #[test]

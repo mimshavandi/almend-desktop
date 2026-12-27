@@ -16,11 +16,19 @@ impl Catalogue for Cat {
                         "kind": {"type": "string", "enum": ["short", "long"]},
                         "body": {"$ref": "#/$defs/Text"},
                         "count": {"type": "number"},
-                        "note": {"type": ["string", "null"], "description": "Optional."}
+                        "note": {"type": ["string", "null"], "description": "Optional."},
+                        "label": {"$ref": "#/$defs/Text", "enum": ["a", "b"]},
+                        "code": {"const": "x"},
+                        "either": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "never": false,
+                        "anything": true,
+                        "chain": {"$ref": "#/$defs/Alias"},
+                        "lost": {"$ref": "#/$defs/Missing"}
                     },
                     "$defs": {
                         "Person": {"type": "string", "pattern": "^[a-z]+$"},
-                        "Text": {"type": "string", "title": "Text"}
+                        "Text": {"type": "string", "title": "Text"},
+                        "Alias": {"$ref": "#/$defs/Text"}
                     }
                 }),
                 output: json!({"type": "object", "properties": {}}),
@@ -325,11 +333,16 @@ fn a_reference_fills_only_an_input_that_asks_for_nothing_but_its_type() {
     let ok = with_send(json!({
         "body": model_text,
         "note": model_text,
+        "anything": model_text,
         "count": {"ref": {"step": "read", "field": "version"}}
     }));
     assert_eq!(validate(&parse(ok), &Cat), Ok(()));
-    // A pattern (through `$ref`) or an enum can't be shown to hold for model text.
-    for arg in ["to", "kind"] {
+    // Rules that can't be shown to hold for model text: a pattern through `$ref`, an enum, an
+    // enum beside a `$ref`, const, anyOf, a `false` schema, a `$ref` to a `$ref`, and a `$ref`
+    // that points nowhere.
+    for arg in [
+        "to", "kind", "label", "code", "either", "never", "chain", "lost",
+    ] {
         let bad = with_send(json!({arg: model_text}));
         assert_eq!(
             problems(bad),
@@ -337,4 +350,51 @@ fn a_reference_fills_only_an_input_that_asks_for_nothing_but_its_type() {
             "{arg}"
         );
     }
+}
+
+#[test]
+fn sizes_and_counts_are_limited() {
+    // Duplicate days.
+    let mut v = slice();
+    v["trigger"]["days"] = json!(["monday", "monday"]);
+    assert_eq!(problems(v), vec![ProblemKind::BadDays]);
+    // Edges.
+    let mut v = slice();
+    let extra = vec![json!({"from": "trigger", "to": "read"}); MAX_EDGES];
+    v["edges"].as_array_mut().unwrap().extend(extra);
+    assert_eq!(problems(v), vec![ProblemKind::TooManyEdges(MAX_EDGES + 3)]);
+    // Inputs: how many, and their names.
+    let mut v = slice();
+    let many: Map<String, Value> = (0..=MAX_ARGS)
+        .map(|i| (format!("i{i}"), json!({"value": 1})))
+        .collect();
+    v["steps"][1]["kind"]["inputs"] = Value::Object(many);
+    assert_eq!(
+        problems(v),
+        vec![ProblemKind::TooManyArguments(MAX_ARGS + 1)]
+    );
+    for bad in [String::new(), "n".repeat(MAX_ARG_NAME_CHARS + 1)] {
+        let mut v = slice();
+        v["steps"][1]["kind"]["inputs"][bad.as_str()] = json!({"value": 1});
+        assert_eq!(problems(v), vec![ProblemKind::BadArgumentName]);
+        let mut v = slice();
+        v["steps"][0]["kind"]["args"][bad.as_str()] = json!({"value": 1});
+        assert_eq!(problems(v), vec![ProblemKind::BadArgumentName]);
+    }
+    // A fixed value, a notification body, and the whole flow.
+    let mut v = slice();
+    v["steps"][1]["kind"]["inputs"]["notes"] = json!({"value": "x".repeat(MAX_VALUE_BYTES)});
+    assert_eq!(
+        problems(v),
+        vec![ProblemKind::ValueTooLarge("notes".into())]
+    );
+    let mut v = slice();
+    v["steps"][2]["kind"]["body"] = json!({"value": "b".repeat(MAX_BODY_CHARS + 1)});
+    assert_eq!(problems(v), vec![ProblemKind::BadBody]);
+    let mut v = slice();
+    let big: Map<String, Value> = (0..20)
+        .map(|i| (format!("i{i}"), json!({"value": "x".repeat(15_000)})))
+        .collect();
+    v["steps"][1]["kind"]["inputs"] = Value::Object(big);
+    assert!(matches!(problems(v)[..], [ProblemKind::FlowTooLarge(n)] if n > MAX_FLOW_BYTES));
 }

@@ -1,28 +1,31 @@
 //! Flows, their versions, runs and run steps, in `flow_*` tables (ADR-0043 §1, §7). Every call
 //! takes the host's connection. Times are Unix milliseconds ([`dn_store::now_ms`]).
 //!
-//! Only a [`ValidFlow`] can be stored. Saving a new version turns the flow off: it is reviewed
-//! again before it runs (§4.7; the finer rule of what needs a new review comes with the review
-//! screen). Whether a flow is on is kept here for the device that runs it; it is never part of a
-//! version.
+//! Only a [`ValidFlow`] can be stored. A flow is on for one reviewed version, its newest; saving
+//! a new version turns it off until that one is reviewed (§4.7; the finer rule of what needs a
+//! new review comes with the review screen). Whether a flow is on belongs to the device that runs
+//! it and is never part of a version (§1): when flows sync, `on_version` stays per device.
+//!
+//! A stored flow passed validation against the catalogue of its day. The runner checks it again
+//! against the live catalogue before a run, and each call against the capability's full schema.
 
 use crate::{Flow, ValidFlow};
 use dn_core::Id;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-#[cfg(test)]
-#[path = "store_tests.rs"]
-mod tests;
-
 /// The longest text kept in a run's record: a step's summary or error, a run's reason (§7:
 /// short, never full content).
 pub const MAX_RECORD_CHARS: usize = 500;
+/// The longest flow name.
+pub const MAX_NAME_CHARS: usize = 100;
 
 pub(crate) const MIGRATION_1: &str = "
 CREATE TABLE flow_flows (
     id          TEXT    PRIMARY KEY NOT NULL,
     name        TEXT    NOT NULL,
-    enabled     INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    -- The reviewed version that runs, always the newest; NULL when off. Per device: never
+    -- synced with the flow (ADR-0043 §1).
+    on_version  INTEGER CHECK (on_version >= 1),
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
@@ -78,8 +81,14 @@ pub enum StoreError {
     NoVersion(Id, i64),
     #[error("text in a run's record can be at most {MAX_RECORD_CHARS} characters")]
     TextTooLong,
-    #[error("a flow needs a name")]
-    NoName,
+    #[error("a flow needs a name of at most {MAX_NAME_CHARS} characters")]
+    BadName,
+    #[error("version {1} of flow {0} isn't its newest, so it can't be turned on")]
+    NotNewest(Id, i64),
+    #[error("run {0} has already ended")]
+    RunEnded(Id),
+    #[error("step “{1}” of run {0} has already ended")]
+    StepEnded(Id, String),
     /// A stored row that this build can't read: a bad id or a graph that no longer parses.
     #[error("stored flow data is damaged: {0}")]
     Damaged(String),
@@ -103,7 +112,8 @@ pub enum MadeBy {
 pub struct FlowRecord {
     pub id: Id,
     pub name: String,
-    pub enabled: bool,
+    /// The reviewed version that runs, or `None` when off.
+    pub on_version: Option<i64>,
     /// The newest version.
     pub version: i64,
     pub created_at: i64,
@@ -257,15 +267,16 @@ pub fn create_flow(
     summary: &str,
 ) -> Result<Id> {
     let name = name.trim();
-    if name.is_empty() {
-        return Err(StoreError::NoName);
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(StoreError::BadName);
     }
+    too_long(Some(summary))?;
     let graph = graph_json(flow)?;
     let id = Id::new();
     let now = dn_store::now_ms();
     let sp = dn_store::savepoint(conn, "flow_create")?;
     conn.execute(
-        "INSERT INTO flow_flows (id, name, enabled, created_at, updated_at) VALUES (?1, ?2, 0, ?3, ?3)",
+        "INSERT INTO flow_flows (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
         params![id.to_string(), name, now],
     )?;
     conn.execute(
@@ -285,11 +296,12 @@ pub fn add_version(
     made_by: MadeBy,
     summary: &str,
 ) -> Result<i64> {
+    too_long(Some(summary))?;
     let graph = graph_json(flow)?;
     let now = dn_store::now_ms();
     let sp = dn_store::savepoint(conn, "flow_add_version")?;
     let changed = conn.execute(
-        "UPDATE flow_flows SET enabled = 0, updated_at = ?2 WHERE id = ?1",
+        "UPDATE flow_flows SET on_version = NULL, updated_at = ?2 WHERE id = ?1",
         params![flow_id.to_string(), now],
     )?;
     if changed == 0 {
@@ -316,10 +328,12 @@ pub fn add_version(
     Ok(version)
 }
 
-const FLOW_SELECT: &str = "SELECT f.id, f.name, f.enabled, f.created_at, f.updated_at,
+const FLOW_SELECT: &str = "SELECT f.id, f.name, f.on_version, f.created_at, f.updated_at,
     (SELECT MAX(version) FROM flow_versions v WHERE v.flow_id = f.id) FROM flow_flows f";
 
-fn flow_row(r: &Row) -> rusqlite::Result<(String, String, bool, i64, i64, i64)> {
+type FlowRow = (String, String, Option<i64>, i64, i64, i64);
+
+fn flow_row(r: &Row) -> rusqlite::Result<FlowRow> {
     Ok((
         r.get(0)?,
         r.get(1)?,
@@ -330,12 +344,12 @@ fn flow_row(r: &Row) -> rusqlite::Result<(String, String, bool, i64, i64, i64)> 
     ))
 }
 
-fn flow_record(row: (String, String, bool, i64, i64, i64)) -> Result<FlowRecord> {
-    let (id, name, enabled, created_at, updated_at, version) = row;
+fn flow_record(row: FlowRow) -> Result<FlowRecord> {
+    let (id, name, on_version, created_at, updated_at, version) = row;
     Ok(FlowRecord {
         id: parse_id(&id)?,
         name,
-        enabled,
+        on_version,
         version,
         created_at,
         updated_at,
@@ -391,16 +405,49 @@ pub fn get_version(conn: &Connection, flow_id: Id, version: i64) -> Result<Optio
     .transpose()
 }
 
-/// Turns a flow on or off. Turning it on is the end of the review (§4.6); the caller checks that.
-pub fn set_enabled(conn: &Connection, flow_id: Id, enabled: bool) -> Result<()> {
+/// Turns a flow on for `version`, which the person has just reviewed (§4.6; the caller shows
+/// the review). Only the newest version can be turned on.
+pub fn turn_on(conn: &Connection, flow_id: Id, version: i64) -> Result<()> {
     let n = conn.execute(
-        "UPDATE flow_flows SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
-        params![flow_id.to_string(), enabled, dn_store::now_ms()],
+        "UPDATE flow_flows SET on_version = ?2, updated_at = ?3 WHERE id = ?1
+         AND ?2 = (SELECT MAX(version) FROM flow_versions WHERE flow_id = ?1)",
+        params![flow_id.to_string(), version, dn_store::now_ms()],
+    )?;
+    if n == 0 {
+        return Err(match get_flow(conn, flow_id)? {
+            None => StoreError::NoFlow(flow_id),
+            Some(_) => StoreError::NotNewest(flow_id, version),
+        });
+    }
+    Ok(())
+}
+
+/// Turns a flow off.
+pub fn turn_off(conn: &Connection, flow_id: Id) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE flow_flows SET on_version = NULL, updated_at = ?2 WHERE id = ?1",
+        params![flow_id.to_string(), dn_store::now_ms()],
     )?;
     if n == 0 {
         return Err(StoreError::NoFlow(flow_id));
     }
     Ok(())
+}
+
+/// Whether a run can't take writes: it is missing or has ended. `None` while it runs.
+fn run_problem(conn: &Connection, run_id: Id) -> Result<Option<StoreError>> {
+    let outcome: Option<String> = conn
+        .query_row(
+            "SELECT outcome FROM flow_runs WHERE id = ?1",
+            [run_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match outcome.as_deref() {
+        None => Some(StoreError::NoRun(run_id)),
+        Some("running") => None,
+        Some(_) => Some(StoreError::RunEnded(run_id)),
+    })
 }
 
 /// Deletes a flow with its versions and runs.
@@ -447,6 +494,7 @@ pub fn start_run(
 }
 
 /// Records a step's state in a run: its start, or its end with a short summary or an error.
+/// A step that has ended, or a run that has ended, is never changed again.
 pub fn record_step(
     conn: &Connection,
     run_id: Id,
@@ -459,12 +507,14 @@ pub fn record_step(
     too_long(error)?;
     let now = dn_store::now_ms();
     let ended = (state != StepState::Running).then_some(now);
-    conn.execute(
+    let n = conn.execute(
         "INSERT INTO flow_run_steps (run_id, step_id, state, started_at, ended_at, summary, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE EXISTS (SELECT 1 FROM flow_runs WHERE id = ?1 AND outcome = 'running')
          ON CONFLICT (run_id, step_id) DO UPDATE SET
             state = excluded.state, ended_at = excluded.ended_at,
-            summary = excluded.summary, error = excluded.error",
+            summary = excluded.summary, error = excluded.error
+         WHERE flow_run_steps.state = 'running'",
         params![
             run_id.to_string(),
             step_id,
@@ -474,18 +524,16 @@ pub fn record_step(
             summary,
             error
         ],
-    )
-    .map_err(|e| {
-        if missing_parent(&e) {
-            StoreError::NoRun(run_id)
-        } else {
-            e.into()
-        }
-    })?;
+    )?;
+    if n == 0 {
+        // The run takes writes, so the step is the one that has ended.
+        return Err(run_problem(conn, run_id)?
+            .unwrap_or_else(|| StoreError::StepEnded(run_id, step_id.to_owned())));
+    }
     Ok(())
 }
 
-/// Records how a run ended.
+/// Records how a run ended. A run that has ended is never changed again.
 pub fn finish_run(
     conn: &Connection,
     run_id: Id,
@@ -494,7 +542,8 @@ pub fn finish_run(
 ) -> Result<()> {
     too_long(reason)?;
     let n = conn.execute(
-        "UPDATE flow_runs SET outcome = ?2, reason = ?3, ended_at = ?4 WHERE id = ?1",
+        "UPDATE flow_runs SET outcome = ?2, reason = ?3, ended_at = ?4
+         WHERE id = ?1 AND outcome = 'running'",
         params![
             run_id.to_string(),
             outcome.as_str(),
@@ -503,7 +552,8 @@ pub fn finish_run(
         ],
     )?;
     if n == 0 {
-        return Err(StoreError::NoRun(run_id));
+        return Err(run_problem(conn, run_id)?
+            .unwrap_or_else(|| StoreError::Damaged(format!("run {run_id} took no write"))));
     }
     Ok(())
 }
