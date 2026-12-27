@@ -158,6 +158,9 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
             aria-autocomplete="list"
             placeholder="Search chats and projects"
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

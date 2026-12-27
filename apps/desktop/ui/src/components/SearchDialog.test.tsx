@@ -60,6 +60,14 @@ const type = (input: HTMLInputElement, value: string) => fireEvent.change(input,
 const options = () => screen.queryAllByRole("option").map((o) => o.textContent);
 
 describe("SearchDialog", () => {
+  it("turns off the system's autocomplete, autocorrect, capitalising and spell check in the field", () => {
+    const { input } = setup([chat("c1", "One")]);
+    expect(input.getAttribute("autocomplete")).toBe("off");
+    expect(input.getAttribute("autocorrect")).toBe("off");
+    expect(input.getAttribute("autocapitalize")).toBe("off");
+    expect(input.getAttribute("spellcheck")).toBe("false");
+  });
+
   it("starts with the five latest chats, never an incognito one", () => {
     setup([
       chat("c1", "One"),
