@@ -209,7 +209,7 @@ export function UserMessage({
     const behind = on ? [] : (versions?.behind ?? []);
     const first = behind[0];
     return (
-      <article className="msg msg-user msg-user-editing" aria-label="You" data-testid="message-user">
+      <article className="msg msg-user msg-user-editing" aria-label="You" data-testid="message-user" data-message-id={m.id}>
         <div className="msg-edit">
           <textarea
             ref={field}
@@ -260,7 +260,12 @@ export function UserMessage({
   }
 
   return (
-    <article className={`msg msg-user${pinned ? " is-pinned" : ""}`} aria-label="You" data-testid="message-user">
+    <article
+      className={`msg msg-user${pinned ? " is-pinned" : ""}`}
+      aria-label="You"
+      data-testid="message-user"
+      data-message-id={m.id}
+    >
       <div className="bubble">{text}</div>
       <footer className="msg-user-actions">
         {v !== undefined && v.count > 1 && (

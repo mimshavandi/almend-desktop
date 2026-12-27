@@ -210,6 +210,8 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    "save_artifact_repair",
+    "send_repair_message",
     // The Artifacts library page (D-335): main webview only.
     "list_all_artifacts",
     "rename_artifact",
@@ -298,6 +300,8 @@ const COMMANDS: &[&str] = &[
     "knowledge_status",
     "knowledge_download",
     "knowledge_skip_setup",
+    // Search over message text and project files (#1718).
+    "search_messages",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",

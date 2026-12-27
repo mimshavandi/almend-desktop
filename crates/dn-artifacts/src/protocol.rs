@@ -90,8 +90,11 @@ pub const ARTIFACT_LIBRARIES: [&str; 14] = [
 
 const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
     next to the chat (web page, React component, SVG, Mermaid diagram, Markdown document or code \
-    file). Use it for substantial content the user may reuse or iterate on, not for short \
-    answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
+    file). Use it when the person asks you to make something (\"can you make me X?\" is a \
+    request), or for substantial content they may reuse or iterate on; not for short answers, \
+    and not for a general question about what you can do, which gets a plain answer and an \
+    offer. Never name this tool to the person, and do not link the artifact after its card. \
+    You cannot make images or photos: say so, and offer a drawing (svg) only where one fits. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
     A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
     its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
