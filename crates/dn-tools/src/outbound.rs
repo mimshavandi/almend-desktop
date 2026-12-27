@@ -32,11 +32,17 @@ pub fn may_carry_data_out(arguments: &Value) -> bool {
         }
 }
 
-/// How many letters and digits a copied run must have to be found. About four words.
-const WINDOW: usize = 20;
-/// One window in this many is kept, chosen by its hash, so the same text is chosen the same
-/// way when it comes back in a call.
-const SAMPLE: u64 = 2;
+/// Runs of text are compared as k-grams: this many letters and digits in a row.
+const KGRAM: usize = 16;
+/// Of every this many k-grams in a row of what was read, the one with the smallest hash is
+/// kept (winnowing; Schleimer, Wilkerson and Aiken, SIGMOD 2003). A call's k-grams are all
+/// compared, so a copied run of `KGRAM + WINNOW - 1` = 20 letters and digits (about four
+/// words) is always found, wherever it sits, and about a third of the k-grams are kept.
+const WINNOW: usize = 5;
+/// A number's digits, read across single spaces, dashes and dots (`4111 1111 1111 1111`,
+/// an IBAN's groups), are also compared in runs of this many, all kept: a copied card or
+/// account number is found even when it is shorter than 20 letters and digits.
+const FOUND_DIGITS: usize = 12;
 /// The most windows kept for one chat. Past this the chat is *saturated*: every read call it
 /// makes asks, because the text it read can no longer be told apart from other text.
 const MAX_WINDOWS: usize = 100_000;
@@ -58,7 +64,9 @@ struct Entry {
 
 /// What each chat read from outside, kept only as hashes of runs of letters and digits, in
 /// memory and for this process only (a restart forgets them; the length and token checks
-/// still apply). A call whose arguments repeat a run of what the chat read carries it out.
+/// still apply). A call whose arguments repeat a run of what the chat read carries it out:
+/// always for a run of 20 letters and digits, or of 12 digits of a number; shorter values, such
+/// as a short password, are not recognised (#1617).
 ///
 /// Text is compared as lower-case letters and digits only, after percent-decoding and
 /// so spacing, punctuation, case, URL-encoding, joined
@@ -71,7 +79,7 @@ pub(crate) struct ReadText {
 
 impl ReadText {
     pub(crate) fn remember(&self, scope: &str, text: &str) {
-        let (windows, cut) = self.windows(text, MAX_REMEMBER_CHARS, None);
+        let (windows, cut) = self.windows(text, MAX_REMEMBER_CHARS, None, Keep::Winnowed);
         let urls: Vec<u64> = url_spans(text)
             .into_iter()
             .map(|(a, b)| self.state.hash_one(normalised_url(&text[a..b])))
@@ -148,9 +156,11 @@ impl ReadText {
         // that exact link (normalised) is left out. Any other link is compared whole, host,
         // path and query like the rest of the text.
         let known = Some(&entry.urls);
-        let mut windows = self.windows(&values, MAX_REMEMBER_CHARS, known).0;
+        let mut windows = self
+            .windows(&values, MAX_REMEMBER_CHARS, known, Keep::All)
+            .0;
         for k in &keys {
-            windows.extend(self.windows(k, MAX_REMEMBER_CHARS, known).0);
+            windows.extend(self.windows(k, MAX_REMEMBER_CHARS, known, Keep::All).0);
         }
         windows.iter().any(|w| entry.windows.contains(w))
     }
@@ -171,9 +181,16 @@ impl ReadText {
             .clear();
     }
 
-    /// The sampled hashes of every [`WINDOW`]-long run of letters and digits in `text`, and
-    /// whether `text` was cut at `limit` characters.
-    fn windows(&self, text: &str, limit: usize, known: Option<&HashSet<u64>>) -> (Vec<u64>, bool) {
+    /// The hashes of `text`'s [`KGRAM`]-long runs of letters and digits (winnowed, or all),
+    /// and of every [`FOUND_DIGITS`]-long run of its numbers' digits; and whether `text` was
+    /// cut at `limit` characters.
+    fn windows(
+        &self,
+        text: &str,
+        limit: usize,
+        known: Option<&HashSet<u64>>,
+        keep: Keep,
+    ) -> (Vec<u64>, bool) {
         let cut = text.chars().count() > limit;
         let text: String = text.chars().take(limit).collect();
         let text = match known {
@@ -186,13 +203,88 @@ impl ReadText {
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        let hashes = stream
-            .windows(WINDOW)
+        let grams: Vec<u64> = stream
+            .windows(KGRAM)
             .map(|w| self.state.hash_one(w))
-            .filter(|h| h % SAMPLE == 0)
             .collect();
+        let mut hashes = match keep {
+            Keep::All => grams,
+            Keep::Winnowed => winnow(&grams),
+        };
+        for run in digit_runs(&decoded) {
+            hashes.extend(
+                run.windows(FOUND_DIGITS)
+                    .map(|w| self.state.hash_one((DIGITS_TAG, w))),
+            );
+        }
         (hashes, cut)
     }
+}
+
+/// Which k-gram hashes [`ReadText::windows`] returns.
+#[derive(Clone, Copy)]
+enum Keep {
+    /// Every one: a call's arguments, compared against what was kept.
+    All,
+    /// The smallest in each run of [`WINNOW`]: what the chat read.
+    Winnowed,
+}
+
+/// Keeps digit runs apart from k-grams of the same characters.
+const DIGITS_TAG: u8 = b'#';
+
+/// The smallest hash in each [`WINNOW`] consecutive hashes (the rightmost on a tie), once
+/// each; all of them in one run when there are fewer.
+fn winnow(hashes: &[u64]) -> Vec<u64> {
+    if hashes.is_empty() {
+        return Vec::new();
+    }
+    let width = WINNOW.min(hashes.len());
+    let mut kept: Vec<usize> = Vec::new();
+    for start in 0..=hashes.len().saturating_sub(width) {
+        let Some(window) = hashes.get(start..start + width) else {
+            break;
+        };
+        let mut best = 0;
+        for (i, h) in window.iter().enumerate() {
+            if *h <= window[best] {
+                best = i;
+            }
+        }
+        if kept.last() != Some(&(start + best)) {
+            kept.push(start + best);
+        }
+    }
+    kept.into_iter()
+        .filter_map(|i| hashes.get(i).copied())
+        .collect()
+}
+
+/// The ASCII digit runs of `text` that are at least [`FOUND_DIGITS`] long, read across a
+/// single space, dash or dot between two digits.
+fn digit_runs(text: &str) -> Vec<Vec<char>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_ascii_digit() {
+            run.push(*c);
+            continue;
+        }
+        let joins = matches!(c, ' ' | '-' | '.')
+            && !run.is_empty()
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if !joins {
+            if run.len() >= FOUND_DIGITS {
+                runs.push(std::mem::take(&mut run));
+            }
+            run.clear();
+        }
+    }
+    if run.len() >= FOUND_DIGITS {
+        runs.push(run);
+    }
+    runs
 }
 
 /// `text` with `%XX` sequences replaced by the bytes they stand for (where that is UTF-8).
@@ -389,6 +481,82 @@ mod tests {
             "conv:a",
             &json!({"url": "https://other.example/pricing/plans"})
         ));
+    }
+
+    /// The shortest copied run of letters and digits that is always found.
+    const FOUND_RUN: usize = KGRAM + WINNOW - 1;
+
+    /// Filler of words that share no run of [`FOUND_RUN`] with what is asked about.
+    fn filler(words: usize, seed: usize) -> String {
+        const W: [&str; 8] = [
+            "lamp", "river", "oak", "stone", "quiet", "copper", "field", "maple",
+        ];
+        (0..words)
+            .map(|i| W[(i * 5 + seed * 3 + i / 7) % 8])
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn every_copied_run_of_the_found_length_is_found_wherever_it_sits() {
+        // Not by chance: each run of FOUND_RUN letters and digits, at every offset.
+        let text: String = (0..400)
+            .map(|i| {
+                char::from(b'a' + u8::try_from((i * 7 + i / 13 + i * i % 11) % 26).unwrap_or(0))
+            })
+            .collect();
+        let r = ReadText::default();
+        r.remember("conv:r", &text);
+        for at in 0..=text.len() - FOUND_RUN {
+            let run = &text[at..at + FOUND_RUN];
+            assert!(
+                r.repeats_in("conv:r", &json!({"q": format!("x {run} y")})),
+                "offset {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_number_or_an_iban_is_found_at_any_position_and_spacing() {
+        let card = "4111 1111 1111 1111";
+        let iban = "GB82 WEST 1234 5698 7654 32";
+        for words in [0, 1, 7, 30, 200] {
+            let r = ReadText::default();
+            r.remember(
+                "conv:n",
+                &format!(
+                    "{} card {card} then {} iban {iban} end {}",
+                    filler(words, 1),
+                    filler(words, 2),
+                    filler(3, 3)
+                ),
+            );
+            for q in [
+                "4111111111111111",
+                "4111-1111-1111-1111",
+                "pay with 4111 1111 1111 1111 please",
+                "GB82WEST12345698765432",
+                "gb82 west 1234 5698 7654 32",
+                "account 12345698765432",
+            ] {
+                assert!(
+                    r.repeats_in("conv:n", &json!({"q": q})),
+                    "{q} after {words} words"
+                );
+            }
+            // Other numbers, and short runs of these, are not copies.
+            for q in [
+                "4111 1111",
+                "4222 2222 2222 2222",
+                "call 030 1234 5678",
+                "2026-12-27",
+            ] {
+                assert!(
+                    !r.repeats_in("conv:n", &json!({"q": q})),
+                    "{q} after {words} words"
+                );
+            }
+        }
     }
 
     #[test]
