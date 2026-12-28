@@ -15,7 +15,7 @@ Versions published up to and including v0.1.0-preview.8cd482c were released unde
 
 **PolyForm Shield 1.0.0** covers the app, the `dn` command-line tool, the shared crates, the Relay client and server, the share viewer, the licence check and the add-on interface. You may use, copy, change and pass on this code for any purpose except providing a product that competes with Almend.
 
-**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Pro plan you pay for (the Node and sync across your devices), the Mesh plan's team features, organisation features and paid add-ons. You may read, use, copy, change and pass on this code, with three limits:
+**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Pro plan you pay for (the Node, which holds your devices together, syncs with them and keeps working while your computer is off), the Mesh plan's team features and organisation features. You may read, use, copy, change and pass on this code, with three limits:
 
 1. You may not provide it to others as a hosted or managed service that gives them a substantial set of its features.
 2. You may not move, change, disable or get around the licence key, or remove or hide anything the key protects.
@@ -57,9 +57,9 @@ You may package Almend for a Linux distribution, a package manager or your organ
 
 ### Building without the paid code
 
-Release builds include the code in `commercial/`, switched off until a licence turns it on. The desktop app and `dn` have a Cargo feature, `commercial`, that is on by default. Building with `--no-default-features` and without `commercial` gives a build that contains no code from `commercial/` at all, only PolyForm Shield code. Settings › Add-ons and the paid features don't appear in such a build. Both builds are tested.
+Release builds include the code in `commercial/`, switched off until a licence turns it on. The desktop app and `dn` have a Cargo feature, `commercial`, that is on by default. Building with `--no-default-features` and without `commercial` gives a build that contains no code from `commercial/` at all, only PolyForm Shield code. In such a build `dn` has no `node` command, and the app's paid screens don't appear. Both builds are tested.
 
-The `commercial/` folder holds no code yet, so for now every build contains only free code.
+The Node was free code under PolyForm Shield in the versions published before it moved into `commercial/`; those versions stay available under PolyForm Shield.
 
 ## Contributing
 
