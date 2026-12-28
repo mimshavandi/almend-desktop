@@ -103,7 +103,7 @@ pub enum Kind {
     Trial,
     /// A founding-member licence.
     Founding,
-    /// An Almend Mesh licence. The name `pro` stays in signed licence files, so they still read.
+    /// An Almend Pro licence. The name `pro` stays in signed licence files, so they still read.
     Pro,
     /// A hand-signed licence for the alpha.
     Alpha,

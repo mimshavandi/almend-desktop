@@ -80,7 +80,7 @@ const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 export const LOST_COMPUTER_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/node.md#lost-or-broken-computer";
 
-/** Where to read about the Mesh plan; opened in the browser only when the person asks. */
+/** Where to read about the Pro plan; opened in the browser only when the person asks. */
 export const PLAN_URL = "https://almend.ai";
 
 const DAY_MS = 86_400_000;

@@ -15,7 +15,7 @@ Versions published up to and including v0.1.0-preview.8cd482c were released unde
 
 **PolyForm Shield 1.0.0** covers the app, the `dn` command-line tool, the shared crates, the Relay client and server, the share viewer, the licence check and the add-on interface. You may use, copy, change and pass on this code for any purpose except providing a product that competes with Almend.
 
-**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Almend Mesh plan you pay for, team and organisation features, and paid add-ons. You may read, use, copy, change and pass on this code, with three limits:
+**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Pro plan you pay for (the Node and sync across your devices), the Mesh plan's team features, organisation features and paid add-ons. You may read, use, copy, change and pass on this code, with three limits:
 
 1. You may not provide it to others as a hosted or managed service that gives them a substantial set of its features.
 2. You may not move, change, disable or get around the licence key, or remove or hide anything the key protects.
