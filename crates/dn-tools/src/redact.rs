@@ -211,18 +211,40 @@ const CLEAR_SECRET_KEYS: &[&str] = &[
     "api-key",
     "client_secret",
     "client-secret",
+    "clientsecret",
     "access_token",
     "access-token",
+    "accesstoken",
     "refresh_token",
     "refresh-token",
+    "refreshtoken",
     "authorization",
     "private_key",
     "private-key",
     "privatekey",
 ];
 
+/// A key is one of the names, or ends in one after a separator (`db_password`, `x-api-key`,
+/// `aws.secret`). Letter case doesn't matter, so `clientSecret` and `accessToken` count.
 fn is_clear_secret_key(k: &str) -> bool {
-    CLEAR_SECRET_KEYS.iter().any(|n| k.eq_ignore_ascii_case(n))
+    let k = k.to_ascii_lowercase();
+    CLEAR_SECRET_KEYS.iter().any(|n| {
+        k == *n
+            || k.strip_suffix(n)
+                .is_some_and(|rest| rest.ends_with(['_', '-', '.']))
+    })
+}
+
+/// A value that holds something: text that isn't empty, a number, or a list or object that
+/// isn't empty. Not `null`, `false`, `true` or `""`.
+fn holds_value(v: &Value) -> bool {
+    match v {
+        Value::String(s) => !s.is_empty(),
+        Value::Number(_) => true,
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        _ => false,
+    }
 }
 
 fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: Names) -> Option<()> {
@@ -240,11 +262,8 @@ fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: Names) -> Opt
                 // used as a name is replaced too.
                 if names == Names::All && is_secret_name(&k) {
                     blank(&mut x, is_numeric_secret_name(&k));
-                } else if names == Names::Keys
-                    && is_clear_secret_key(&k)
-                    && matches!(&x, Value::String(s) if !s.is_empty())
-                {
-                    blank(&mut x, false);
+                } else if names == Names::Keys && is_clear_secret_key(&k) && holds_value(&x) {
+                    blank(&mut x, true);
                 } else {
                     walk(&mut x, rules, budget, names)?;
                 }
@@ -314,13 +333,21 @@ fn holds_secret_within(v: &Value, names: Names, limit: usize) -> bool {
 }
 
 /// `v` with only the token shapes replaced (the rest of it as it is), for showing a person
-/// what a call holds without showing the secret. A value that can't be scanned is hidden
+/// what a call holds without showing the secret. Scanned as far as [`holds_secret_in_arguments`]
+/// is, so what asked is what is masked and nothing on the card is cut. A value that can't be scanned is hidden
 /// whole.
 pub fn mask_secrets(v: &Value) -> Value {
     let mut out = v.clone();
     let masked = rules()
         .and_then(|all| all.split_last().map(|(_, shapes)| shapes.to_vec()))
-        .and_then(|shapes| walk(&mut out, &shapes, &mut SCAN_BUDGET.clone(), Names::Keys));
+        .and_then(|shapes| {
+            walk(
+                &mut out,
+                &shapes,
+                &mut SHAPE_SCAN_LIMIT.clone(),
+                Names::Keys,
+            )
+        });
     match masked {
         Some(()) => out,
         None => Value::String("[hidden: couldn't be checked]".into()),
@@ -1045,5 +1072,32 @@ mod tests {
             !shown.contains(&token) && shown.contains("\"n\":5"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn camel_case_and_prefixed_secret_keys_count_and_so_do_non_text_values() {
+        for key in [
+            "clientSecret",
+            "accessToken",
+            "refreshToken",
+            "db_password",
+            "x-api-key",
+        ] {
+            let v = serde_json::json!({ key: "plain words" });
+            assert!(holds_secret_in_arguments(&v), "{key}");
+        }
+        assert!(holds_secret_in_arguments(
+            &serde_json::json!({"password": 123456})
+        ));
+        assert!(holds_secret_in_arguments(
+            &serde_json::json!({"secret": ["a", "b"]})
+        ));
+        // Ordinary fields stay ordinary, and an empty or boolean value holds nothing.
+        assert!(!holds_secret_in_arguments(
+            &serde_json::json!({"is_secret": true, "password": ""})
+        ));
+        assert!(!holds_secret_in_arguments(
+            &serde_json::json!({"keyword": "x", "nopassword": "x"})
+        ));
     }
 }

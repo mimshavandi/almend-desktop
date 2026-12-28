@@ -550,6 +550,13 @@ async fn arguments_hold_secret(v: serde_json::Value) -> bool {
 /// How long one call of an add-on's in-process tool may run (2 minutes, like a server's).
 pub const IN_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// What makes a call ask, worked out once by the caller: what the chat read from outside, and
+/// whether the arguments hold a secret.
+struct WhyAsked {
+    read: Vec<ReadSource>,
+    secret: Option<SecretIn>,
+}
+
 impl Executor {
     /// Changes how long an in-process call may run (for tests).
     pub fn set_in_process_timeout(&self, limit: std::time::Duration) {
@@ -2145,13 +2152,11 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        read: Vec<ReadSource>,
+        why: WhyAsked,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
+        let WhyAsked { read, secret } = why;
         let id = &cap.spec.id;
-        let secret = arguments_hold_secret(call.arguments.clone())
-            .await
-            .then_some(SecretIn::Arguments);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -2418,7 +2423,17 @@ impl Executor {
             (_, required) => {
                 let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, read_before, cancel.as_mut())
+                    .ask(
+                        ctx,
+                        &cap,
+                        call,
+                        policy,
+                        WhyAsked {
+                            read: read_before,
+                            secret: secret_args,
+                        },
+                        cancel.as_mut(),
+                    )
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,

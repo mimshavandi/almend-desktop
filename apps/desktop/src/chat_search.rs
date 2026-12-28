@@ -199,7 +199,7 @@ mod offer_tests {
         let db = st.db().unwrap();
         let c = store::create_conversation_with(&db, title, None, incognito).unwrap();
         store::add_message(&db, c.id, NewMessage::user_text(text)).unwrap();
-        chats::index_chat(&db, c.id, None).unwrap();
+        chats::index_chat(&db, c.id, None, &|_| false).unwrap();
         c.id
     }
 
@@ -329,7 +329,7 @@ mod offer_tests {
                 &Origins::one(gmail.clone(), stamp),
             )
             .unwrap();
-            chats::index_chat(&db, c.id, None).unwrap();
+            chats::index_chat(&db, c.id, None, &|_| false).unwrap();
             c.id
         };
         let asking = chat(&st, "Today", false, "hi");

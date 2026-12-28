@@ -130,13 +130,16 @@ pub fn chat_changed(conversation_id: Id) {
     }
 }
 
+/// A chat message that holds a key, token or password stays out of the index and out of
+/// the sidebar's message results (#1244).
+pub(crate) fn message_holds_secret(text: &str) -> bool {
+    dn_tools::redact::holds_secret(&serde_json::Value::String(text.to_owned()), false)
+}
+
 /// One chat's `chat:<id>` source: indexed while it's live and not incognito, removed otherwise.
 fn index_chat(state: &AppState, conversation_id: Id) -> Result<(), String> {
     let db = state.db().map_err(|e| e.message)?;
-    dn_memory::chats::index_chat_screened(&db, conversation_id, None, &|t| {
-        dn_tools::redact::holds_secret(&serde_json::Value::String(t.to_owned()), false)
-    })
-    .map_err(err)
+    dn_memory::chats::index_chat(&db, conversation_id, None, &message_holds_secret).map_err(err)
 }
 
 /// A project's files changed (added, removed, restored; the project deleted or restored):
@@ -997,7 +1000,7 @@ mod tests {
             };
             let (live, gone, secret) = (mk("live", false), mk("gone", false), mk("secret", true));
             for c in [live, gone, secret] {
-                dn_memory::chats::index_chat(&db, c, None).unwrap();
+                dn_memory::chats::index_chat(&db, c, None, &|_| false).unwrap();
             }
             store::delete_conversation(&db, gone).unwrap();
             (live, gone, secret)

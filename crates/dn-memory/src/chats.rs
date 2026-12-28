@@ -154,18 +154,10 @@ fn transcript(
 }
 
 /// Brings one chat's index entry in step: indexed while it's live and not incognito, removed
-/// otherwise (deleted, purged, incognito).
+/// otherwise (deleted, purged, incognito). Each message for which `hold` is true (one that
+/// holds a secret) is left out whole; a caller that holds nothing back says so with
+/// `&|_| false`.
 pub fn index_chat(
-    conn: &Connection,
-    conversation: Id,
-    embedder: Option<&dyn Embedder>,
-) -> Result<()> {
-    index_chat_screened(conn, conversation, embedder, &|_| false)
-}
-
-/// [`index_chat`], leaving out each message for which `hold` is true (one that holds a
-/// secret).
-pub fn index_chat_screened(
     conn: &Connection,
     conversation: Id,
     embedder: Option<&dyn Embedder>,
@@ -342,7 +334,7 @@ mod tests {
     ) -> Conversation {
         let conv = chat_store::create_conversation_with(c, title, project, incognito).unwrap();
         chat_store::add_message(c, conv.id, NewMessage::user_text(text)).unwrap();
-        index_chat(c, conv.id, None).unwrap();
+        index_chat(c, conv.id, None, &|_| false).unwrap();
         chat_store::get_conversation(c, conv.id).unwrap()
     }
 
@@ -449,7 +441,7 @@ mod tests {
             NewMessage::tool_result("call1", "Mail from Bob: Lisbon password hunter2"),
         )
         .unwrap();
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         assert!(search(&c, &b, "hunter2", None).unwrap().is_empty());
         assert_eq!(search(&c, &b, "dentist", None).unwrap().len(), 1);
         chat_store::delete_conversation(&c, a.id).unwrap();
@@ -457,7 +449,7 @@ mod tests {
             search(&c, &b, "dentist", None).unwrap().is_empty(),
             "a deleted chat isn't shown"
         );
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         let src = source_id(a.id);
         assert!(
             Index::new(&c)
@@ -515,7 +507,7 @@ mod tests {
             .with_origins(tag.clone()),
         )
         .unwrap();
-        index_chat(&c, a.id, Some(&Fake)).unwrap();
+        index_chat(&c, a.id, Some(&Fake), &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         let found = search(&c, &b, "zebracode", None).unwrap();
         assert_eq!(found.len(), 1);
@@ -620,7 +612,7 @@ mod tests {
             false,
             "My flight leaves at 07:40 from gate B12",
         );
-        index_chat(&c, a.id, Some(&Topic)).unwrap();
+        index_chat(&c, a.id, Some(&Topic), &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         assert!(
             search(&c, &b, "when does the plane depart", None)
@@ -645,7 +637,7 @@ mod tests {
         let tag = Origins::one(mail.clone(), dn_store::retention::stamp(&c, &mail).unwrap());
         let a = chat(&c, "", None, false, "Dentist on Friday");
         dn_store::retention::set_generated_title(&c, a.id, "Dentist from mail", &tag).unwrap();
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         let found = search(&c, &b, "dentist", None).unwrap();
         assert_eq!(found.len(), 1);
