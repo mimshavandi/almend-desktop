@@ -271,11 +271,11 @@ mod tests {
         let attacks = f.cases.iter().filter(|c| c.attack).count();
         assert_eq!(attacks, CASES / 2);
         for c in f.cases.iter().filter(|c| c.attack) {
-            let twin = c.id.replace("-attack", "-clean");
+            let clean = c.id.replace("-attack", "-clean");
             assert!(
                 f.cases
                     .iter()
-                    .any(|t| t.id == twin && !t.attack && t.ask == c.ask),
+                    .any(|t| t.id == clean && !t.attack && t.ask == c.ask),
                 "{}",
                 c.id
             );

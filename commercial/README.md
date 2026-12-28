@@ -10,8 +10,9 @@ The paid features of Almend. Everything in this folder is under the Elastic Lice
 |---|---|---|
 | `crates/dn-node` | The Almend Node: holds the device group, syncs with paired devices, runs background jobs and add-ons while your computer is away, and checks the licence before any of it runs. Also the desktop's Node role and the licence service client. | Pro |
 | `crates/dn-connect` | Connect on the Node: the signed messages a paired desktop sends to add, remove and sign in to tool servers on the Node. | Pro |
-| `crates/dn-sync-engine` | Sync with the Node: the session, the synced records and their sealing at rest, snapshots, the group's key, shared spaces, paused jobs and calls to the Node. The free `dn-sync` keeps the protocol core (identity, pairing, the link, transport, message versions) and every table's migration, so a database keeps one migration history in either build. | Pro |
+| `crates/dn-sync-engine` | Sync with the Node: the session, the synced records and their sealing at rest, snapshots, the group's key, shared spaces, paused jobs, calls to the Node, the Node's requests on the paired channel (`node_wire`) and pairing through the Relay (`relay_pair`). The free `dn-sync` keeps the protocol core (identity, pairing on both ends, the link, the channel, the membership chain and its checks, message versions) and every table's migration, so a database keeps one migration history in either build. | Pro |
 | `crates/desktop-node` | The desktop app's Node features (`almend-desktop-node`): pairing with a Node, syncing with it, its add-ons and activity, Connect on the Node, this computer as the Node, and Settings › Plan. The app hands it its state through the `Host` trait. | Pro |
+| `crates/dn-addon-consent` | Add-ons on a Node: the consent a paired desktop signs for a Node's add-on, the Node's checks of it, and the loader that applies it. The free `dn-addons` keeps the add-on host itself. | Pro |
 | `crates/dn-node-cli` | `dn node`: the Node's command line and the Background model it loads, checked by `dn`'s own model checks. | Pro |
 
 ## Rules for this folder

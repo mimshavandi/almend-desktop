@@ -9,7 +9,9 @@
 
 use crate::error::{IpcError, IpcResult};
 use crate::host::AppState;
-use dn_sync::transport::{self, ACTIVITY_PAGE_ROWS, NodeActivityRow};
+use dn_sync::transport::{self, NodeActivityRow};
+use dn_sync_engine::node_wire;
+use dn_sync_engine::node_wire::ACTIVITY_PAGE_ROWS;
 use dn_tools::activity::Row;
 use std::sync::Arc;
 
@@ -107,7 +109,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Pages for Wire<'_,
         &mut self,
         after: i64,
     ) -> Result<(Vec<NodeActivityRow>, bool, i64), dn_sync::SyncError> {
-        bounded(transport::request_activity(
+        bounded(node_wire::request_activity(
             self.0,
             after,
             ACTIVITY_PAGE_ROWS as u32,
@@ -116,7 +118,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Pages for Wire<'_,
     }
 
     async fn drop_rows(&mut self, age_ms: i64) -> Result<(u64, i64), dn_sync::SyncError> {
-        bounded(transport::send_activity_drop(self.0, age_ms)).await
+        bounded(node_wire::send_activity_drop(self.0, age_ms)).await
     }
 }
 

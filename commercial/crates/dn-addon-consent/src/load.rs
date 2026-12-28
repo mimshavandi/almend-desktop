@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! Loading a build's add-ons, the same on every runtime (ADR-0013 §2, §3): each add-on's
 //! manifest is checked (API major, ids, permissions), ids that overlap are refused for both
 //! add-ons, `register` runs with a panic caught, every tool and job is claimed in the
@@ -7,7 +8,7 @@
 //! What a runtime does around it (its tools in an executor, its jobs in a scheduler,
 //! forgetting add-ons that left the build) stays the runtime's.
 
-use crate::{NotRunning, grants_for, register, store};
+use dn_addons::{NotRunning, grants_for, register, store};
 use dn_core::Id;
 use dn_core::origin::OriginId;
 use dn_plugin_api::{
@@ -569,7 +570,7 @@ mod tests {
     #[test]
     fn an_add_on_loads_with_nothing_allowed_until_the_person_allows_it() {
         let c = db();
-        let l = load(|| Some(&c), vec![addon("twin", false)], Consent::Stored);
+        let l = load(|| Some(&c), vec![addon("diary", false)], Consent::Stored);
         assert!(l[0].loaded(), "{:?}", l[0].not_running);
     }
 
@@ -579,8 +580,8 @@ mod tests {
         let l = load(
             || Some(&c),
             vec![
-                addon("twin", false),
-                addon("twin.extra", false),
+                addon("diary", false),
+                addon("diary.extra", false),
                 addon("brief", true),
             ],
             Consent::Stored,
@@ -596,7 +597,7 @@ mod tests {
         );
         let l = load(
             || None::<&Connection>,
-            vec![addon("twin", false)],
+            vec![addon("diary", false)],
             Consent::Stored,
         );
         assert!(
@@ -674,7 +675,7 @@ mod tests {
     #[test]
     fn stored_consent_is_a_grant_in_the_app_but_not_on_a_node() {
         let c = db();
-        let (m, a) = remembering("twin");
+        let (m, a) = remembering("diary");
         store::save_consent(
             &c,
             &m,
@@ -722,7 +723,7 @@ mod tests {
     #[test]
     fn a_signed_consent_grants_only_for_requests_with_the_same_hash() {
         use dn_plugin_api::PermissionRequest as R;
-        let given = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+        let given = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.0.0")
             .with_permission(R::Memory)
             .with_permission(network(&["api.example.com"]))
             .with_permission(tools("mcp.google-gmail.*"))
@@ -778,7 +779,7 @@ mod tests {
 
         // A new version with another host and other tools: only those two go, and the
         // origin their tools request declared goes with them.
-        let next = PluginManifest::new(given.id.clone(), "Twin", "1.1.0")
+        let next = PluginManifest::new(given.id.clone(), "Diary", "1.1.0")
             .with_permission(R::Memory)
             .with_permission(network(&["evil.example.com"]))
             .with_permission(tools("mcp.*"))
@@ -825,7 +826,7 @@ mod tests {
     /// refused (ADR-0014 §6a).
     #[test]
     fn an_origin_no_request_declares_is_refused() {
-        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+        let m = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.0.0")
             .with_permission(tools("mcp.google-gmail.*"))
             .with_permission(dn_plugin_api::PermissionRequest::Memory);
         let (gmail, other) = (
@@ -872,7 +873,7 @@ mod tests {
     /// a "yes" for the same request.
     #[test]
     fn a_request_listed_twice_grants_nothing() {
-        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+        let m = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.0.0")
             .with_permission(dn_plugin_api::PermissionRequest::Memory);
         let yes = allow(&m, &dn_plugin_api::PermissionRequest::Memory);
         let no = SignedPermission {
@@ -898,7 +899,7 @@ mod tests {
     /// itself granted, at that request's hash.
     #[test]
     fn an_origin_is_granted_only_with_its_declaring_permission() {
-        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+        let m = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.0.0")
             .with_permission(tools("mcp.google-gmail.*"))
             .with_permission(dn_plugin_api::PermissionRequest::Memory);
         let gmail = OriginId::mcp("google-gmail").unwrap();
@@ -1155,7 +1156,7 @@ mod tests {
     #[test]
     fn load_grants_from_the_signed_consent_of_each_add_on_only() {
         let c = db();
-        let (m, a) = remembering("twin");
+        let (m, a) = remembering("diary");
         let (_, other) = remembering("brief");
         let signed = SignedGrants {
             plugin: m.id.clone(),
@@ -1196,7 +1197,7 @@ mod tests {
         let c = db();
         let l = load(
             || Some(&c),
-            vec![Arc::new(Broken), addon("twin", false)],
+            vec![Arc::new(Broken), addon("diary", false)],
             Consent::Stored,
         );
         assert_eq!(l.len(), 1);

@@ -531,18 +531,18 @@ pub(crate) fn is_redacted(fields: &Map<String, Value>) -> bool {
 
 /// Sends this device's removals (messages redacted before the Node understood them, whose log
 /// entries are behind the cursor) once more, when the Node it talks to is at `peer_minor` and
-/// that is [`dn_sync::transport::REMOVAL_MINOR`] or later and no earlier run did it. A removal
+/// that is [`crate::node_wire::REMOVAL_MINOR`] or later and no earlier run did it. A removal
 /// that was sent to an older Node, which skipped it, is sent again; a device or Node that
 /// already has it skips the repeat. Returns how many messages were logged again.
 pub fn resend_removals(conn: &Connection, peer_minor: u16) -> Result<usize> {
-    if peer_minor < dn_sync::transport::REMOVAL_MINOR {
+    if peer_minor < crate::node_wire::REMOVAL_MINOR {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
     let done: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM sync_removals_resent WHERE minor >= ?1",
-            [dn_sync::transport::REMOVAL_MINOR],
+            [crate::node_wire::REMOVAL_MINOR],
             |r| r.get(0),
         )
         .optional()?;
@@ -562,7 +562,7 @@ pub fn resend_removals(conn: &Connection, peer_minor: u16) -> Result<usize> {
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO sync_removals_resent (minor) VALUES (?1)",
-        [dn_sync::transport::REMOVAL_MINOR],
+        [crate::node_wire::REMOVAL_MINOR],
     )?;
     tx.commit()?;
     Ok(n)
@@ -2151,7 +2151,7 @@ mod tests {
         assert!(a.send(&key, NOW + 3).is_empty());
         // A Node that applies removals: sent again, once.
         assert_eq!(
-            resend_removals(&a.conn, dn_sync::transport::REMOVAL_MINOR).unwrap(),
+            resend_removals(&a.conn, crate::node_wire::REMOVAL_MINOR).unwrap(),
             1
         );
         let again = a.send(&key, NOW + 4);
@@ -2160,7 +2160,7 @@ mod tests {
         b.take(&again, &key, &members, NOW + 5);
         assert!(chat::list_messages(&b.conn, c.id).unwrap()[0].redacted);
         assert_eq!(
-            resend_removals(&a.conn, dn_sync::transport::REMOVAL_MINOR).unwrap(),
+            resend_removals(&a.conn, crate::node_wire::REMOVAL_MINOR).unwrap(),
             0
         );
         assert!(a.send(&key, NOW + 6).is_empty());

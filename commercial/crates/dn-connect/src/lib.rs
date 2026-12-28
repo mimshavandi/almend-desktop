@@ -118,7 +118,7 @@ impl Refusal {
                 signed::Refusal::BadSignature => "bad_signature",
                 signed::Refusal::BeforePairing { .. } => "before_pairing",
                 signed::Refusal::Clock { .. } => "clock",
-                signed::Refusal::Unavailable(_) => dn_sync::transport::UNAVAILABLE,
+                signed::Refusal::Unavailable(_) => dn_sync_engine::node_wire::UNAVAILABLE,
             },
             Self::CatalogueSignature => "catalogue_signature",
             Self::Catalogue(_) => "catalogue",

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! A Node's add-on consent, signed on a paired desktop (ADR-0014 §6a): storing a consent
 //! that passed every earlier check (steps 7 and 8, in one transaction), and reading it back.
 //!
@@ -229,7 +230,7 @@ fn fixed<const N: usize>(v: Vec<u8>, col: usize) -> rusqlite::Result<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store;
+    use dn_addons::store;
     use dn_sync::signed::{NONCE_KEPT_MS, NONCES_PER_SIGNER, NONCES_TOTAL, prune_nonces};
 
     fn db() -> Connection {
@@ -279,7 +280,7 @@ mod tests {
             "a".repeat(33),
             "zz".repeat(16),
         ] {
-            let mut x = consent("twin", "aa", 1, None);
+            let mut x = consent("diary", "aa", 1, None);
             x.signer = bad;
             let e = apply_consent(&c, &x, 10, |_| true, || {}).unwrap_err();
             assert_eq!(e, ConsentRefusal::Malformed);
@@ -291,26 +292,26 @@ mod tests {
     #[test]
     fn a_consent_applies_once_and_its_replay_is_refused() {
         let c = db();
-        let first = consent("twin", "aa", 1, None);
+        let first = consent("diary", "aa", 1, None);
         apply_consent(&c, &first, 10, |_| true, || {}).unwrap();
-        let stored = signed_consent(&c, &id("twin")).unwrap().unwrap();
+        let stored = signed_consent(&c, &id("diary")).unwrap().unwrap();
         assert_eq!(stored.nonce, first.nonce);
         assert_eq!(stored.message, first.message);
         assert_eq!(stored.applied_at, 10);
-        assert_eq!(last_nonce(&c, &id("twin")).unwrap(), Some(first.nonce));
+        assert_eq!(last_nonce(&c, &id("diary")).unwrap(), Some(first.nonce));
         // The same bytes again: `replaces` no longer matches.
         assert_eq!(
             apply_consent(&c, &first, 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // A consent naming the tombstone but reusing a recorded nonce.
-        let reused = consent("twin", "aa", 1, Some(1));
+        let reused = consent("diary", "aa", 1, Some(1));
         let e = apply_consent(&c, &reused, 12, |_| true, || {}).unwrap_err();
         assert_eq!((e.code(), e), (Some("replayed"), ConsentRefusal::Replayed));
         // The next one follows the last applied.
-        apply_consent(&c, &consent("twin", "aa", 2, Some(1)), 13, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 2, Some(1)), 13, |_| true, || {}).unwrap();
         assert_eq!(
-            last_nonce(&c, &id("twin")).unwrap(),
+            last_nonce(&c, &id("diary")).unwrap(),
             Some(2u128.to_be_bytes())
         );
     }
@@ -318,33 +319,33 @@ mod tests {
     #[test]
     fn a_wrong_replaces_is_superseded_and_null_passes_only_for_a_first_consent() {
         let c = db();
-        let e =
-            apply_consent(&c, &consent("twin", "aa", 1, Some(9)), 10, |_| true, || {}).unwrap_err();
+        let e = apply_consent(&c, &consent("diary", "aa", 1, Some(9)), 10, |_| true, || {})
+            .unwrap_err();
         assert_eq!(e.code(), Some("superseded"));
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| true, || {}).unwrap();
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 2, Some(9)), 11, |_| true, || {}),
+            apply_consent(&c, &consent("diary", "aa", 2, Some(9)), 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // Delete all clears the consent in force, never the tombstone or the nonces: a null
         // `replaces` is still refused.
         store::delete_all(&c).unwrap();
-        assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
+        assert_eq!(signed_consent(&c, &id("diary")).unwrap(), None);
         assert_eq!(
-            last_nonce(&c, &id("twin")).unwrap(),
+            last_nonce(&c, &id("diary")).unwrap(),
             Some(1u128.to_be_bytes())
         );
         assert_eq!(nonces(&c), 1);
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 3, None), 12, |_| true, || {}),
+            apply_consent(&c, &consent("diary", "aa", 3, None), 12, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // So is deleting the one add-on.
-        apply_consent(&c, &consent("twin", "aa", 3, Some(1)), 12, |_| true, || {}).unwrap();
-        store::delete_plugin(&c, "twin").unwrap();
-        assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
+        apply_consent(&c, &consent("diary", "aa", 3, Some(1)), 12, |_| true, || {}).unwrap();
+        store::delete_plugin(&c, "diary").unwrap();
+        assert_eq!(signed_consent(&c, &id("diary")).unwrap(), None);
         assert_eq!(
-            last_nonce(&c, &id("twin")).unwrap(),
+            last_nonce(&c, &id("diary")).unwrap(),
             Some(3u128.to_be_bytes())
         );
         assert_eq!(nonces(&c), 2);
@@ -356,20 +357,20 @@ mod tests {
     fn a_failing_membership_check_leaves_nothing() {
         let c = db();
         let e =
-            apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| false, || {}).unwrap_err();
+            apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| false, || {}).unwrap_err();
         assert_eq!(e.code(), Some("not_a_member"));
-        assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
-        assert_eq!(last_nonce(&c, &id("twin")).unwrap(), None);
+        assert_eq!(signed_consent(&c, &id("diary")).unwrap(), None);
+        assert_eq!(last_nonce(&c, &id("diary")).unwrap(), None);
         assert_eq!(nonces(&c), 0);
         // The add-on can still have its first consent.
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| true, || {}).unwrap();
     }
 
     /// A stored id that no longer parses never keeps a device from being removed.
     #[test]
     fn a_bad_stored_plugin_id_does_not_block_removal() {
         let c = db();
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| true, || {}).unwrap();
         c.execute(
             "INSERT INTO app_addon_signed_consent (plugin_id, signer, signed_at, version,
                 manifest_sha256, nonce, message, signature, applied_at)
@@ -378,7 +379,7 @@ mod tests {
         )
         .unwrap();
         let gone = store::forget_signer(&c, &device("aa")).unwrap();
-        assert_eq!(gone, vec![id("twin")]);
+        assert_eq!(gone, vec![id("diary")]);
         assert_eq!(
             c.query_row("SELECT COUNT(*) FROM app_addon_signed_consent", [], |r| r
                 .get::<_, i64>(
@@ -394,20 +395,20 @@ mod tests {
     #[test]
     fn forgetting_a_signer_deletes_only_its_consents() {
         let c = db();
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| true, || {}).unwrap();
         apply_consent(&c, &consent("brief", "aa", 2, None), 10, |_| true, || {}).unwrap();
         apply_consent(&c, &consent("notes", "bb", 3, None), 10, |_| true, || {}).unwrap();
         let mut gone = store::forget_signer(&c, &device("aa")).unwrap();
         gone.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        assert_eq!(gone, vec![id("brief"), id("twin")]);
-        assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
+        assert_eq!(gone, vec![id("brief"), id("diary")]);
+        assert_eq!(signed_consent(&c, &id("diary")).unwrap(), None);
         assert_eq!(signed_consent(&c, &id("brief")).unwrap(), None);
         assert_eq!(
             signed_consent(&c, &id("notes")).unwrap().unwrap().signer,
             device("bb")
         );
         assert_eq!(nonces(&c), 3);
-        for (plugin, nonce) in [("twin", 1u128), ("brief", 2), ("notes", 3)] {
+        for (plugin, nonce) in [("diary", 1u128), ("brief", 2), ("notes", 3)] {
             assert_eq!(
                 last_nonce(&c, &id(plugin)).unwrap(),
                 Some(nonce.to_be_bytes())
@@ -415,11 +416,11 @@ mod tests {
         }
         // The same consent again is refused: its tombstone and its nonce are kept.
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 1, None), 11, |_| true, || {}),
+            apply_consent(&c, &consent("diary", "aa", 1, None), 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 1, Some(1)), 11, |_| true, || {}),
+            apply_consent(&c, &consent("diary", "aa", 1, Some(1)), 11, |_| true, || {}),
             Err(ConsentRefusal::Replayed)
         );
         // A signer with none is nothing to forget.
@@ -448,7 +449,7 @@ mod tests {
         let now = 1_000;
         fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, now + 500);
         let e =
-            apply_consent(&c, &consent("twin", "aa", 1, None), now, |_| true, || {}).unwrap_err();
+            apply_consent(&c, &consent("diary", "aa", 1, None), now, |_| true, || {}).unwrap_err();
         assert_eq!(
             e,
             ConsentRefusal::TooMany {
@@ -457,9 +458,9 @@ mod tests {
         );
         assert_eq!(e.code(), Some("too_many"));
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
-        assert_eq!(last_nonce(&c, &id("twin")).unwrap(), None);
+        assert_eq!(last_nonce(&c, &id("diary")).unwrap(), None);
         // Another signer has room, until the Node's total is reached.
-        apply_consent(&c, &consent("twin", "bb", 1, None), now, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "bb", 1, None), now, |_| true, || {}).unwrap();
         let mut filled = NONCES_PER_SIGNER + 1;
         let mut s = 0;
         while filled < NONCES_TOTAL {
@@ -492,7 +493,7 @@ mod tests {
         let c = db();
         fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, 500);
         // Past 500 the oldest has expired: room for one.
-        apply_consent(&c, &consent("twin", "aa", 1, None), 501, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("diary", "aa", 1, None), 501, |_| true, || {}).unwrap();
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
         let expires: i64 = c
             .query_row(

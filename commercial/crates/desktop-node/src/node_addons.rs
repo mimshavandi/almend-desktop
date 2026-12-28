@@ -5,10 +5,10 @@
 //! decides, signs the choice with this computer's key and sends it once over the paired
 //! connection. The Node checks it again and answers; nothing is shown as allowed until the
 //! Node says so, and nothing is queued or sent a second time. No signing or canonical-bytes
-//! code is here: `dn_addons::signed_consent` builds and signs the message.
+//! code is here: `dn_addon_consent::signed_consent` builds and signs the message.
 
-use dn_addons::load::{SignedPermission, SignedScope, parse_scope_for};
-use dn_addons::signed_consent::ConsentBody;
+use dn_addon_consent::load::{SignedPermission, SignedScope, parse_scope_for};
+use dn_addon_consent::signed_consent::ConsentBody;
 use dn_addons::views::{ConsentAnswer, ConsentRequest, PermissionView};
 use dn_plugin_api::{Permission, PermissionRequest};
 use dn_sync::identity::{DeviceId, DeviceKeys};
@@ -621,7 +621,7 @@ pub fn build_consent(
         if body.origins.iter().any(|o| o.origin == origin) {
             continue;
         }
-        body.origins.push(dn_addons::load::SignedOrigin {
+        body.origins.push(dn_addon_consent::load::SignedOrigin {
             origin,
             request_sha256: hash(by)?,
             cloud: false,
@@ -681,7 +681,7 @@ fn chosen_scope(permission: Permission, answer: &ConsentAnswer) -> Result<Signed
 /// remembered: a Node that can't be reached shows no list.
 pub async fn list(state: &Arc<AppState>) -> IpcResult<NodeAddons> {
     let (_, link, mut ch) = crate::node::member_channel(state).await?;
-    let answer = dn_sync::transport::request_addon_list(&mut ch).await;
+    let answer = dn_sync_engine::node_wire::request_addon_list(&mut ch).await;
     let l = match answer {
         Ok(l) => l,
         Err(e) => {
@@ -692,7 +692,7 @@ pub async fn list(state: &Arc<AppState>) -> IpcResult<NodeAddons> {
     // The Node's connected services, for the rows that let an add-on read what they return,
     // asked on the same channel. If they can't be read, what add-ons read already is still
     // listed (saving the dialog doesn't drop it unseen), the error is logged and the card says so.
-    let listed = dn_sync::transport::request_connect_servers(&mut ch).await;
+    let listed = dn_sync_engine::node_wire::request_connect_servers(&mut ch).await;
     let _ = ch.close().await;
     let names = state.connect_catalogue().ok();
     let mut unavailable = None;
@@ -742,7 +742,7 @@ pub async fn jobs_paused(state: &Arc<AppState>, answer_secs: u64) -> Option<bool
     let (_, _, mut ch) = crate::node::member_channel(state).await.ok()?;
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(answer_secs),
-        dn_sync::transport::request_addon_list(&mut ch),
+        dn_sync_engine::node_wire::request_addon_list(&mut ch),
     )
     .await;
     let _ = ch.close().await;
@@ -752,7 +752,7 @@ pub async fn jobs_paused(state: &Arc<AppState>, answer_secs: u64) -> Option<bool
 /// [`set_paused_now`], waiting `answer_secs` for the Node's answer; Stop everything
 /// (#1252) waits less than the add-ons screen does.
 pub async fn set_paused(state: &Arc<AppState>, paused: bool, answer_secs: u64) -> IpcResult<bool> {
-    use dn_sync::transport;
+    use dn_sync_engine::node_wire;
     let (keys, link, mut ch) = crate::node::member_channel(state).await?;
     let result = async {
         let nonce = dn_sync::change::GroupId::random()
@@ -763,12 +763,12 @@ pub async fn set_paused(state: &Arc<AppState>, paused: bool, answer_secs: u64) -
                 .map_err(|e| IpcError::new("node", e))?;
         let sent = tokio::time::timeout(
             std::time::Duration::from_secs(answer_secs),
-            transport::send_set_paused(&mut ch, &message, &signature),
+            node_wire::send_set_paused(&mut ch, &message, &signature),
         )
         .await;
         match sent {
             Ok(Ok(Ok(applied))) => Ok(applied.paused),
-            Ok(Ok(Err((reason, _)))) if reason == transport::UNAVAILABLE => Err(IpcError::new(
+            Ok(Ok(Err((reason, _)))) if reason == node_wire::UNAVAILABLE => Err(IpcError::new(
                 "node_unavailable",
                 "The Node couldn't check it just now. Nothing changed. Try again.",
             )),
@@ -805,13 +805,13 @@ pub async fn consent(
     shown: Shown,
     answer: ConsentAnswer,
 ) -> IpcResult<()> {
-    use dn_sync::transport::{self, ConsentAnswer as NodeAnswer};
+    use dn_sync_engine::node_wire::{self, ConsentAnswer as NodeAnswer};
     /// How long to wait for the Node's answer once the message has left.
     const ANSWER_SECS: u64 = 30;
     let (keys, link, mut ch) = crate::node::member_channel(state).await?;
     let result = async {
         // The Node's own list now: the same add-on as shown, and its last nonce.
-        let (node_name, _, addons) = transport::request_addons(&mut ch)
+        let (node_name, _, addons) = node_wire::request_addons(&mut ch)
             .await
             .map_err(|e| crate::node::channel_problem(&link, &e))?;
         let addon = addons.iter().find(|a| a.id == id).ok_or_else(|| {
@@ -850,19 +850,19 @@ pub async fn consent(
         record(
             &*state.db()?,
             &id,
-            &dn_addons::signed_consent::hex(&nonce),
+            &dn_addon_consent::signed_consent::hex(&nonce),
             &built.decisions,
             signed_at,
         )
         .map_err(db_err)?;
         let sent = tokio::time::timeout(
             std::time::Duration::from_secs(ANSWER_SECS),
-            transport::send_addon_consent(&mut ch, &built.message, &built.signature),
+            node_wire::send_addon_consent(&mut ch, &built.message, &built.signature),
         )
         .await;
         match sent {
             Ok(Ok(NodeAnswer::Applied(_))) => Ok(()),
-            Ok(Ok(NodeAnswer::Refused { reason, .. })) if reason == transport::UNAVAILABLE => {
+            Ok(Ok(NodeAnswer::Refused { reason, .. })) if reason == node_wire::UNAVAILABLE => {
                 Err(IpcError::new(
                     "node_unavailable",
                     "The Node couldn't check it just now. Nothing changed. Try again.",
@@ -892,16 +892,16 @@ pub async fn consent(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dn_addons::signed_consent::test_util::twin;
-    use dn_addons::signed_consent::{VerifyCtx, hex, verify_consent};
+    use dn_addon_consent::signed_consent::test_util::diary;
+    use dn_addon_consent::signed_consent::{VerifyCtx, hex, verify_consent};
     use dn_plugin_api::{manifest_sha256, permission_request_sha256};
     use dn_store::MigrationSet;
     use dn_sync::devices::{DeviceKind, DeviceList};
     use dn_sync::transport::{NodeAllowed, NodeConsent, NodeRequest};
 
-    /// `twin` as a Node lists it: no consent in force.
+    /// `diary` as a Node lists it: no consent in force.
     fn listed() -> NodeAddon {
-        let m = twin();
+        let m = diary();
         let permissions: Vec<NodeRequest> = m
             .permissions
             .iter()
@@ -1032,8 +1032,8 @@ mod tests {
         )
     }
 
-    fn verify(w: &World, b: &Built) -> dn_addons::signed_consent::Verified {
-        let m = [twin()];
+    fn verify(w: &World, b: &Built) -> dn_addon_consent::signed_consent::Verified {
+        let m = [diary()];
         let ctx = VerifyCtx {
             node: w.node.id(),
             devices: &w.conn,
@@ -1063,7 +1063,7 @@ mod tests {
             .iter()
             .map(|p| p.allowed)
             .collect();
-        // twin asks: memory, network, tools_call, chats_read.
+        // diary asks: memory, network, tools_call, chats_read.
         assert_eq!(allowed, [true, false, false, true]);
     }
 
@@ -1289,7 +1289,7 @@ mod tests {
         );
         // A record that says "cloud" is never signed as allowed.
         let m = {
-            let mut m = twin();
+            let mut m = diary();
             m.permissions.push(PermissionRequest::Models);
             m
         };
@@ -1351,16 +1351,22 @@ mod tests {
         for n in 0..6u8 {
             record(
                 &w.conn,
-                "twin",
+                "diary",
                 &hex(&[n; 16]),
                 &[d("aa")],
                 100 + i64::from(n),
             )
             .unwrap();
         }
-        assert!(recorded(&w.conn, "twin", &hex(&[5; 16])).unwrap().is_some());
         assert!(
-            recorded(&w.conn, "twin", &hex(&[0; 16])).unwrap().is_none(),
+            recorded(&w.conn, "diary", &hex(&[5; 16]))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            recorded(&w.conn, "diary", &hex(&[0; 16]))
+                .unwrap()
+                .is_none(),
             "older ones go"
         );
         assert!(
@@ -1417,7 +1423,7 @@ mod tests {
     fn what_another_computer_allowed_is_shown_and_signed_only_if_left_ticked() {
         let w = world();
         let m = {
-            let mut m = twin();
+            let mut m = diary();
             m.permissions.push(PermissionRequest::Models);
             m
         };

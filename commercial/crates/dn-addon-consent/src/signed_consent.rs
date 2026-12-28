@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! An add-on's consent signed on a paired desktop (ADR-0014 §6a), one code for both ends:
 //! the desktop builds its body ([`ConsentBody`]) and signs it ([`sign_consent`]); the Node
 //! checks a received one ([`verify_consent`], steps 1 to 6 of "What the Node checks", each
@@ -255,7 +256,7 @@ impl Refusal {
             Self::UnknownAddon(_) => "unknown_addon",
             Self::ManifestChanged { .. } => "manifest_changed",
             Self::NotAsked(_) => "not_asked",
-            Self::Unavailable(_) => dn_sync::transport::UNAVAILABLE,
+            Self::Unavailable(_) => dn_sync_engine::node_wire::UNAVAILABLE,
         }
     }
 
@@ -610,9 +611,9 @@ pub mod test_util {
         }
     }
 
-    /// `twin` 1.0.0: memory, a network host, Gmail's tools and chats.
-    pub fn twin() -> PluginManifest {
-        PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+    /// `diary` 1.0.0: memory, a network host, Gmail's tools and chats.
+    pub fn diary() -> PluginManifest {
+        PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.0.0")
             .with_permission(R::Memory)
             .with_permission(network("api.example.com"))
             .with_permission(gmail_tools())

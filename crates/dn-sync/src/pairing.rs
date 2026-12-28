@@ -350,7 +350,7 @@ impl PairingOffer {
     }
 
     /// An offer whose link also (or only) carries a Relay route (`relay_pair`).
-    pub(crate) fn with_route(
+    pub fn with_route(
         address: Option<&str>,
         relay: Option<RelayRoute>,
         node: PublicIdentity,
@@ -399,7 +399,7 @@ impl PairingOffer {
     }
 
     /// Closes the offer: the code no longer works.
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.closed = true;
     }
 

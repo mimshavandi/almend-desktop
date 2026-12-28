@@ -76,33 +76,6 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   (`PairStart`, `PairStatus`, `PairAnswer`, `PairCancel` and their answers; ADR-0014 §2:
 ///   the device that started the pairing confirms).
 pub const PROTOCOL_MINOR: u16 = 11;
-/// The first minor that applies a removal sent after the message: a device sends its earlier
-/// removals again once the Node it talks to is at this minor or later.
-pub const REMOVAL_MINOR: u16 = 8;
-/// The first minor with `SetPaused`: a desktop sends it only to a Node at this minor or later.
-pub const PAUSE_MINOR: u16 = 4;
-/// The first minor with the add-on messages: a device sends them only to a Node at this
-/// minor or later ([`request_addons`], [`send_addon_consent`]).
-pub const ADDONS_MINOR: u16 = 2;
-/// The first minor with `HeldAnswer`: a device sends it only to a Node at this minor or
-/// later ([`send_held_answer`]).
-pub const HELD_ANSWER_MINOR: u16 = 5;
-/// The first minor with the Connect server messages ([`request_connect_servers`],
-/// [`send_connect_server`], [`send_connect_remove`]).
-pub const CONNECT_MINOR: u16 = 6;
-/// The first minor with the Node's sign-in messages ([`send_connect_signin`],
-/// [`send_connect_callback`]).
-pub const CONNECT_SIGNIN_MINOR: u16 = 7;
-/// The first minor with the activity messages ([`request_activity`],
-/// [`send_activity_drop`]).
-pub const ACTIVITY_MINOR: u16 = 9;
-/// The first minor with the pairing messages ([`send_pair_start`], [`request_pair_progress`],
-/// [`send_pair_answer`], [`send_pair_cancel`]).
-pub const PAIR_MINOR: u16 = 11;
-/// Most rows one `Activity` page carries, and the most bytes of them (a frame is
-/// [`MAX_FRAME`] until sync is allowed).
-pub const ACTIVITY_PAGE_ROWS: usize = 25;
-pub const ACTIVITY_PAGE_BYTES: usize = 48 * 1024;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
@@ -677,17 +650,6 @@ pub enum PairProgress {
     Failed { message: String },
 }
 
-/// The refusal code for a pairing another one is open for.
-pub const PAIR_BUSY: &str = "busy";
-/// The refusal code for a pairing the licence doesn't allow.
-pub const PAIR_LICENCE: &str = "licence";
-/// The refusal code for a pairing a device of this kind may not open.
-pub const PAIR_KIND: &str = "kind";
-
-/// The refusal code for a consent the Node couldn't check now; the same request may work
-/// later. The cause stays in the Node's log.
-pub const UNAVAILABLE: &str = "unavailable";
-
 /// One add-on of a Node's build, as a paired device lists it (ADR-0014 §6a). Never its
 /// settings, memory, secrets, runs, logs, or the consent's signed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -752,209 +714,6 @@ pub struct NodeConsent {
     pub holds: bool,
 }
 
-/// What the Node answered a consent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConsentAnswer {
-    /// Applied: the add-on as now in force.
-    Applied(Box<NodeAddon>),
-    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
-    Refused {
-        reason: String,
-        detail: Option<String>,
-    },
-}
-
-impl ConsentAnswer {
-    /// Whether the same consent may work if sent again later (the Node was unavailable).
-    pub fn retryable(&self) -> bool {
-        matches!(self, Self::Refused { reason, .. } if reason == UNAVAILABLE)
-    }
-}
-
-fn addons_supported<S>(channel: &Channel<S>) -> Result<()> {
-    if channel.peer_minor < ADDONS_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    Ok(())
-}
-
-/// The Node's answer to an add-ons request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeAddonList {
-    pub node: String,
-    pub protocol_minor: u16,
-    pub addons: Vec<NodeAddon>,
-    /// Whether background jobs are paused (a Node below minor 4 reports `false`), and the
-    /// device (hex id) and time (Unix ms) of the pause message that set it, if any.
-    pub jobs_paused: bool,
-    pub paused_by: Option<String>,
-    pub paused_at: Option<i64>,
-}
-
-/// A device asks the Node on `channel` for its add-ons: its name, its protocol minor and
-/// the list. A Node below [`ADDONS_MINOR`] is never asked: [`SyncError::NodeTooOld`].
-pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<(String, u16, Vec<NodeAddon>)> {
-    let l = request_addon_list(channel).await?;
-    Ok((l.node, l.protocol_minor, l.addons))
-}
-
-/// [`request_addons`], with the pause state too.
-pub async fn request_addon_list<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<NodeAddonList> {
-    addons_supported(channel)?;
-    channel.send(&Message::AddonsRequest).await?;
-    match channel.recv().await? {
-        Message::Addons {
-            node,
-            protocol_minor,
-            addons,
-            jobs_paused,
-            paused_by,
-            paused_at,
-        } => Ok(NodeAddonList {
-            node,
-            protocol_minor,
-            addons,
-            jobs_paused,
-            paused_by,
-            paused_at,
-        }),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol("expected the Node's add-ons")),
-    }
-}
-
-/// A desktop sends a signed consent to the Node on `channel` and returns its answer. Sent
-/// once: nothing is queued or sent again. A Node below [`ADDONS_MINOR`] is never sent it.
-pub async fn send_addon_consent<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<ConsentAnswer> {
-    addons_supported(channel)?;
-    channel
-        .send(&Message::AddonConsent {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        })
-        .await?;
-    match channel.recv().await? {
-        Message::AddonConsentApplied { addon } => Ok(ConsentAnswer::Applied(addon)),
-        Message::AddonConsentRefused { reason, detail } => {
-            Ok(ConsentAnswer::Refused { reason, detail })
-        }
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a consent",
-        )),
-    }
-}
-
-/// What the Node answered a held call's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HeldAnswerOutcome {
-    /// Applied: the call's new state, `approved` or `denied`.
-    Applied(String),
-    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
-    Refused {
-        reason: String,
-        detail: Option<String>,
-    },
-}
-
-/// A desktop sends a signed answer to a held call to the Node on `channel` and returns its
-/// answer. Sent once: nothing is queued or sent again. A Node below [`HELD_ANSWER_MINOR`] is
-/// never sent it.
-pub async fn send_held_answer<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<HeldAnswerOutcome> {
-    if channel.peer_minor < HELD_ANSWER_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    channel
-        .send(&Message::HeldAnswer {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        })
-        .await?;
-    match channel.recv().await? {
-        Message::HeldAnswered { state } => Ok(HeldAnswerOutcome::Applied(state)),
-        Message::HeldAnswerRefused { reason, detail } => {
-            Ok(HeldAnswerOutcome::Refused { reason, detail })
-        }
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a held call's answer",
-        )),
-    }
-}
-
-/// The state a pause message left in force, as the Node answers it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PauseApplied {
-    pub paused: bool,
-    pub signer_name: Option<String>,
-    pub at: i64,
-}
-
-/// A desktop sends a signed pause or resume to the Node on `channel`. Sent once, never
-/// queued. A Node below [`PAUSE_MINOR`] is never sent it: [`SyncError::NodeTooOld`].
-/// `Ok(Ok(applied))` is the state now in force and who set it; `Ok(Err((reason, detail)))` a refusal.
-pub async fn send_set_paused<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<std::result::Result<PauseApplied, (String, Option<String>)>> {
-    if channel.peer_minor < PAUSE_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    channel
-        .send(&Message::SetPaused {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        })
-        .await?;
-    match channel.recv().await? {
-        Message::SetPausedApplied {
-            paused,
-            signer_name,
-            at,
-        } => Ok(Ok(PauseApplied {
-            paused,
-            signer_name,
-            at,
-        })),
-        Message::SetPausedRefused { reason, detail } => Ok(Err((reason, detail))),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol("expected the Node's answer to a pause")),
-    }
-}
-
-/// What a peer at minor 2 or later answers a message it can't read, naming its own version;
-/// the channel stays open.
-pub fn unreadable_refusal() -> Message {
-    Message::Refused {
-        reason: format!(
-            "this device speaks protocol {PROTOCOL_MAJOR}.{PROTOCOL_MINOR} and can't read that \
-             message; update it to use it"
-        ),
-    }
-}
-
 /// One of the Node's activity rows on the wire (#940). `id` is the Node's row id: the cursor
 /// a desktop asks the next page with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1004,344 +763,6 @@ pub struct NodeConnectServer {
     /// build) reads as not signed in.
     #[serde(default)]
     pub signed_in: bool,
-}
-
-/// What the Node answered a Connect server message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectOutcome {
-    /// Applied: the server, and its new revision (none after a removal).
-    Applied {
-        server: String,
-        revision: Option<String>,
-        warning: Option<String>,
-    },
-    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
-    Refused {
-        reason: String,
-        detail: Option<String>,
-    },
-}
-
-fn connect_supported<S>(channel: &Channel<S>) -> Result<()> {
-    if channel.peer_minor < CONNECT_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    Ok(())
-}
-
-/// What the Node answered a sign-in start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SigninStartOutcome {
-    Started {
-        signin_id: String,
-        url_message: Vec<u8>,
-        url_signature: Vec<u8>,
-    },
-    Refused {
-        reason: String,
-        detail: Option<String>,
-    },
-}
-
-fn signin_supported<S>(channel: &Channel<S>) -> Result<()> {
-    if channel.peer_minor < CONNECT_SIGNIN_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    Ok(())
-}
-
-/// A desktop sends a signed `dn-connect-signin v1`: the Node starts its own sign-in. A Node
-/// below [`CONNECT_SIGNIN_MINOR`] is never asked.
-pub async fn send_connect_signin<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<SigninStartOutcome> {
-    signin_supported(channel)?;
-    channel
-        .send(&Message::ConnectSigninStart {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        })
-        .await?;
-    match channel.recv().await? {
-        Message::ConnectSigninStarted {
-            signin_id,
-            url_message,
-            url_signature,
-        } => Ok(SigninStartOutcome::Started {
-            signin_id,
-            url_message: b64::decode(&url_message)
-                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
-            url_signature: b64::decode(&url_signature)
-                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
-        }),
-        Message::ConnectRefused { reason, detail } => {
-            Ok(SigninStartOutcome::Refused { reason, detail })
-        }
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a sign-in start",
-        )),
-    }
-}
-
-/// A desktop sends the signed callback and the callback address sealed to the Node.
-pub async fn send_connect_callback<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-    enc: &[u8],
-    ciphertext: &[u8],
-) -> Result<ConnectOutcome> {
-    signin_supported(channel)?;
-    channel
-        .send(&Message::ConnectCallback {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-            enc: b64::encode(enc),
-            ciphertext: b64::encode(ciphertext),
-        })
-        .await?;
-    match channel.recv().await? {
-        Message::ConnectApplied {
-            server,
-            revision,
-            warning,
-        } => Ok(ConnectOutcome::Applied {
-            server,
-            revision,
-            warning,
-        }),
-        Message::ConnectRefused { reason, detail } => {
-            Ok(ConnectOutcome::Refused { reason, detail })
-        }
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a callback",
-        )),
-    }
-}
-
-/// A device asks the Node on `channel` for its Connect servers. A Node below
-/// [`CONNECT_MINOR`] is never asked: [`SyncError::NodeTooOld`].
-pub async fn request_connect_servers<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<Vec<NodeConnectServer>> {
-    connect_supported(channel)?;
-    channel.send(&Message::ConnectServersRequest).await?;
-    match channel.recv().await? {
-        Message::ConnectServers { servers } => Ok(servers),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol("expected the Node's Connect servers")),
-    }
-}
-
-fn activity_supported<S>(channel: &Channel<S>) -> Result<()> {
-    if channel.peer_minor < ACTIVITY_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    Ok(())
-}
-
-/// A device asks the Node on `channel` for activity rows with an id above `after`. A Node
-/// below [`ACTIVITY_MINOR`] is never asked: [`SyncError::NodeTooOld`]. The rows, whether more
-/// remain, and the Node's clock (0: not sent).
-pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    after: i64,
-    limit: u32,
-) -> Result<(Vec<NodeActivityRow>, bool, i64)> {
-    activity_supported(channel)?;
-    channel
-        .send(&Message::ActivityRequest { after, limit })
-        .await?;
-    match channel.recv().await? {
-        Message::Activity { rows, more, now_ms } => Ok((rows, more, now_ms)),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol("expected the Node's activity rows")),
-    }
-}
-
-/// A device asks the Node to delete its activity rows up to a Delete made `age_ms` ago. How
-/// many it deleted, and the highest row id among them.
-pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    age_ms: i64,
-) -> Result<(u64, i64)> {
-    activity_supported(channel)?;
-    channel.send(&Message::ActivityDrop { age_ms }).await?;
-    match channel.recv().await? {
-        Message::ActivityDropped { removed, up_to_id } => Ok((removed, up_to_id)),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to an activity drop",
-        )),
-    }
-}
-
-/// What the Node answered a pairing start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairStartOutcome {
-    Offer {
-        link: LinkText,
-        expires_at: u64,
-    },
-    /// Refused, nothing opened: the code, and the sentence (none for [`UNAVAILABLE`]).
-    Refused {
-        reason: String,
-        detail: Option<String>,
-    },
-}
-
-fn pair_supported<S>(channel: &Channel<S>) -> Result<()> {
-    if channel.peer_minor < PAIR_MINOR {
-        return Err(SyncError::NodeTooOld {
-            major: PROTOCOL_MAJOR,
-            minor: channel.peer_minor,
-        });
-    }
-    Ok(())
-}
-
-/// A desktop asks the Node to open a pairing. A Node below [`PAIR_MINOR`] is never asked.
-pub async fn send_pair_start<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    address: Option<String>,
-    relay: Option<String>,
-) -> Result<PairStartOutcome> {
-    pair_supported(channel)?;
-    channel.send(&Message::PairStart { address, relay }).await?;
-    match channel.recv().await? {
-        Message::PairOffer { link, expires_at } => Ok(PairStartOutcome::Offer { link, expires_at }),
-        Message::PairRefused { reason, detail } => Ok(PairStartOutcome::Refused { reason, detail }),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a pairing start",
-        )),
-    }
-}
-
-async fn pair_progress_answer<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<PairProgress> {
-    match channel.recv().await? {
-        Message::PairProgress(p) => Ok(p),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol("expected where the pairing stands")),
-    }
-}
-
-/// The desktop that opened the pairing asks where it stands.
-pub async fn request_pair_progress<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<PairProgress> {
-    pair_supported(channel)?;
-    channel.send(&Message::PairStatus).await?;
-    pair_progress_answer(channel).await
-}
-
-/// The desktop that opened the pairing answers the check numbers it was shown: `attempt` and
-/// `numbers` are the ones the Node reported in [`PairProgress::Joining`]. An answer for any
-/// other attempt or numbers is ignored by the Node, which returns where the pairing stands.
-pub async fn send_pair_answer<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    accepted: bool,
-    attempt: &str,
-    numbers: &str,
-) -> Result<PairProgress> {
-    pair_supported(channel)?;
-    channel
-        .send(&Message::PairAnswer {
-            accepted,
-            attempt: attempt.to_owned(),
-            numbers: numbers.to_owned(),
-        })
-        .await?;
-    pair_progress_answer(channel).await
-}
-
-/// The desktop that opened the pairing closes it.
-pub async fn send_pair_cancel<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-) -> Result<()> {
-    pair_supported(channel)?;
-    channel.send(&Message::PairCancel).await?;
-    match channel.recv().await? {
-        Message::Done => Ok(()),
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a pairing cancel",
-        )),
-    }
-}
-
-async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    request: Message,
-) -> Result<ConnectOutcome> {
-    connect_supported(channel)?;
-    channel.send(&request).await?;
-    match channel.recv().await? {
-        Message::ConnectApplied {
-            server,
-            revision,
-            warning,
-        } => Ok(ConnectOutcome::Applied {
-            server,
-            revision,
-            warning,
-        }),
-        Message::ConnectRefused { reason, detail } => {
-            Ok(ConnectOutcome::Refused { reason, detail })
-        }
-        Message::Refused { reason } => Err(SyncError::Refused(reason)),
-        _ => Err(SyncError::Protocol(
-            "expected the Node's answer to a Connect message",
-        )),
-    }
-}
-
-/// A desktop sends a signed `dn-connect-server v1` to the Node on `channel`. Sent once:
-/// nothing is queued or sent again.
-pub async fn send_connect_server<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<ConnectOutcome> {
-    send_connect(
-        channel,
-        Message::ConnectServer {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        },
-    )
-    .await
-}
-
-/// A desktop sends a signed `dn-connect-remove v1`, in the same way.
-pub async fn send_connect_remove<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<ConnectOutcome> {
-    send_connect(
-        channel,
-        Message::ConnectRemove {
-            message: b64::encode(message),
-            signature: b64::encode(signature),
-        },
-    )
-    .await
 }
 
 /// A held call as a paired device shows it: everything the review needs.
@@ -1616,34 +1037,6 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(channel)
 }
 
-/// The paired device on the other end, or an error if it isn't a current member.
-pub fn authorize_member<S>(conn: &Connection, channel: &Channel<S>) -> Result<Device> {
-    let device =
-        DeviceList::by_signing_key(conn, &channel.peer)?.ok_or(SyncError::UnknownDevice)?;
-    if !device.is_member() {
-        return Err(SyncError::Removed);
-    }
-    Ok(device)
-}
-
-/// A pairing device's request, checked against the offer. The person confirms the
-/// [`numbers`](Self::numbers) before [`finish_join`] adds the device.
-#[derive(Debug)]
-pub struct JoinRequest {
-    pub identity: PublicIdentity,
-    pub name: String,
-    pub kind: DeviceKind,
-    pub numbers: CheckNumbers,
-}
-
-fn parse_kind(kind: &str) -> Option<DeviceKind> {
-    Some(match kind {
-        "desktop" => DeviceKind::Desktop,
-        "phone" => DeviceKind::Phone,
-        _ => return None,
-    })
-}
-
 pub fn kind_name(kind: DeviceKind) -> &'static str {
     match kind {
         DeviceKind::Desktop => "desktop",
@@ -1700,6 +1093,34 @@ pub async fn join<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(JoinPending {
         channel,
         numbers: CheckNumbers::new(&link.node, &keys.public()),
+    })
+}
+
+/// The paired device on the other end, or an error if it isn't a current member.
+pub fn authorize_member<S>(conn: &Connection, channel: &Channel<S>) -> Result<Device> {
+    let device =
+        DeviceList::by_signing_key(conn, &channel.peer)?.ok_or(SyncError::UnknownDevice)?;
+    if !device.is_member() {
+        return Err(SyncError::Removed);
+    }
+    Ok(device)
+}
+
+/// A pairing device's request, checked against the offer. The person confirms the
+/// [`numbers`](Self::numbers) before [`finish_join`] adds the device.
+#[derive(Debug)]
+pub struct JoinRequest {
+    pub identity: PublicIdentity,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub numbers: CheckNumbers,
+}
+
+fn parse_kind(kind: &str) -> Option<DeviceKind> {
+    Some(match kind {
+        "desktop" => DeviceKind::Desktop,
+        "phone" => DeviceKind::Phone,
+        _ => return None,
     })
 }
 
@@ -1808,6 +1229,30 @@ pub async fn finish_join<S: AsyncRead + AsyncWrite + Unpin>(
     added.map(Some)
 }
 
+/// A Node that answers the handshake with another minor version, for tests of what a device
+/// doesn't send to an older Node (also the commercial crates' tests, through `test-util`).
+#[cfg(any(test, feature = "test-util"))]
+pub async fn accept_speaking<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    keys: &DeviceKeys,
+    minor: u16,
+) -> Result<Channel<S>> {
+    let tls = TlsAcceptor::from(Arc::new(server_config(keys)?))
+        .accept(io)
+        .await
+        .map_err(|e| SyncError::Tls(e.to_string()))?;
+    let mut channel = Channel::open(TlsStream::Server(tls))?;
+    channel.recv().await?;
+    channel
+        .send(&Message::Hello {
+            protocol: PROTOCOL.into(),
+            major: PROTOCOL_MAJOR,
+            minor,
+        })
+        .await?;
+    Ok(channel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1815,90 +1260,12 @@ mod tests {
     use tokio::io::{DuplexStream, duplex};
 
     const NOW: u64 = 1_800_000_000;
-
     fn db() -> Connection {
         dn_store::open_in_memory(&[MigrationSet::new("sync", crate::migrations())]).unwrap()
     }
 
     fn pipe() -> (DuplexStream, DuplexStream) {
         duplex(256 * 1024)
-    }
-
-    /// The pairing link is a live one-time secret: no `{:?}` of a message or an outcome that
-    /// holds it (a log line, a panic, an error) shows it, and on the wire it is the plain string.
-    #[test]
-    fn a_pairing_link_is_hidden_from_debug_and_plain_on_the_wire() {
-        let secret = "almend://pair?v=1&a=192.168.1.20:7443&s=SECRETSECRET";
-        let message = Message::PairOffer {
-            link: LinkText::new(secret),
-            expires_at: NOW,
-        };
-        let outcome = PairStartOutcome::Offer {
-            link: LinkText::new(secret),
-            expires_at: NOW,
-        };
-        for shown in [format!("{message:?}"), format!("{outcome:?}")] {
-            assert!(
-                !shown.contains("SECRETSECRET") && !shown.contains("almend://"),
-                "{shown}"
-            );
-            assert!(shown.contains(&NOW.to_string()), "{shown}");
-        }
-        let wire = serde_json::to_string(&message).unwrap();
-        assert!(wire.contains(&format!("\"link\":\"{secret}\"")), "{wire}");
-        assert_eq!(serde_json::from_str::<Message>(&wire).unwrap(), message);
-    }
-
-    #[tokio::test]
-    async fn a_device_pairs_over_the_channel_and_then_connects_as_a_member() {
-        let db = Mutex::new(db());
-        let conn_guard = || db.lock().unwrap();
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let laptop = DeviceKeys::generate().unwrap();
-        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
-        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
-
-        let (a, b) = pipe();
-        let node_side = async {
-            let mut ch = accept(b, &node).await.unwrap();
-            assert!(matches!(
-                authorize_member(&conn_guard(), &ch),
-                Err(SyncError::UnknownDevice)
-            ));
-            let req = read_join(&db, &mut ch, &mut offer, || NOW + 5)
-                .await
-                .unwrap();
-            let device = finish_join(&db, &mut ch, &req, None, true, 1)
-                .await
-                .unwrap()
-                .unwrap();
-            (req.numbers, device)
-        };
-        let joiner_side = async {
-            let pending = join(a, &laptop, &link, "MacBook Pro", DeviceKind::Desktop)
-                .await
-                .unwrap();
-            let numbers = pending.numbers;
-            pending.answer().await.unwrap();
-            numbers
-        };
-        let ((node_numbers, device), joiner_numbers) = tokio::join!(node_side, joiner_side);
-        assert_eq!(node_numbers, joiner_numbers);
-        assert_eq!(device.keys, laptop.public());
-        assert_eq!(device.name, "MacBook Pro");
-
-        // Later: an ordinary connection, pinned to the Node's key from the device list.
-        let (a, b) = pipe();
-        let (server, client) = tokio::join!(accept(b, &node), connect(a, &laptop, &node_key));
-        let server = server.unwrap();
-        let client = client.unwrap();
-        assert_eq!(
-            authorize_member(&conn_guard(), &server).unwrap().id,
-            laptop.id()
-        );
-        assert_eq!(server.binding(), client.binding());
-        assert_eq!(client.peer_signing_key(), &node_key);
     }
 
     /// ADR-0014 §4: a proxy that terminates TLS breaks pairing on purpose. It presents its
@@ -1920,119 +1287,6 @@ mod tests {
         assert!(matches!(joiner_result, Err(SyncError::NodeKeyMismatch)));
         assert!(proxy_result.is_err());
         assert_eq!(offer.seconds_left(NOW), crate::pairing::OFFER_TTL_SECS);
-    }
-
-    /// A proxy that does hold a valid pairing code still can't pass on a proof made on
-    /// another connection: the proof is bound to the TLS channel it was made on.
-    #[tokio::test]
-    async fn a_proof_relayed_from_another_connection_is_refused() {
-        let db = Mutex::new(db());
-        let conn_guard = || db.lock().unwrap();
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let laptop = DeviceKeys::generate().unwrap();
-        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
-        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
-
-        let (a, b) = pipe();
-        let node_side = async {
-            let mut ch = accept(b, &node).await.unwrap();
-            read_join(&db, &mut ch, &mut offer, || NOW).await
-        };
-        let relay_side = async {
-            // Same keys as the laptop (as if it had them), but a proof from another channel.
-            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
-            let stale = join_proof(&link, &laptop.public(), &[9; 32]);
-            ch.send(&Message::Join {
-                x25519: b64::encode(&laptop.public().x25519),
-                name: "Laptop".into(),
-                kind: "desktop".into(),
-                proof: b64::encode(&stale),
-            })
-            .await
-            .unwrap();
-            ch.recv().await.unwrap()
-        };
-        let (node_result, answer) = tokio::join!(node_side, relay_side);
-        assert!(matches!(node_result, Err(SyncError::WrongProof)));
-        assert_eq!(answer, Message::JoinAnswer { accepted: false });
-        assert!(DeviceList::members(&conn_guard()).unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_node_refuses_a_removed_device_on_connect_and_on_re_pairing() {
-        let db = Mutex::new(db());
-        let conn_guard = || db.lock().unwrap();
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let phone = DeviceKeys::generate().unwrap();
-        DeviceList::add(
-            &conn_guard(),
-            &phone.public(),
-            "Work phone",
-            DeviceKind::Phone,
-            None,
-            1,
-        )
-        .unwrap();
-        DeviceList::remove(&conn_guard(), phone.id(), 2).unwrap();
-
-        let (a, b) = pipe();
-        let (server, client) = tokio::join!(accept(b, &node), connect(a, &phone, &node_key));
-        let server = server.unwrap();
-        client.unwrap();
-        assert!(matches!(
-            authorize_member(&conn_guard(), &server),
-            Err(SyncError::Removed)
-        ));
-
-        // With a fresh, valid pairing code it is still refused.
-        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
-        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
-        let (a, b) = pipe();
-        let node_side = async {
-            let mut ch = accept(b, &node).await.unwrap();
-            read_join(&db, &mut ch, &mut offer, || NOW).await
-        };
-        let joiner_side = async {
-            join(a, &phone, &link, "Work phone", DeviceKind::Phone)
-                .await
-                .unwrap()
-                .answer()
-                .await
-        };
-        let (node_result, joiner_result) = tokio::join!(node_side, joiner_side);
-        assert!(matches!(node_result, Err(SyncError::Removed)));
-        assert!(matches!(joiner_result, Err(SyncError::Declined)));
-    }
-
-    #[tokio::test]
-    async fn the_person_declining_on_the_node_adds_nothing() {
-        let db = Mutex::new(db());
-        let conn_guard = || db.lock().unwrap();
-        let node = DeviceKeys::generate().unwrap();
-        let laptop = DeviceKeys::generate().unwrap();
-        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
-        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
-        let (a, b) = pipe();
-        let node_side = async {
-            let mut ch = accept(b, &node).await.unwrap();
-            let req = read_join(&db, &mut ch, &mut offer, || NOW).await.unwrap();
-            finish_join(&db, &mut ch, &req, None, false, 1)
-                .await
-                .unwrap()
-        };
-        let joiner_side = async {
-            join(a, &laptop, &link, "Laptop", DeviceKind::Desktop)
-                .await
-                .unwrap()
-                .answer()
-                .await
-        };
-        let (added, answer) = tokio::join!(node_side, joiner_side);
-        assert!(added.is_none());
-        assert!(matches!(answer, Err(SyncError::Declined)));
-        assert!(DeviceList::members(&conn_guard()).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2241,55 +1495,6 @@ mod tests {
         ));
     }
 
-    /// A Node at minor 1 can't read the add-on messages (it would close the channel), so a
-    /// device never sends them to it: it stops before sending, saying to update the Node.
-    #[tokio::test]
-    async fn a_minor_1_node_is_never_sent_the_add_on_messages() {
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let laptop = DeviceKeys::generate().unwrap();
-        let (a, b) = pipe();
-        let old_node = async {
-            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
-                .accept(b)
-                .await
-                .unwrap();
-            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
-            ch.recv().await.unwrap();
-            ch.send(&Message::Hello {
-                protocol: PROTOCOL.into(),
-                major: PROTOCOL_MAJOR,
-                minor: 1,
-            })
-            .await
-            .unwrap();
-            // What the device sends next, if anything: it closes without a message.
-            ch.recv().await
-        };
-        let device = async {
-            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
-            assert_eq!(ch.peer_minor(), 1);
-            let listed = request_addons(&mut ch).await.unwrap_err();
-            let consent = send_addon_consent(&mut ch, b"m", &[0; 64])
-                .await
-                .unwrap_err();
-            ch.close().await.unwrap();
-            (listed, consent)
-        };
-        let (next, (listed, consent)) = tokio::join!(old_node, device);
-        for e in [listed, consent] {
-            assert!(
-                matches!(e, SyncError::NodeTooOld { major: 1, minor: 1 }),
-                "{e}"
-            );
-            assert_eq!(
-                e.to_string(),
-                "the Node runs an older version (protocol 1.1). Update it to manage its add-ons"
-            );
-        }
-        assert!(next.is_err(), "nothing was sent: {next:?}");
-    }
-
     #[test]
     fn the_pairing_messages_keep_their_wire_shape() {
         let start = Message::PairStart {
@@ -2370,128 +1575,6 @@ mod tests {
         assert_eq!((row.via_device, row.origins), (None, None));
     }
 
-    /// A Node below minor 9 is never asked for activity (nothing is sent).
-    #[tokio::test]
-    async fn a_node_without_the_activity_messages_is_not_asked() {
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let laptop = DeviceKeys::generate().unwrap();
-        let (a, b) = pipe();
-        let old_node = async {
-            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
-                .accept(b)
-                .await
-                .unwrap();
-            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
-            ch.recv().await.unwrap();
-            ch.send(&Message::Hello {
-                protocol: PROTOCOL.into(),
-                major: PROTOCOL_MAJOR,
-                minor: ACTIVITY_MINOR - 1,
-            })
-            .await
-            .unwrap();
-            ch.recv().await
-        };
-        let device = async {
-            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
-            let asked = request_activity(&mut ch, 0, 10).await.unwrap_err();
-            let dropped = send_activity_drop(&mut ch, 1).await.unwrap_err();
-            ch.close().await.unwrap();
-            (asked, dropped)
-        };
-        let (next, (asked, dropped)) = tokio::join!(old_node, device);
-        for e in [asked, dropped] {
-            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
-        }
-        assert!(next.is_err(), "nothing was sent: {next:?}");
-    }
-
-    /// A Node at minor 10 (message versions, no pairing messages) is never asked to open a
-    /// pairing: minor 11 includes everything at 10, and 10 is turned away with nothing sent.
-    #[tokio::test]
-    async fn a_node_without_the_pairing_messages_is_not_asked() {
-        const { assert!(PAIR_MINOR > 10 && PROTOCOL_MINOR >= PAIR_MINOR) };
-        let node = DeviceKeys::generate().unwrap();
-        let node_key = node.public().ed25519;
-        let laptop = DeviceKeys::generate().unwrap();
-        let (a, b) = pipe();
-        let old_node = async {
-            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
-                .accept(b)
-                .await
-                .unwrap();
-            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
-            ch.recv().await.unwrap();
-            ch.send(&Message::Hello {
-                protocol: PROTOCOL.into(),
-                major: PROTOCOL_MAJOR,
-                minor: PAIR_MINOR - 1,
-            })
-            .await
-            .unwrap();
-            ch.recv().await
-        };
-        let device = async {
-            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
-            let started = send_pair_start(&mut ch, Some("192.168.1.20:7443".into()), None)
-                .await
-                .unwrap_err();
-            let looked = request_pair_progress(&mut ch).await.unwrap_err();
-            let answered = send_pair_answer(&mut ch, true, "a", "1 2 3")
-                .await
-                .unwrap_err();
-            let cancelled = send_pair_cancel(&mut ch).await.unwrap_err();
-            ch.close().await.unwrap();
-            [started, looked, answered, cancelled]
-        };
-        let (next, errors) = tokio::join!(old_node, device);
-        for e in errors {
-            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
-        }
-        assert!(next.is_err(), "nothing was sent: {next:?}");
-    }
-
-    #[test]
-    fn the_add_on_messages_keep_their_wire_shape() {
-        let refused = Message::AddonConsentRefused {
-            reason: UNAVAILABLE.into(),
-            detail: None,
-        };
-        let text = serde_json::to_string(&refused).unwrap();
-        assert_eq!(
-            text,
-            r#"{"type":"addon_consent_refused","reason":"unavailable"}"#
-        );
-        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), refused);
-        assert!(
-            ConsentAnswer::Refused {
-                reason: UNAVAILABLE.into(),
-                detail: None
-            }
-            .retryable()
-        );
-        assert!(
-            !ConsentAnswer::Refused {
-                reason: "clock".into(),
-                detail: Some("x".into())
-            }
-            .retryable()
-        );
-        assert_eq!(
-            serde_json::to_string(&Message::AddonConsent {
-                message: "bQ".into(),
-                signature: "cw".into()
-            })
-            .unwrap(),
-            r#"{"type":"addon_consent","message":"bQ","signature":"cw"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&Message::AddonsRequest).unwrap(),
-            r#"{"type":"addons_request"}"#
-        );
-    }
-
     #[test]
     fn spki_round_trips_and_rejects_other_keys() {
         let key = [5u8; 32];
@@ -2500,5 +1583,170 @@ mod tests {
         other[8] = 0x71; // Ed448
         assert_eq!(ed25519_from_spki(&other), None);
         assert_eq!(ed25519_from_spki(&ed25519_spki(&key)[..40]), None);
+    }
+
+    #[tokio::test]
+    async fn a_device_pairs_over_the_channel_and_then_connects_as_a_member() {
+        let db = Mutex::new(db());
+        let conn_guard = || db.lock().unwrap();
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
+
+        let (a, b) = pipe();
+        let node_side = async {
+            let mut ch = accept(b, &node).await.unwrap();
+            assert!(matches!(
+                authorize_member(&conn_guard(), &ch),
+                Err(SyncError::UnknownDevice)
+            ));
+            let req = read_join(&db, &mut ch, &mut offer, || NOW + 5)
+                .await
+                .unwrap();
+            let device = finish_join(&db, &mut ch, &req, None, true, 1)
+                .await
+                .unwrap()
+                .unwrap();
+            (req.numbers, device)
+        };
+        let joiner_side = async {
+            let pending = join(a, &laptop, &link, "MacBook Pro", DeviceKind::Desktop)
+                .await
+                .unwrap();
+            let numbers = pending.numbers;
+            pending.answer().await.unwrap();
+            numbers
+        };
+        let ((node_numbers, device), joiner_numbers) = tokio::join!(node_side, joiner_side);
+        assert_eq!(node_numbers, joiner_numbers);
+        assert_eq!(device.keys, laptop.public());
+        assert_eq!(device.name, "MacBook Pro");
+
+        // Later: an ordinary connection, pinned to the Node's key from the device list.
+        let (a, b) = pipe();
+        let (server, client) = tokio::join!(accept(b, &node), connect(a, &laptop, &node_key));
+        let server = server.unwrap();
+        let client = client.unwrap();
+        assert_eq!(
+            authorize_member(&conn_guard(), &server).unwrap().id,
+            laptop.id()
+        );
+        assert_eq!(server.binding(), client.binding());
+        assert_eq!(client.peer_signing_key(), &node_key);
+    }
+
+    /// A proxy that does hold a valid pairing code still can't pass on a proof made on
+    /// another connection: the proof is bound to the TLS channel it was made on.
+    #[tokio::test]
+    async fn a_proof_relayed_from_another_connection_is_refused() {
+        let db = Mutex::new(db());
+        let conn_guard = || db.lock().unwrap();
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
+
+        let (a, b) = pipe();
+        let node_side = async {
+            let mut ch = accept(b, &node).await.unwrap();
+            read_join(&db, &mut ch, &mut offer, || NOW).await
+        };
+        let relay_side = async {
+            // Same keys as the laptop (as if it had them), but a proof from another channel.
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            let stale = join_proof(&link, &laptop.public(), &[9; 32]);
+            ch.send(&Message::Join {
+                x25519: b64::encode(&laptop.public().x25519),
+                name: "Laptop".into(),
+                kind: "desktop".into(),
+                proof: b64::encode(&stale),
+            })
+            .await
+            .unwrap();
+            ch.recv().await.unwrap()
+        };
+        let (node_result, answer) = tokio::join!(node_side, relay_side);
+        assert!(matches!(node_result, Err(SyncError::WrongProof)));
+        assert_eq!(answer, Message::JoinAnswer { accepted: false });
+        assert!(DeviceList::members(&conn_guard()).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_node_refuses_a_removed_device_on_connect_and_on_re_pairing() {
+        let db = Mutex::new(db());
+        let conn_guard = || db.lock().unwrap();
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let phone = DeviceKeys::generate().unwrap();
+        DeviceList::add(
+            &conn_guard(),
+            &phone.public(),
+            "Work phone",
+            DeviceKind::Phone,
+            None,
+            1,
+        )
+        .unwrap();
+        DeviceList::remove(&conn_guard(), phone.id(), 2).unwrap();
+
+        let (a, b) = pipe();
+        let (server, client) = tokio::join!(accept(b, &node), connect(a, &phone, &node_key));
+        let server = server.unwrap();
+        client.unwrap();
+        assert!(matches!(
+            authorize_member(&conn_guard(), &server),
+            Err(SyncError::Removed)
+        ));
+
+        // With a fresh, valid pairing code it is still refused.
+        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
+        let (a, b) = pipe();
+        let node_side = async {
+            let mut ch = accept(b, &node).await.unwrap();
+            read_join(&db, &mut ch, &mut offer, || NOW).await
+        };
+        let joiner_side = async {
+            join(a, &phone, &link, "Work phone", DeviceKind::Phone)
+                .await
+                .unwrap()
+                .answer()
+                .await
+        };
+        let (node_result, joiner_result) = tokio::join!(node_side, joiner_side);
+        assert!(matches!(node_result, Err(SyncError::Removed)));
+        assert!(matches!(joiner_result, Err(SyncError::Declined)));
+    }
+
+    #[tokio::test]
+    async fn the_person_declining_on_the_node_adds_nothing() {
+        let db = Mutex::new(db());
+        let conn_guard = || db.lock().unwrap();
+        let node = DeviceKeys::generate().unwrap();
+        let laptop = DeviceKeys::generate().unwrap();
+        let mut offer = PairingOffer::new("nas:7443", node.public(), NOW).unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), NOW).unwrap();
+        let (a, b) = pipe();
+        let node_side = async {
+            let mut ch = accept(b, &node).await.unwrap();
+            let req = read_join(&db, &mut ch, &mut offer, || NOW).await.unwrap();
+            finish_join(&db, &mut ch, &req, None, false, 1)
+                .await
+                .unwrap()
+        };
+        let joiner_side = async {
+            join(a, &laptop, &link, "Laptop", DeviceKind::Desktop)
+                .await
+                .unwrap()
+                .answer()
+                .await
+        };
+        let (added, answer) = tokio::join!(node_side, joiner_side);
+        assert!(added.is_none());
+        assert!(matches!(answer, Err(SyncError::Declined)));
+        assert!(DeviceList::members(&conn_guard()).unwrap().is_empty());
     }
 }

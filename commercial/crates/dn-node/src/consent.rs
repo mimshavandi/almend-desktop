@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Elastic-2.0
 //! The Node's stored add-on consents at load (ADR-0014 §6a, "What the Node stores, and how
 //! it loads"), said in the Node's log. The consent itself (its kind, signing and checks) is
-//! [`dn_addons::signed_consent`], shared with the desktop that signs it.
+//! [`dn_addon_consent::signed_consent`], shared with the desktop that signs it.
 
-use dn_addons::load::SignedGrants;
-use dn_addons::signed_consent::{VerifyCtx, verify_stored};
+use dn_addon_consent::load::SignedGrants;
+use dn_addon_consent::signed_consent::{VerifyCtx, verify_stored};
 
 /// The grants of each add-on in `addons` whose stored consent holds at this load, said in
 /// the log: which have consent, and which rows were refused and why. A row that fails, or
@@ -12,7 +12,7 @@ use dn_addons::signed_consent::{VerifyCtx, verify_stored};
 pub fn stored_grants(ctx: &VerifyCtx<'_>) -> Vec<SignedGrants> {
     let mut out = Vec::new();
     for a in ctx.addons {
-        let row = match dn_addons::consent::signed_consent(ctx.devices, &a.id) {
+        let row = match dn_addon_consent::consent::signed_consent(ctx.devices, &a.id) {
             Ok(Some(row)) => row,
             Ok(None) => continue,
             Err(e) => {
@@ -44,9 +44,9 @@ pub fn stored_grants(ctx: &VerifyCtx<'_>) -> Vec<SignedGrants> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use dn_addons::consent::StoredConsent;
-    use dn_addons::signed_consent::test_util::{consent_body, gmail_tools, network, twin};
-    use dn_addons::signed_consent::{Refusal, Verified, sign_consent, verify_consent};
+    use dn_addon_consent::consent::StoredConsent;
+    use dn_addon_consent::signed_consent::test_util::{consent_body, diary, gmail_tools, network};
+    use dn_addon_consent::signed_consent::{Refusal, Verified, sign_consent, verify_consent};
     use dn_core::origin::OriginId;
     use dn_plugin_api::PermissionRequest as R;
     use dn_plugin_api::{Permission, PluginId, PluginManifest};
@@ -89,7 +89,7 @@ pub(crate) mod tests {
                 conn,
                 node,
                 laptop,
-                addons: vec![twin()],
+                addons: vec![diary()],
             }
         }
 
@@ -102,7 +102,7 @@ pub(crate) mod tests {
             }
         }
 
-        /// The laptop's consent for twin, five seconds old, checked.
+        /// The laptop's consent for diary, five seconds old, checked.
         fn check(&self) -> Result<Verified, Refusal> {
             let body = consent_body(
                 self.node.id(),
@@ -118,8 +118,9 @@ pub(crate) mod tests {
     /// The laptop's consent, applied as the Node does, and its stored row.
     fn applied(w: &World) -> StoredConsent {
         let v = w.check().unwrap();
-        dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
-        dn_addons::consent::signed_consent(&w.conn, &w.addons[0].id)
+        dn_addon_consent::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {})
+            .unwrap();
+        dn_addon_consent::consent::signed_consent(&w.conn, &w.addons[0].id)
             .unwrap()
             .unwrap()
     }
@@ -228,7 +229,7 @@ pub(crate) mod tests {
     fn a_changed_request_drops_only_its_permission_at_load() {
         let w = World::new();
         applied(&w);
-        let next = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.1.0")
+        let next = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.1.0")
             .with_permission(R::Memory)
             .with_permission(network("evil.example.com"))
             .with_permission(gmail_tools())
@@ -240,10 +241,10 @@ pub(crate) mod tests {
             };
             let grants = stored_grants(&ctx);
             assert_eq!(grants.len(), 1, "the row holds for {}", m.version);
-            let loaded = dn_addons::load::load(
+            let loaded = dn_addon_consent::load::load(
                 || Some(&w.conn),
                 vec![std::sync::Arc::new(Addon(m.clone()))],
-                dn_addons::load::Consent::Signed(grants),
+                dn_addon_consent::load::Consent::Signed(grants),
             );
             let l = &loaded[0];
             assert!(l.loaded(), "{:?}", l.not_running);
@@ -256,7 +257,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 l.signed_origins,
-                vec![dn_addons::load::GrantedOrigin {
+                vec![dn_addon_consent::load::GrantedOrigin {
                     origin: OriginId::mcp("google-gmail").unwrap(),
                     cloud: true
                 }]

@@ -13,7 +13,8 @@ use dn_connect::store::{self, ApplyError};
 use dn_connect::{Refusal, hex, remove, server};
 use dn_sync::b64;
 use dn_sync::signed::Ctx;
-use dn_sync::transport::{self, Message, NodeConnectServer};
+use dn_sync::transport::{Message, NodeConnectServer};
+use dn_sync_engine::node_wire;
 
 /// What an applied message returns: the server, its new revision (none after a removal), the
 /// signer, and something the person must do themselves.
@@ -30,7 +31,7 @@ pub(super) struct Refused {
 impl Refused {
     pub(super) fn unavailable(cause: String) -> Self {
         Self {
-            code: transport::UNAVAILABLE,
+            code: node_wire::UNAVAILABLE,
             detail: None,
             log: cause,
         }
@@ -58,7 +59,7 @@ impl Refused {
 impl From<Refusal> for Refused {
     fn from(r: Refusal) -> Self {
         match r.code() {
-            transport::UNAVAILABLE => Self::unavailable(r.to_string()),
+            node_wire::UNAVAILABLE => Self::unavailable(r.to_string()),
             code => Self::said(code, r),
         }
     }

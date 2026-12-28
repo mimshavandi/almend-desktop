@@ -5,16 +5,17 @@
 //! has already checked that the sender is a current member.
 
 use super::{AddonEntry, Shared, lock};
-use dn_addons::consent::{ConsentRefusal, StoredConsent};
-use dn_addons::load::SignedGrants;
-use dn_addons::signed_consent::{self as consent, Refusal, VerifyCtx, hex};
+use dn_addon_consent::consent::{ConsentRefusal, StoredConsent};
+use dn_addon_consent::load::SignedGrants;
+use dn_addon_consent::signed_consent::{self as consent, Refusal, VerifyCtx, hex};
 use dn_store::Connection;
 use dn_sync::devices::DeviceList;
 use dn_sync::identity::DeviceId;
 use dn_sync::signed::signer_holds;
 use dn_sync::transport::{
-    self, Message, NodeAddon, NodeAllowed, NodeConsent, NodeRequest, PROTOCOL_MINOR,
+    Message, NodeAddon, NodeAllowed, NodeConsent, NodeRequest, PROTOCOL_MINOR,
 };
+use dn_sync_engine::node_wire;
 
 /// `AddonsRequest`: each add-on of the build, as its consent in force says.
 pub(super) fn list(shared: &Shared) -> Message {
@@ -61,8 +62,10 @@ pub(super) fn list(shared: &Shared) -> Message {
 /// grants nothing, and shows `holds: false`).
 fn listed(conn: &Connection, node: DeviceId, a: &AddonEntry) -> Result<NodeAddon, String> {
     let id = &a.manifest.id;
-    let last_nonce = dn_addons::consent::last_nonce(conn, id).map_err(|e| e.to_string())?;
-    let Some(row) = dn_addons::consent::signed_consent(conn, id).map_err(|e| e.to_string())? else {
+    let last_nonce = dn_addon_consent::consent::last_nonce(conn, id).map_err(|e| e.to_string())?;
+    let Some(row) =
+        dn_addon_consent::consent::signed_consent(conn, id).map_err(|e| e.to_string())?
+    else {
         return describe(a, None, last_nonce);
     };
     let ctx = VerifyCtx {
@@ -130,7 +133,7 @@ fn describe(
         });
     }
     let signed = in_force.as_ref().and_then(|f| f.grants);
-    let (_, origins, _) = dn_addons::load::from_signed(m, signed);
+    let (_, origins, _) = dn_addon_consent::load::from_signed(m, signed);
     let enabled = signed.is_some_and(|s| s.enabled);
     let mut allowed = Vec::new();
     for p in signed
@@ -191,7 +194,7 @@ struct Refused {
 impl Refused {
     fn unavailable(cause: String) -> Self {
         Self {
-            code: transport::UNAVAILABLE,
+            code: node_wire::UNAVAILABLE,
             detail: None,
             log: cause,
         }
@@ -326,9 +329,9 @@ fn checked_and_applied(
     )
     .map_err(Refused::unavailable)?;
     let (grants, origins, models_cloud) =
-        dn_addons::load::from_signed(&entry.manifest, Some(&v.grants));
+        dn_addon_consent::load::from_signed(&entry.manifest, Some(&v.grants));
     let mut unreadable = None;
-    let applied = dn_addons::consent::apply_consent(
+    let applied = dn_addon_consent::consent::apply_consent(
         &conn,
         &v.consent,
         now_ms,
@@ -435,7 +438,7 @@ pub(super) fn set_paused(
         }
         Err(r) => match r.code() {
             Some(code) => refuse(code, Some(r.to_string()), &r.to_string()),
-            None => refuse(transport::UNAVAILABLE, None, &r.to_string()),
+            None => refuse(node_wire::UNAVAILABLE, None, &r.to_string()),
         },
     }
 }

@@ -12,7 +12,9 @@ use crate::error::{IpcError, IpcResult};
 use crate::host::AppState;
 use crate::node::member_channel;
 use dn_sync::SyncError;
-use dn_sync::transport::{self, PairProgress, PairStartOutcome};
+use dn_sync::transport::PairProgress;
+use dn_sync_engine::node_wire;
+use dn_sync_engine::node_wire::PairStartOutcome;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -72,7 +74,7 @@ fn problem(e: SyncError, link: &dn_sync::link::NodeLink) -> IpcError {
 pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     let (_, link, mut ch) = member_channel(state).await?;
     let address = link.address.clone();
-    let out = transport::send_pair_start(&mut ch, address, None)
+    let out = node_wire::send_pair_start(&mut ch, address, None)
         .await
         .map_err(|e| problem(e, &link))?;
     let _ = ch.close().await;
@@ -89,11 +91,11 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
             })
         }
         PairStartOutcome::Refused { reason, detail } => Err(match reason.as_str() {
-            transport::PAIR_BUSY => IpcError::new("node_pair_busy", detail.unwrap_or_default()),
-            transport::PAIR_LICENCE => {
+            node_wire::PAIR_BUSY => IpcError::new("node_pair_busy", detail.unwrap_or_default()),
+            node_wire::PAIR_LICENCE => {
                 IpcError::new("node_pair_licence", detail.unwrap_or_default())
             }
-            transport::PAIR_KIND => IpcError::new("node_pair_kind", detail.unwrap_or_default()),
+            node_wire::PAIR_KIND => IpcError::new("node_pair_kind", detail.unwrap_or_default()),
             _ => IpcError::new(
                 "node_pair_unavailable",
                 detail.unwrap_or_else(|| "The Node couldn't open a pairing. Try again.".into()),
@@ -105,7 +107,7 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
 /// Where the pairing stands.
 pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
     let (_, link, mut ch) = member_channel(state).await?;
-    let p = transport::request_pair_progress(&mut ch)
+    let p = node_wire::request_pair_progress(&mut ch)
         .await
         .map_err(|e| problem(e, &link))?;
     let _ = ch.close().await;
@@ -121,7 +123,7 @@ pub async fn answer(
     numbers: &str,
 ) -> IpcResult<PairProgress> {
     let (_, link, mut ch) = member_channel(state).await?;
-    let p = transport::send_pair_answer(&mut ch, accepted, attempt, numbers)
+    let p = node_wire::send_pair_answer(&mut ch, accepted, attempt, numbers)
         .await
         .map_err(|e| problem(e, &link))?;
     let _ = ch.close().await;
@@ -131,7 +133,7 @@ pub async fn answer(
 /// Closing the dialog: the code stops working.
 pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
     let (_, link, mut ch) = member_channel(state).await?;
-    transport::send_pair_cancel(&mut ch)
+    node_wire::send_pair_cancel(&mut ch)
         .await
         .map_err(|e| problem(e, &link))?;
     let _ = ch.close().await;

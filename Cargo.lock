@@ -169,6 +169,7 @@ dependencies = [
 name = "almend-desktop-node"
 version = "0.2.0"
 dependencies = [
+ "dn-addon-consent",
  "dn-addons",
  "dn-connect",
  "dn-core",
@@ -1614,6 +1615,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-addon-consent"
+version = "0.2.0"
+dependencies = [
+ "aws-lc-rs",
+ "dn-addons",
+ "dn-core",
+ "dn-jobs",
+ "dn-plugin-api",
+ "dn-store",
+ "dn-sync",
+ "dn-sync-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "dn-addons"
 version = "0.2.0"
 dependencies = [
@@ -1679,6 +1698,7 @@ version = "0.2.0"
 dependencies = [
  "dn-store",
  "dn-sync",
+ "dn-sync-engine",
  "dn-tools",
  "rusqlite",
  "serde",
@@ -1888,6 +1908,7 @@ name = "dn-node"
 version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
+ "dn-addon-consent",
  "dn-addons",
  "dn-agent",
  "dn-connect",
@@ -2121,9 +2142,11 @@ dependencies = [
  "aws-lc-rs",
  "dn-core",
  "dn-plugin-api",
+ "dn-relay",
  "dn-secrets",
  "dn-store",
  "dn-sync",
+ "hpke",
  "rusqlite",
  "serde",
  "serde_json",

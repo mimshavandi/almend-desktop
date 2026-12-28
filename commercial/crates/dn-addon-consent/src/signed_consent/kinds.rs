@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The signed-message envelope's kinds together on a Node (ADR-0014 §6a): the add-on
 //! consent beside a kind for these tests only, sharing the nonce table and its caps. The
 //! envelope itself (`Kind`, `sign`, `verify`, `signer_holds`) is [`dn_sync::signed`], with
@@ -47,7 +48,7 @@ impl World {
     fn new() -> Self {
         let conn = dn_store::open_in_memory(&[
             MigrationSet::new("sync", dn_sync::migrations()),
-            MigrationSet::new("app_addons", crate::store::migrations()),
+            MigrationSet::new("app_addons", dn_addons::store::migrations()),
         ])
         .unwrap();
         let node = DeviceKeys::generate().unwrap();
@@ -132,15 +133,15 @@ fn another_kinds_label_is_malformed() {
 #[test]
 fn a_nonce_used_under_one_label_is_replayed_under_another() {
     let w = World::new();
-    let twin = test_util::twin();
-    let mut body = test_util::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
+    let diary = test_util::diary();
+    let mut body = test_util::consent_body(w.node.id(), w.laptop.id(), &diary, NOW - 5_000);
     body["nonce"] = json!(hex(7));
     let (m, s) = test_util::signed(&w.laptop, &body);
     let ctx = consent::VerifyCtx {
         node: w.node.id(),
         devices: &w.conn,
         now_ms: NOW,
-        addons: std::slice::from_ref(&twin),
+        addons: std::slice::from_ref(&diary),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
     crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
@@ -171,14 +172,14 @@ fn the_caps_count_every_kind_together() {
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 1_000 + n as u128, "x"))
             .unwrap();
     }
-    let twin = test_util::twin();
-    let body = test_util::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
+    let diary = test_util::diary();
+    let body = test_util::consent_body(w.node.id(), w.laptop.id(), &diary, NOW - 5_000);
     let (m, s) = test_util::signed(&w.laptop, &body);
     let ctx = consent::VerifyCtx {
         node: w.node.id(),
         devices: &w.conn,
         now_ms: NOW,
-        addons: std::slice::from_ref(&twin),
+        addons: std::slice::from_ref(&diary),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
     crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();

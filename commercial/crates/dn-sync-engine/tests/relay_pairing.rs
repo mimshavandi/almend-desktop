@@ -1,4 +1,4 @@
-#![cfg(all(feature = "client", feature = "server"))]
+// SPDX-License-Identifier: Elastic-2.0
 //! A device pairs with a Node that has no address, through a real Relay over HTTP.
 
 use dn_relay::client::HttpRelay;
@@ -9,7 +9,8 @@ use dn_sync::DeviceKeys;
 use dn_sync::devices::{DeviceKind, DeviceList};
 use dn_sync::pairing::MailboxId;
 use dn_sync::pairing::PairingLink;
-use dn_sync::relay_pair::{PairingRelay, PersonAnswer, RelayOffer, join_through_relay};
+use dn_sync::relay_pair::PairingRelay;
+use dn_sync_engine::relay_pair::{PersonAnswer, RelayOffer, join_through_relay};
 
 use rusqlite::Connection;
 use std::sync::Mutex;

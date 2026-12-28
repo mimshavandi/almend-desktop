@@ -13,7 +13,8 @@ use dn_jobs::JobsError;
 use dn_sync::b64;
 use dn_sync::held_answer::{self, HeldAnswer, call_sha256};
 use dn_sync::signed::{self, ApplyRefusal, Ctx, Nonce, signer_holds};
-use dn_sync::transport::{self, Message};
+use dn_sync::transport::Message;
+use dn_sync_engine::node_wire;
 
 /// A refused answer: its code, the sentence sent with it (none for `unavailable`), and what
 /// the Node's log says.
@@ -26,7 +27,7 @@ struct Refused {
 impl Refused {
     fn unavailable(cause: String) -> Self {
         Self {
-            code: transport::UNAVAILABLE,
+            code: node_wire::UNAVAILABLE,
             detail: None,
             log: cause,
         }

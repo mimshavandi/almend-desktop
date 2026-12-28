@@ -7,7 +7,8 @@
 //! never sent (only its fingerprint), and copies of another device's rows are not sent on.
 
 use super::{Shared, lock};
-use dn_sync::transport::{ACTIVITY_PAGE_BYTES, ACTIVITY_PAGE_ROWS, Message, NodeActivityRow};
+use dn_sync::transport::{Message, NodeActivityRow};
+use dn_sync_engine::node_wire::{ACTIVITY_PAGE_BYTES, ACTIVITY_PAGE_ROWS};
 
 /// `ActivityRequest`: the rows after `after`.
 pub(super) fn page(shared: &Shared, after: i64, limit: u32) -> Message {

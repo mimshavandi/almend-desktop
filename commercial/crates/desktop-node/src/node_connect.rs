@@ -14,7 +14,8 @@ use crate::host::AppState;
 use dn_connect::remove::RemoveBody;
 use dn_connect::server::ServerBody;
 use dn_connect::signin::{self, CallbackBody, SigninBody};
-use dn_sync::transport::{self, ConnectOutcome, SigninStartOutcome};
+use dn_sync_engine::node_wire;
+use dn_sync_engine::node_wire::{ConnectOutcome, SigninStartOutcome};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -83,7 +84,7 @@ fn unconfirmed(node: &str) -> IpcError {
 }
 
 fn refused(reason: String, detail: Option<String>) -> IpcError {
-    if reason == transport::UNAVAILABLE {
+    if reason == node_wire::UNAVAILABLE {
         return IpcError::new(
             "node_unavailable",
             "The Node couldn't check it just now. Nothing changed. Try again.",
@@ -138,7 +139,7 @@ fn takes(state: &AppState, id: &str) -> IpcResult<dn_tools::catalogue::Entry> {
 /// The services the paired Node has, and whether it is signed in to each.
 pub async fn node_connect_servers(state: &Arc<AppState>) -> IpcResult<NodeConnect> {
     let (_, link, mut ch) = crate::node::member_channel(state).await?;
-    let answer = transport::request_connect_servers(&mut ch).await;
+    let answer = node_wire::request_connect_servers(&mut ch).await;
     let _ = ch.close().await;
     let servers = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
     Ok(NodeConnect {
@@ -177,7 +178,7 @@ pub async fn node_connect_add(
     let (message, signature) = body.sign(&keys).map_err(|e| IpcError::new("node", e))?;
     let sent = tokio::time::timeout(
         ANSWER,
-        transport::send_connect_server(&mut ch, &message, &signature),
+        node_wire::send_connect_server(&mut ch, &message, &signature),
     )
     .await;
     let _ = ch.close().await;
@@ -193,7 +194,7 @@ pub async fn node_connect_remove(
     let (keys, link, mut ch) = crate::node::member_channel(state).await?;
     let result = async {
         // The revision the Node holds now, so the removal names what the person saw.
-        let servers = transport::request_connect_servers(&mut ch)
+        let servers = node_wire::request_connect_servers(&mut ch)
             .await
             .map_err(|e| match e {
                 dn_sync::SyncError::Refused(reason) => IpcError::new("node_refused", reason),
@@ -226,7 +227,7 @@ pub async fn node_connect_remove(
         let (message, signature) = body.sign(&keys).map_err(|e| IpcError::new("node", e))?;
         let sent = tokio::time::timeout(
             ANSWER,
-            transport::send_connect_remove(&mut ch, &message, &signature),
+            node_wire::send_connect_remove(&mut ch, &message, &signature),
         )
         .await;
         done(sent, &link.node.name)
@@ -287,7 +288,7 @@ pub async fn node_connect_signin(
         let (message, signature) = body.sign(&keys).map_err(|e| IpcError::new("node", e))?;
         let started = tokio::time::timeout(
             ANSWER,
-            transport::send_connect_signin(&mut ch, &message, &signature),
+            node_wire::send_connect_signin(&mut ch, &message, &signature),
         )
         .await;
         let _ = ch.close().await;
@@ -375,7 +376,7 @@ pub async fn node_connect_signin(
         let (_, _, mut ch) = crate::node::member_channel(state).await?;
         let sent = tokio::time::timeout(
             ANSWER,
-            transport::send_connect_callback(
+            node_wire::send_connect_callback(
                 &mut ch,
                 &message,
                 &signature,
@@ -416,7 +417,7 @@ mod tests {
             (e.code, e.message.as_str()),
             ("node_refused", "No such service.")
         );
-        let e = refused(transport::UNAVAILABLE.into(), None);
+        let e = refused(node_wire::UNAVAILABLE.into(), None);
         assert_eq!(e.code, "node_unavailable");
     }
 

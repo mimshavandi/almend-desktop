@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "The desktop app's Node features: this computer as the Node, pairing with a Node, syncing with it, its activity, add-ons and Connect (ADR-0014, ADR-0025)"
 
 [dependencies]
+dn-addon-consent.workspace = true
 dn-addons.workspace = true
 dn-connect.workspace = true
 dn-core.workspace = true
@@ -34,6 +35,7 @@ tracing.workspace = true
 url = "2"
 
 [dev-dependencies]
+dn-addon-consent = { workspace = true, features = ["test-util"] }
 dn-addons = { workspace = true, features = ["test-util"] }
 dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client", "server"] }
 dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0", features = ["test-seams"] }

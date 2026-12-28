@@ -235,7 +235,7 @@ impl DeviceKeys {
     }
 
     /// The X25519 private key's bytes, for opening HPKE-wrapped group keys. Zeroized on drop.
-    pub(crate) fn agreement_secret(&self) -> Result<Zeroizing<[u8; 32]>> {
+    pub fn agreement_secret(&self) -> Result<Zeroizing<[u8; 32]>> {
         let bin: Curve25519SeedBin<'static> = self
             .agreement
             .as_be_bytes()

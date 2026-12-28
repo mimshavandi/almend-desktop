@@ -51,6 +51,7 @@ use dn_sync::identity::DeviceKeys;
 use dn_sync::transport::{self, Message, NodeStatus};
 use dn_sync_engine::at_rest::{NodeRecords, RecordsKeys};
 use dn_sync_engine::group::NodeGroup;
+use dn_sync_engine::node_wire;
 use dn_sync_engine::session::NodeSync;
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -231,7 +232,7 @@ struct AddonEntry {
 /// them until Connect and cloud models are there, but they follow the grants exactly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SignedExtras {
-    origins: Vec<dn_addons::load::GrantedOrigin>,
+    origins: Vec<dn_addon_consent::load::GrantedOrigin>,
     models_cloud: bool,
 }
 
@@ -281,7 +282,7 @@ impl Node {
     }
 
     /// [`Node::start`] with the add-ons of this build, loaded with the same checks as in the
-    /// app (`dn_addons::load`). Their tools and jobs don't run on a Node yet (#349): each is
+    /// app (`dn_addon_consent::load`). Their tools and jobs don't run on a Node yet (#349): each is
     /// listed at start with that, or with why it didn't load.
     pub async fn start_with_addons(
         data_dir: &Path,
@@ -384,15 +385,15 @@ impl Node {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.manifest().clone())).ok()
             })
             .collect();
-        let signed = consent::stored_grants(&dn_addons::signed_consent::VerifyCtx {
+        let signed = consent::stored_grants(&dn_addon_consent::signed_consent::VerifyCtx {
             node: keys.id(),
             devices: &conn,
             now_ms: dn_store::now_ms(),
             addons: &manifests,
         });
         let consented: Vec<_> = signed.iter().map(|s| s.plugin.clone()).collect();
-        let signed = dn_addons::load::Consent::Signed(signed);
-        let loaded = dn_addons::load::load(|| Some(&conn), addons, signed);
+        let signed = dn_addon_consent::load::Consent::Signed(signed);
+        let loaded = dn_addon_consent::load::load(|| Some(&conn), addons, signed);
         for a in &loaded {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
@@ -1302,7 +1303,7 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                  version",
                 device.name, device.id
             );
-            if let Err(e) = channel.send(&transport::unreadable_refusal()).await {
+            if let Err(e) = channel.send(&node_wire::unreadable_refusal()).await {
                 eprintln!("dn node: {} ({}): {e}", device.name, device.id);
                 break;
             }
@@ -1683,23 +1684,23 @@ mod tests {
         )))
     }
 
-    /// `dn node run` loads its build's add-ons with the app's checks (`dn_addons::load`):
+    /// `dn node run` loads its build's add-ons with the app's checks (`dn_addon_consent::load`):
     /// a loaded one's tool is claimed in the Node's database; one whose id overlaps is
     /// refused, and the Node starts anyway. Expired consent nonces are deleted at start.
     #[tokio::test]
     async fn the_node_loads_its_builds_add_ons_with_the_apps_checks() {
         let dir = TempDir::new("addons");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let node = Node::start_with_addons(&dir.0, Vec::new(), &no_env, vec![addon("twin")])
+        let node = Node::start_with_addons(&dir.0, Vec::new(), &no_env, vec![addon("diary")])
             .await
             .unwrap();
         {
             let conn = lock(&node.db);
             assert_eq!(
-                dn_addons::store::owner(&conn, dn_addons::store::Owned::Tool, "plugin.twin.look")
+                dn_addons::store::owner(&conn, dn_addons::store::Owned::Tool, "plugin.diary.look")
                     .unwrap()
                     .as_deref(),
-                Some("twin")
+                Some("diary")
             );
             // A consent nonce past its expiry, to be cleared at the next start.
             conn.execute(
@@ -1714,7 +1715,7 @@ mod tests {
             &dir.0,
             Vec::new(),
             &no_env,
-            vec![addon("twin"), addon("twin.more")],
+            vec![addon("diary"), addon("diary.more")],
         )
         .await
         .unwrap();
@@ -2750,8 +2751,8 @@ mod tests {
         host.memory().list().await.is_ok()
     }
 
-    /// A Node with the add-ons `twin` and `brief`, and the desktops `laptop` and `desk`
-    /// paired: `laptop` signed twin's consent and `desk` brief's. The consents are stored with
+    /// A Node with the add-ons `diary` and `brief`, and the desktops `laptop` and `desk`
+    /// paired: `laptop` signed diary's consent and `desk` brief's. The consents are stored with
     /// placeholder messages, so the grants they'd give are set here.
     async fn node_with_consents(
         dir: &Path,
@@ -2762,7 +2763,7 @@ mod tests {
         [dn_plugin_api::PluginManifest; 2],
     ) {
         init(dir, SecretsConfig::InsecurePlaintext);
-        let manifests = [remembering("twin"), remembering("brief")];
+        let manifests = [remembering("diary"), remembering("brief")];
         let node = Node::start_with_addons(
             dir,
             Vec::new(),
@@ -2789,9 +2790,9 @@ mod tests {
                     .iter()
                     .find(|a| a.manifest.id == m.id)
                     .unwrap();
-                dn_addons::consent::apply_consent(
+                dn_addon_consent::consent::apply_consent(
                     &conn,
-                    &dn_addons::consent::SignedConsent {
+                    &dn_addon_consent::consent::SignedConsent {
                         plugin: m.id.clone(),
                         signer: signer.id().to_hex(),
                         signed_at: 1,
@@ -2835,7 +2836,7 @@ mod tests {
     async fn the_node_grants_at_start_from_the_stored_consents_that_hold() {
         let dir = TempDir::new("cload");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let m = dn_addons::signed_consent::test_util::twin();
+        let m = dn_addon_consent::signed_consent::test_util::diary();
         let start = || {
             Node::start_with_addons(
                 &dir.0,
@@ -2862,23 +2863,24 @@ mod tests {
             )
             .unwrap();
             let now = dn_store::now_ms();
-            let (msg, sig) = dn_addons::signed_consent::test_util::signed(
+            let (msg, sig) = dn_addon_consent::signed_consent::test_util::signed(
                 &laptop,
-                &dn_addons::signed_consent::test_util::consent_body(
+                &dn_addon_consent::signed_consent::test_util::consent_body(
                     node.device_id(),
                     laptop.id(),
                     &m,
                     now,
                 ),
             );
-            let ctx = dn_addons::signed_consent::VerifyCtx {
+            let ctx = dn_addon_consent::signed_consent::VerifyCtx {
                 node: node.device_id(),
                 devices: &conn,
                 now_ms: now,
                 addons: std::slice::from_ref(&m),
             };
-            let v = dn_addons::signed_consent::verify_consent(&msg, &sig, &ctx).unwrap();
-            dn_addons::consent::apply_consent(&conn, &v.consent, now, |_| true, || {}).unwrap();
+            let v = dn_addon_consent::signed_consent::verify_consent(&msg, &sig, &ctx).unwrap();
+            dn_addon_consent::consent::apply_consent(&conn, &v.consent, now, |_| true, || {})
+                .unwrap();
         }
         drop(node);
         let node = start().await.unwrap();
@@ -2888,14 +2890,14 @@ mod tests {
         drop(node);
         let node = start().await.unwrap();
         assert!(
-            dn_addons::consent::signed_consent(&lock(&node.db), &m.id)
+            dn_addon_consent::consent::signed_consent(&lock(&node.db), &m.id)
                 .unwrap()
                 .is_some()
         );
         assert!(!may_remember(&node.addon_grants, &m).await);
     }
 
-    /// A serving Node with `twin` (memory, a network host, Gmail's tools, chats) running,
+    /// A serving Node with `diary` (memory, a network host, Gmail's tools, chats) running,
     /// and `brief` and `brief.more`, whose ids overlap so neither runs; the desktop `laptop`
     /// and the phone `phone` are paired.
     struct Served {
@@ -2907,18 +2909,18 @@ mod tests {
         grants: AddonGrants,
         laptop: DeviceKeys,
         phone: DeviceKeys,
-        twin: dn_plugin_api::PluginManifest,
+        diary: dn_plugin_api::PluginManifest,
         stop: Arc<Notify>,
         serving: tokio::task::JoinHandle<Result<(), String>>,
     }
 
     impl Served {
         async fn new(tag: &str) -> Self {
-            Self::with_twin(tag, dn_addons::signed_consent::test_util::twin()).await
+            Self::with_diary(tag, dn_addon_consent::signed_consent::test_util::diary()).await
         }
 
-        /// As `new`, with `twin` as the add-on the tests send consents for.
-        async fn with_twin(tag: &str, twin: dn_plugin_api::PluginManifest) -> Self {
+        /// As `new`, with `diary` as the add-on the tests send consents for.
+        async fn with_diary(tag: &str, diary: dn_plugin_api::PluginManifest) -> Self {
             let dir = TempDir::new(tag);
             init(&dir.0, SecretsConfig::InsecurePlaintext);
             let node = Node::start_with_addons(
@@ -2926,7 +2928,7 @@ mod tests {
                 Vec::new(),
                 &no_env,
                 vec![
-                    Arc::new(Addon(twin.clone())) as Arc<dyn Plugin>,
+                    Arc::new(Addon(diary.clone())) as Arc<dyn Plugin>,
                     addon("brief"),
                     addon("brief.more"),
                 ],
@@ -2969,19 +2971,19 @@ mod tests {
                 grants: node.addon_grants.clone(),
                 laptop,
                 phone,
-                twin,
+                diary,
                 serving: tokio::spawn(node.serve(stop.clone())),
                 stop,
                 _dir: dir,
             }
         }
 
-        /// The laptop's consent for twin, signed now with `nonce`, replacing `replaces`.
+        /// The laptop's consent for diary, signed now with `nonce`, replacing `replaces`.
         fn body(&self, nonce: &str, replaces: Option<&str>) -> serde_json::Value {
-            let mut b = dn_addons::signed_consent::test_util::consent_body(
+            let mut b = dn_addon_consent::signed_consent::test_util::consent_body(
                 self.node_id,
                 self.laptop.id(),
-                &self.twin,
+                &self.diary,
                 dn_store::now_ms(),
             );
             b["nonce"] = serde_json::json!(nonce);
@@ -2994,13 +2996,13 @@ mod tests {
             &self,
             signer: &DeviceKeys,
             body: &serde_json::Value,
-        ) -> transport::ConsentAnswer {
-            let (m, s) = dn_addons::signed_consent::sign_consent(signer, body).unwrap();
+        ) -> node_wire::ConsentAnswer {
+            let (m, s) = dn_addon_consent::signed_consent::sign_consent(signer, body).unwrap();
             let stream = TcpStream::connect(self.addr).await.unwrap();
             let mut ch = transport::connect(stream, &self.laptop, &self.node_key)
                 .await
                 .unwrap();
-            let answer = transport::send_addon_consent(&mut ch, &m, &s)
+            let answer = node_wire::send_addon_consent(&mut ch, &m, &s)
                 .await
                 .unwrap();
             ch.send(&Message::Done).await.unwrap();
@@ -3012,7 +3014,7 @@ mod tests {
             let mut ch = transport::connect(stream, &self.phone, &self.node_key)
                 .await
                 .unwrap();
-            let (node, minor, addons) = transport::request_addons(&mut ch).await.unwrap();
+            let (node, minor, addons) = node_wire::request_addons(&mut ch).await.unwrap();
             assert_eq!(
                 (node.as_str(), minor),
                 ("Home server", transport::PROTOCOL_MINOR)
@@ -3021,26 +3023,26 @@ mod tests {
             addons
         }
 
-        fn twin_grants(&self) -> dn_plugin_api::GrantsHandle {
+        fn diary_grants(&self) -> dn_plugin_api::GrantsHandle {
             self.grants
                 .iter()
-                .find(|a| a.manifest.id == self.twin.id)
+                .find(|a| a.manifest.id == self.diary.id)
                 .unwrap()
                 .grants
                 .clone()
         }
 
         fn may(&self, p: dn_plugin_api::Permission) -> bool {
-            !consent::tests::denied(&self.twin_grants(), &self.twin, p)
+            !consent::tests::denied(&self.diary_grants(), &self.diary, p)
         }
 
-        fn twin_extras(&self) -> SignedExtras {
-            let e = self.grants.iter().find(|a| a.manifest.id == self.twin.id);
+        fn diary_extras(&self) -> SignedExtras {
+            let e = self.grants.iter().find(|a| a.manifest.id == self.diary.id);
             e.unwrap().extras.lock().unwrap().clone()
         }
 
         fn stored_nonce(&self) -> Option<[u8; 16]> {
-            dn_addons::consent::signed_consent(&lock(&self.db), &self.twin.id)
+            dn_addon_consent::consent::signed_consent(&lock(&self.db), &self.diary.id)
                 .unwrap()
                 .map(|c| c.nonce)
         }
@@ -3056,10 +3058,10 @@ mod tests {
     const N3: &str = "00000000000000000000000000000003";
     const N4: &str = "00000000000000000000000000000004";
 
-    fn refused(answer: &transport::ConsentAnswer) -> &str {
+    fn refused(answer: &node_wire::ConsentAnswer) -> &str {
         match answer {
-            transport::ConsentAnswer::Refused { reason, .. } => reason,
-            transport::ConsentAnswer::Applied(a) => panic!("applied: {a:?}"),
+            node_wire::ConsentAnswer::Refused { reason, .. } => reason,
+            node_wire::ConsentAnswer::Applied(a) => panic!("applied: {a:?}"),
         }
     }
 
@@ -3072,23 +3074,23 @@ mod tests {
         let s = Served::new("clive").await;
         let before = s.list().await;
         assert_eq!(before.len(), 3);
-        let twin = &before[0];
+        let diary = &before[0];
         assert_eq!(
             (
-                twin.id.as_str(),
-                twin.enabled,
-                &twin.consent,
-                &twin.last_nonce
+                diary.id.as_str(),
+                diary.enabled,
+                &diary.consent,
+                &diary.last_nonce
             ),
-            ("twin", false, &None, &None)
+            ("diary", false, &None, &None)
         );
-        assert_eq!(twin.needs_consent.len(), 4);
-        assert_eq!(twin.permissions[1].permission, "network");
+        assert_eq!(diary.needs_consent.len(), 4);
+        assert_eq!(diary.permissions[1].permission, "network");
         assert_eq!(
-            twin.permissions[1].request,
+            diary.permissions[1].request,
             serde_json::json!({"permission": "network", "hosts": ["api.example.com"]})
         );
-        assert!(twin.not_running.is_none());
+        assert!(diary.not_running.is_none());
         assert!(
             before[1]
                 .not_running
@@ -3099,7 +3101,7 @@ mod tests {
         assert!(!s.may(Memory) && !s.may(Network));
 
         // Allowed: in force at once.
-        let transport::ConsentAnswer::Applied(applied) = s.send(&s.laptop, &s.body(N1, None)).await
+        let node_wire::ConsentAnswer::Applied(applied) = s.send(&s.laptop, &s.body(N1, None)).await
         else {
             panic!("refused");
         };
@@ -3117,8 +3119,8 @@ mod tests {
         assert_eq!(s.list().await[0], *applied, "the list shows the same");
         let gmail = dn_core::origin::OriginId::mcp("google-gmail").unwrap();
         assert_eq!(
-            s.twin_extras().origins,
-            vec![dn_addons::load::GrantedOrigin {
+            s.diary_extras().origins,
+            vec![dn_addon_consent::load::GrantedOrigin {
                 origin: gmail,
                 cloud: true
             }],
@@ -3130,7 +3132,7 @@ mod tests {
         deny["permissions"][0]["allowed"] = serde_json::json!(false);
         let answer = s.send(&s.laptop, &deny).await;
         assert!(
-            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            matches!(answer, node_wire::ConsentAnswer::Applied(_)),
             "{answer:?}"
         );
         assert!(!s.may(Memory) && s.may(Network));
@@ -3147,10 +3149,10 @@ mod tests {
         tools_off["permissions"][0]["allowed"] = serde_json::json!(false);
         let answer = s.send(&s.laptop, &tools_off).await;
         assert!(
-            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            matches!(answer, node_wire::ConsentAnswer::Applied(_)),
             "{answer:?}"
         );
-        assert!(s.twin_extras().origins.is_empty());
+        assert!(s.diary_extras().origins.is_empty());
 
         // Refused: another desktop changed it meanwhile (`replaces` isn't the last nonce).
         // Nothing changes, though it would allow memory again.
@@ -3224,9 +3226,11 @@ mod tests {
                 &s.laptop,
                 with(&|b| {
                     b["permissions"][1]["request_sha256"] =
-                        serde_json::json!(dn_addons::signed_consent::test_util::request_hex(
-                            &dn_addons::signed_consent::test_util::twin(),
-                            &dn_addons::signed_consent::test_util::network("evil.example.com")
+                        serde_json::json!(dn_addon_consent::signed_consent::test_util::request_hex(
+                            &dn_addon_consent::signed_consent::test_util::diary(),
+                            &dn_addon_consent::signed_consent::test_util::network(
+                                "evil.example.com"
+                            )
                         ))
                 }),
             ),
@@ -3235,7 +3239,7 @@ mod tests {
         for (code, signer, body) in &cases {
             let answer = s.send(signer, body).await;
             assert_eq!(refused(&answer), *code, "{answer:?}");
-            let transport::ConsentAnswer::Refused { detail, .. } = &answer else {
+            let node_wire::ConsentAnswer::Refused { detail, .. } = &answer else {
                 unreachable!()
             };
             assert!(
@@ -3252,7 +3256,7 @@ mod tests {
         first["permissions"][0]["allowed"] = serde_json::json!(false);
         assert!(matches!(
             s.send(&s.laptop, &first).await,
-            transport::ConsentAnswer::Applied(_)
+            node_wire::ConsentAnswer::Applied(_)
         ));
         let replay = s.body(N1, Some(N1));
         assert_eq!(refused(&s.send(&s.laptop, &replay).await), "replayed");
@@ -3283,7 +3287,7 @@ mod tests {
         let answer = s.send(&s.laptop, &s.body(N2, Some(N1))).await;
         assert_eq!(
             answer,
-            transport::ConsentAnswer::Refused {
+            node_wire::ConsentAnswer::Refused {
                 reason: "unavailable".into(),
                 detail: None
             }
@@ -3320,7 +3324,7 @@ mod tests {
     }
 
     fn consent_signer(db: &Mutex<Connection>, m: &dn_plugin_api::PluginManifest) -> Option<String> {
-        dn_addons::consent::signed_consent(&lock(db), &m.id)
+        dn_addon_consent::consent::signed_consent(&lock(db), &m.id)
             .unwrap()
             .map(|c| c.signer)
     }
@@ -3330,10 +3334,10 @@ mod tests {
     #[tokio::test]
     async fn removing_a_desktop_ends_the_add_on_consent_it_signed() {
         let dir = TempDir::new("cgone");
-        let (node, laptop, desk, [twin, brief]) = node_with_consents(&dir.0).await;
+        let (node, laptop, desk, [diary, brief]) = node_with_consents(&dir.0).await;
         let node_key = node.keys.public().ed25519;
         let (db, grants) = (node.db.clone(), node.addon_grants.clone());
-        assert!(may_remember(&grants, &twin).await && may_remember(&grants, &brief).await);
+        assert!(may_remember(&grants, &diary).await && may_remember(&grants, &brief).await);
         let addr = node.local_addr().unwrap();
         let stop = Arc::new(Notify::new());
         let serving = tokio::spawn(node.serve(stop.clone()));
@@ -3349,16 +3353,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(replies[0], Message::Done);
-        assert_eq!(consent_signer(&db, &twin), None);
+        assert_eq!(consent_signer(&db, &diary), None);
         assert!(
-            !may_remember(&grants, &twin).await,
-            "twin's grants are none"
+            !may_remember(&grants, &diary).await,
+            "diary's grants are none"
         );
         assert_eq!(consent_signer(&db, &brief), Some(desk.id().to_hex()));
         assert!(may_remember(&grants, &brief).await);
         // Its nonce and tombstone stay.
         assert!(
-            dn_addons::consent::last_nonce(&lock(&db), &twin.id)
+            dn_addon_consent::consent::last_nonce(&lock(&db), &diary.id)
                 .unwrap()
                 .is_some()
         );
@@ -3370,21 +3374,21 @@ mod tests {
     /// and removing the desktop that signed it turns it off again with the grants.
     #[tokio::test]
     async fn an_applied_consent_turns_cloud_models_on_and_removal_turns_them_off() {
-        let twin = dn_plugin_api::PluginManifest::new(
-            dn_plugin_api::PluginId::new("twin").unwrap(),
-            "Twin",
+        let diary = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("diary").unwrap(),
+            "Diary",
             "1.0.0",
         )
         .with_permission(dn_plugin_api::PermissionRequest::Memory)
         .with_permission(dn_plugin_api::PermissionRequest::Models);
-        let s = Served::with_twin("ccloud", twin).await;
-        assert!(!s.twin_extras().models_cloud);
+        let s = Served::with_diary("ccloud", diary).await;
+        assert!(!s.diary_extras().models_cloud);
         let answer = s.send(&s.laptop, &s.body(N1, None)).await;
         assert!(
-            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            matches!(answer, node_wire::ConsentAnswer::Applied(_)),
             "{answer:?}"
         );
-        assert!(s.twin_extras().models_cloud, "cloud is on at once");
+        assert!(s.diary_extras().models_cloud, "cloud is on at once");
         assert!(s.may(dn_plugin_api::Permission::Memory));
         // Another member removes the desktop that signed it.
         let stream = TcpStream::connect(s.addr).await.unwrap();
@@ -3397,7 +3401,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ch.recv().await.unwrap(), Message::Done);
-        assert!(!s.twin_extras().models_cloud, "and off again");
+        assert!(!s.diary_extras().models_cloud, "and off again");
         assert!(!s.may(dn_plugin_api::Permission::Memory));
         s.stop().await;
     }
@@ -3407,8 +3411,8 @@ mod tests {
     #[test]
     fn grants_origins_and_the_cloud_choice_change_together() {
         let m = dn_plugin_api::PluginManifest::new(
-            dn_plugin_api::PluginId::new("twin").unwrap(),
-            "Twin",
+            dn_plugin_api::PluginId::new("diary").unwrap(),
+            "Diary",
             "1.0.0",
         );
         let entry = AddonEntry {
@@ -3419,7 +3423,7 @@ mod tests {
             not_running: None,
         };
         let on = SignedExtras {
-            origins: vec![dn_addons::load::GrantedOrigin {
+            origins: vec![dn_addon_consent::load::GrantedOrigin {
                 origin: dn_core::origin::OriginId::mcp("google-gmail").unwrap(),
                 cloud: true,
             }],
@@ -3705,9 +3709,9 @@ mod tests {
     /// away.
     #[test]
     fn an_addon_uses_a_server_only_with_its_grant() {
-        let id = dn_plugin_api::PluginId::new("twin").unwrap();
+        let id = dn_plugin_api::PluginId::new("diary").unwrap();
         let entry = AddonEntry {
-            manifest: dn_plugin_api::PluginManifest::new(id.clone(), "Twin", "1.0.0"),
+            manifest: dn_plugin_api::PluginManifest::new(id.clone(), "Diary", "1.0.0"),
             grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
             extras: Arc::new(Mutex::new(SignedExtras::default())),
             running: true,
@@ -3732,7 +3736,7 @@ mod tests {
         addons[0].set_in_force(
             dn_plugin_api::Grants::none(),
             SignedExtras {
-                origins: vec![dn_addons::load::GrantedOrigin {
+                origins: vec![dn_addon_consent::load::GrantedOrigin {
                     origin: dn_core::origin::OriginId::mcp("linear").unwrap(),
                     cloud: false,
                 }],
@@ -3755,8 +3759,8 @@ mod tests {
     #[tokio::test]
     async fn a_failed_pairing_drops_the_consent_the_device_signed() {
         let dir = TempDir::new("cundo");
-        let (node, laptop, desk, [twin, brief]) = node_with_consents(&dir.0).await;
-        assert!(may_remember(&node.addon_grants, &twin).await);
+        let (node, laptop, desk, [diary, brief]) = node_with_consents(&dir.0).await;
+        assert!(may_remember(&node.addon_grants, &diary).await);
         undo_pairing(&node.db, &node.addon_grants, laptop.id()).unwrap();
         assert!(
             !DeviceList::get(&lock(&node.db), laptop.id())
@@ -3764,13 +3768,13 @@ mod tests {
                 .unwrap()
                 .is_member()
         );
-        assert_eq!(consent_signer(&node.db, &twin), None);
-        assert!(!may_remember(&node.addon_grants, &twin).await);
+        assert_eq!(consent_signer(&node.db, &diary), None);
+        assert!(!may_remember(&node.addon_grants, &diary).await);
         // Another desktop's consent stays, and the nonce of the dropped one is kept.
         assert_eq!(consent_signer(&node.db, &brief), Some(desk.id().to_hex()));
         assert!(may_remember(&node.addon_grants, &brief).await);
         assert!(
-            dn_addons::consent::last_nonce(&lock(&node.db), &twin.id)
+            dn_addon_consent::consent::last_nonce(&lock(&node.db), &diary.id)
                 .unwrap()
                 .is_some()
         );
@@ -3801,7 +3805,7 @@ mod tests {
             }
         }
         let dir = TempDir::new("ckept");
-        let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
+        let (node, laptop, _, [diary, _]) = node_with_consents(&dir.0).await;
         let shared = |secrets: Arc<dyn SecretStore>| Shared {
             #[cfg(unix)]
             app_pairings: Default::default(),
@@ -3833,12 +3837,12 @@ mod tests {
                 .unwrap()
                 .is_member()
         );
-        assert_eq!(consent_signer(&node.db, &twin), Some(laptop.id().to_hex()));
-        assert!(may_remember(&node.addon_grants, &twin).await);
+        assert_eq!(consent_signer(&node.db, &diary), Some(laptop.id().to_hex()));
+        assert!(may_remember(&node.addon_grants, &diary).await);
         // Once it can, the same removal goes through, consent and grants with it.
         remove_member(&shared(node.secrets.clone()), laptop.id(), node.keys.id()).unwrap();
-        assert_eq!(consent_signer(&node.db, &twin), None);
-        assert!(!may_remember(&node.addon_grants, &twin).await);
+        assert_eq!(consent_signer(&node.db, &diary), None);
+        assert!(!may_remember(&node.addon_grants, &diary).await);
     }
 
     /// What every connection uses, for a Node that isn't serving.
@@ -3881,20 +3885,20 @@ mod tests {
     #[tokio::test]
     async fn a_removal_right_after_the_commit_drops_the_grants_put_in_force() {
         let dir = TempDir::new("cafter");
-        let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
+        let (node, laptop, _, [diary, _]) = node_with_consents(&dir.0).await;
         let shared = shared_of(&node);
-        let entry = entry(&node, &twin);
+        let entry = entry(&node, &diary);
         let may =
-            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+            || !consent::tests::denied(&entry.grants, &diary, dn_plugin_api::Permission::Memory);
         entry.clear_in_force();
         let (committed_tx, committed) = std::sync::mpsc::channel();
         let replaced = std::sync::atomic::AtomicBool::new(false);
-        let next = dn_addons::consent::SignedConsent {
-            plugin: twin.id.clone(),
+        let next = dn_addon_consent::consent::SignedConsent {
+            plugin: diary.id.clone(),
             signer: laptop.id().to_hex(),
             signed_at: 1,
-            version: twin.version.clone(),
-            manifest_sha256: dn_plugin_api::manifest_sha256(&twin),
+            version: diary.version.clone(),
+            manifest_sha256: dn_plugin_api::manifest_sha256(&diary),
             nonce: 3u128.to_be_bytes(),
             replaces: Some(1u128.to_be_bytes()),
             message: b"dn-addon-consent v1\n{}".to_vec(),
@@ -3903,7 +3907,7 @@ mod tests {
         std::thread::scope(|s| {
             s.spawn(|| {
                 let conn = lock(&node.db);
-                dn_addons::consent::apply_consent(
+                dn_addon_consent::consent::apply_consent(
                     &conn,
                     &next,
                     3,
@@ -3914,7 +3918,7 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(200));
                         entry.set_in_force(
                             dn_plugin_api::Grants::new(
-                                &twin,
+                                &diary,
                                 dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
                             )
                             .unwrap(),
@@ -3938,7 +3942,7 @@ mod tests {
             assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
         });
         assert!(!may());
-        assert_eq!(consent_signer(&node.db, &twin), None);
+        assert_eq!(consent_signer(&node.db, &diary), None);
     }
 
     /// A consent applied through the paired channel's handler and its signer removed, from
@@ -3948,19 +3952,19 @@ mod tests {
     async fn applying_and_removing_at_once_never_leaves_a_removed_signers_grants() {
         let dir = TempDir::new("crace");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let twin = dn_addons::signed_consent::test_util::twin();
+        let diary = dn_addon_consent::signed_consent::test_util::diary();
         let node = Node::start_with_addons(
             &dir.0,
             Vec::new(),
             &no_env,
-            vec![Arc::new(Addon(twin.clone())) as Arc<dyn Plugin>],
+            vec![Arc::new(Addon(diary.clone())) as Arc<dyn Plugin>],
         )
         .await
         .unwrap();
         let shared = shared_of(&node);
-        let entry = entry(&node, &twin);
+        let entry = entry(&node, &diary);
         let may =
-            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+            || !consent::tests::denied(&entry.grants, &diary, dn_plugin_api::Permission::Memory);
         let (mut applied, mut refused) = (0, 0);
         for round in 0..48u128 {
             let desk = DeviceKeys::generate().unwrap();
@@ -3980,16 +3984,17 @@ mod tests {
             )
             .unwrap();
             *lock_group(&node.group) = regrouped;
-            let last = dn_addons::consent::last_nonce(&lock(&node.db), &twin.id).unwrap();
-            let mut body = dn_addons::signed_consent::test_util::consent_body(
+            let last = dn_addon_consent::consent::last_nonce(&lock(&node.db), &diary.id).unwrap();
+            let mut body = dn_addon_consent::signed_consent::test_util::consent_body(
                 node.device_id(),
                 desk.id(),
-                &twin,
+                &diary,
                 dn_store::now_ms(),
             );
             body["nonce"] = serde_json::json!(format!("{:032x}", round + 1));
-            body["replaces"] = serde_json::json!(last.map(|n| dn_addons::signed_consent::hex(&n)));
-            let (m, s) = dn_addons::signed_consent::test_util::signed(&desk, &body);
+            body["replaces"] =
+                serde_json::json!(last.map(|n| dn_addon_consent::signed_consent::hex(&n)));
+            let (m, s) = dn_addon_consent::signed_consent::test_util::signed(&desk, &body);
             let (m, s) = (dn_sync::b64::encode(&m), dn_sync::b64::encode(&s));
             let start = std::sync::Barrier::new(2);
             let answer = std::thread::scope(|sc| {
@@ -4679,7 +4684,7 @@ mod tests {
             node: &[u8; 32],
         ) -> transport::PairProgress {
             let mut ch = member(addr, keys, node).await;
-            transport::request_pair_progress(&mut ch).await.unwrap()
+            node_wire::request_pair_progress(&mut ch).await.unwrap()
         }
 
         /// Until `want` says so; a joining device needs a moment to reach the Node.
@@ -4706,15 +4711,15 @@ mod tests {
             addr: SocketAddr,
             keys: &DeviceKeys,
             node: &[u8; 32],
-        ) -> transport::PairStartOutcome {
+        ) -> node_wire::PairStartOutcome {
             let mut ch = member(addr, keys, node).await;
-            transport::send_pair_start(&mut ch, Some(addr.to_string()), None)
+            node_wire::send_pair_start(&mut ch, Some(addr.to_string()), None)
                 .await
                 .unwrap()
         }
 
-        fn link_of(offer: transport::PairStartOutcome) -> PairingLink {
-            let transport::PairStartOutcome::Offer { link, expires_at } = offer else {
+        fn link_of(offer: node_wire::PairStartOutcome) -> PairingLink {
+            let node_wire::PairStartOutcome::Offer { link, expires_at } = offer else {
                 panic!("expected a code: {offer:?}");
             };
             assert!(expires_at > now_secs() as u64);
@@ -4767,7 +4772,7 @@ mod tests {
             assert_eq!((name.as_str(), kind.as_str()), ("Work phone", "phone"));
             assert_eq!(numbers, want, "the desktop shows what the phone shows");
             let mut ch = member(addr, &laptop, &node_key).await;
-            let done = transport::send_pair_answer(&mut ch, true, &attempt, &numbers)
+            let done = node_wire::send_pair_answer(&mut ch, true, &attempt, &numbers)
                 .await
                 .unwrap();
             assert_eq!(
@@ -4815,7 +4820,7 @@ mod tests {
             };
             let mut ch = member(addr, &laptop, &node_key).await;
             assert_eq!(
-                transport::send_pair_answer(&mut ch, false, &attempt, &numbers)
+                node_wire::send_pair_answer(&mut ch, false, &attempt, &numbers)
                     .await
                     .unwrap(),
                 transport::PairProgress::Declined
@@ -4859,7 +4864,7 @@ mod tests {
             let (old_attempt, old_numbers) =
                 wanted(progress_until(addr, &laptop, &node_key, joining).await);
             let mut ch = member(addr, &laptop, &node_key).await;
-            transport::send_pair_answer(&mut ch, false, &old_attempt, &old_numbers)
+            node_wire::send_pair_answer(&mut ch, false, &old_attempt, &old_numbers)
                 .await
                 .unwrap();
             assert!(first.await.unwrap().is_err());
@@ -4876,7 +4881,7 @@ mod tests {
 
             // The earlier attempt's "yes" changes nothing: still waiting on the same numbers.
             let mut ch = member(addr, &laptop, &node_key).await;
-            let stale = transport::send_pair_answer(&mut ch, true, &old_attempt, &numbers)
+            let stale = node_wire::send_pair_answer(&mut ch, true, &old_attempt, &numbers)
                 .await
                 .unwrap();
             assert!(
@@ -4884,7 +4889,7 @@ mod tests {
                 "{stale:?}"
             );
             // So does a "yes" for other numbers on the current attempt.
-            let other = transport::send_pair_answer(&mut ch, true, &attempt, "0000 0000 0000")
+            let other = node_wire::send_pair_answer(&mut ch, true, &attempt, "0000 0000 0000")
                 .await
                 .unwrap();
             assert!(
@@ -4893,7 +4898,7 @@ mod tests {
             );
             assert_eq!(DeviceList::members(&lock(&node.db)).unwrap().len(), 2);
             // The answer for this attempt and these numbers is acted on.
-            let done = transport::send_pair_answer(&mut ch, true, &attempt, &numbers)
+            let done = node_wire::send_pair_answer(&mut ch, true, &attempt, &numbers)
                 .await
                 .unwrap();
             assert_eq!(
@@ -4939,7 +4944,7 @@ mod tests {
             // And the Node takes a new pairing again.
             assert!(matches!(
                 open(addr, &laptop, &node_key).await,
-                transport::PairStartOutcome::Offer { .. }
+                node_wire::PairStartOutcome::Offer { .. }
             ));
             node.stop().await;
         }
@@ -4954,8 +4959,8 @@ mod tests {
                 serving_with(&dir.0, &[(&other_node, "Second Node", DeviceKind::Node)]).await;
             let refused = open(addr, &other_node, &node_key).await;
             assert!(
-                matches!(&refused, transport::PairStartOutcome::Refused { reason, detail }
-                    if reason == transport::PAIR_KIND && detail.is_some()),
+                matches!(&refused, node_wire::PairStartOutcome::Refused { reason, detail }
+                    if reason == node_wire::PAIR_KIND && detail.is_some()),
                 "{refused:?}"
             );
             // Nothing was opened for it to see.
@@ -4986,10 +4991,10 @@ mod tests {
             let serving = tokio::spawn(node.serve(stop.clone()));
 
             let refused = open(addr, &laptop, &node_key).await;
-            let transport::PairStartOutcome::Refused { reason, detail } = refused else {
+            let node_wire::PairStartOutcome::Refused { reason, detail } = refused else {
                 panic!("expected a refusal: {refused:?}");
             };
-            assert_eq!(reason, transport::PAIR_LICENCE);
+            assert_eq!(reason, node_wire::PAIR_LICENCE);
             assert_eq!(
                 detail.as_deref(),
                 Some("Pairing is off while the Node's licence can't be used.")
@@ -5021,15 +5026,15 @@ mod tests {
             // A phone can't open one.
             let refused = open(addr, &phone, &node_key).await;
             assert!(
-                matches!(&refused, transport::PairStartOutcome::Refused { reason, .. } if reason == transport::PAIR_KIND),
+                matches!(&refused, node_wire::PairStartOutcome::Refused { reason, .. } if reason == node_wire::PAIR_KIND),
                 "{refused:?}"
             );
             let first = open(addr, &laptop, &node_key).await;
-            assert!(matches!(first, transport::PairStartOutcome::Offer { .. }));
+            assert!(matches!(first, node_wire::PairStartOutcome::Offer { .. }));
             // Another desktop is told the Node is busy, sees nothing, and can't answer or close it.
             let busy = open(addr, &other, &node_key).await;
             assert!(
-                matches!(&busy, transport::PairStartOutcome::Refused { reason, .. } if reason == transport::PAIR_BUSY),
+                matches!(&busy, node_wire::PairStartOutcome::Refused { reason, .. } if reason == node_wire::PAIR_BUSY),
                 "{busy:?}"
             );
             assert_eq!(
@@ -5038,12 +5043,12 @@ mod tests {
             );
             let mut ch = member(addr, &other, &node_key).await;
             assert_eq!(
-                transport::send_pair_answer(&mut ch, true, "a", "1 2 3")
+                node_wire::send_pair_answer(&mut ch, true, "a", "1 2 3")
                     .await
                     .unwrap(),
                 transport::PairProgress::None
             );
-            transport::send_pair_cancel(&mut ch).await.unwrap();
+            node_wire::send_pair_cancel(&mut ch).await.unwrap();
             assert!(matches!(
                 progress(addr, &laptop, &node_key).await,
                 transport::PairProgress::Waiting { .. }
@@ -5053,7 +5058,7 @@ mod tests {
             assert!(cli.unwrap_err().contains("already open"));
             // Closing it by its owner ends the code, and a new one can open.
             let mut ch = member(addr, &laptop, &node_key).await;
-            transport::send_pair_cancel(&mut ch).await.unwrap();
+            node_wire::send_pair_cancel(&mut ch).await.unwrap();
             assert_eq!(
                 progress(addr, &laptop, &node_key).await,
                 transport::PairProgress::None
@@ -5062,7 +5067,7 @@ mod tests {
             for _ in 0..50 {
                 if matches!(
                     open(addr, &other, &node_key).await,
-                    transport::PairStartOutcome::Offer { .. }
+                    node_wire::PairStartOutcome::Offer { .. }
                 ) {
                     reopened = true;
                     break;
@@ -5082,19 +5087,19 @@ mod tests {
             let laptop = DeviceKeys::generate().unwrap();
             let (addr, node_key, _, node) =
                 serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
-            let text = |o: transport::PairStartOutcome| match o {
-                transport::PairStartOutcome::Offer { link, .. } => link.into_string(),
+            let text = |o: node_wire::PairStartOutcome| match o {
+                node_wire::PairStartOutcome::Offer { link, .. } => link.into_string(),
                 other => panic!("expected a code: {other:?}"),
             };
             let first = text(open(addr, &laptop, &node_key).await);
             let second = text(open(addr, &laptop, &node_key).await);
             assert_ne!(first, second, "a new code, the old one closed");
             let mut ch = member(addr, &laptop, &node_key).await;
-            transport::send_pair_cancel(&mut ch).await.unwrap();
+            node_wire::send_pair_cancel(&mut ch).await.unwrap();
             // No waiting: the slot is free when the cancel is answered.
             assert!(matches!(
                 open(addr, &laptop, &node_key).await,
-                transport::PairStartOutcome::Offer { .. }
+                node_wire::PairStartOutcome::Offer { .. }
             ));
             node.stop().await;
         }
@@ -5116,7 +5121,7 @@ mod tests {
             .await;
             assert!(matches!(
                 open(addr, &laptop, &node_key).await,
-                transport::PairStartOutcome::Offer { .. }
+                node_wire::PairStartOutcome::Offer { .. }
             ));
             let mut ch = member(addr, &other, &node_key).await;
             ch.send(&Message::RemoveDevice {
@@ -5130,7 +5135,7 @@ mod tests {
             for _ in 0..50 {
                 if matches!(
                     open(addr, &other, &node_key).await,
-                    transport::PairStartOutcome::Offer { .. }
+                    node_wire::PairStartOutcome::Offer { .. }
                 ) {
                     reopened = true;
                     break;
@@ -5150,7 +5155,7 @@ mod tests {
             let laptop = DeviceKeys::generate().unwrap();
             let (addr, node_key, _, node) =
                 serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
-            let transport::PairStartOutcome::Offer { link, .. } =
+            let node_wire::PairStartOutcome::Offer { link, .. } =
                 open(addr, &laptop, &node_key).await
             else {
                 panic!("expected a code");

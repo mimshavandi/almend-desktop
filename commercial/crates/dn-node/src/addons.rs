@@ -15,7 +15,7 @@
 //! up, counts its tokens against the run and the local day, and stops when the job's run
 //! is stopped.
 
-use dn_addons::load::Loaded;
+use dn_addon_consent::load::Loaded;
 use dn_addons::model::{header, tokens_so_far};
 use dn_addons::runtime::{self as rt, AddonRuntime, Db};
 use dn_addons::{guarded, not_offered, store};
@@ -889,7 +889,7 @@ impl JobHost for NodeJobHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dn_addons::load::{Consent, load};
+    use dn_addon_consent::load::{Consent, load};
     use dn_plugin_api::{
         CancelToken, JobDecl, JobHandler, JobOutcome, PermissionRequest, Plugin, PluginId,
         Registrar, Schedule,

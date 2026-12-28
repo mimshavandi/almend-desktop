@@ -490,7 +490,7 @@ mod unix {
     ) -> Result<(), String> {
         use dn_sync::SyncError;
         use dn_sync::devices::DeviceList;
-        use dn_sync::relay_pair::{PersonAnswer, RelayOffer};
+        use dn_sync_engine::relay_pair::{PersonAnswer, RelayOffer};
         let (keys, db) = (ops.node_keys(), ops.node_db());
         let now = || now_secs() as u64;
         let mut offer = match RelayOffer::open(
@@ -829,7 +829,7 @@ mod unix {
         use dn_sync::devices::{Device, DeviceList};
         use dn_sync::identity::DeviceKeys;
         use dn_sync::pairing::PairingLink;
-        use dn_sync::relay_pair::join_through_relay;
+        use dn_sync_engine::relay_pair::join_through_relay;
         use std::sync::Mutex as StdMutex;
 
         /// Only what pairing through a Relay uses.

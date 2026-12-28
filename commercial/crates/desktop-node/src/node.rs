@@ -24,8 +24,8 @@ use dn_sync::devices::DeviceKind;
 use dn_sync::identity::DeviceKeys;
 use dn_sync::link::{self, NodeLink};
 use dn_sync::pairing::{OFFER_TTL_SECS, PairingLink};
-use dn_sync::relay_pair::{RelayJoinPending, join_through_relay};
 use dn_sync::transport::{self, Channel, DeviceInfo, JoinPending, Message, NodeStatus};
+use dn_sync_engine::relay_pair::{RelayJoinPending, join_through_relay};
 use serde::Serialize;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -1193,7 +1193,7 @@ mod tests {
     /// records the Node by its Relay, with no direct address.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_relay_only_link_pairs_through_the_relay_and_says_what_is_not_there_yet() {
-        use dn_sync::relay_pair::{PersonAnswer, RelayOffer};
+        use dn_sync_engine::relay_pair::{PersonAnswer, RelayOffer};
         let relay = local_relay().await;
         let node = DeviceKeys::generate().unwrap();
         let node_db = Mutex::new(
@@ -1316,12 +1316,12 @@ mod tests {
         relay: &HttpRelay,
     ) -> (
         Arc<AppState>,
-        dn_sync::relay_pair::RelayOffer,
+        dn_sync_engine::relay_pair::RelayOffer,
         DeviceKeys,
         Mutex<dn_store::Connection>,
         tokio::task::JoinHandle<IpcResult<NodeOverview>>,
     ) {
-        use dn_sync::relay_pair::RelayOffer;
+        use dn_sync_engine::relay_pair::RelayOffer;
         let node = DeviceKeys::generate().unwrap();
         let node_db = Mutex::new(
             dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap(),
@@ -1355,11 +1355,11 @@ mod tests {
     /// closed its reply mailbox.
     async fn node_says_yes(
         relay: &HttpRelay,
-        offer: &mut dn_sync::relay_pair::RelayOffer,
+        offer: &mut dn_sync_engine::relay_pair::RelayOffer,
         node: &DeviceKeys,
         node_db: &Mutex<dn_store::Connection>,
     ) {
-        use dn_sync::relay_pair::PersonAnswer;
+        use dn_sync_engine::relay_pair::PersonAnswer;
         let join = loop {
             if let Some(j) = offer
                 .read_join(relay, node_db, node, || (dn_store::now_ms() / 1000) as u64)

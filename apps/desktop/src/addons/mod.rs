@@ -579,9 +579,8 @@ impl Addons {
         providers: store::CloudProviders,
     ) -> Result<String, String> {
         let plugin = self.installed(id)?;
-        let bytes = dn_sync::change::GroupId::random()
-            .map_err(|e| format!("couldn't make the consent: {e}"))?
-            .0;
+        let mut bytes = [0u8; 16];
+        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "couldn't make the consent".to_string())?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut c = lock(&self.cloud_consents);
         c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);

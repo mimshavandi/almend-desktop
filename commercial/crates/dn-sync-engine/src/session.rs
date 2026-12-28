@@ -157,7 +157,7 @@ pub const OLD_DEVICE: &str = "update Almend on this device to sync: your Node no
      the older changes this device lacks, and this version can't start from a snapshot";
 
 /// The Node's side of sync messages from a checked member (after
-/// [`dn_sync::transport::authorize_member`]).
+/// [`crate::node_wire::authorize_member`]).
 pub struct NodeSync<'a> {
     pub db: &'a Mutex<Connection>,
     pub store: &'a dyn SecretStore,
@@ -510,7 +510,7 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     // 3. Local edits. A Node that applies removals gets this device's earlier ones again.
-    if ch.peer_minor() >= dn_sync::transport::REMOVAL_MINOR {
+    if ch.peer_minor() >= crate::node_wire::REMOVAL_MINOR {
         let conn = lock(dev.db)?;
         crate::records::resend_removals(&conn, ch.peer_minor())?;
     }

@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Connect on the Node: the signed messages a paired desktop sends, and how the Node checks them (ADR-0014 §6a, ADR-0018 §5)"
 
 [dependencies]
+dn-sync-engine.workspace = true
 dn-sync.workspace = true
 rusqlite.workspace = true
 dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0" }

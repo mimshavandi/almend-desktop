@@ -7,6 +7,10 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Test helpers for the commercial crates' tests.
+test-util = []
+
 [dependencies]
 aws-lc-rs.workspace = true
 # The licence state a Node reports in its status (ADR-0014 §9a, #377).

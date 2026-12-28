@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The consent's checks, each refusal by its code, on a Node's device list in memory.
 
 use super::test_util::*;
@@ -26,7 +27,7 @@ impl World {
     fn new() -> Self {
         let conn = dn_store::open_in_memory(&[
             MigrationSet::new("sync", dn_sync::migrations()),
-            MigrationSet::new("app_addons", crate::store::migrations()),
+            MigrationSet::new("app_addons", dn_addons::store::migrations()),
         ])
         .unwrap();
         let node = DeviceKeys::generate().unwrap();
@@ -56,7 +57,7 @@ impl World {
             node,
             laptop,
             phone,
-            addons: vec![twin()],
+            addons: vec![diary()],
         }
     }
 
@@ -69,7 +70,7 @@ impl World {
         }
     }
 
-    /// The laptop's consent for twin, five seconds old.
+    /// The laptop's consent for diary, five seconds old.
     fn body(&self) -> Value {
         consent_body(
             self.node.id(),
@@ -100,15 +101,15 @@ fn a_consent_from_a_current_desktop_passes_with_what_it_signed() {
     let w = World::new();
     let (m, s) = signed(&w.laptop, &w.body());
     let v = verify_consent(&m, &s, &w.ctx()).unwrap();
-    let twin = &w.addons[0];
+    let diary = &w.addons[0];
     assert_eq!(
         v.consent,
         SignedConsent {
-            plugin: twin.id.clone(),
+            plugin: diary.id.clone(),
             signer: w.laptop.id().to_hex(),
             signed_at: NOW - 5_000,
             version: "1.0.0".into(),
-            manifest_sha256: manifest_sha256(twin),
+            manifest_sha256: manifest_sha256(diary),
             nonce: 0x00112233445566778899aabbccddeeff_u128.to_be_bytes(),
             replaces: None,
             message: m.clone(),
@@ -116,12 +117,12 @@ fn a_consent_from_a_current_desktop_passes_with_what_it_signed() {
         }
     );
     let g = &v.grants;
-    assert!(g.enabled && g.plugin == twin.id);
+    assert!(g.enabled && g.plugin == diary.id);
     assert_eq!(g.permissions.len(), 4);
     assert_eq!(
         g.permissions[0],
         SignedPermission {
-            request_sha256: permission_request_sha256(twin.api_major, &R::Memory),
+            request_sha256: permission_request_sha256(diary.api_major, &R::Memory),
             allowed: true,
             scope: crate::load::SignedScope::None,
         }
@@ -131,7 +132,7 @@ fn a_consent_from_a_current_desktop_passes_with_what_it_signed() {
         g.origins,
         vec![SignedOrigin {
             origin: OriginId::mcp("google-gmail").unwrap(),
-            request_sha256: permission_request_sha256(twin.api_major, &gmail_tools()),
+            request_sha256: permission_request_sha256(diary.api_major, &gmail_tools()),
             cloud: true,
         }]
     );
@@ -193,7 +194,7 @@ fn every_refusal_comes_in_the_adrs_order() {
     b["signed_at"] = json!(NOW - 5_000);
     // 5. An add-on the Node doesn't have, then another version of one it has.
     assert_eq!(code(w.check(&w.laptop, &b)), Some("unknown_addon"));
-    b["addon"] = json!("twin");
+    b["addon"] = json!("diary");
     assert_eq!(code(w.check(&w.laptop, &b)), Some("manifest_changed"));
     b["version"] = json!("1.0.0");
     // 6. A permission for a request the manifest doesn't make.
@@ -469,7 +470,7 @@ fn anything_but_the_one_signed_form_is_malformed() {
         ),
         (
             "an add-on id that isn't one",
-            Box::new(|b| b["addon"] = json!("Twin")),
+            Box::new(|b| b["addon"] = json!("Diary")),
         ),
         (
             "an origin that isn't one",
@@ -516,23 +517,23 @@ fn anything_but_the_one_signed_form_is_malformed() {
         ),
         (
             "keys out of order",
-            good.replacen("{\"addon\":\"twin\",", "{", 1).replacen(
+            good.replacen("{\"addon\":\"diary\",", "{", 1).replacen(
                 "\"version\"",
-                "\"addon\":\"twin\",\"version\"",
+                "\"addon\":\"diary\",\"version\"",
                 1,
             ),
         ),
         (
             "a key twice",
             good.replacen(
-                "{\"addon\":\"twin\",",
-                "{\"addon\":\"twin\",\"addon\":\"twin\",",
+                "{\"addon\":\"diary\",",
+                "{\"addon\":\"diary\",\"addon\":\"diary\",",
                 1,
             ),
         ),
         (
             "an escape that isn't needed",
-            good.replacen("\"twin\"", "\"\\u0074win\"", 1),
+            good.replacen("\"diary\"", "\"\\u0074win\"", 1),
         ),
         ("nothing", "dn-addon-consent v1\n".into()),
     ];
@@ -550,7 +551,7 @@ fn anything_but_the_one_signed_form_is_malformed() {
 #[test]
 fn only_what_the_running_manifest_asks_for_passes() {
     let w = World::new();
-    let twin = &w.addons[0];
+    let diary = &w.addons[0];
     let mut b = w.body();
     // The same version with another manifest.
     b["manifest_sha256"] = json!(hex(&[7; 32]));
@@ -560,21 +561,21 @@ fn only_what_the_running_manifest_asks_for_passes() {
             "a request it doesn't make",
             Box::new(|b| {
                 b["permissions"][1]["request_sha256"] =
-                    json!(request_hex(twin, &network("evil.example.com")))
+                    json!(request_hex(diary, &network("evil.example.com")))
             }),
         ),
         (
             "its hash under another API major",
             Box::new(|b| {
                 b["permissions"][0]["request_sha256"] = json!(hex(&permission_request_sha256(
-                    twin.api_major + 1,
+                    diary.api_major + 1,
                     &R::Memory
                 )))
             }),
         ),
         (
             "an origin bound to a request that doesn't declare it",
-            Box::new(|b| b["origins"][0]["request_sha256"] = json!(request_hex(twin, &R::Memory))),
+            Box::new(|b| b["origins"][0]["request_sha256"] = json!(request_hex(diary, &R::Memory))),
         ),
         (
             "an origin of another service",
@@ -640,24 +641,24 @@ fn a_stored_row_is_checked_from_its_message_alone() {
 #[test]
 fn a_consent_built_on_the_desktop_is_the_one_the_node_verifies() {
     let w = World::new();
-    let twin = &w.addons[0];
+    let diary = &w.addons[0];
     let mut c = ConsentBody::new(
         w.node.id(),
         w.laptop.id(),
-        twin,
+        diary,
         NOW - 5_000,
         0x00112233445566778899aabbccddeeff_u128.to_be_bytes(),
         None,
     );
-    for r in &twin.permissions {
+    for r in &diary.permissions {
         let (allowed, scope) = match r.permission() {
             Permission::ChatsRead => (false, SignedScope::Chats(dn_plugin_api::ChatScope::All)),
             _ => (true, SignedScope::None),
         };
-        c.decide(twin, r, allowed, scope);
+        c.decide(diary, r, allowed, scope);
     }
     c.allow_origin(
-        twin,
+        diary,
         &gmail_tools(),
         OriginId::mcp("google-gmail").unwrap(),
         true,

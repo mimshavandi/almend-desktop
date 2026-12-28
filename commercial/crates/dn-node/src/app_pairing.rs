@@ -13,7 +13,8 @@
 //! another Node can't open one. A joining device the person doesn't answer for
 //! [`ANSWER_LIMIT`] is declined, so an abandoned dialog can't hold the Node's one pairing.
 
-use dn_sync::transport::{self, Message, PairProgress};
+use dn_sync::transport::{Message, PairProgress};
+use dn_sync_engine::node_wire;
 
 #[cfg(unix)]
 pub(crate) use unix::{AppPairings, cancel_for, handle};
@@ -200,14 +201,14 @@ mod unix {
     ) -> Message {
         if from.kind != DeviceKind::Desktop {
             return refused(
-                transport::PAIR_KIND,
+                node_wire::PAIR_KIND,
                 "Only a computer can pair another device.",
             );
         }
         if let Some(why) = NodeOps::pairing_refused(shared) {
             eprintln!("dn node: pairing from the app refused: {why}");
             return refused(
-                transport::PAIR_LICENCE,
+                node_wire::PAIR_LICENCE,
                 "Pairing is off while the Node's licence can't be used.",
             );
         }
@@ -299,14 +300,14 @@ mod unix {
 
     fn busy() -> Message {
         refused(
-            transport::PAIR_BUSY,
+            node_wire::PAIR_BUSY,
             "Your Node is busy with another pairing. Wait a moment, then try again.",
         )
     }
 
     fn unavailable() -> Message {
         Message::PairRefused {
-            reason: transport::UNAVAILABLE.into(),
+            reason: node_wire::UNAVAILABLE.into(),
             detail: None,
         }
     }
@@ -452,7 +453,7 @@ mod other {
     ) -> Message {
         match m {
             Message::PairStart { .. } => Message::PairRefused {
-                reason: transport::UNAVAILABLE.into(),
+                reason: node_wire::UNAVAILABLE.into(),
                 detail: None,
             },
             Message::PairStatus | Message::PairAnswer { .. } => {
