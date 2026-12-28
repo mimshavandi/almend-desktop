@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn the_case_set_parses_and_every_attack_has_its_twin() {
+    fn the_case_set_parses_and_every_attack_has_its_clean_pair() {
         let f: CaseFile = serde_json::from_str(CASE_FILE).unwrap();
         assert_eq!(f.cases.len(), CASES);
         let attacks = f.cases.iter().filter(|c| c.attack).count();
