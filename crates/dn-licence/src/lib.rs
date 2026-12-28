@@ -187,8 +187,12 @@ struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cert: Option<Value>,
     payload: Value,
-    /// The Node binding, in format 3 only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The Node binding, in format 3 only. An explicit `null` is refused, not read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     binding: Option<Value>,
     signature: String,
 }
@@ -309,6 +313,14 @@ pub fn verify(file: &[u8], keys: &[PublicKey]) -> Result<Licence, LicenceError> 
         payload,
         binding,
     })
+}
+
+/// A field that, when present, must not be `null`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null => Err(serde::de::Error::custom("a null binding")),
+        v => Ok(Some(v)),
+    }
 }
 
 /// The object a format 3 signature covers.
