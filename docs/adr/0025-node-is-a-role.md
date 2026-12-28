@@ -289,7 +289,7 @@ The same screen, in the other cases:
 (F) The paid plan has ended
 ┌──────────────────────────────────────────────────────────────┐
 │ Your Node is paused                                          │
-│ The paid plan ended on 3 Dec. Jobs and remote access are    │
+│ The paid plan ended on 3 Dec. Jobs and remote access are     │
 │ off. Nothing was deleted. Renew the paid plan and your Node  │
 │ starts again.                                                │
 │ [ Renew the paid plan ]   [ Remove a lost Node ]             │
