@@ -3,4 +3,4 @@
 /**
  * Why a run ended.
  */
-export type StopReason = "completed" | "length" | "step_limit" | "cancelled" | "failed" | "repeated_call" | "tool_errors" | "time_limit";
+export type StopReason = "completed" | "length" | "step_limit" | "cancelled" | "failed" | "repeated_call" | "tool_errors" | "time_limit" | "token_limit";

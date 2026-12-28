@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10); amended 2026-12-10 (§3b, searching again, owner) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10); amended 2026-12-10 (§3b, searching again, owner); amended 2026-12-19 (§2a, a message sent from an inline block) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-almend-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -49,7 +49,7 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - the context assembler's compaction summaries;
   - the memories, artifacts and past messages it puts into the prompt.
   Without this, an answer quoting old mail through past-chat search would be stored untagged and never expire.
-- **The person's own messages never inherit.** We don't guess what a person typed or pasted. Text the person copies out of a mail into their own message is theirs, and Google's terms don't reach it.
+- **The person's own messages never inherit.** We don't guess what a person typed or pasted. Text the person copies out of a mail into their own message is theirs, and Google's terms don't reach it. The one exception is a message sent from an inline block (§2a).
 - **Across stores**, anything made from tagged content takes the union of its inputs' origin sets, keeping the oldest `first_at` per origin:
   - a memory from its source messages;
   - an artifact version from the run that wrote it;
@@ -58,6 +58,16 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - a ledger entry from its capability's origin.
 - **Edits keep origins.** Editing a tagged memory or making a new artifact version from a tagged one keeps the earlier origins; only deleting the item clears them. An Undo never restores content whose origin was removed or expired during its window.
 - **Mixed content isn't split.** A row with several origins follows all of their rules: it expires at the earliest `first_at + max_age` among them and is purged when any one of them is revoked. A memory built from a chat message and a mail is treated as mail.
+
+### 2a. Amendment (owner's decision in [ADR-0034](0034-inline-blocks-a2ui.md) §9.6, accepted 2026-12-18; written 2026-12-19): a message sent from an inline block inherits the origins of the message that held the block
+
+A button or form in an inline block is written by the model, yet pressing it sends a message that enters the chat as the person's own. If that message carried no origin, a block written after a mail result could put the mail's content in its label, and one click would turn it into an untagged message that escapes expiry and revocation. So:
+
+- A message sent from a block takes the origin set of the message that held the block, as if the run that wrote the block had written it. This covers typed form values too, because the form's labels are model-written and sit next to them.
+- The labels the model wrote (a button's text, a form's title and field labels) reach the model as quoted, untrusted text through the untrusted renderer ([ADR-0020](0020-agent-runtime.md) §1); only the typed values count as the person's.
+- It is stored with a `from_block` marker (ADR-0034 §5 rule 4). The marker does not change the origins; it tells the history and the model that the model-written parts of the message are quoted, untrusted text. It never reaches a top-trust path (memory writes, approvals, settings).
+- Cloud consent (§4) applies to the message like any other tagged content.
+- Every other message of the person's still never inherits.
 
 ### 3. Expiry and purge remove content, not history
 
@@ -191,7 +201,7 @@ Until now an add-on never got content of a ruled origin: its tool calls to such 
 ## Tests that prove each rule
 
 Each rule has a test that fails if the rule breaks. The design note lists them per crate. In short:
-1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it, and so does a run that reads tagged rows back (past-chat search, memory, compaction). The person's messages don't.
+1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it, and so does a run that reads tagged rows back (past-chat search, memory, compaction). The person's messages don't, except a message sent from an inline block, which takes the origins of the message that held the block (§2a).
 2. A memory, an artifact version, a held approval, an index chunk and a ledger entry made from tagged content carry the union of origins with the oldest `first_at`.
 3. At `first_at + 30 days − 1 minute` nothing is removed. At `+ 30 days`, every store has redacted or deleted the row. A row with two origins goes at the earlier time.
 4. Revoking an origin purges its rows in every store at once, including rows that have other origins too. Rows of other origins stay.

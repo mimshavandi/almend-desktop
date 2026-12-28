@@ -1,5 +1,5 @@
 //! Fact sheets of small files whose answers were worked out by hand (#366). If one of these
-//! changes, a number Demios tells people changes: check it against the file, not the code.
+//! changes, a number Almend tells people changes: check it against the file, not the code.
 
 use dn_data::{ColumnType, FactSheet, FactValue, Limits, Options, profile, read, untraced_numbers};
 use std::path::Path;

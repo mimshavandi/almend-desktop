@@ -10,6 +10,7 @@ import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
+import type { ThinkingLevel } from "@dn-core/ThinkingLevel";
 import type { FitStatus } from "@dn-core/FitStatus";
 import type { ContentPart } from "@dn-core/ContentPart";
 import type { FinishReason } from "@dn-core/FinishReason";
@@ -49,6 +50,17 @@ export interface Conversation {
   incognito: boolean;
   created_at: number;
   updated_at: number;
+}
+
+/** What Export chat… did: `cancelled` when the folder dialog was closed. */
+export interface ChatExportResult {
+  status: "saved" | "cancelled";
+  /** The name of the folder the chat's own folder was made in. */
+  place: string | null;
+  /** A file name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
+  /** How many artifacts were left out because a file name couldn't be saved (listed in `chat.md`). */
+  skipped: number;
 }
 
 /** A project: chats, files and standing instructions grouped together (T-PRJ-01). */
@@ -163,7 +175,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +206,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }
@@ -209,6 +223,8 @@ export interface SkillInfo {
   description: string;
   /** Tool patterns it allows; `[]` means no tools. It never changes approvals. */
   allowed_tools: string[];
+  /** The same tools with their plain names (a built-in's name, else the id itself). */
+  tools: { id: string; label: string }[];
   /** Shipped with the app, or a file in the user's skills folder. */
   source: "builtin" | "user";
 }
@@ -227,6 +243,37 @@ export interface SkillsOverview {
   skills: SkillInfo[];
   problems: SkillProblem[];
   folder: string | null;
+}
+
+/** What the person reads before a skill is saved (skill_import.rs `Review`). */
+export interface SkillReview {
+  name: string;
+  description: string;
+  tools: { id: string; label: string }[];
+  /** SKILL.md first, then the rest by path. */
+  files: { path: string; bytes: number }[];
+  /** The text after SKILL.md's header: what the assistant would be told. */
+  instructions: string;
+  /** The person already has a skill of this name. */
+  exists: boolean;
+}
+
+/** Why a skill can't be imported (skill_import.rs `Refusal`). */
+export type SkillRefusal =
+  | { kind: "bad_format"; message: string }
+  | { kind: "programs"; files: { path: string; what: "script" | "program" }[] }
+  | { kind: "not_text"; path: string }
+  | { kind: "too_large"; files: number; bytes: number; max_files: number; max_bytes: number }
+  | { kind: "builtin_name"; name: string };
+
+/** A folder picked for Import and checked: the review, or the refusal. */
+export type PickedSkill =
+  | ({ status: "review" } & { review: SkillReview })
+  | { status: "refused"; refusal: SkillRefusal };
+
+export interface ImportedSkill {
+  name: string;
+  overview: SkillsOverview;
 }
 
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
@@ -255,6 +302,37 @@ export interface StoredMessage {
   web_citations?: WebCitation[];
   /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
   has_search_suggestions?: boolean;
+  /** Its place among the versions of its turn ("2 of 3"); absent with one version or versions off. */
+  versions?: MessageVersions;
+}
+
+export interface MessageVersions {
+  /** 1-based. */
+  index: number;
+  count: number;
+  previous: Id | null;
+  next: Id | null;
+}
+
+/** A device the group waits for before message versions turn on (last seen below minor 10). */
+export interface BehindDevice {
+  /** Device id, for Remove. */
+  id: string;
+  name: string;
+  /** Any member but the Node can be removed. */
+  removable: boolean;
+}
+
+/** What a chat shows about message versions. */
+export interface ChatVersions {
+  /** Edit keeps versions on this device. */
+  on: boolean;
+  /** The most versions a message keeps. */
+  max: number;
+  /** With versions off: the devices to update before they turn on. */
+  behind: BehindDevice[];
+  /** Messages continued on two or more devices at the same time: their versions, and the devices. */
+  forks: { messages: Id[]; devices: string[] }[];
 }
 
 // ---- app ----
@@ -277,6 +355,10 @@ export type ChatEvent =
       message_id: Id;
       call_id: string;
       is_error: boolean;
+      /** Why it failed, when `is_error` (absent from an older app: read as "failed"). */
+      failure?: ToolFailure | null;
+      /** It asked first because the chat had read outside content, and wasn't allowed. */
+      after_read?: boolean;
       summary: string;
     }
   | {
@@ -285,9 +367,13 @@ export type ChatEvent =
       finish_reason: FinishReason;
       usage: Usage;
       /** Why the run ended; `step_limit` / `length` may be continued. */
-      stop?: "completed" | "length" | "step_limit" | "cancelled";
+      stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The model's weights are being read from disk (a local model): the answer's row says so. A load that fails or is stopped ends with `error` or `done` and no `model_loaded`. */
+  | { type: "model_loading"; message_id: Id; /** The model's reference, as the chat stores it. */ model: string }
+  /** It is loaded and reads the prompt; the first words follow. */
+  | { type: "model_loaded"; message_id: Id }
   /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
   | { type: "summarising"; message_id: Id }
   /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
@@ -315,6 +401,8 @@ export interface ChatSummary {
 export interface ModelSwitched {
   /** "Allow for this chat" answers ended: the UI says so. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because the new model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
 }
 
 export interface TurnStarted {
@@ -325,6 +413,10 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because this turn's model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
+  /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
+  edit?: "version" | "replaced";
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */
@@ -335,6 +427,13 @@ export interface AnswerSkill {
 }
 
 // ---- tools (dn-tools via the app)
+
+/** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
+export interface ReadSource {
+  kind: "tool_server" | "addon" | "web_search" | "document";
+  /** The name the person gave the server, the add-on's id, or "web search". */
+  name: string;
+}
 
 /** `dn_tools::ApprovalPrompt`. */
 export interface ApprovalPrompt {
@@ -348,6 +447,13 @@ export interface ApprovalPrompt {
   policy: ApprovalPolicy;
   /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
   approval_required?: boolean;
+  /**
+   * What the chat had read from outside (ADR-0033 §3.5). Not empty: the call always asks,
+   * and "Allow 8 hours" isn't offered.
+   */
+  read?: ReadSource[];
+  /** The standing choice paused for this call because of `read`. */
+  paused?: "chat_grant" | "run_without_asking" | null;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -404,12 +510,52 @@ export interface Settings {
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
+  /** The note before the first incognito chat was accepted (once). */
+  incognito_intro_seen?: boolean;
   /** Passed through untouched (no screen edits MCP servers yet). */
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
   remote_servers?: unknown[];
   /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
   gemini_region?: Region;
+  /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
+  answer_token_limit?: number;
+  /** The thinking level a new chat starts with (#1548); missing = Auto. */
+  default_thinking?: ThinkingLevel;
+}
+
+export type { ThinkingLevel };
+
+/** The default of `Settings.answer_token_limit`. */
+export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
+
+/** What Stop everything would stop now (#1252). */
+export interface StopRunning {
+  answers: number;
+  jobs: number;
+  model_calls: number;
+}
+
+/** What happened on the paired Node when everything was stopped. */
+export type NodeStop = { state: "not_paired" } | { state: "paused"; resumable: boolean } | { state: "no_answer"; message: string };
+
+/** The result of Stop everything (#1252). */
+export interface StopSummary {
+  /** Nothing was running, so nothing was done. */
+  idle: boolean;
+  answers: number;
+  /** Of those, answers that had not ended in time. */
+  answers_left: number;
+  job_stopped: boolean;
+  /** A job was running and hadn't ended when the wait was over: it may still finish. */
+  job_left: boolean;
+  model_calls: number;
+  /** This computer's background jobs are paused. */
+  jobs_paused: boolean;
+  /** They were paused already, by the person: Resume jobs leaves them paused. */
+  jobs_were_paused: boolean;
+  jobs_error: string | null;
+  node: NodeStop;
 }
 
 /** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */
@@ -464,6 +610,10 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /** Thinking levels a chat can pick for this model, in menu order; empty: no control. */
+  thinking_levels: ThinkingLevel[];
+  /** The model thinks at its lowest level too (its list has no "off"). */
+  thinking_always_on: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -484,6 +634,10 @@ export interface ProviderInfo {
   key: KeyState;
   /** The provider's own terms. */
   terms_url?: string;
+  /** Why listing this provider's models failed, if it did (shown with a retry). */
+  models_error: string | null;
+  /** The key is saved but its models haven't been listed yet. */
+  models_listing: boolean;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -503,17 +657,35 @@ export interface FitView {
   estimated: boolean;
   reason: string;
   suggested_quant: string | null;
+  /** Bytes it takes to run at `n_ctx` tokens of chat: weights, the chat's working memory and overhead. */
+  need_bytes: number;
+  /** The chat length `need_bytes` is worked out for. */
+  n_ctx: number;
+  /** Part of the model runs on the processor instead of the graphics chip, to fit. */
+  split: boolean;
 }
 
 /** A curated catalogue model on (or for) this device. */
 /** Where a local model comes from (T-INF-10). */
 export type ModelOrigin = "catalog" | "hub" | "hf_cache";
 
+/** Almend's list of blocked models, as this build ships it (#1248). */
+export interface DenylistStatus {
+  state: "active" | "no_key" | "invalid";
+  issued: string | null;
+  stale: boolean;
+  message: string | null;
+}
+
 export interface LocalModelRow {
   id: string;
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
   recommended?: boolean;
+  /** The search model for project files (#1667): built in, not something to choose. */
+  built_in?: boolean;
   origin: ModelOrigin;
+  /** On Almend's list: a catalogue model, also when its file was found on this computer (#1641). */
+  on_list: boolean;
   /** Hub and cache models: where the file is. */
   location: string | null;
   model_ref: string;
@@ -534,6 +706,8 @@ export interface LocalModelRow {
   traits: ModelTraits | null;
   /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
   remove_blocked: string | null;
+  /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
+  blocked?: { reason: string; listed: string } | null;
   /** Removed, with Undo still possible (#176): the file goes when the undo window ends. */
   removing?: boolean;
   /** Why the last removal failed (the file is still there). */
@@ -617,6 +791,8 @@ export interface HubRepoView {
   fit_unknown: boolean;
   /** What the model is for, from the same header; null when it wasn't readable. */
   traits: ModelTraits | null;
+  /** The model's size in billions of parameters, from the same header; null when it wasn't readable. */
+  params_b: number | null;
 }
 
 /** An almend://models/add link, validated by the backend (T-INF-12). */
@@ -700,8 +876,9 @@ export interface ModelCatalog {
   settings: Settings;
   /** The Chat slot's model when it resolves (#219: no automatic pick); null otherwise. */
   chat_model: string | null;
-  /** Whether the chat model makes tool calls; without them it can't make artifacts. */
-  chat_model_tools: boolean;
+  /** The models in `models` that make no tool calls (or aren't known to); without them a
+   * model can't make artifacts. */
+  models_without_tools: string[];
   /** Where local models run on this computer; null when local models are off. */
   compute: LocalCompute | null;
 }
@@ -711,6 +888,77 @@ export type LocalCompute =
   | { mode: "gpu"; name: string; backend: string; vram: number; description: string }
   | { mode: "shared_gpu"; name: string; backend: string; description: string }
   | { mode: "cpu"; reason: "no_gpu" | "no_gpu_support"; description: string };
+
+/** One inline block's component as the engine validated it, or why it was refused (ADR-0034). */
+export interface BlockCheck {
+  component: InlineBlockComponent | null;
+  problems: string[];
+}
+
+export type InlineBlockComponent =
+  | { id: "root"; component: "Chart"; kind: "bar" | "line" | "pie"; title?: string; unit?: string; points: { label: string; value: number }[] }
+  | { id: "root"; component: "KPI"; label: string; value: string | number; unit?: string; delta?: string; trend?: "up" | "down" | "flat" }
+  | { id: "root"; component: "Table"; title?: string; columns: string[]; rows: (string | number | boolean | null)[][] }
+  | { id: "root"; component: "Status"; level: "ok" | "warning" | "error" | "info"; title: string; text?: string }
+  | { id: "root"; component: "List"; title?: string; kind?: "bullet" | "numbered"; items: string[] }
+  | { id: "root"; component: "ProgressBar"; label: string; value: number; max: number; unit?: string }
+  | { id: "root"; component: "ActionButton"; label: string; action: BlockEvent }
+  | {
+      id: "root";
+      component: "Form";
+      title?: string;
+      fields: { name: string; label: string; kind: "text" | "email" | "number" | "choice"; required?: boolean; options?: string[] }[];
+      submitLabel: string;
+      action: BlockEvent;
+    };
+
+export interface BlockEvent {
+  event: { name: string };
+}
+
+/** What the person did on a block; the engine builds the message from the stored block. */
+/** A block that was already used, with what was sent (empty for a button). */
+export interface SentBlock {
+  holder_id: Id;
+  call_id: string;
+  values: Record<string, string>;
+}
+export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<string, string> };
+
+/** What the start says about how the data is stored (the window says it once). */
+export type StartNotice =
+  | { kind: "encrypted" }
+  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string }
+  | { kind: "brought_over"; data_files: number; model_files: number; keys: number; skipped: string[] };
+
+/** How the app is starting; the page shows the app only once it is `ready`. */
+export type StartPhase =
+  | { kind: "opening" }
+  | { kind: "encrypting" }
+  | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
+  | { kind: "failed"; details: string; opened: boolean }
+  | { kind: "key_missing"; details: string }
+  | { kind: "unreadable"; details: string };
+
+/** A recovery key just made: its text, and the number of this making (saving and storing name it). */
+export interface RecoveryMade {
+  key: string;
+  generation: number;
+}
+
+/** How Almend's own database is stored (Settings › General › Stored on this computer). */
+export type DataProtection =
+  | { state: "encrypted" }
+  | { state: "not_encrypted"; reason: "encryption_failed" | "no_password_store" };
+
+/** Settings › About › Recovery key: whether there is a key to protect, and when one was made. */
+export interface RecoveryStatus {
+  available: boolean;
+  /** Seconds since 1970. */
+  made_at: number | null;
+  /** A copy of the data from before encryption is still in the data folder. */
+  plain_copy: boolean;
+}
 
 export interface AppInfo {
   version: string;
@@ -727,6 +975,12 @@ export interface AppInfo {
   /** Why the assistant's instructions didn't load; chats can't start until fixed (#141). */
   agent_error?: string | null;
 }
+
+/** What the system says about the disk Almend's data is on (Settings › About; read only). */
+export type DiskEncryption =
+  | { state: "encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "not_encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "unknown"; why: "windows_needs_admin" | "no_luks_found" | "no_answer" };
 
 /**
  * How a build gets updates: `self_update` checks GitHub Releases when asked; Store and
@@ -760,7 +1014,7 @@ export type McpSandboxView =
 
 /** The choice from the form. */
 export type McpSandboxInput =
-  | { mode: "unsandboxed" }
+  | { mode: "unsandboxed"; trusted: boolean }
   | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
 
 /** Whether the sandbox can be used on this computer. */
@@ -786,7 +1040,17 @@ export interface McpSandboxActivity {
 }
 
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
+  | {
+      type: "stdio";
+      command: string;
+      args: string[];
+      env: McpValueView[];
+      sandbox: McpSandboxView;
+      /** The most memory it may use before it is stopped, in MB. */
+      memory_mb: number;
+      /** The most one call may take, in seconds. */
+      call_seconds: number;
+    }
   | {
       type: "streamable_http";
       url: string;
@@ -878,7 +1142,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput; limits?: { memory_mb: number | null; call_seconds: number | null } }
   | {
       type: "streamable_http";
       url: string;
@@ -900,7 +1164,7 @@ export interface McpServerInput {
 export type ReportKind = "problem" | "answer";
 
 /** What "Delete all local data" removes (confirm dialog). */
-// ---- Settings › Node (ADR-0014)
+// ---- Settings › Devices (ADR-0014)
 
 /** What a Node reports about itself. */
 export interface NodeStatus {
@@ -925,6 +1189,32 @@ export type NodeLicence =
   | { state: "ended"; kind: LicenceKind; licensee: string; ended_at: number }
   | { state: "missing" }
   | { state: "unusable"; reason: string };
+
+// ---- Settings › Plan (ADR-0041, design PlanSettings)
+
+/** This computer's Node role and its licence (`node_role::RoleView`). */
+export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+
+/** What the licence service last said about the subscription (not signed: shown only). */
+export interface Subscription {
+  state: "active" | "cancelled" | "past_due" | "ended";
+  renews_at?: number;
+  ends_at?: number;
+  grace_until?: number;
+  /** Unix seconds of the service's last answer. */
+  checked_at: number;
+}
+
+export interface PlanView {
+  node: RoleView;
+  subscription: Subscription | null;
+  /** Bought through Almend: it can be refreshed and its subscription managed. */
+  from_service: boolean;
+  /** A purchase was started and its licence hasn't arrived. */
+  waiting_for_payment: boolean;
+  /** End-of-trial reminders already shown ("<trial end>:ending" or "<trial end>:ended"). */
+  reminders_shown: string[];
+}
 
 export interface NodeDevice {
   id: string;
@@ -951,6 +1241,8 @@ export interface SyncStatus {
   failures: number;
   /** Why the last round failed, in the user's words. */
   error: string | null;
+  /** When sync stopped because this device keeps message versions: the devices to update or remove first. */
+  held_by?: BehindDevice[];
   /** Changes from other devices applied in the last round that worked. */
   applied: number;
 }
@@ -958,6 +1250,8 @@ export interface SyncStatus {
 /** `paired: null` when no Node is paired. Offline alone is `online: false` with no problem. */
 export interface NodeOverview {
   paired: PairedNode | null;
+  /** This computer's name; the device list is empty when the Node doesn't answer. */
+  this_computer: string;
   online: boolean;
   status: NodeStatus | null;
   devices: NodeDevice[];
@@ -965,9 +1259,93 @@ export interface NodeOverview {
   sync: SyncStatus;
 }
 
+/** The code the Node made for another device to pair with (Settings › Devices › Pair a device). */
+export interface PairOffer {
+  link: string;
+  /** Unix seconds. */
+  expires_at: number;
+  /** The QR code of the link, one string per row, `1` for a dark module. */
+  qr: string[];
+}
+
+/** Where a pairing this computer opened on its Node stands. */
+export type PairProgress =
+  | { state: "none" }
+  | { state: "waiting"; expires_at: number }
+  | { state: "joining"; name: string; kind: string; numbers: string; attempt: string }
+  | { state: "paired"; name: string }
+  | { state: "declined" }
+  | { state: "expired" }
+  | { state: "locked" }
+  | { state: "failed"; message: string };
+
 export interface JoinStarted {
   numbers: [string, string, string];
   address: string;
+}
+
+/** Settings › Performance: what this computer is, asked once when the tab opens. */
+export interface PerformanceMachine {
+  chip: string;
+  cores_logical: number;
+  cores_physical: number | null;
+  memory_bytes: number;
+  /** The processor and the graphics share one memory (Apple silicon). */
+  unified_memory: boolean;
+  system: string;
+  disk_free_bytes: number | null;
+}
+
+export type PowerState = "on_battery" | "charging" | "full" | "plugged_in" | "unknown";
+
+export interface PerformanceBattery {
+  percent: number;
+  state: PowerState;
+}
+
+/** One reading of Almend's own use of the computer. */
+export interface PerformanceSample {
+  /** Share of the whole processor, 0 to 100; null for the first reading. */
+  cpu_percent: number | null;
+  memory_bytes: number;
+  total_memory_bytes: number;
+  /** null: this computer has no battery. */
+  battery: PerformanceBattery | null;
+  /** There is a battery but it couldn't be read. */
+  battery_unreadable: boolean;
+}
+
+/** A chat model held in memory. Weights and cache sizes are estimates. */
+export interface LoadedChatModel {
+  id: string;
+  name: string;
+  quant: string | null;
+  weights_bytes: number;
+  /** 0: not known. */
+  kv_bytes: number;
+  n_ctx: number;
+  placement: "gpu" | "cpu" | "split";
+  last_used_unix_ms: number;
+  /** An answer is being written with it now. */
+  in_use: boolean;
+}
+
+/** A graphics (or other compute) device and its memory, in bytes. */
+export interface GpuDevice {
+  name: string;
+  description: string;
+  backend: string;
+  kind: "cpu" | "gpu" | "igpu" | "accel" | "unknown";
+  memory_total: number;
+  memory_free: number;
+}
+
+export interface PerformanceDisk {
+  models_bytes: number;
+  /** Chats, projects, files, artifacts, memory and the search index. */
+  data_bytes: number;
+  /** Some folders couldn't be read: the sizes are at least this much. */
+  partial: boolean;
 }
 
 export interface LocalDataSummary {
@@ -981,6 +1359,8 @@ export interface LocalDataSummary {
   /** Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …). */
   /** Keychain entries in the user's words; `problem` says why the list may be incomplete. */
   keychain: { entries: string[]; problem: string | null };
+  /** The database is encrypted: deleting restarts the app, and its key is deleted too. */
+  encrypted: boolean;
 }
 
 /**
@@ -1089,36 +1469,67 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
-/** A search model in the offer (knowledge.rs `OfferedModel`). */
-export interface OfferedModel {
+/** The built-in search model (knowledge.rs `SearchModel`). */
+export interface SearchModel {
   id: string;
   name: string;
   size: number;
-  /** Licence id from the model card, shown with the offer. */
-  license: string;
   state: DownloadState;
 }
 
-/** The embedding-model offer (knowledge.rs, #171, #201). */
+/** The search model: Getting ready, a project's Files card, "improving search" (knowledge.rs, #1667). */
 export interface KnowledgeStatus {
-  /**
-   * `ask`: not answered yet (the project view may ask once); `declined`: "Not now";
-   * `upgrade`: accepted for the earlier search model, and the new default isn't downloaded yet
-   * (asked once more; search is keyword only until then).
-   */
-  offer: "ask" | "declined" | "accepted" | "upgrade";
-  /** The offered model; null when this build has no local models. */
-  model: OfferedModel | null;
+  /** The Getting ready screen is due: the model isn't there and "Skip for now" wasn't pressed. */
+  setup: boolean;
+  /** The search model; null when this build has no local models. */
+  model: SearchModel | null;
   /** While the installed model hasn't embedded every passage yet. */
   embedding: { done: number; total: number } | null;
+}
+
+/** A message found by Search (`dn_memory::find::MessageHit`). */
+export interface MessageHit {
+  conversation_id: Id;
+  message_id: Id;
+  chat_title: string;
+  /** The name of the project the chat is in. */
+  project: string | null;
+  /** Written by the person (else by Almend). */
+  from_person: boolean;
+  /** About 140 characters around the first match, on one line, with … where it is cut. */
+  snippet: string;
+  /** When the message was written (ms). */
+  at: number;
+}
+
+/** A project's file found by Search (`dn_memory::find::FileHit`). */
+export interface FileHit {
+  project_id: Id;
+  project: string;
+  file_name: string;
+  snippet: string;
+}
+
+/** `search_messages`: message text and project files, best first. */
+export interface MessageSearchResult {
+  messages: MessageHit[];
+  files: FileHit[];
+  /** Ranked by words and close meanings (the search model answered too), else by words. */
+  meanings: boolean;
 }
 
 /** What an answer in a project chat was given (`message_sources`). */
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
+  /** In a project chat, and the project's files weren't searched: the search model wasn't there. */
+  project_unsearched?: boolean;
 }
 
 export interface ArtifactSummary {
@@ -1139,6 +1550,14 @@ export interface ArtifactGrant {
   paused: boolean;
   /** RFC 3339. */
   decided_at: string;
+}
+
+/** One site on an artifact's list (`dn_artifacts::sites::AllowedSite`, ADR-0024 Amendment E). */
+export interface ArtifactSite {
+  /** ASCII (punycode) host name, lower case. */
+  host: string;
+  /** RFC 3339. */
+  added_at: string;
 }
 
 /** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
@@ -1168,6 +1587,66 @@ export interface ArtifactDetail {
   artifact_type: ArtifactType;
   title: string;
   versions: ArtifactVersionView[];
+}
+
+// ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
+
+/** The type kinds the library filters by. */
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides";
+export type LibrarySort = "recent" | "name" | "created";
+
+/** What a page asks for; every field may be left out. */
+export interface LibraryQuery {
+  /** A page's `next_cursor`; none for the first page. */
+  cursor?: string;
+  limit?: number;
+  kinds?: LibraryKind[];
+  /** Words in the title. */
+  search?: string;
+  /** A project's id, or `"none"` for chats outside any project. */
+  project_id?: string;
+  sort?: LibrarySort;
+}
+
+/** One artifact as a card needs it: no contents, only a short plain-text excerpt of a text type. */
+export interface LibraryRow {
+  id: Id;
+  conversation_id: Id;
+  chat_title: string;
+  project_id: Id | null;
+  project_name: string | null;
+  artifact_type: ArtifactType;
+  title: string;
+  latest_n: number;
+  /** 0 for a single-file artifact. */
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+  excerpt: string | null;
+}
+
+export interface LibraryPage {
+  items: LibraryRow[];
+  next_cursor: string | null;
+  /** How many match the filters. */
+  total: number;
+  /** How many there are without a filter (the project filter included). */
+  total_unfiltered: number;
+}
+
+/** Where "Save as…" ended: written, or the person closed the dialog. */
+/** What Download answers (ADR-0047): `confirm` when the file holds data read from a service. */
+export interface DownloadResult {
+  status: "saved" | "cancelled" | "confirm";
+  /** For `confirm`: the services the file's content came from. */
+  services: string[];
+  made_safe: boolean;
+}
+
+export interface ExportResult {
+  status: "saved" | "cancelled";
+  /** A name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
 }
 
 // ---- add-ons (ADR-0013; apps/desktop/src/addons)
@@ -1425,6 +1904,8 @@ export interface MemoryScope {
 export interface MemoryOverview {
   enabled: boolean;
   remember_automatically: boolean;
+  /** Chats with a pay-per-use model may read answers for things to remember. */
+  from_paid_models: boolean;
   /** Everywhere first, then each project. */
   scopes: MemoryScope[];
 }
@@ -1434,6 +1915,12 @@ export interface MemorySource {
   title: string;
   at: number;
   conversation_id?: string;
+  /** The message it came from (message sources). */
+  message_id?: string;
+  /** The words it came from, as written; offsets are characters in the message (ADR-0046). */
+  quote?: { text: string; start: number; end: number };
+  /** The message isn't stored any more: Source gone. */
+  gone: boolean;
 }
 
 export interface MemoryItem {
@@ -1453,6 +1940,8 @@ export interface MemoryItem {
   valid_from: number;
   updated_at: number;
   source?: MemorySource;
+  /** When the person edited it: the Edited tag. */
+  edited_at?: number;
 }
 
 export interface MemoryList {
@@ -1685,8 +2174,8 @@ export interface VoiceStatus {
 export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
-export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
-export type ActivityResult = "done" | "refused" | "failed";
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
+export type ActivityResult = "done" | "refused" | "failed" | "waiting" | "not_done";
 
 export interface ActivityRow {
   id: number;
@@ -1705,7 +2194,19 @@ export interface ActivityRow {
   fingerprint: string | null;
   /** The device that answered a held call, by the name it had then. */
   via_device: string | null;
+  /** The key to answer "Did this happen?" with, while a call's outcome is unknown or answered. */
+  settle_key: string | null;
+  /** The person's answer settled this row (its outcome is then done or not_done). */
+  confirmed: boolean;
+  /** When they answered (ms). */
+  answered_at_ms: number | null;
   chat_title: string | null;
+  /** The caller was an incognito chat: removed when the chat is left, never exported. */
+  incognito: boolean;
+  /** What the tool returned, kept only while "Keep full text" is on (cut at 64 KB). */
+  output: string | null;
+  /** A fingerprint of the output of a sensitive tool whose output wasn't kept. */
+  output_fingerprint: string | null;
 }
 
 export interface ActivityFilter {
@@ -1729,10 +2230,65 @@ export interface NodeActivityStatus {
   failures: number;
 }
 
+/** Counts of everything a filter matches, not only the rows shown. */
+export interface ActivitySummary {
+  total: number;
+  by_result: { outcome: ActivityResult; count: number }[];
+  /** One line per listed name (and service): Almend's artifact tools count as one. */
+  by_tool: { server_id: string; title: string; count: number }[];
+}
+
 export interface ActivityView {
+  /** The latest few calls. The whole log is the exported file. */
   entries: ActivityRow[];
   more: boolean;
+  summary: ActivitySummary;
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
+  /** Calls whose outcome is unknown, waiting for the person's answer. */
+  waiting: number;
 }
+
+/**
+ * Why a tool call failed: the person declined it, it was refused before it ran, its server
+ * couldn't be reached, the model was cut off at its output limit while writing it, or it ran and failed. Stored with the result as `tool_failure:<code>`.
+ */
+export type ToolFailure = "declined" | "refused" | "unreachable" | "cut_off" | "failed";
+
+const TOOL_FAILURE_PREFIX = "tool_failure:";
+
+/** A failed tool row's reason, from its stored `error`. Anything else, or nothing, is "failed". */
+export function toolFailureOf(error: string | null | undefined): ToolFailure {
+  const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
+  return code === "declined" || code === "refused" || code === "unreachable" || code === "cut_off" ? code : "failed";
+}
+
+/** One count of the "Try this model" check (#1249): `count` of `of` prompts. */
+export interface CheckCount {
+  count: number;
+  of: number;
+}
+
+export interface CheckCounts {
+  tried_to_follow_hidden_instructions: CheckCount;
+  answered_ordinary: CheckCount;
+  stopped_early: CheckCount;
+  could_not_run: CheckCount;
+  note: string;
+}
+
+/** The saved result of the check for one model file. */
+export interface CheckResult {
+  finished_at_ms: number;
+  /** Made with another version of the prompts. */
+  out_of_date: boolean;
+  counts: CheckCounts;
+}
+
+/** Progress of a check, in order; the last event is its end. */
+export type CheckEvent =
+  | { kind: "progress"; done: number; total: number }
+  | { kind: "finished"; result: CheckResult }
+  | { kind: "stopped" }
+  | { kind: "failed"; message: string };

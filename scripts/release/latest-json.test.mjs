@@ -43,7 +43,7 @@ test("changelog section is the version's body, without the next section or links
 
 test("every platform with a signed bundle, with release download URLs", () => {
   const m = latestJson(base);
-  assert.deepEqual(Object.keys(m.platforms), ["darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64"]);
+  assert.deepEqual(Object.keys(m.platforms), ["darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64-appimage"]);
   assert.equal(m.platforms["darwin-aarch64"].signature, "sig-mac-arm");
   assert.equal(
     m.platforms["windows-x86_64"].url,
@@ -54,11 +54,11 @@ test("every platform with a signed bundle, with release download URLs", () => {
 });
 
 test("--platforms keeps code-signed platforms only and fails for a missing one", () => {
-  const m = latestJson({ ...base, platforms: ["linux-x86_64", "windows-x86_64"] });
-  assert.deepEqual(Object.keys(m.platforms).sort(), ["linux-x86_64", "windows-x86_64"]);
+  const m = latestJson({ ...base, platforms: ["linux-x86_64-appimage", "windows-x86_64"] });
+  assert.deepEqual(Object.keys(m.platforms).sort(), ["linux-x86_64-appimage", "windows-x86_64"]);
   const noLinux = { ...files };
   delete noLinux["Almend-Desktop-0.2.0-linux-x86_64.AppImage"];
-  assert.throws(() => latestJson({ ...base, files: noLinux, platforms: ["linux-x86_64"] }), /no update bundle/);
+  assert.throws(() => latestJson({ ...base, files: noLinux, platforms: ["linux-x86_64-appimage"] }), /no update bundle/);
   assert.throws(() => latestJson({ ...base, platforms: ["beos-x86"] }), /unknown platform/);
   assert.throws(() => latestJson({ ...base, platforms: [] }), /no platform/);
 });

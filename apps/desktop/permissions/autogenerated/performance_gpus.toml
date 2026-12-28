@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-performance-gpus"
+description = "Enables the performance_gpus command without any pre-configured scope."
+commands.allow = ["performance_gpus"]
+
+[[permission]]
+identifier = "deny-performance-gpus"
+description = "Denies the performance_gpus command without any pre-configured scope."
+commands.deny = ["performance_gpus"]

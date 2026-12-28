@@ -615,6 +615,35 @@ mod tests {
         .unwrap();
     }
 
+    /// A revoked origin's content goes from a version that isn't shown too: removal runs
+    /// over every row, not the shown path.
+    #[test]
+    fn a_revoked_origin_leaves_no_content_in_a_hidden_version() {
+        let mut c = db();
+        chat::set_versions_on(&c, true).unwrap();
+        let conv = chat::create_conversation(&c, "x").unwrap();
+        let g = id("mcp:gmail");
+        let tagged = Origins::one(g.clone(), stamp(&c, &g).unwrap());
+        let q = chat::add_message(&c, conv.id, NewMessage::user_text("q")).unwrap();
+        chat::add_message(
+            &c,
+            conv.id,
+            NewMessage::tool_result("d", SENTINEL).with_origins(tagged),
+        )
+        .unwrap();
+        // A new version of the question hides that answer.
+        chat::edit_message(&c, conv.id, q.id, NewMessage::user_text("q2")).unwrap();
+        assert!(
+            !chat::list_messages(&c, conv.id)
+                .unwrap()
+                .iter()
+                .any(|m| m.text().contains(SENTINEL))
+        );
+        assert!(everything(&c).contains(SENTINEL), "kept, hidden");
+        revoke_and_remove(&mut c, &g, &[remove_by_origin]).unwrap();
+        assert!(!everything(&c).contains(SENTINEL));
+    }
+
     /// Security review: a far-future time can't freeze the clock; a reply finishing after a
     /// revocation is stored as the marker, never as untagged text; a late title isn't set;
     /// the person's own title is kept; a revocation is one transaction and is re-applied.
@@ -714,9 +743,10 @@ mod tests {
             origins,
             redacted_at,
             web_citations: None,
+            parent_id: None,
         };
         let tagged_row = row(SENTINEL, gen1.clone(), None);
-        assert!(sync_rows::insert_message(&c, &tagged_row).unwrap());
+        assert!(sync_rows::insert_message(&c, &tagged_row, None).unwrap());
         assert!(
             !chat::list_messages(&c, conv.id).unwrap()[0]
                 .origins
@@ -728,9 +758,9 @@ mod tests {
         redacted.content =
             serde_json::json!([{ "type": "text", "text": MARKER_REVOKED }]).to_string();
         redacted.redacted_at = Some(5);
-        sync_rows::insert_message(&c, &redacted).unwrap();
+        sync_rows::insert_message(&c, &redacted, None).unwrap();
         // Content arriving again afterwards doesn't bring it back.
-        sync_rows::insert_message(&c, &tagged_row).unwrap();
+        sync_rows::insert_message(&c, &tagged_row, None).unwrap();
         assert_eq!(
             chat::list_messages(&c, conv.id).unwrap()[0].text(),
             MARKER_REVOKED
@@ -739,7 +769,7 @@ mod tests {
         // After a revocation, content of that generation from another device isn't stored.
         revoke(&c, &g).unwrap();
         assert!(matches!(
-            sync_rows::insert_message(&c, &row(SENTINEL, gen1.clone(), None)),
+            sync_rows::insert_message(&c, &row(SENTINEL, gen1.clone(), None), None),
             Err(StoreError::OriginRemoved(_))
         ));
         let mut chat_row = sync_rows::chat(&c, &conv.id.to_string()).unwrap().unwrap();

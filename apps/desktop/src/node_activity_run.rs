@@ -396,8 +396,9 @@ mod tests {
         let (st, dir) = open("restart");
         pair_unreachable(&st);
         st.executor.as_ref().unwrap().delete_activity().unwrap();
+        let keys = st.keys.clone();
         drop(st);
-        let again = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let again = AppState::reopen_for_tests(&dir.join("db.sqlite3"), keys).unwrap();
         let status = run_once(&again).await;
         assert!(status.delete_pending, "{status:?}");
         let _ = std::fs::remove_dir_all(dir);

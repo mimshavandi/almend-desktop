@@ -215,6 +215,8 @@ pub async fn complete(
     cfg.max_tokens = Some(max_tokens);
     cfg.reasoning = Reasoning::Auto;
     let cancel = CancelToken::new();
+    // Stop everything ends this call too (#1252).
+    let _listed = app.track_side_call(&cancel);
     // Checked once more right before the model is asked, then while it answers.
     let wanted = {
         let (app, alive) = (Arc::clone(&app), Arc::clone(&alive));
@@ -428,7 +430,7 @@ fn prepare(
             tracing::info!(%artifact, "artifact model: {}", e.message);
             err(
                 "unavailable",
-                "Your Chat model can't run right now: choose one that works in Settings › Models",
+                "Your Chat model can't run right now: choose one that works in a chat's model menu",
             )
         })?;
     let db = app
@@ -482,7 +484,7 @@ fn prepare(
         tracing::info!(%artifact, "artifact model: {}", crate::agent::model_error(e).message);
         err(
             "unavailable",
-            "Your Chat model can't run right now: choose one that works in Settings › Models",
+            "Your Chat model can't run right now: choose one that works in a chat's model menu",
         )
     })?;
     let measured = crate::chat::measured_context(app, &model);

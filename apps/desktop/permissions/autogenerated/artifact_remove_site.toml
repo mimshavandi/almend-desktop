@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-remove-site"
+description = "Enables the artifact_remove_site command without any pre-configured scope."
+commands.allow = ["artifact_remove_site"]
+
+[[permission]]
+identifier = "deny-artifact-remove-site"
+description = "Denies the artifact_remove_site command without any pre-configured scope."
+commands.deny = ["artifact_remove_site"]

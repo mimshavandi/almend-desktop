@@ -41,7 +41,7 @@ pub use error::{InferenceError, Result};
 pub use stream::next_event;
 pub use types::{
     AdapterFile, BackendCaps, CheckedTemplate, DraftModel, KvCacheQuant, LoadOptions, ModelHandle,
-    ModelLocation, ModelSpec, MoeOffload, PromptCache,
+    ModelLocation, ModelSampling, ModelSpec, MoeOffload, PromptCache, Sampling,
 };
 
 #[cfg(feature = "llamacpp")]

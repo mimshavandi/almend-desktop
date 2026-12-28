@@ -235,6 +235,80 @@ async fn request_timeout_is_reported() {
 }
 
 #[tokio::test]
+async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
+    let mut cfg = stdio_cfg();
+    // Any running program uses more than 1 MB.
+    cfg.memory_limit_mb = 1;
+    let c = client(cfg);
+    // The limit can stop the program before the handshake ends: then `connect` fails as a
+    // connection error, and it says why (#1426). The stop message is also checked below, in
+    // the program's stderr tail.
+    let mut connects = 1;
+    if let Err(e) = c.connect().await {
+        assert_eq!(e.kind, dn_tools::error::ToolErrorKind::Connection, "{e:?}");
+        assert!(e.developer_message.contains("It was stopped"), "{e:?}");
+        connects = 0;
+    }
+    let mut said = false;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if c.stderr_tail()
+            .iter()
+            .any(|l| l.contains("It was stopped: it used"))
+        {
+            said = true;
+            break;
+        }
+    }
+    assert!(said, "{:?}", c.stderr_tail());
+    // The program is gone: the next call fails at once, long before the call time limit.
+    let started = std::time::Instant::now();
+    let e = c
+        .call_tool("slow", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(
+        e.developer_message.contains("Raise the limit in Edit"),
+        "{e:?}"
+    );
+    assert_eq!(c.connect_count(), connects, "no reconnect loop");
+    // An edit builds a new client, which starts the program again under its new limit.
+    let fresh = client(stdio_cfg());
+    fresh.connect().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_under_its_limit_keeps_running() {
+    let c = client(stdio_cfg());
+    c.connect().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(
+        c.stderr_tail()
+            .iter()
+            .all(|l| !l.contains("It was stopped"))
+    );
+}
+
+#[test]
+fn the_limits_have_defaults_and_bounds() {
+    let cfg = McpServerConfig::stdio("a", "/bin/a", vec![]).unsandboxed();
+    assert_eq!(
+        (cfg.request_timeout_ms, cfg.memory_limit_mb),
+        (120_000, 1024)
+    );
+    let mut bad = cfg.clone();
+    bad.memory_limit_mb = 0;
+    assert!(bad.validate().is_err());
+    let mut bad = cfg.clone();
+    bad.request_timeout_ms = 0;
+    assert!(bad.validate().is_err());
+    let mut bad = cfg;
+    bad.memory_limit_mb = 70_000;
+    assert!(bad.validate().is_err());
+}
+
+#[tokio::test]
 async fn spawn_failure_and_missing_secret() {
     let c = client(McpServerConfig::stdio("nope", "/definitely/not/here", vec![]).unsandboxed());
     let e = c.connect().await.unwrap_err();

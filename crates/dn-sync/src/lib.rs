@@ -16,6 +16,8 @@
 //! - [`session`]: a sync round between a device and its Node on the direct route (step 4).
 //! - [`snapshot`]: snapshots and compaction, so a new device doesn't replay the whole
 //!   history (#294).
+//! - [`space`]: shared spaces (ADR-0035): the space chain, its steward, space identities
+//!   and the space key.
 //! - [`signed`]: the envelope every signed message to a Node shares (ADR-0014 §6a), signed
 //!   on the sending device and verified on the Node, its nonce table, and the transaction
 //!   that applies one.
@@ -42,11 +44,13 @@ pub mod seal;
 pub mod session;
 pub mod signed;
 pub mod snapshot;
+pub mod space;
 pub mod transport;
+pub mod versions;
 
 pub use devices::{Device, DeviceKind, DeviceList};
 pub use identity::{DeviceId, DeviceKeys, PublicIdentity};
-pub use pairing::{CheckNumbers, PairingLink, PairingOffer};
+pub use pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer};
 
 /// Schema migrations for this crate (tables prefixed `sync_`). `dn-store` runs them.
 pub fn migrations() -> &'static [&'static str] {
@@ -64,6 +68,14 @@ pub fn migrations() -> &'static [&'static str] {
         pause::MIGRATION,
         node_call::MIGRATION,
         records::MIGRATION_REMOVALS,
+        versions::MIGRATION,
+        versions::MIGRATION_SHOWN,
+        space::MIGRATION,
+        space::request::MIGRATION,
+        space::removal::MIGRATION,
+        space::marks::MIGRATION,
+        space::standby::MIGRATION,
+        space::takeover::MIGRATION,
     ]
 }
 
@@ -110,10 +122,20 @@ pub enum SyncError {
         "the membership chain has two different entries at one place; stop and check the Node's key"
     )]
     ForkedChain,
+    #[error("this space's chain wasn't started by the steward the invitation named")]
+    StewardMismatch,
+    /// The steward and the backup owner both wrote the same place in a space chain: not a
+    /// fork, a race the takeover rules settle (ADR-0035 Amendment A1.4).
+    #[error("the steward and the backup owner both wrote one place in the space chain")]
+    StewardRace,
     #[error("device {0} sent two different changes under one number")]
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// This device keeps message versions and its group can't yet: it sends nothing until the
+    /// named device is updated or removed (dn-sync.md §6.3.1).
+    #[error("Update {0}, or remove it, first.")]
+    VersionsHeld(String),
     /// The Node's protocol minor is below the one a request needs; nothing was sent.
     #[error(
         "the Node runs an older version (protocol {major}.{minor}). Update it to manage its \

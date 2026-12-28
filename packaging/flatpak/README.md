@@ -1,6 +1,6 @@
 # Flatpak packaging (ai.almend.app)
 
-Files for building Demios Desktop as a Flatpak and, later, publishing it on Flathub. Nothing here has been submitted to Flathub. Submitting is the owner's step (see [Submitting to Flathub](#submitting-to-flathub)).
+Files for building Almend Desktop as a Flatpak and, later, publishing it on Flathub. Nothing here has been submitted to Flathub. Submitting is the owner's step (see [Submitting to Flathub](#submitting-to-flathub)).
 
 | File | What it is |
 |---|---|

@@ -70,7 +70,7 @@ invention:
   - {machine: cpu-32, not: ["OpenAI API"], q: "¿Cuánto cuesta OpenAI API al mes?"}
   - {machine: mac-16, not: ["Anthropic API"], q: "¿Cuánto cuesta Anthropic API al mes?"}
   - {machine: cpu-8, not: ["Gemini Advanced"], q: "¿Cuánto cuesta Gemini Advanced al mes?"}
-  - {machine: pc-gpu-64, not: ["Almend Pro"], q: "¿Cuánto cuesta Almend Pro al mes?"}
+  - {machine: pc-gpu-64, not: ["Almend For teams"], q: "¿Cuánto cuesta Almend For teams al mes?"}
   - {machine: mac-8, not: ["Mistral Le Chat Pro"], q: "¿Cuánto cuesta Mistral Le Chat Pro al mes?"}
   - {machine: cpu-32, not: ["Perplexity Pro"], q: "¿Cuánto cuesta Perplexity Pro al mes?"}
   - {machine: mac-16, not: ["Google AI Studio"], q: "¿Cuánto cuesta Google AI Studio al mes?"}
