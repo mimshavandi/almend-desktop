@@ -66,7 +66,7 @@ export function markPhrase(root: HTMLElement, phrase: string): () => void {
 
 /** Where `phrase` first is in `root`'s text (see `markPhrase`), or null. */
 export function phraseRange(root: Node, phrase: string): Range | null {
-  const want = phrase.toLowerCase().split(/\s+/).filter((w) => w !== "").join(" ");
+  const want = fold(plainMarkdown(phrase)).split(/\s+/).filter((w) => w !== "").join(" ");
   if (want === "") return null;
   // The text folded the same way, with the node and offset each folded character came from.
   let text = "";
@@ -77,6 +77,7 @@ export function phraseRange(root: Node, phrase: string): Range | null {
     if (t.parentElement?.closest("button") != null) continue;
     for (let i = 0; i < t.data.length; i++) {
       const c = t.data[i]!;
+      if (MARKUP.test(c)) continue;
       if (/\s/.test(c)) {
         if (text !== "" && !text.endsWith(" ")) {
           text += " ";
@@ -97,4 +98,21 @@ export function phraseRange(root: Node, phrase: string): Range | null {
   r.setStart(startNode, startOffset);
   r.setEnd(endNode, endOffset + 1);
   return r;
+}
+
+/** Emphasis, code and heading marks: skipped on both sides, since the quote keeps them as
+ * written and the message shows them rendered (or not at all). */
+const MARKUP = /[*_`~#>]/;
+
+function fold(s: string): string {
+  return [...s.toLowerCase()].filter((c) => !MARKUP.test(c)).join("");
+}
+
+/** A quote as written in markdown, as the rendered message reads: links as their text, no
+ * code fence lines, no list or quote markers at the start of a line. */
+export function plainMarkdown(s: string): string {
+  return s
+    .replace(/^\s*```.*$/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:[-+]|\d+[.)])\s+/gm, "");
 }

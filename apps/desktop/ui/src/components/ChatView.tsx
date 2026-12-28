@@ -459,6 +459,10 @@ export function ChatView(p: Props) {
     const memory = found.from === "memory";
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
+    // The view it came from has gone, so focus goes to the message itself (#1789).
+    const hadTabIndex = el.hasAttribute("tabindex");
+    if (!hadTabIndex) el.tabIndex = -1;
+    el.focus({ preventScroll: true });
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();
@@ -476,6 +480,7 @@ export function ChatView(p: Props) {
     window.addEventListener("keydown", onKey);
     return () => {
       el.removeAttribute("data-found");
+      if (!hadTabIndex) el.removeAttribute("tabindex");
       unmark();
       foundCount.current = null;
       setFoundShown(false);

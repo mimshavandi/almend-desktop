@@ -68,4 +68,22 @@ describe("phraseRange", () => {
     expect(phraseRange(m, "fly from Hamburg")).toBeNull();
     expect(phraseRange(m, "   ")).toBeNull();
   });
+
+  it("finds a quote written in markdown in the rendered message (#1789)", () => {
+    document.body.innerHTML = `<div id="m"><ul><li>I <strong>always</strong> fly from <a href="#">Hamburg</a></li>\n<li>with <code>snake_case</code> bags</li></ul></div>`;
+    const m = document.getElementById("m")!;
+    const r = phraseRange(m, "- I **always** fly from [Hamburg](https://example.com)\n- with `snake_case` bags");
+    expect(r?.toString()).toBe("I always fly from Hamburg\nwith snake_case bags");
+    document.body.innerHTML = `<div id="m"><pre><code>let x = 1;</code></pre></div>`;
+    expect(phraseRange(document.getElementById("m")!, "```rust\nlet x = 1;\n```")?.toString()).toBe("let x = 1;");
+  });
+
+  it("finds a very long quote, and one with special characters", () => {
+    const long = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+    document.body.innerHTML = `<div id="m"><p>Start. ${long} End.</p></div>`;
+    expect(phraseRange(document.getElementById("m")!, long)?.toString()).toBe(long);
+    document.body.innerHTML = `<div id="m"><p>Price (net): 5$ + 20% [sic]? &lt;b&gt; café 🚀 a.b|c\\d</p></div>`;
+    const q = "(net): 5$ + 20% [sic]? <b> CAFÉ 🚀 a.b|c\\d";
+    expect(phraseRange(document.getElementById("m")!, q)?.toString()).toBe("(net): 5$ + 20% [sic]? <b> café 🚀 a.b|c\\d");
+  });
 });

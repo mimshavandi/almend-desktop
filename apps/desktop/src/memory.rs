@@ -109,20 +109,24 @@ fn edit_source(s: &Source) -> bool {
     s.kind == SourceKind::Settings && s.ref_id.starts_with("edit:")
 }
 
-fn source_view(conn: &rusqlite::Connection, s: &Source) -> IpcResult<SourceView> {
+/// The messages of these sources that are still stored, in one query.
+fn stored(
+    conn: &rusqlite::Connection,
+    sources: &[&Source],
+) -> IpcResult<std::collections::HashSet<String>> {
+    let ids: Vec<String> = sources
+        .iter()
+        .filter(|s| s.kind == SourceKind::Message)
+        .map(|s| s.ref_id.clone())
+        .collect();
+    Ok(dn_store::chat::stored_message_ids(conn, &ids)?)
+}
+
+/// `stored` holds the source messages still in the chat (from [`stored`]).
+fn source_view(s: &Source, stored: &std::collections::HashSet<String>) -> SourceView {
     let message = s.kind == SourceKind::Message;
-    let gone = message
-        && match serde_json::from_value::<dn_core::Id>(serde_json::Value::String(s.ref_id.clone()))
-        {
-            // Not a stored message's id, so it can't be opened.
-            Err(_) => true,
-            Ok(id) => match dn_store::chat::get_message(conn, id) {
-                Ok(_) => false,
-                Err(dn_store::StoreError::NotFound(_)) => true,
-                Err(e) => return Err(e.into()),
-            },
-        };
-    Ok(SourceView {
+    let gone = message && !stored.contains(&s.ref_id);
+    SourceView {
         kind: s.kind,
         title: s.title.clone(),
         at: s.at,
@@ -134,7 +138,7 @@ fn source_view(conn: &rusqlite::Connection, s: &Source) -> IpcResult<SourceView>
             end: q.end,
         }),
         gone,
-    })
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,34 +266,56 @@ fn view(
     scopes: &[(Scope, String)],
     it: &mem::Item,
 ) -> IpcResult<MemoryView> {
-    let sources = mem::detail(conn, &it.id)?
-        .map(|d| d.sources)
-        .unwrap_or_default();
-    let first = sources
+    Ok(views(conn, scopes, std::slice::from_ref(it))?.remove(0))
+}
+
+/// Each item's row, with one query for all their source messages.
+fn views(
+    conn: &rusqlite::Connection,
+    scopes: &[(Scope, String)],
+    items: &[mem::Item],
+) -> IpcResult<Vec<MemoryView>> {
+    let sources = items
         .iter()
-        .find(|s| s.kind == SourceKind::Message)
-        .or_else(|| sources.iter().find(|s| !edit_source(s)));
-    let source = first.map(|s| source_view(conn, s)).transpose()?;
-    let edited_at = it
-        .edited_at
-        .or_else(|| sources.iter().find(|s| edit_source(s)).map(|s| s.at));
-    Ok(MemoryView {
-        id: it.id.clone(),
-        text: it.text.clone(),
-        kind: it.kind,
-        subject: it.subject.clone(),
-        scope: it.scope.to_string(),
-        scope_label: label(scopes, &it.scope),
-        status: it.status,
-        third_party: it.third_party,
-        said_by_you: it.trust == Trust::UserStated,
-        kept_by_you: it.trust >= Trust::UserConfirmed,
-        created_by: it.created_by.clone(),
-        valid_from: it.valid_from,
-        updated_at: it.updated_at,
-        source,
-        edited_at,
-    })
+        .map(|it| {
+            Ok(mem::detail(conn, &it.id)?
+                .map(|d| d.sources)
+                .unwrap_or_default())
+        })
+        .collect::<IpcResult<Vec<_>>>()?;
+    let firsts: Vec<Option<&Source>> = sources
+        .iter()
+        .map(|ss| {
+            ss.iter()
+                .find(|s| s.kind == SourceKind::Message)
+                .or_else(|| ss.iter().find(|s| !edit_source(s)))
+        })
+        .collect();
+    let present = stored(conn, &firsts.iter().flatten().copied().collect::<Vec<_>>())?;
+    Ok(items
+        .iter()
+        .zip(&sources)
+        .zip(firsts)
+        .map(|((it, ss), first)| MemoryView {
+            id: it.id.clone(),
+            text: it.text.clone(),
+            kind: it.kind,
+            subject: it.subject.clone(),
+            scope: it.scope.to_string(),
+            scope_label: label(scopes, &it.scope),
+            status: it.status,
+            third_party: it.third_party,
+            said_by_you: it.trust == Trust::UserStated,
+            kept_by_you: it.trust >= Trust::UserConfirmed,
+            created_by: it.created_by.clone(),
+            valid_from: it.valid_from,
+            updated_at: it.updated_at,
+            source: first.map(|s| source_view(s, &present)),
+            edited_at: it
+                .edited_at
+                .or_else(|| ss.iter().find(|s| edit_source(s)).map(|s| s.at)),
+        })
+        .collect())
 }
 
 fn page_item(it: &mem::Item) -> bool {
@@ -354,10 +380,7 @@ pub fn list(state: &AppState, f: &MemoryFilter) -> IpcResult<MemoryList> {
     };
     let everything: Vec<Scope> = all.iter().map(|(k, _)| k.clone()).collect();
     let total = listed(&db, &MemoryFilter::default(), &everything)?.len();
-    let items = listed(&db, f, &wanted)?
-        .iter()
-        .map(|it| view(&db, &all, it))
-        .collect::<IpcResult<Vec<_>>>()?;
+    let items = views(&db, &all, &listed(&db, f, &wanted)?)?;
     Ok(MemoryList { items, total })
 }
 
@@ -365,11 +388,12 @@ pub fn list(state: &AppState, f: &MemoryFilter) -> IpcResult<MemoryList> {
 pub fn pending(state: &AppState) -> IpcResult<Vec<MemoryView>> {
     let db = state.db()?;
     let all = page_scopes(&db)?;
-    mem::pending(&db)?
-        .iter()
+    let items: Vec<mem::Item> = mem::pending(&db)?
+        .into_iter()
         .filter(|d| page_item(&d.item))
-        .map(|d| view(&db, &all, &d.item))
-        .collect()
+        .map(|d| d.item)
+        .collect();
+    views(&db, &all, &items)
 }
 
 pub fn why(state: &AppState, id: &str) -> IpcResult<WhyView> {
@@ -381,12 +405,11 @@ pub fn why(state: &AppState, id: &str) -> IpcResult<WhyView> {
     Ok(WhyView {
         memory: view(&db, &all, &d.item)?,
         // An edit is shown as the Edited tag, not as a source.
-        sources: d
-            .sources
-            .iter()
-            .filter(|s| !edit_source(s))
-            .map(|s| source_view(&db, s))
-            .collect::<IpcResult<_>>()?,
+        sources: {
+            let shown: Vec<&Source> = d.sources.iter().filter(|s| !edit_source(s)).collect();
+            let present = stored(&db, &shown)?;
+            shown.iter().map(|s| source_view(s, &present)).collect()
+        },
         versions: d
             .versions
             .iter()

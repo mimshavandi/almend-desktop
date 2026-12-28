@@ -1428,6 +1428,18 @@ pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
     }
 }
 
+/// Which of these message ids are stored, shown or not, in one query (a memory's Source gone,
+/// ADR-0046). Ids are given as text, as memory sources keep them.
+pub fn stored_message_ids(conn: &Connection, ids: &[String]) -> Result<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT id FROM store_messages WHERE id IN (SELECT value FROM json_each(?1))")?;
+    let rows = stmt.query_map([serde_json::to_string(ids)?], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Every message of a conversation, hidden versions included, in `(created_at, id)` order:
 /// for sync, retention, purge, expiry and redaction (ADR-0007 Amendment A, point 5).
 pub fn list_all_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
@@ -1590,6 +1602,19 @@ pub fn recover_interrupted(conn: &Connection) -> Result<usize> {
 mod tests {
     use super::*;
     use crate::open_in_memory;
+
+    #[test]
+    fn stored_message_ids_answers_for_many_ids_in_one_go() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let a = add_message(&c, conv, NewMessage::user_text("a"))
+            .unwrap()
+            .id
+            .to_string();
+        let ids = vec![a.clone(), Id::new().to_string(), "not an id".into()];
+        assert_eq!(stored_message_ids(&c, &ids).unwrap(), HashSet::from([a]));
+        assert!(stored_message_ids(&c, &[]).unwrap().is_empty());
+    }
 
     fn text(t: &str) -> Vec<ContentPart> {
         vec![ContentPart::Text { text: t.into() }]
