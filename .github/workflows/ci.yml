@@ -7,7 +7,7 @@ permissions:
   contents: read
 # A new push to a pull request cancels that PR's older runs, so outdated runs don't hold the
 # shared macOS and Windows runners. Pushes to main each get their own group and are never
-# cancelled (owner's decision, 2026-12-25).
+# cancelled (decided 2026-12-25).
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -125,7 +125,7 @@ jobs:
         if: runner.os == 'Windows'
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
-      # that a run is refused with its reason. Here the restriction is turned off (owner's OK,
+      # that a run is refused with its reason. Here the restriction is turned off (decided
       # 2026-11-30), and DN_SANDBOX_REQUIRE_NETWORK makes the full path required: these fail
       # rather than check the refusal.
       - name: Allow user namespaces for the sandbox's network tests

@@ -13,3 +13,7 @@ See `docs/benchmarks/setup-helper-candidates.md` for the table and what it means
 Prompt: the stand-in `system-prompt-v1.md` for the files named `<model>.*`, `system-prompt-v2.md` with
 `prompt-v2.yaml` for `v2-<model>.*` (#1041 replaces both with the app's own). Greedy decoding, thinking off,
 context 4096.
+
+Three answers were removed from `qwen2.5-0.5b-instruct-q4_k_m.jsonl` (cases `en-invention-18`,
+`fr-invention-18` and `it-invention-18`) because they contained made-up prices. Its summary file
+still counts them as recorded.
