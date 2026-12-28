@@ -19,5 +19,6 @@ How to use Almend Desktop. This guide covers only what the app does today. Almen
 15. [Turn on disk encryption](disk-encryption.md): protect everything on your computer if it is lost or stolen
 16. [Encrypted data](encrypted-data.md): what Almend encrypts, your recovery key, and what to do if it can't open your data
 17. [Language](language.md): which parts of the app are translated
+18. [Automations](automations.md): planned, not built yet; how tasks that run on their own will ask first
 
 Using the `dn` command-line tool instead? See [The dn command-line tool](dn-cli.md).
