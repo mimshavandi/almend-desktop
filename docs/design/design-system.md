@@ -178,9 +178,9 @@ Destructive actions (delete chat, delete model, remove server): act immediately,
 
 Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add key", never "OK"/"Submit"); user words not system words ("Model", not "inference backend"; "On this device", not "local runtime"); errors say what happened, why if known, and what to do ("Couldn't reach Anthropic. Check your connection, then retry."). Never blame the user. Numbers with units ("4.7 GB", "38 tokens/s").
 
-### Devices page (Settings › Devices; approved by the project owner on 2026-12-19)
+### Devices page (Settings › Devices; approved 2026-12-19)
 
-The Settings tab **Node** becomes **Devices**. It regroups what the Node page shows today into four cards, in this order, each answering one question. The owner approved the page, including the three changes listed below and hiding the link on the phone path. The QR code stays "needs building" until the encoder dependency is approved. The Node's behaviour does not change: every control, message and state of `NodeSettings.tsx` keeps its wording and its conditions. What moves, what is new and what needs an approval is listed below, nothing else. The section id stays `node`, so a saved last page, the tour step and every link keep working. Preview: `docs/design/preview.html` (Devices page; use the theme buttons), and as images: ![The Devices page in light](devices-light.png) ![The Devices page in dark](devices-dark.png)
+The Settings tab **Node** becomes **Devices**. It regroups what the Node page shows today into four cards, in this order, each answering one question. The page was approved on 2026-12-19, including the three changes listed below and hiding the link on the phone path. The QR code stays "needs building" until the encoder dependency is approved. The Node's behaviour does not change: every control, message and state of `NodeSettings.tsx` keeps its wording and its conditions. What moves, what is new and what needs an approval is listed below, nothing else. The section id stays `node`, so a saved last page, the tour step and every link keep working. Preview: `docs/design/preview.html` (Devices page; use the theme buttons), and as images: ![The Devices page in light](devices-light.png) ![The Devices page in dark](devices-dark.png)
 
 | # | Card | Answers | Content |
 |---|---|---|---|
@@ -207,7 +207,7 @@ Cards 3 and 4 show only when this computer is paired with a Node or holds the ro
    - States: **Making a code** (loading), **Couldn't make a code. ‹reason›** with **Try again**, **Your Node is busy with another pairing. Wait a moment, then try again.**, **This code expired.** with **Show a new code**, **Too many wrong attempts. This code stopped working.** with **Show a new code**, and **Waiting for your device to connect…** once something has scanned or opened it.
 2. **Check the numbers:** 12 digits in three groups of four, large, "Check that your phone shows the same numbers." and **They match** and **They don't match**. When the app started the pairing, the person confirms here (ADR-0014 §2: the device that started the pairing confirms); when `dn node pair` started it, the Node asks, as today. A mismatch ends with "Pairing stopped. Nothing was shared. Start again with a new code." and adds nothing.
 
-The QR holds the Node's address, its public key and a one-time 128-bit secret (ADR-0014 §2), always dark on white with a quiet zone so it scans in dark mode. **New work**, not wording: the app cannot start pairing today (`PairingOffer::new` is called only by `dn node pair`), so a "start pairing" message in `dn-node`, a command in the shell, and a QR encoder dependency (ADR-0014 lists one as a candidate; it is not in `docs/dependencies.md` and needs the lead's approval).
+The QR holds the Node's address, its public key and a one-time 128-bit secret (ADR-0014 §2), always dark on white with a quiet zone so it scans in dark mode. **New work**, not wording: the app cannot start pairing today (`PairingOffer::new` is called only by `dn node pair`), so a "start pairing" message in `dn-node`, a command in the shell, and a QR encoder dependency (ADR-0014 lists one as a candidate; it is not in `docs/dependencies.md` and must be approved before it is added).
 
 **States** (each card covers loading, empty, ready, error, and warning where there is risk):
 
@@ -226,7 +226,7 @@ The QR holds the Node's address, its public key and a one-time 128-bit secret (A
 
 **Rules**
 
-- Verb plus noun on buttons, sentence case, no full stops on labels. Wording already on screen is kept as is; the new wording above goes to the owner with this card.
+- Verb plus noun on buttons, sentence case, no full stops on labels. Wording already on screen is kept as is; the new wording above is reviewed with this card.
 - **Unpair this device**, **Forget this Node** and **Remove device** are not primary buttons; each confirms.
 - Page heading `h1` "Devices"; each card an `h2`. (The preview nests the cards under its own page headings, so its levels are one lower.)
 - The dialog follows the Dialog component (focus trap, `Esc`, focus returns to **Pair a device**). Row menus follow DropdownMenu. The QR has `role="img"` and the name "Pairing code for your phone; the link is available under Can't scan?". The countdown is announced politely at 1 minute left and at expiry, not every second.
