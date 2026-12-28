@@ -103,7 +103,7 @@ Before a licence key unlocks anything on iOS, check the App Store rules on unloc
 3. Is the trademark policy enforceable before the "Almend" trademark is registered?
 
 ## Action items
-1. **Phase 1, documents:** `commercial/LICENSE`, `TRADEMARKS.md`, `docs/licensing.md`, and the README and CONTRIBUTING updates (each needs the owner's approval; lawyer review of the licence pairing first). From the merge of `commercial/LICENSE`, new code for teams and organisations starts under `commercial/`.
+1. **Phase 1, documents:** `commercial/LICENSE`, `TRADEMARKS.md`, `docs/licensing.md`, and the README and CONTRIBUTING updates (each needs approval; lawyer review of the licence pairing first). From the merge of `commercial/LICENSE`, new code for teams and organisations starts under `commercial/`.
 2. **Phase 1, build:** the `commercial` Cargo feature, the empty `commercial/` workspace member, CI for both builds, `deny.toml` and cargo-about accepting `Elastic-2.0` for our own crates (as ADR-0017 does for PolyForm Shield), and the §2 review rule.
 3. **Phase 2, the Node:** sort the Node's code into free and paid in a short note, then move the paid parts once the current merge queue has drained. Every commit to the Node code so far comes from the publisher's account, so no outside contributor's consent is needed; later outside contributions are covered by the Apache-2.0 grant in CONTRIBUTING.md.
 4. **Phase 3, the paid add-on:** clean up, security pass, copy in under `commercial/`, switch the separate repository to the test sets, the licence service and the signing tool.

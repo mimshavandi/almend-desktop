@@ -19,7 +19,7 @@ ADR-0014 has no way to move the role. Its Node key is the root of the device gro
 
 **Assumptions** (the owner is asked to confirm; each is marked where it matters):
 - A "desktop" is a Mac, Windows PC or Linux computer running the Almend app. A phone is never a candidate for the role (ADR-0019).
-- **The Node is a paid feature** (§9, decided by the owner). Without a paid licence (or a trial) the desktop app has no Node and works as it does today. "The first install becomes the Node" means that **when a paid licence or a trial is activated, the first desktop becomes the Node**. That is also when the recovery code is made and shown. The part of the role that listens on a network, owns Relay mailboxes or runs jobs stays **off until the first device is paired or the first background job is turned on** ([A1](#questions-for-the-owner)).
+- **The Node is a paid feature** (§9). Without a paid licence (or a trial) the desktop app has no Node and works as it does today. "The first install becomes the Node" means that **when a paid licence or a trial is activated, the first desktop becomes the Node**. That is also when the recovery code is made and shown. The part of the role that listens on a network, owns Relay mailboxes or runs jobs stays **off until the first device is paired or the first background job is turned on** ([A1](#questions-for-the-owner)).
 - The Node's identity (its key pair) is created for the role and is **not** the desktop's own device key. A computer that holds the role therefore has two identities: its device identity, and the Node identity it is acting under.
 
 ## Decision
@@ -456,7 +456,7 @@ The wait is over. Nothing has changed yet.
 - **A1.** When a paid licence or a trial is activated, the first desktop becomes the Node, but its network part (listening, Relay mailboxes, jobs) stays off until the first pairing or the first background job. Confirm.
 - **A2.** Takeover waits: a second desktop's approval with a 24-hour minimum wait, or 72 hours without one; an approver must be a member for 7 days. Longer, shorter, or different?
 - **A3.** Handover moves connector sign-ins after the handover is committed (listed, sealed to the new Node, any can be left out), then the old Node deletes its copies. Or never move them and always ask the user to sign in again?
-- **Decided by the owner:** licensing (§9): the Node is a paid feature. It is no longer an open question.
+- **Decided:** licensing (§9): the Node is a paid feature. It is no longer an open question.
 - **Decided by the owner (gap 9):** the only-desktop recovery is §4.7: 72 hours, or the recovery code to skip the wait. It is no longer an open question.
 - **A5.** The old Node's confirmation: a desktop old Node always asks. A headless old Node has no one to ask, so its handover needs the takeover approval (a second desktop, or 72 hours). Keep, or loosen it?
 
