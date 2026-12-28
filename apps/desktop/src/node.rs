@@ -1051,12 +1051,14 @@ mod tests {
             let e = join_begin(&st, &st.node, &new_link).await.unwrap_err();
             assert_eq!(e.code, "node_already_paired", "{damage}: {}", e.message);
             // The refusal on activation is the same state.
+            #[cfg(feature = "commercial")]
             assert!(crate::node_role::refuse_if_paired(&st.db().unwrap()).is_err());
             let view = forget(&st).await.unwrap();
             assert!(view.paired.is_none(), "{damage}");
             assert_eq!(view.problem, None, "{damage}: every key was found");
             assert!(!key_kept(), "{damage}: the group key stays in the keychain");
             assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+            #[cfg(feature = "commercial")]
             crate::node_role::refuse_if_paired(&st.db().unwrap()).unwrap();
         }
     }
@@ -1103,6 +1105,7 @@ mod tests {
 
     /// A computer that holds the Node role doesn't pair with a Node: not at the start, and not
     /// when the pairing would be recorded either.
+    #[cfg(feature = "commercial")]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_computer_that_is_the_node_does_not_pair_with_another() {
         let dir = std::env::temp_dir().join(format!(

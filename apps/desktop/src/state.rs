@@ -3113,7 +3113,7 @@ mod tests {
 
     /// "Delete all local data" removes the Node role too: its folder, keys and licence. Before
     /// that the keychain list names it, so the confirmation says what will go.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "commercial"))]
     #[test]
     fn wipe_local_data_removes_the_node_role_and_the_list_names_it() {
         use dn_node::config::SecretsConfig;

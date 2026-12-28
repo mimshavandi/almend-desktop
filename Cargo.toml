@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/cli", "apps/desktop"]
+# `commercial/crates/*` holds the paid features, under the Elastic License 2.0
+# (commercial/LICENSE). Free crates never depend on them; only the desktop app and `dn` do,
+# through their `commercial` feature.
+members = ["crates/*", "commercial/crates/*", "apps/cli", "apps/desktop"]
 
 [workspace.package]
 version = "0.2.0"
@@ -50,9 +53,9 @@ dn-store = { path = "crates/dn-store", version = "0.2.0" }
 dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.2.0" }
 dn-sync = { path = "crates/dn-sync", version = "0.2.0" }
 dn-jobs = { path = "crates/dn-jobs", version = "0.2.0" }
-dn-node = { path = "crates/dn-node", version = "0.2.0" }
+dn-node = { path = "commercial/crates/dn-node", version = "0.2.0" }
 dn-addons = { path = "crates/dn-addons", version = "0.2.0" }
-dn-connect = { path = "crates/dn-connect", version = "0.2.0" }
+dn-connect = { path = "commercial/crates/dn-connect", version = "0.2.0" }
 dn-runtime = { path = "crates/dn-runtime", version = "0.2.0" }
 dn-agent = { path = "crates/dn-agent", version = "0.2.0" }
 dn-blocks = { path = "crates/dn-blocks", version = "0.2.0" }

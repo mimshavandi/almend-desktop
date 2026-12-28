@@ -39,6 +39,8 @@ pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
 pub mod file_out;
+#[cfg(not(feature = "commercial"))]
+mod free_build;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -54,14 +56,23 @@ pub mod models;
 pub mod node;
 pub mod node_activity;
 pub mod node_activity_run;
+#[cfg(feature = "commercial")]
 pub mod node_connect;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_connect;
 pub mod node_pair;
+#[cfg(feature = "commercial")]
 pub mod node_role;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_role;
 pub mod node_sync;
 pub mod old_install;
 pub mod origins;
 pub mod performance;
+#[cfg(feature = "commercial")]
 pub mod plan;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::plan;
 pub mod projects;
 pub mod recovery_key;
 pub mod remote;
