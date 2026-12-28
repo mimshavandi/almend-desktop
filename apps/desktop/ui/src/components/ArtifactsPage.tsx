@@ -33,7 +33,7 @@ import {
 import { typeLabel } from "./ArtifactPane";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SEARCH_INPUT, Skeleton, TextField } from "./primitives";
 import { whenText } from "./projectActivity";
 import { useToast } from "./toast";
 
@@ -433,7 +433,7 @@ export function ArtifactsPage({
                 <label htmlFor={searchId}>Search artifacts</label>
                 <div className="projects-search-box">
                   <Search {...ICON} aria-hidden="true" />
-                  <input id={searchId} type="search" value={query} placeholder="Title" onChange={(e) => setQuery(e.target.value)} />
+                  <input id={searchId} type="search" {...SEARCH_INPUT} value={query} placeholder="Title" onChange={(e) => setQuery(e.target.value)} />
                 </div>
               </div>
               <div className="dn-field">
