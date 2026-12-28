@@ -786,7 +786,7 @@ pub enum SourceCheck {
 }
 
 /// Checks a memory's sources against the messages as they are now. `message` gives a
-/// message's current text (empty when redacted), or `None` when it isn't shown any more
+/// message source's current text (empty when redacted), or `None` when it isn't shown any more
 /// (removed, or a version no longer shown); it reads another crate's tables, so the app passes
 /// it. A memory with a `settings` source (added, edited or kept by the person) is never
 /// flagged.
@@ -797,7 +797,7 @@ pub enum SourceCheck {
 ///   with text; Changed if the only ones left were redacted; Gone if none is shown.
 pub fn check_sources<E>(
     sources: &[Source],
-    mut message: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
+    mut message: impl FnMut(&Source) -> std::result::Result<Option<String>, E>,
 ) -> std::result::Result<SourceCheck, E> {
     if sources.iter().any(|s| s.kind == SourceKind::Settings) {
         return Ok(SourceCheck::Found);
@@ -816,7 +816,7 @@ pub fn check_sources<E>(
     let mut shown = false;
     if quoted.is_empty() {
         for s in &messages {
-            match message(&s.ref_id)? {
+            match message(s)? {
                 Some(text) if !text.trim().is_empty() => return Ok(SourceCheck::Found),
                 Some(_) => shown = true,
                 None => {}
@@ -824,7 +824,7 @@ pub fn check_sources<E>(
         }
     } else {
         for (s, q) in quoted {
-            match message(&s.ref_id)? {
+            match message(s)? {
                 Some(text) if crate::extract::quote_found(&q.text, &text) => {
                     return Ok(SourceCheck::Found);
                 }
@@ -848,7 +848,7 @@ pub fn check_sources<E>(
 pub fn keep_source<E: std::fmt::Display>(
     conn: &Connection,
     id: &str,
-    message: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
+    message: impl FnMut(&Source) -> std::result::Result<Option<String>, E>,
 ) -> Result<Item> {
     atomic(conn, || {
         let it = must(conn, id)?;
@@ -883,6 +883,29 @@ pub fn keep_source<E: std::fmt::Display>(
         )?;
         must(conn, id)
     })
+}
+
+/// The message sources that keep a quote, as (item id, message id): to clear the quotes of
+/// messages that were redacted (ADR-0022).
+pub fn quoted_message_sources(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut st = conn.prepare(
+        "SELECT item_id, ref_id FROM memory_sources WHERE kind = 'message' AND quote IS NOT NULL",
+    )?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Clears the quote a memory keeps from message `ref_id`, once that message was redacted:
+/// the words shouldn't outlive it (ADR-0022). The source stays. Returns whether a quote went.
+pub fn clear_quote(conn: &Connection, item_id: &str, ref_id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE memory_sources SET quote = NULL, quote_start = NULL, quote_end = NULL \
+         WHERE item_id = ?1 AND kind = 'message' AND ref_id = ?2 AND quote IS NOT NULL",
+        params![item_id, ref_id],
+    )?;
+    Ok(n > 0)
 }
 
 /// Dismiss a suggestion (retracted, so Undo can bring it back).

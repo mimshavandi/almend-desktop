@@ -1185,9 +1185,9 @@ fn the_source_check_finds_changed_or_gone_and_never_flags_the_persons_own() {
     };
     fn now(
         m1: Option<&'static str>,
-    ) -> impl FnMut(&str) -> std::result::Result<Option<String>, ()> {
-        move |id| {
-            Ok(if id == "m1" {
+    ) -> impl FnMut(&Source) -> std::result::Result<Option<String>, ()> {
+        move |s| {
+            Ok(if s.ref_id == "m1" {
                 m1.map(str::to_owned)
             } else {
                 Some("other".into())
@@ -1216,7 +1216,8 @@ fn the_source_check_finds_changed_or_gone_and_never_flags_the_persons_own() {
     ];
     // m1 gone or edited, m2 still has the words.
     let m2_has = |m1: Option<&'static str>| {
-        move |id: &str| -> std::result::Result<Option<String>, ()> {
+        move |s: &Source| -> std::result::Result<Option<String>, ()> {
+            let id = s.ref_id.as_str();
             Ok(if id == "m1" {
                 m1.map(str::to_owned)
             } else {
@@ -1229,17 +1230,19 @@ fn the_source_check_finds_changed_or_gone_and_never_flags_the_persons_own() {
         check_sources(&two, m2_has(Some("I fly from Bremen"))),
         Ok(SourceCheck::Found)
     );
-    let neither = |id: &str| -> std::result::Result<Option<String>, ()> {
+    let neither = |s: &Source| -> std::result::Result<Option<String>, ()> {
+        let id = s.ref_id.as_str();
         Ok((id == "m1").then(|| "I fly from Bremen".to_owned()))
     };
     assert_eq!(check_sources(&two, neither), Ok(SourceCheck::Changed));
     // Without a quote (made before quotes were kept): gone only when every message is.
     let old = [msg("m1", "c1"), msg("m2", "c1")];
     assert_eq!(check_sources(&old, now(None)), Ok(SourceCheck::Found));
-    let none = |_: &str| -> std::result::Result<Option<String>, ()> { Ok(None) };
+    let none = |_: &Source| -> std::result::Result<Option<String>, ()> { Ok(None) };
     assert_eq!(check_sources(&old, none), Ok(SourceCheck::Gone));
     // ... and a redacted one (empty text) doesn't count as found.
-    let redacted = |id: &str| -> std::result::Result<Option<String>, ()> {
+    let redacted = |s: &Source| -> std::result::Result<Option<String>, ()> {
+        let id = s.ref_id.as_str();
         Ok((id == "m1").then(String::new))
     };
     assert_eq!(check_sources(&old, redacted), Ok(SourceCheck::Changed));
@@ -1255,7 +1258,7 @@ fn the_source_check_finds_changed_or_gone_and_never_flags_the_persons_own() {
     });
     assert_eq!(check_sources(&mine, none), Ok(SourceCheck::Found));
     // A lookup that fails is an error, not a verdict.
-    let broken = |_: &str| -> std::result::Result<Option<String>, &str> { Err("disk") };
+    let broken = |_: &Source| -> std::result::Result<Option<String>, &str> { Err("disk") };
     assert_eq!(check_sources(&src, broken), Err("disk"));
 }
 
@@ -1270,8 +1273,8 @@ fn keeping_a_flagged_memory_clears_its_quote_and_makes_it_the_persons() {
     });
     let it = suggest(&c, s).unwrap();
     keep(&c, &it.id).unwrap();
-    let gone = |_: &str| -> std::result::Result<Option<String>, String> { Ok(None) };
-    let there = |_: &str| -> std::result::Result<Option<String>, String> {
+    let gone = |_: &Source| -> std::result::Result<Option<String>, String> { Ok(None) };
+    let there = |_: &Source| -> std::result::Result<Option<String>, String> {
         Ok(Some("I fly from Hamburg".into()))
     };
     // Its words are still there: nothing to keep, and the quote stays.
@@ -1284,6 +1287,19 @@ fn keeping_a_flagged_memory_clears_its_quote_and_makes_it_the_persons() {
             .quote
             .is_some()
     );
+    // A redacted message takes its quote with it; the source stays.
+    assert_eq!(quoted_message_sources(&c).unwrap().len(), 1);
+    assert!(!clear_quote(&c, &it.id, "nope").unwrap());
+    assert!(
+        clear_quote(
+            &c,
+            &it.id,
+            &detail(&c, &it.id).unwrap().unwrap().sources[0].ref_id
+        )
+        .unwrap()
+    );
+    assert!(quoted_message_sources(&c).unwrap().is_empty());
+    assert_eq!(detail(&c, &it.id).unwrap().unwrap().sources.len(), 1);
     let kept = keep_source(&c, &it.id, gone).unwrap();
     assert_eq!(kept.status, Status::Active);
     let d = detail(&c, &it.id).unwrap().unwrap();
