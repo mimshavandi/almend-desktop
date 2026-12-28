@@ -12,7 +12,7 @@
 //!   host draws the model's badge from it. The add-on never writes that badge.
 //!
 //! The host checks every document with [`ViewDocument::validate`] before drawing it. A host
-//! that meets a block or verb kind it doesn't know draws "Update Demios to see this part"
+//! that meets a block or verb kind it doesn't know draws "Update Almend to see this part"
 //! in its place ([`Block::Unsupported`], [`HostVerb::Unsupported`]), never nothing.
 
 use crate::error::PluginError;
@@ -72,7 +72,6 @@ pub const RESERVED_BADGE_WORDS: &[&str] = &[
     "cloud",
     "model",
     "almend",
-    "demios",
     "verified",
     "·",
 ];
@@ -230,7 +229,7 @@ pub enum Block {
         size: LoadingSize,
     },
     /// A block kind this host doesn't know (from a newer add-on API). Drawn as "Update
-    /// Demios to see this part", never dropped.
+    /// Almend to see this part", never dropped.
     #[serde(other)]
     Unsupported,
 }
@@ -400,7 +399,7 @@ pub enum HostVerb {
         /// The add-on's label (at most [`MAX_SETTING_LABEL`] characters, "Raise budget").
         label: String,
     },
-    /// A verb this host doesn't know: it draws "Update Demios to use this" in its place.
+    /// A verb this host doesn't know: it draws "Update Almend to use this" in its place.
     #[serde(other)]
     Unsupported,
 }
@@ -733,7 +732,7 @@ fn check_block(b: &Block, depth: usize, c: &mut Check<'_>) -> Result<(), PluginE
                 _ => Ok(()),
             }
         }
-        // Drawn as "Update Demios to see this part".
+        // Drawn as "Update Almend to see this part".
         Block::Unsupported => Ok(()),
     }
 }
@@ -812,7 +811,7 @@ pub fn check_verb(verb: &HostVerb, known: Known<'_>) -> Result<(), PluginError> 
             }
             text_ok("open_addon_setting's label", label, MAX_SETTING_LABEL)
         }
-        // Drawn as "Update Demios to use this".
+        // Drawn as "Update Almend to use this".
         HostVerb::Unsupported => Ok(()),
     }
 }
@@ -966,9 +965,7 @@ mod tests {
             "Model",
             "MODEL",
             "ALMEND",
-            "DEMIOS",
             // Greek capitals mixed with a capital I.
-            "D\u{0395}MIOS",
             "V\u{0395}RIFIED",
             "V\u{0395}RIF\u{0399}ED",
             "\u{0391}LMEND",

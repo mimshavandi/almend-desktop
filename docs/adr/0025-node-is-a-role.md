@@ -1,6 +1,6 @@
 # ADR-0025: The Node is a role: every desktop can be the Node, and the role can move
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-demios-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-demios-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
+**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-almend-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
 
 > **Note (2026-12-20):** the page this ADR calls Settings › Node is now **Settings › Devices** (approved by the project owner on 2026-12-19). It has four cards: This computer, Your Node, Paired devices and Pair a new device. In §10 Screen 1 the device list no longer has rows for this computer and the Node, and **Unpair this device** is on the Node's card. The text below stays as it was decided.
 
@@ -150,7 +150,7 @@ The main user has one desktop that is the Node, plus a phone. If the desktop is 
 
 **The recovery code**
 - **Made when the first Node is set up**, and shown once, with a screen that asks the person to print it or save it in a password manager and to type part of it back to prove it was saved. It is **128 random bits** written as **26 base32 data characters plus 1 check character, 27 in all**, in groups. There is no copy button on the screen (a shared clipboard would put it on the phone); it can be printed or typed into a password manager.
-- **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Demios, and never synced. A copy of the chain reveals only the public key.
+- **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Almend, and never synced. A copy of the chain reveals only the public key.
 - **Verification is offline.** Every device checks the signature made with the code's key against the chain's current `recovery_key`.
 - **It is never enough alone.** The recover message must also be signed by a member (the phone), unlocked and confirmed with the typed text. Someone with **both the unlocked phone and the code can recover at once**, and the save-the-code screen says so plainly. **Recovery with the code is immediate and can't be cancelled, by the owner's explicit choice;** that is the trade for recovering without waiting. Someone with only the code, or only the phone, can't skip the wait.
 - **Using the code consumes it.** The `Takeover` carries a new `recovery_key` slot that is empty; the new Node asks the person to **make and save a new code** right away, and the new code's public key is written by a signed `SetRecovery` entry, which replaces the old one. Until the person does that, there is no code and the 72-hour path applies.
@@ -488,7 +488,7 @@ The wait is over. Nothing has changed yet.
 - **ADR-0014** is amended where it describes a separate install, device removal, the licence and the install paths (pointers added in its sections).
 - **`dn-core`** is unchanged. If the form or role types need to be shared with the UI, that is a separate `dn-core` change with its own ADR reference.
 - **Dependencies:** none.
-- **Not decided here:** licensing (§9), and anything about a Node hosted by Demios.
+- **Not decided here:** licensing (§9), and anything about a Node hosted by Almend.
 
 ## Action items (to be filed as issues after the owner's review)
 

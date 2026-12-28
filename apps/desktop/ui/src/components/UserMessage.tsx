@@ -51,13 +51,13 @@ export function forkText(devices: string[]): string {
 }
 
 /** Why the arrows can't be used while an answer is written (wording waits for the owner). */
-const ARROWS_BUSY = "Available when the answer finishes";
+export const ARROWS_BUSY = "Available when the answer finishes";
 
 /**
  * An icon button that can be unavailable and stay focusable (aria-disabled), so focus isn't
  * dropped and its tooltip can say why.
  */
-const Action = forwardRef<
+export const Action = forwardRef<
   HTMLButtonElement,
   {
     label: string;
@@ -209,7 +209,7 @@ export function UserMessage({
     const behind = on ? [] : (versions?.behind ?? []);
     const first = behind[0];
     return (
-      <article className="msg msg-user msg-user-editing" aria-label="You" data-testid="message-user">
+      <article className="msg msg-user msg-user-editing" aria-label="You" data-testid="message-user" data-message-id={m.id}>
         <div className="msg-edit">
           <textarea
             ref={field}
@@ -260,7 +260,12 @@ export function UserMessage({
   }
 
   return (
-    <article className={`msg msg-user${pinned ? " is-pinned" : ""}`} aria-label="You" data-testid="message-user">
+    <article
+      className={`msg msg-user${pinned ? " is-pinned" : ""}`}
+      aria-label="You"
+      data-testid="message-user"
+      data-message-id={m.id}
+    >
       <div className="bubble">{text}</div>
       <footer className="msg-user-actions">
         {v !== undefined && v.count > 1 && (

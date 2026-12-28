@@ -1,7 +1,7 @@
 //! Gateway policies shared by all providers.
 //!
 //! Reasoning: `Reasoning::Auto` turns thinking on only for callers that write prose the
-//! user reads, and off whenever structured output is requested. Port of the Demios
+//! user reads, and off whenever structured output is requested. Port of the earlier codebase's
 //! caller-tagged policy (concept only, see the PR body for the source reference).
 
 use dn_core::chat::{ChatRequest, Reasoning};
@@ -103,6 +103,12 @@ fn matches_caller(list: &[String], caller: &str) -> bool {
     })
 }
 
+/// The `reasoning_effort` an OpenAI reasoning model gets for a request that shouldn't
+/// think. `none` and `minimal` are taken only by some models, and OpenAI's current pages
+/// don't confirm which ones for the models offered here; every reasoning model takes
+/// `low`, so that is sent.
+pub const OPENAI_LOWEST_EFFORT: &str = "low";
+
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
@@ -138,11 +144,13 @@ pub fn is_reasoning_model(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use dn_core::model::ModelRef;
 
     fn req(caller: &str, reasoning: Reasoning, schema: bool) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: ModelRef::Local {
                 model_id: "x".into(),
             },

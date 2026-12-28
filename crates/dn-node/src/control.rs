@@ -56,6 +56,8 @@ pub enum Request {
     RotateRecordsKey,
     /// Check and keep a licence file (`dn node licence add`, #377).
     AddLicence { text: String },
+    /// Refresh the licence from the licence service now (`dn node licence refresh`).
+    RefreshLicence,
 }
 
 /// One paired device, as `dn node devices` shows it.
@@ -84,6 +86,8 @@ pub trait NodeOps: Send + Sync {
     fn add_licence(&self, text: &str) -> Result<String, String>;
     /// Why pairing is refused right now (the licence), if it is.
     fn pairing_refused(&self) -> Option<String>;
+    /// Asks the licence loop to refresh the licence now.
+    fn refresh_licence(&self);
     /// Takes a device whose pairing failed after it was listed off the list again, and drops
     /// any consent it signed, as a removal does.
     fn undo_pairing(&self, id: dn_sync::DeviceId);
@@ -132,6 +136,8 @@ pub enum Reply {
     LicenceAdded {
         message: String,
     },
+    /// The licence loop was asked to refresh.
+    RefreshAsked,
     Error {
         message: String,
     },
@@ -355,6 +361,10 @@ mod unix {
                     Err(message) => Reply::Error { message },
                 };
                 return write_line(&mut write, &reply).await;
+            }
+            Some(Request::RefreshLicence) => {
+                ops.refresh_licence();
+                return write_line(&mut write, &Reply::RefreshAsked).await;
             }
             Some(Request::Devices) => {
                 let reply = match ops.devices() {
@@ -785,7 +795,8 @@ mod unix {
                 | Reply::Removed { .. }
                 | Reply::Resealing { .. }
                 | Reply::Rotated { .. }
-                | Reply::LicenceAdded { .. } => {
+                | Reply::LicenceAdded { .. }
+                | Reply::RefreshAsked => {
                     return Err("the Node sent an unexpected reply".into());
                 }
             }
@@ -847,6 +858,7 @@ mod unix {
                 self.added.lock().unwrap().push(device.name.clone());
                 Ok(())
             }
+            fn refresh_licence(&self) {}
             fn add_licence(&self, _: &str) -> Result<String, String> {
                 Err("not in this test".into())
             }

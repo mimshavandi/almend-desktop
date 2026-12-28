@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-remote-server"
+description = "Enables the update_remote_server command without any pre-configured scope."
+commands.allow = ["update_remote_server"]
+
+[[permission]]
+identifier = "deny-update-remote-server"
+description = "Denies the update_remote_server command without any pre-configured scope."
+commands.deny = ["update_remote_server"]

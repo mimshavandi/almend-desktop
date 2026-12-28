@@ -56,6 +56,8 @@ pub struct ScopeView {
 pub struct MemoryOverview {
     pub enabled: bool,
     pub remember_automatically: bool,
+    /// Chats with a pay-per-use model may read answers for things to remember.
+    pub from_paid_models: bool,
     /// Everywhere first, then each project by name.
     pub scopes: Vec<ScopeView>,
 }
@@ -68,8 +70,26 @@ pub struct SourceView {
     /// The chat it came from, for a link to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    /// The message it came from, for Open in chat (`message` sources only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// The words it came from, as written, and where they are in the message (ADR-0046).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteView>,
+    /// The message isn't stored any more (Regenerate or an edit removed it): Source gone.
+    pub gone: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct QuoteView {
+    pub text: String,
+    /// Character offsets (Unicode scalar values) into the message's text, end exclusive.
+    pub start: u32,
+    pub end: u32,
+}
+
+/// A map row's source (People, Organisations, Projects): listed by title and date only, not
+/// checked against the chat.
 impl From<&Source> for SourceView {
     fn from(s: &Source) -> Self {
         Self {
@@ -77,8 +97,44 @@ impl From<&Source> for SourceView {
             title: s.title.clone(),
             at: s.at,
             conversation_id: s.conversation_id.clone(),
+            message_id: None,
+            quote: None,
+            gone: false,
         }
     }
+}
+
+/// The `settings` source an edit adds (dn-memory `edit`).
+fn edit_source(s: &Source) -> bool {
+    s.kind == SourceKind::Settings && s.ref_id.starts_with("edit:")
+}
+
+fn source_view(conn: &rusqlite::Connection, s: &Source) -> IpcResult<SourceView> {
+    let message = s.kind == SourceKind::Message;
+    let gone = message
+        && match serde_json::from_value::<dn_core::Id>(serde_json::Value::String(s.ref_id.clone()))
+        {
+            // Not a stored message's id, so it can't be opened.
+            Err(_) => true,
+            Ok(id) => match dn_store::chat::get_message(conn, id) {
+                Ok(_) => false,
+                Err(dn_store::StoreError::NotFound(_)) => true,
+                Err(e) => return Err(e.into()),
+            },
+        };
+    Ok(SourceView {
+        kind: s.kind,
+        title: s.title.clone(),
+        at: s.at,
+        conversation_id: s.conversation_id.clone(),
+        message_id: message.then(|| s.ref_id.clone()),
+        quote: s.quote.as_ref().map(|q| QuoteView {
+            text: q.text.clone(),
+            start: q.start,
+            end: q.end,
+        }),
+        gone,
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -101,9 +157,13 @@ pub struct MemoryView {
     pub created_by: String,
     pub valid_from: i64,
     pub updated_at: i64,
-    /// The first source, for the row's help line.
+    /// The first message source (else the first source), for the row's help line and tags.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceView>,
+    /// When the person edited it (the Edited tag): the item's edit date, else the date of
+    /// the first edit for memories edited before that was kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -202,7 +262,17 @@ fn view(
     scopes: &[(Scope, String)],
     it: &mem::Item,
 ) -> IpcResult<MemoryView> {
-    let source = mem::detail(conn, &it.id)?.and_then(|d| d.sources.first().map(SourceView::from));
+    let sources = mem::detail(conn, &it.id)?
+        .map(|d| d.sources)
+        .unwrap_or_default();
+    let first = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Message)
+        .or_else(|| sources.iter().find(|s| !edit_source(s)));
+    let source = first.map(|s| source_view(conn, s)).transpose()?;
+    let edited_at = it
+        .edited_at
+        .or_else(|| sources.iter().find(|s| edit_source(s)).map(|s| s.at));
     Ok(MemoryView {
         id: it.id.clone(),
         text: it.text.clone(),
@@ -218,6 +288,7 @@ fn view(
         valid_from: it.valid_from,
         updated_at: it.updated_at,
         source,
+        edited_at,
     })
 }
 
@@ -233,6 +304,7 @@ pub fn overview(state: &AppState) -> IpcResult<MemoryOverview> {
     Ok(MemoryOverview {
         enabled: s.enabled,
         remember_automatically: s.remember_automatically,
+        from_paid_models: crate::settings::load(&db)?.memory_from_paid_models,
         scopes: page_scopes(&db)?
             .into_iter()
             .map(|(k, label)| ScopeView {
@@ -308,7 +380,13 @@ pub fn why(state: &AppState, id: &str) -> IpcResult<WhyView> {
         .ok_or_else(|| IpcError::new("not_found", "That memory doesn't exist any more."))?;
     Ok(WhyView {
         memory: view(&db, &all, &d.item)?,
-        sources: d.sources.iter().map(SourceView::from).collect(),
+        // An edit is shown as the Edited tag, not as a source.
+        sources: d
+            .sources
+            .iter()
+            .filter(|s| !edit_source(s))
+            .map(|s| source_view(&db, s))
+            .collect::<IpcResult<_>>()?,
         versions: d
             .versions
             .iter()
@@ -338,9 +416,15 @@ pub fn set_settings(
     state: &AppState,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     {
         let db = state.db()?;
+        let mut app = crate::settings::load(&db)?;
+        if app.memory_from_paid_models != from_paid_models {
+            app.memory_from_paid_models = from_paid_models;
+            crate::settings::save(&db, &app)?;
+        }
         let old = mem::settings(&db, &Scope::Account)?;
         mem::set_settings(
             &db,
@@ -570,23 +654,10 @@ pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
         }
     }
     Ok(serde_json::json!({
-        "format": "demios.memories.v1",
+        "format": "almend.memories.v1",
         "items": items,
         "entities": entities,
     }))
-}
-
-/// The export holds the person's memories: readable by them only, where the system allows.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(path)?.write_all(bytes)
 }
 
 // ---- commands
@@ -601,9 +672,10 @@ pub async fn set_memory_settings(
     state: AppStateRef<'_>,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     blocking(&state, move |s| {
-        set_settings(s, enabled, remember_automatically)
+        set_settings(s, enabled, remember_automatically, from_paid_models)
     })
     .await
 }
@@ -684,33 +756,22 @@ pub async fn export_memories(
     window: tauri::Window,
     state: AppStateRef<'_>,
 ) -> IpcResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
     let json = blocking(&state, |s| export_json(s)).await?;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title("Export memories")
-        .set_file_name("almend-memories.json")
-        .add_filter("JSON", &["json"])
-        .set_parent(&window)
-        .save_file(move |picked| {
-            let _ = tx.send(picked);
-        });
-    let picked = rx.await.map_err(|_| {
-        IpcError::new(
-            "internal",
-            "The save dialog closed unexpectedly. Try again.",
-        )
-    })?;
-    let Some(path) = picked else {
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export memories",
+        "almend-memories.json",
+        "JSON",
+        &["json"],
+    )
+    .await?
+    else {
         return Ok(None);
     };
-    let path = path
-        .into_path()
-        .map_err(|_| IpcError::invalid("That isn't a place on this computer."))?;
     let text = serde_json::to_string_pretty(&json)
         .map_err(|_| IpcError::new("internal", "Couldn't write the export."))?;
-    write_private(&path, text.as_bytes()).map_err(|e| {
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
         tracing::warn!("memory export: {e}");
         IpcError::new(
             "io",
@@ -754,9 +815,111 @@ mod tests {
                 conversation_id: Some("c1".into()),
                 title: "Trip to Lisbon".into(),
                 at: 1,
+                quote: None,
             }],
             origins: Origins::new(),
         }
+    }
+
+    #[test]
+    fn why_gives_the_message_and_quote_and_says_when_the_message_is_gone() {
+        let (st, dir) = state();
+        let (kept, gone) = {
+            let db = st.db().unwrap();
+            let conv = dn_store::chat::create_conversation(&db, "Trip to Lisbon").unwrap();
+            let m = dn_store::chat::add_message(
+                &db,
+                conv.id,
+                dn_store::chat::NewMessage::user_text("I always fly from Hamburg."),
+            )
+            .unwrap();
+            let quoted = |ref_id: String| {
+                let mut s = suggestion("Flies from Hamburg");
+                s.sources[0].ref_id = ref_id;
+                s.sources[0].conversation_id = Some(conv.id.to_string());
+                s.sources[0].quote = Some(mem::Quote {
+                    text: "I always fly from Hamburg".into(),
+                    start: 0,
+                    end: 25,
+                });
+                mem::suggest(&db, s).unwrap()
+            };
+            (quoted(m.id.to_string()), quoted(Id::new().to_string()))
+        };
+        let w = why(&st, &kept.id).unwrap();
+        let s = &w.sources[0];
+        assert!(!s.gone);
+        assert_eq!(
+            s.message_id.as_deref(),
+            Some(kept_ref(&st, &kept.id).as_str())
+        );
+        assert_eq!(
+            s.quote.as_ref().map(|q| (q.text.as_str(), q.start, q.end)),
+            Some(("I always fly from Hamburg", 0, 25))
+        );
+        assert!(
+            w.memory
+                .source
+                .as_ref()
+                .is_some_and(|s| !s.gone && s.quote.is_some())
+        );
+        // A message Regenerate removed: Source gone, on Why and on the row.
+        let w = why(&st, &gone.id).unwrap();
+        assert!(w.sources[0].gone);
+        assert!(w.memory.source.as_ref().is_some_and(|s| s.gone));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn kept_ref(st: &AppState, id: &str) -> String {
+        let db = st.db().unwrap();
+        mem::detail(&db, id).unwrap().unwrap().sources[0]
+            .ref_id
+            .clone()
+    }
+
+    #[test]
+    fn an_edited_memory_shows_when_and_its_edit_isnt_listed_as_a_source() {
+        let (st, dir) = state();
+        let it = {
+            let db = st.db().unwrap();
+            mem::suggest(&db, suggestion("Flies from Hamburg")).unwrap()
+        };
+        assert_eq!(why(&st, &it.id).unwrap().memory.edited_at, None);
+        let e = edit(&st, &it.id, input("Flies from Bremen", "account")).unwrap();
+        assert!(e.edited_at.is_some());
+        let w = why(&st, &it.id).unwrap();
+        assert_eq!(w.memory.edited_at, e.edited_at);
+        assert!(
+            w.sources.iter().all(|s| s.kind == SourceKind::Message),
+            "{:?}",
+            w.sources
+        );
+        // Edited before the date was kept: the first edit's source gives it.
+        {
+            let db = st.db().unwrap();
+            db.execute(
+                "UPDATE memory_items SET edited_at = NULL WHERE id = ?1",
+                [&it.id],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE memory_sources SET at = 42 WHERE item_id = ?1 AND kind = 'settings'",
+                [&it.id],
+            )
+            .unwrap();
+        }
+        assert_eq!(why(&st, &it.id).unwrap().memory.edited_at, Some(42));
+        let listed = list(&st, &MemoryFilter::default()).unwrap();
+        assert_eq!(
+            listed
+                .items
+                .iter()
+                .find(|m| m.id == it.id)
+                .unwrap()
+                .edited_at,
+            Some(42)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -822,7 +985,7 @@ mod tests {
         assert!(restore(&st, token).is_err(), "once");
         assert_eq!(list(&st, &MemoryFilter::default()).unwrap().total, 2);
 
-        set_settings(&st, false, false).unwrap();
+        set_settings(&st, false, false, false).unwrap();
         assert_eq!(
             add(&st, input("x", "account")).unwrap_err().code,
             "memory_off"

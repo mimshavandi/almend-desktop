@@ -27,6 +27,10 @@ The model file doesn't say how to write a chat prompt for it, so Almend can't us
 
 Provider keys are stored in your system keychain. macOS may ask whether Almend can use it. Allow it, or the app can't read your saved keys.
 
+## "Almend can't open your data"
+
+Almend's key for your encrypted data isn't in your keychain, or doesn't open it. This happens after a reinstall, a new user account or a restored backup. Nothing was changed. If the window has a **Recovery key** box, type your recovery key there and choose **Open my data**. See [Encrypted data](encrypted-data.md#when-almend-cant-open-your-data).
+
 ## A tool call is stuck on "Did this go through?"
 
 See ["Did this go through?"](tools-and-approvals.md#did-this-go-through).

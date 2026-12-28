@@ -104,6 +104,7 @@ mod tests {
 
     fn req(text: &str) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: "local:test".parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, text)],
             tools: vec![],

@@ -1,10 +1,11 @@
-import { FolderInput, FolderOpen, Plus, RefreshCw } from "lucide-react";
+import { FileArchive, FolderInput, FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type PickedSkill, type SkillInfo, type SkillsOverview } from "../ipc/types";
+import { errorMessage, type SkillInfo, type SkillRefusal, type SkillReview, type SkillsOverview } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, SearchField, Skeleton } from "./primitives";
+import { SkillRefusalDialog, SkillReviewDialog } from "./SkillImport";
 import { useToast } from "./toast";
 
 /**
@@ -18,7 +19,11 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
   const [error, setError] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [query, setQuery] = useState("");
-  const [replacing, setReplacing] = useState<PickedSkill | null>(null);
+  const [reviewing, setReviewing] = useState<SkillReview | null>(null);
+  const [refused, setRefused] = useState<SkillRefusal | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [source, setSource] = useState<"folder" | "zip">("folder");
+  const [replacing, setReplacing] = useState(false);
   const [replaceName, setReplaceName] = useState("");
   const [importing, setImporting] = useState(false);
   const addRef = useRef<HTMLElement | null>(null);
@@ -75,33 +80,54 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
     );
   };
 
-  // The app holds the pick; the page never names a path.
-  const importFolder = async () => {
+  // The app holds the pick; the page never names a path. Choosing a folder checks it and shows
+  // the review (or why it can't be imported); nothing is saved until Add skill.
+  const importFrom = async (kind: "folder" | "zip") => {
     if (importing) return;
     setImporting(true);
     try {
-      const picked = await api.pickSkillFolder();
+      const picked = await (kind === "zip" ? api.pickSkillZip() : api.pickSkillFolder());
       if (picked === null) return;
-      if (picked.exists) {
-        setReplaceName(picked.name);
-        setReplacing(picked);
-        return;
-      }
-      try {
-        const r = await api.importPickedSkill(false);
-        imported(r.name, r.overview);
-      } catch (e) {
-        // A skill of that name appeared since the pick: ask about replacing it. The app kept
-        // the pick for that question; Cancel releases it.
-        if (typeof e === "object" && e !== null && (e as { code?: string }).code === "exists") {
-          setReplaceName(picked.name);
-          setReplacing(picked);
-          return;
-        }
-        throw e;
-      }
+      setSource(kind);
+      if (picked.status === "refused") setRefused(picked.refusal);
+      else setReviewing(picked.review);
     } finally {
       setImporting(false);
+    }
+  };
+
+  const cancelReview = () => {
+    setReviewing(null);
+    void api.cancelSkillImport().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+  };
+
+  // Add skill in the review. A skill of the same name asks first (Replace dialog); the app
+  // says so with the "exists" code and keeps the pick for the answer.
+  const addSkill = async () => {
+    if (reviewing === null) return;
+    if (reviewing.exists) {
+      // The person already has one: ask before replacing it, without a call that would only say so.
+      setReplaceName(reviewing.name);
+      setReviewing(null);
+      setReplacing(true);
+      return;
+    }
+    setAdding(true);
+    try {
+      const r = await api.importPickedSkill(false);
+      setReviewing(null);
+      imported(r.name, r.overview);
+    } catch (e) {
+      if (typeof e === "object" && e !== null && (e as { code?: string }).code === "exists") {
+        setReplaceName(reviewing.name);
+        setReviewing(null);
+        setReplacing(true);
+      } else {
+        setReviewing(null);
+        toast({ tone: "error", title: errorMessage(e) });
+      }
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -109,11 +135,11 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
     setReplaceBusy(true);
     try {
       const r = await api.importPickedSkill(true);
-      setReplacing(null);
+      setReplacing(false);
       imported(r.name, r.overview);
     } catch (e) {
       // The app has used up the pick; the question is over, so say why and close it.
-      setReplacing(null);
+      setReplacing(false);
       toast({ tone: "error", title: `Couldn't replace the skill. ${errorMessage(e)}` });
     } finally {
       setReplaceBusy(false);
@@ -150,7 +176,8 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
           triggerRef={addRef}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={[
-            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: importFolder },
+            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: () => importFrom("folder") },
+            { kind: "item", label: "Import a skill .zip file…", icon: <FileArchive {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: () => importFrom("zip") },
             { kind: "item", label: "Open skills folder", icon: <FolderOpen {...ICON} aria-hidden="true" />, failure: "Couldn't open the folder", run: openFolder },
             {
               kind: "item",
@@ -230,10 +257,10 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
         </>
       )}
       <ConfirmDialog
-        open={replacing !== null}
+        open={replacing}
         onOpenChange={(o) => {
           if (!o && !replaceBusy) {
-            setReplacing(null);
+            setReplacing(false);
             void api.cancelSkillImport().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
           }
         }}
@@ -248,6 +275,23 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
           files are checked the same way as any skill.
         </p>
       </ConfirmDialog>
+      <SkillReviewDialog
+        review={reviewing}
+        source={source === "zip" ? "From a .zip file on this computer" : "From a folder on this computer"}
+        busy={adding}
+        onAdd={() => void addSkill()}
+        onCancel={cancelReview}
+        returnFocusTo={addRef}
+      />
+      <SkillRefusalDialog
+        refusal={refused}
+        onClose={() => setRefused(null)}
+        onChooseAnother={() => {
+          setRefused(null);
+          void importFrom(source);
+        }}
+        returnFocusTo={addRef}
+      />
     </section>
   );
 }
