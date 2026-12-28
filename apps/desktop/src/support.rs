@@ -150,6 +150,7 @@ mod tests {
             redacted: false,
             web_citations: vec![],
             search_suggestions: None,
+            versions: None,
         };
         use dn_core::chat::Role;
         assert_eq!(

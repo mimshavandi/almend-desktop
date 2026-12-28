@@ -15,12 +15,16 @@ pub struct McpServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub transport: McpTransport,
-    /// Per-request timeout (list/call). Default 60 s.
+    /// Per-request timeout (list/call): the most one call may take. Default 2 minutes.
     #[serde(default = "default_request_timeout_ms")]
     pub request_timeout_ms: u64,
     /// Connect + initialize timeout. Default 30 s.
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
+    /// The most memory a local server (with the programs it starts) may use, in MB; past it
+    /// the program is stopped. Default 1024. Only a local server has one.
+    #[serde(default = "default_memory_limit_mb")]
+    pub memory_limit_mb: u64,
     /// Whether tool annotations (`readOnlyHint`…) may seed a tier below `LowWrite`, i.e. let
     /// tools auto-run. `None` = default: untrusted, for stdio and HTTP servers alike (#567): a
     /// server the person added can still lie in `readOnlyHint`, so nothing it offers runs without
@@ -30,8 +34,15 @@ pub struct McpServerConfig {
 }
 
 fn default_request_timeout_ms() -> u64 {
-    60_000
+    120_000
 }
+pub const DEFAULT_MEMORY_LIMIT_MB: u64 = 1024;
+fn default_memory_limit_mb() -> u64 {
+    DEFAULT_MEMORY_LIMIT_MB
+}
+/// The most a person may set for a call (an hour) and for memory (64 GB).
+pub const MAX_REQUEST_TIMEOUT_MS: u64 = 3_600_000;
+pub const MAX_MEMORY_LIMIT_MB: u64 = 65_536;
 fn default_connect_timeout_ms() -> u64 {
     30_000
 }
@@ -183,6 +194,7 @@ impl McpServerConfig {
             },
             request_timeout_ms: default_request_timeout_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
+            memory_limit_mb: default_memory_limit_mb(),
             trust_annotations: None,
         }
     }
@@ -214,6 +226,7 @@ impl McpServerConfig {
             },
             request_timeout_ms: default_request_timeout_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
+            memory_limit_mb: default_memory_limit_mb(),
             trust_annotations: None,
         }
     }
@@ -243,6 +256,17 @@ impl McpServerConfig {
             return Err(err(format!(
                 "server id `{}` must match [a-z0-9_-]+",
                 self.id
+            )));
+        }
+        if self.request_timeout_ms == 0 || self.request_timeout_ms > MAX_REQUEST_TIMEOUT_MS {
+            return Err(err(format!(
+                "the time limit for a call must be between 1 ms and {} s",
+                MAX_REQUEST_TIMEOUT_MS / 1000
+            )));
+        }
+        if self.memory_limit_mb == 0 || self.memory_limit_mb > MAX_MEMORY_LIMIT_MB {
+            return Err(err(format!(
+                "the memory limit must be between 1 and {MAX_MEMORY_LIMIT_MB} MB"
             )));
         }
         let check_values = |values: &BTreeMap<String, ValueRef>| -> Result<(), ToolError> {

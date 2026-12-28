@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-versions"
+description = "Enables the chat_versions command without any pre-configured scope."
+commands.allow = ["chat_versions"]
+
+[[permission]]
+identifier = "deny-chat-versions"
+description = "Denies the chat_versions command without any pre-configured scope."
+commands.deny = ["chat_versions"]

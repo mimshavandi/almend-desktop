@@ -5,4 +5,4 @@
  * model declares it in the tool call; the app never reads it from the artifact's code. Later
  * rollout steps add `network:<host>`.
  */
-export type ArtifactCapability = "storage" | "model" | "files.open" | "files.save";
+export type ArtifactCapability = "storage" | "model" | "files.open" | "files.save" | "network";

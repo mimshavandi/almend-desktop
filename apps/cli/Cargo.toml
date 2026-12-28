@@ -22,16 +22,18 @@ vulkan = ["dn-inference/vulkan"]
 [dependencies]
 dn-core.workspace = true
 dn-agent.workspace = true
-dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
+dn-blocks.workspace = true
+dn-modelcheck.workspace = true
+dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.2.0" }
 dn-runtime.workspace = true
 dn-data.workspace = true
-dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
+dn-tools = { path = "../../crates/dn-tools", version = "0.2.0" }
 tracing-subscriber.workspace = true
-dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
-dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
+dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.2.0" }
+dn-memory = { path = "../../crates/dn-memory", version = "0.2.0" }
 dn-inference = { workspace = true, features = ["llamacpp"] }
 dn-models.workspace = true
-dn-setup-eval = { path = "../../crates/dn-setup-eval", version = "0.1.0" }
+dn-setup-eval = { path = "../../crates/dn-setup-eval", version = "0.2.0" }
 dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true
@@ -45,8 +47,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "ti
 sysinfo.workspace = true
 sha2.workspace = true
 url = "2"
-
-[dev-dependencies]
 futures-core.workspace = true
 
 [lints]

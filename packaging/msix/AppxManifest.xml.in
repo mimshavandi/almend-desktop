@@ -39,7 +39,7 @@
   <Applications>
     <!-- A Win32 desktop app (Tauri with WebView2), packaged with the desktop bridge. -->
     <Application
-      Id="DemiosDesktop"
+      Id="AlmendDesktop"
       Executable="{{EXECUTABLE}}"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
@@ -55,7 +55,7 @@
              build never registers it itself, so the package has to. -->
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="almend">
-            <uap:DisplayName>Demios link</uap:DisplayName>
+            <uap:DisplayName>Almend link</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
       </Extensions>

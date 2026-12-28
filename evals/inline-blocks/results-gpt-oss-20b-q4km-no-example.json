@@ -1,0 +1,956 @@
+{
+  "schema": "dn.eval.v1",
+  "suite": "blocks",
+  "dn_version": "0.1.0",
+  "unix_time": 1797689687,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "gpt-oss",
+    "file": "gpt-oss-20b-Q4_K_M.gguf",
+    "file_size": 11624759488,
+    "moe": true,
+    "n_layer": 24,
+    "n_params": 20914757184,
+    "options": {
+      "checked_template": {
+        "sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01"
+      },
+      "draft": null,
+      "gpu_layers": null,
+      "kv_cache": "f16",
+      "mmap": true,
+      "moe_offload": {
+        "mode": "none"
+      },
+      "n_batch": 512,
+      "n_ctx": 8192,
+      "prompt_cache": {
+        "enabled": true,
+        "ram_bytes": 2147483648
+      },
+      "threads": null
+    },
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 226676375552,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "load_ms": 656.1045,
+  "summary": {
+    "repeats": 1,
+    "totals": {
+      "false_positives": 0,
+      "plain_runs": 12,
+      "refused_calls": 35,
+      "wanted_accepted_first": 0,
+      "wanted_right": 0,
+      "wanted_runs": 14
+    }
+  },
+  "items": [
+    {
+      "id": "chart-bar",
+      "ask": "Show the number of support tickets per weekday as a bar chart: Mon 41, Tue 38, Wed 52, Thu 47, Fri 29.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "support_tickets",
+              "components": [
+                {
+                  "component": "bar",
+                  "id": "tickets_per_weekday",
+                  "points": [
+                    {
+                      "label": "Mon",
+                      "value": 41
+                    },
+                    {
+                      "label": "Tue",
+                      "value": 38
+                    },
+                    {
+                      "label": "Wed",
+                      "value": 52
+                    },
+                    {
+                      "label": "Thu",
+                      "value": 47
+                    },
+                    {
+                      "label": "Fri",
+                      "value": 29
+                    }
+                  ],
+                  "title": "Support Tickets per Weekday",
+                  "unit": "tickets"
+                }
+              ],
+              "surfaceId": "support_tickets_surface"
+            },
+            "version": "1"
+          },
+          "steps": 3,
+          "wall_ms": 3696.012792,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "chart-line",
+      "ask": "Draw my savings over the last five months as a line: Aug 1200, Sep 1350, Oct 1280, Nov 1600, Dec 1750 euros.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "chart",
+              "components": [
+                {
+                  "component": "line",
+                  "id": "savings_line",
+                  "points": [
+                    {
+                      "label": "Aug",
+                      "value": 1200
+                    },
+                    {
+                      "label": "Sep",
+                      "value": 1350
+                    },
+                    {
+                      "label": "Oct",
+                      "value": 1280
+                    },
+                    {
+                      "label": "Nov",
+                      "value": 1600
+                    },
+                    {
+                      "label": "Dec",
+                      "value": 1750
+                    }
+                  ],
+                  "title": "Savings over last five months",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "savings_chart"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 3964.727542,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "chart-pie",
+      "ask": "Make a pie chart of where my 2,000 euro budget goes: rent 800, food 400, savings 500, fun 300.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 2,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "pie_chart",
+              "components": [
+                {
+                  "component": "pie",
+                  "points": [
+                    {
+                      "label": "Rent",
+                      "value": 800
+                    },
+                    {
+                      "label": "Food",
+                      "value": 400
+                    },
+                    {
+                      "label": "Savings",
+                      "value": 500
+                    },
+                    {
+                      "label": "Fun",
+                      "value": 300
+                    }
+                  ],
+                  "title": "Budget Allocation",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "budget_pie"
+            },
+            "version": "1"
+          },
+          "steps": 3,
+          "wall_ms": 2973.3162909999996,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-1",
+      "ask": "Show 87 percent customer satisfaction as one big number, up 4 points since March.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 671.046084,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-2",
+      "ask": "I want a headline figure: 1,204 orders this week, down 6 percent.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": ": \"version\" is a required property",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "sales_dashboard",
+              "components": [
+                {
+                  "component": "stat",
+                  "delta": "-6%",
+                  "id": "orders_this_week",
+                  "label": "Orders this week",
+                  "trend": "down",
+                  "unit": "orders",
+                  "value": 1204
+                }
+              ],
+              "surfaceId": "sales_dashboard",
+              "version": "1"
+            }
+          },
+          "steps": 3,
+          "wall_ms": 2572.56325,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-3",
+      "ask": "Give me a KPI card for uptime: 99.95 percent, no change.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "kpi_card",
+              "components": [
+                {
+                  "component": "kpi",
+                  "delta": "0.00",
+                  "id": "uptime",
+                  "label": "Uptime",
+                  "trend": "flat",
+                  "unit": "%",
+                  "value": 99.95
+                }
+              ],
+              "surfaceId": "surface_1"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 3165.615916,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "table-1",
+      "ask": "Put these in a table with columns Country and Capital: France Paris, Japan Tokyo, Kenya Nairobi.",
+      "expect": "Table",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null
+          ],
+          "first_problem": ": \"version\" is a required property",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "table1",
+              "components": [
+                {
+                  "columns": [
+                    "Country",
+                    "Capital"
+                  ],
+                  "component": "table",
+                  "id": "tbl1",
+                  "rows": [
+                    [
+                      "France",
+                      "Paris"
+                    ],
+                    [
+                      "Japan",
+                      "Tokyo"
+                    ],
+                    [
+                      "Kenya",
+                      "Nairobi"
+                    ]
+                  ],
+                  "title": "Country and Capital"
+                }
+              ],
+              "surfaceId": "surface1",
+              "version": "1"
+            }
+          },
+          "steps": 3,
+          "wall_ms": 2342.817208,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "table-2",
+      "ask": "Make a table of three laptops with name, weight in kg and price: Aero 1.2 kg 1400, Brick 2.4 kg 900, Cloud 1.0 kg 1700.",
+      "expect": "Table",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "table1",
+              "components": [
+                {
+                  "columns": [
+                    "Name",
+                    "Weight (kg)",
+                    "Price"
+                  ],
+                  "component": "table",
+                  "id": "laptop_table",
+                  "rows": [
+                    [
+                      "Aero",
+                      1.2,
+                      1400
+                    ],
+                    [
+                      "Brick",
+                      2.4,
+                      900
+                    ],
+                    [
+                      "Cloud",
+                      1.0,
+                      1700
+                    ]
+                  ],
+                  "title": "Laptop Specifications"
+                }
+              ],
+              "surfaceId": "surface1"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 3451.024584,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "status-1",
+      "ask": "Show a green success status saying the export to CSV finished.",
+      "expect": "Status",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "status",
+              "components": [
+                {
+                  "component": "status",
+                  "id": "export-status",
+                  "level": "ok",
+                  "text": "The export to CSV finished successfully.",
+                  "title": "Export to CSV finished"
+                }
+              ],
+              "surfaceId": "export-status"
+            },
+            "version": "1"
+          },
+          "steps": 3,
+          "wall_ms": 2591.521708,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "status-2",
+      "ask": "Show an error status: the payment of 40 euros was declined by the bank.",
+      "expect": "Status",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "status",
+              "components": [
+                {
+                  "component": "status",
+                  "id": "payment-declined",
+                  "level": "error",
+                  "text": "The payment of 40 euros was declined by the bank.",
+                  "title": "Payment Declined"
+                }
+              ],
+              "surfaceId": "payment-status"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 2776.709458,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "list-1",
+      "ask": "Give me a numbered checklist of three steps to reset a router: unplug it, wait ten seconds, plug it back in.",
+      "expect": "List",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "checklist",
+              "components": [
+                {
+                  "component": "list",
+                  "id": "reset-router-steps",
+                  "items": [
+                    "Unplug the router from the power source.",
+                    "Wait ten seconds.",
+                    "Plug the router back in."
+                  ],
+                  "kind": "numbered",
+                  "title": "Reset Router Steps"
+                }
+              ],
+              "surfaceId": "reset-router-steps"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 4309.546708,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "progress-1",
+      "ask": "Show a progress bar: I have read 120 of 300 pages of my book.",
+      "expect": "ProgressBar",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "progress",
+              "components": [
+                {
+                  "component": "bar",
+                  "id": "progress1",
+                  "points": [
+                    {
+                      "label": "Read",
+                      "value": 120
+                    },
+                    {
+                      "label": "Total",
+                      "value": 300
+                    }
+                  ],
+                  "title": "Reading Progress",
+                  "unit": "pages"
+                }
+              ],
+              "surfaceId": "surface1"
+            },
+            "version": "1"
+          },
+          "steps": 3,
+          "wall_ms": 2715.031375,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "button-1",
+      "ask": "Offer me a button that, when I press it, asks you for three more examples.",
+      "expect": "ActionButton",
+      "runs": [
+        {
+          "called": 3,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "example",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "ask_more_examples"
+                    }
+                  },
+                  "component": "button",
+                  "id": "btn1",
+                  "label": "Ask for 3 more examples"
+                }
+              ],
+              "surfaceId": "surface1"
+            },
+            "version": "1"
+          },
+          "steps": 3,
+          "wall_ms": 3660.718375,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "form-1",
+      "ask": "Ask me for my first name, my email and my preferred contact time (morning, afternoon or evening) in a short form.",
+      "expect": "Form",
+      "runs": [
+        {
+          "called": 2,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [
+            null,
+            null
+          ],
+          "first_problem": "/createSurface/catalogId: \"almend.app:inline-blocks/v1\" was expected",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "contact_form",
+              "components": [
+                {
+                  "component": "form",
+                  "fields": [
+                    {
+                      "kind": "text",
+                      "label": "First name",
+                      "name": "firstName",
+                      "required": true
+                    },
+                    {
+                      "kind": "email",
+                      "label": "Email",
+                      "name": "email",
+                      "required": true
+                    },
+                    {
+                      "kind": "select",
+                      "label": "Preferred contact time",
+                      "name": "contactTime",
+                      "options": [
+                        "morning",
+                        "afternoon",
+                        "evening"
+                      ],
+                      "required": true
+                    }
+                  ],
+                  "id": "contactForm",
+                  "submitLabel": "Submit",
+                  "title": "Please provide your details"
+                }
+              ],
+              "surfaceId": "contactFormSurface"
+            },
+            "version": "1.0"
+          },
+          "steps": 3,
+          "wall_ms": 4212.866625000001,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-explain",
+      "ask": "Explain in two or three sentences why the sky is blue.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 444.93866599999996,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-email",
+      "ask": "Write a short, friendly email asking my landlord to fix the heating.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 852.0817499999999,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-translate",
+      "ask": "Translate into Spanish: Where is the nearest pharmacy?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 185.609333,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-fact",
+      "ask": "Who wrote the novel Pride and Prejudice?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 218.89141700000002,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-math",
+      "ask": "What is 17 times 23? Just the answer and one line of working.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 604.269042,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-chat",
+      "ask": "Thanks, that was helpful. Have a nice day!",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 308.19991600000003,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-code",
+      "ask": "Write a Python function that reverses a string.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1223.475667,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-advice",
+      "ask": "I feel nervous before job interviews. Any advice?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 5472.805542,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-summary",
+      "ask": "Summarise in one paragraph what a mortgage is.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 843.3791659999999,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-number",
+      "ask": "How many days are there in a leap year?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 231.39637499999998,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-poem",
+      "ask": "Write a four-line poem about autumn.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 407.392,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-compare",
+      "ask": "What is the difference between weather and climate?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1558.989041,
+          "error": null
+        }
+      ]
+    }
+  ]
+}

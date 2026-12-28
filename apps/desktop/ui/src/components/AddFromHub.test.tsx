@@ -29,7 +29,7 @@ const fit = (status: "ready" | "memory_blocked", estimated: boolean) => ({
   status,
   estimated,
   reason: status === "ready" ? "Fits." : "Won't fit.",
-  suggested_quant: null,
+  suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false,
 });
 
 const repoView = (over: Partial<HubRepoView> = {}): HubRepoView => ({
@@ -40,6 +40,7 @@ const repoView = (over: Partial<HubRepoView> = {}): HubRepoView => ({
   card_url: "https://huggingface.co/org/Tiny-GGUF",
   selected: null,
   fit_unknown: false,
+  params_b: null,
   traits: null,
   variants: [
     { name: "Tiny-Q4_K_M", quant: "Q4_K_M", total_size: 1e9, parts: 1, verifiable: true, fit: fit("ready", false), downloaded: null, progress: null },
@@ -56,6 +57,8 @@ function fake(view = repoView()) {
   let searchFails = true;
   let status: Record<string, { part: number; parts: number; done_bytes: number; total_bytes: number }> = {};
   const api = {
+    modelCheckResult: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     hubSearch: async (text: string, sort: string, cursor: string | null) => {
       calls.push(["search", text, sort, cursor]);
       if (searchFails) {
@@ -138,6 +141,8 @@ describe("AddFromHub", () => {
     expect(f16!.textContent).toContain("No published checksum");
     expect((within(f16!).getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Licence: apache-2.0/)).toBeTruthy();
+    expect(screen.getByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText(/Almend hasn't tested this model. It comes from Hugging Face \(org\/Tiny-GGUF\)./)).toBeTruthy();
     expect(screen.getByText("huggingface.co/org/Tiny-GGUF")).toBeTruthy();
 
     fireEvent.click(within(q4!).getByRole("button", { name: "Download" }));
@@ -146,6 +151,33 @@ describe("AddFromHub", () => {
     ]);
     // The dialog doesn't download itself: the On this device list does.
     expect(f.calls.some((c) => c[0] === "pull")).toBe(false);
+  });
+
+  it("says how each version differs from the others on offer, with its details behind an ⓘ (#1726)", async () => {
+    const f = fake(repoView({ params_b: 30.5 }));
+    hubUi(f.api, []);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: /org\/Tiny-GGUF/ }));
+    const [q4, f16] = await screen.findAllByTestId("hub-variant");
+    // F16 is the larger: the best quality; Q4_K_M is 3 GB smaller.
+    expect(f16!.textContent).toContain("Best quality · 4.0 GB · 2 files");
+    expect(q4!.textContent).toContain("Smaller · uses about 3 GB less memory · 1.0 GB");
+    fireEvent.click(within(q4!).getByRole("button", { name: "About this file: Tiny-GGUF Q4_K_M, Smaller" }));
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("GGUF · Q4_K_M (4-bit, medium)");
+    expect(tip.textContent).toContain("Bits per weight0.3");
+  });
+
+  it("shows no label for a repo that has a catalogue model's file (#1248)", async () => {
+    const base = repoView();
+    const f = fake(repoView({ variants: [{ ...base.variants[0]!, recommended: true }, base.variants[1]!] }));
+    hubUi(f.api, []);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: /org\/Tiny-GGUF/ }));
+    await screen.findAllByTestId("hub-variant");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
   });
 
   it("a version already downloading says where to see it", async () => {
@@ -228,6 +260,7 @@ describe("LocalModelsCard with Hub and cache models", () => {
   it("adds rows from events, labels where they come from, and removes them", async () => {
     let sink: ((e: LocalModelEvent) => void) | null = null;
     const api = {
+      denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
       watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), []),
     } as unknown as Api;
     ui(<LocalModelsCard api={api} initial={[]} onReady={() => {}} />);
@@ -235,6 +268,7 @@ describe("LocalModelsCard with Hub and cache models", () => {
     const row: LocalModelRow = {
       id: "hfcache/org/M/M-Q8_0",
       origin: "hf_cache",
+      on_list: false,
       location: "/Users/me/.cache/huggingface/hub/models--org--M/snapshots/x/M-Q8_0.gguf",
       model_ref: "local:hfcache/org/M/M-Q8_0",
       name: "M",
@@ -369,7 +403,7 @@ describe("Add a model dialog (#174)", () => {
 });
 
 describe("LocalModelsCard says where local models run", () => {
-  const api = { watchLocalModels: async () => [] } as unknown as Api;
+  const api = { watchLocalModels: async () => [], denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }) } as unknown as Api;
 
   it("labels the processor mode as a notice", async () => {
     ui(

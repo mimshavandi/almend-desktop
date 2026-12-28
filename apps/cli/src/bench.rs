@@ -197,6 +197,7 @@ async fn chat_once(
 ) -> Result<ChatRun, String> {
     let t0 = Instant::now();
     let mut s = model.chat(ChatRequest {
+        thinking: None,
         model: model_ref.clone(),
         messages: vec![ChatMessage::text(Role::User, chat_prompt(n_prompt, run))],
         tools: vec![],
@@ -220,7 +221,9 @@ async fn chat_once(
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::WebSearchRan
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     let end = Instant::now();

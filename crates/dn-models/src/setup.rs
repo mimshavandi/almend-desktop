@@ -11,7 +11,7 @@ use crate::compute::Compute;
 use crate::fit::{self, Machine, MemoryKind, ModelFootprint};
 use dn_core::model::{Capability, FitStatus};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The free disk couldn't be read. Its text is the fixed line the screen shows (ADR-0029 §9);
 /// the cause is in [`DiskError::log_detail`], which is for logs only: it can hold a home folder
@@ -43,25 +43,9 @@ pub fn free_disk(dir: &Path) -> Result<u64, DiskError> {
         detail: format!("{}: {e}", existing.display()),
     })?;
     let real = crate::download::strip_verbatim(real);
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mounts: Vec<(PathBuf, u64)> = disks
-        .list()
-        .iter()
-        .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
-        .collect();
-    free_on(&real, &mounts).ok_or_else(|| DiskError {
+    crate::download::volume_free(&real).ok_or_else(|| DiskError {
         detail: format!("no disk holds {}", real.display()),
     })
-}
-
-/// The free bytes of the disk `dir` is on: of the mounts that hold it, the one with the
-/// longest mount point (a disk mounted inside another wins for what is on it).
-fn free_on(dir: &Path, mounts: &[(PathBuf, u64)]) -> Option<u64> {
-    mounts
-        .iter()
-        .filter(|(m, _)| dir.starts_with(m))
-        .max_by_key(|(m, _)| m.as_os_str().len())
-        .map(|(_, free)| *free)
 }
 
 /// The free-disk reading in a report: a number, or that it couldn't be read. The cause is
@@ -157,7 +141,9 @@ fn smallest_chat_fit(machine: &Machine, catalog: &Catalog) -> Option<fit::FitRep
 mod tests {
     use super::*;
     use crate::compute::CpuReason;
+    use crate::download::free_on;
     use fit::GIB;
+    use std::path::PathBuf;
 
     fn report(m: Machine, disk: Disk) -> SetupReport {
         let c = Compute::Cpu {

@@ -74,6 +74,7 @@ pub trait Searcher: Send + Sync {
     fn run<'a>(
         &'a self,
         conversation: Id,
+        incognito: bool,
         server: &'a str,
         tool: &'a str,
         arguments: Value,
@@ -102,6 +103,7 @@ impl Searcher for dn_tools::Executor {
     fn run<'a>(
         &'a self,
         conversation: Id,
+        incognito: bool,
         server: &'a str,
         tool: &'a str,
         arguments: Value,
@@ -123,7 +125,8 @@ impl Searcher for dn_tools::Executor {
                 name: cap.spec.id,
                 arguments,
             };
-            let ctx = dn_tools::CallContext::new(Some(conversation.to_string()), Id::new());
+            let mut ctx = dn_tools::CallContext::new(Some(conversation.to_string()), Id::new());
+            ctx.incognito = incognito;
             Ok(self.execute(&ctx, &call).await?.output)
         })
     }
@@ -296,9 +299,16 @@ async fn run_plan(
         let stamp = dn_store::retention::stamp(&db, &plan.hint.origin)?;
         Origins::one(plan.hint.origin.clone(), stamp)
     };
+    // A chat that can't be read counts as incognito: nothing kept is the safe side.
+    let incognito = {
+        let db = state.db()?;
+        dn_store::chat::get_conversation(&db, plan.hint.conversation_id)
+            .map_or(true, |c| c.incognito)
+    };
     let out = searcher
         .run(
             plan.hint.conversation_id,
+            incognito,
             plan.server,
             plan.tool,
             plan.arguments.clone(),
@@ -629,6 +639,7 @@ mod tests {
         fn run<'a>(
             &'a self,
             _: Id,
+            _: bool,
             _: &'a str,
             _: &'a str,
             arguments: Value,

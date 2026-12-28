@@ -1,6 +1,6 @@
 # ADR-0030: Almend as an Open Model Link host: other apps use the person's own models, with consent per app
 
-**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
+**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
 
 This is a design. No product code changes with it. The owner decided O1 on 2026-12-17 and O2 to O4 on 2026-12-18, each as recommended, and accepted the ADR on 2026-12-18. The screens in §7 go to the Design System for review before any code.
 

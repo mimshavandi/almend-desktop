@@ -48,6 +48,7 @@ fn capability_key(c: ArtifactCapability) -> &'static str {
         ArtifactCapability::Model => "model",
         ArtifactCapability::FilesOpen => "files.open",
         ArtifactCapability::FilesSave => "files.save",
+        ArtifactCapability::Network => "network",
     }
 }
 
@@ -57,6 +58,7 @@ fn parse_capability(s: &str) -> Result<ArtifactCapability> {
         "model" => Ok(ArtifactCapability::Model),
         "files.open" => Ok(ArtifactCapability::FilesOpen),
         "files.save" => Ok(ArtifactCapability::FilesSave),
+        "network" => Ok(ArtifactCapability::Network),
         other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
     }
 }
@@ -74,7 +76,7 @@ impl<'c> ArtifactData<'c> {
     fn ensure_exists(&self, id: Id) -> Result<()> {
         self.conn
             .query_row(
-                "SELECT 1 FROM artifact_artifacts WHERE id = ?1",
+                "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND deleted_at IS NULL",
                 [id.to_string()],
                 |_| Ok(()),
             )
@@ -120,6 +122,21 @@ impl<'c> ArtifactData<'c> {
             )
             .optional()?
             .unwrap_or(false))
+    }
+
+    /// Whether the person has yet to answer for `capability`: no answer was given, or a version
+    /// the model wrote paused it and "Keep its permissions?" is open. A call that finds this
+    /// waits for the answer; a "no" is not this.
+    pub fn is_undecided(&self, id: Id, capability: ArtifactCapability) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT paused FROM artifact_grants WHERE artifact_id = ?1 AND capability = ?2",
+                params![id.to_string(), capability_key(capability)],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(true))
     }
 
     /// Record the person's answer (Allow, Don't allow, Turn off, or Undo).
@@ -662,9 +679,15 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        // The backfill is the migration before the model-use table, the paused flag and the images.
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 3];
-        for m in &all[..all.len() - 1] {
+        // The backfill is the migration before the model-use table, the paused flag, the images, the
+        // sites, the design column and the library's delete column. The last two are applied too:
+        // creating a version needs them.
+        let migrations = crate::store::migrations();
+        let all = &migrations[..migrations.len() - 6];
+        for m in all[..all.len() - 1]
+            .iter()
+            .chain(&migrations[migrations.len() - 2..])
+        {
             c.execute_batch(m).unwrap();
         }
         let id = artifact(&c, Id::new(), &[]);

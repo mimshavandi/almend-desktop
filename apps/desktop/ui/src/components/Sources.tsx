@@ -1,8 +1,9 @@
-// What an answer in a project chat was given from the project's files (#116, knowledge.rs).
+// What an answer was given from the project's files and the chat's attached documents (#116,
+// knowledge.rs).
 // The sources come from the retrieval itself, recorded when the turn started, not from what
 // the model wrote, so a citation can't be invented. Shown under the answer: the file and line
-// range of each excerpt, and, when no embedding model is installed, that the search was
-// keyword-only and how to get better results (the reduced mode is labelled, never silent).
+// range of each excerpt, and, when the search model isn't downloaded, that the project's files
+// weren't searched and where to get it (no keyword stand-in, #1667).
 
 import { useCallback, useEffect, useState } from "react";
 import type { Id, KnowledgeStatus, MessageSources } from "../ipc/types";
@@ -21,8 +22,7 @@ export function configureSources(load: Loader, status?: StatusLoader): void {
   statusLoader = status ?? null;
 }
 
-export const KEYWORD_ONLY =
-  "Keyword search. Add the embedding model in Settings › Models for better results.";
+export const KEYWORD_ONLY = "The project's files weren't searched: project search needs its search model. Download it from the project's Files.";
 
 type State =
   | { kind: "loading" }
@@ -34,7 +34,8 @@ export function Sources({ messageId }: { messageId: Id }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   // Keyword-only answers: whether the search model is on its way (download or embedding).
   const [progress, setProgress] = useState<string | null>(null);
-  const keyword = state.kind === "ready" && state.sources.mode === "keyword";
+  // The project's files weren't searched (no search model): said even when attached documents were read.
+  const keyword = state.kind === "ready" && state.sources.project_unsearched === true;
   useEffect(() => {
     if (!keyword || statusLoader === null) return;
     let live = true;
@@ -93,26 +94,42 @@ export function Sources({ messageId }: { messageId: Id }) {
         </div>
       );
     case "ready": {
-      const { citations, mode } = state.sources;
+      const { citations } = state.sources;
+      const leftOut = state.sources.documents_left_out ?? 0;
       return (
-        <section className="sources" aria-label="Sources from this project's files" data-testid="sources">
-          {citations.length === 0 ? (
+        <section className="sources" aria-label="Sources from the files" data-testid="sources">
+          {leftOut > 0 && (
+            <div data-testid="sources-left-out">
+              <InlineMessage tone="warning">
+                {leftOut === 1
+                  ? "A passage of your documents didn't fit in what this model can read at once, so the answer didn't see it."
+                  : `${leftOut} passages of your documents didn't fit in what this model can read at once, so the answer didn't see them.`}
+              </InlineMessage>
+            </div>
+          )}
+          {citations.length === 0 && (leftOut > 0 || keyword) ? null : citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
-              No passages in this project's files matched this question.
+              No passages in the files matched this question.
             </p>
           ) : (
             <ol className="sources-list">
               {citations.map((c) => (
                 <li key={c.label} data-testid="source">
-                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>{" "}
-                  <span className="sources-lines">
-                    {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
-                  </span>
+                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>
+                  {/* A document's lines are lines of its extracted text, not of the page: not shown. */}
+                  {c.document !== true && (
+                    <>
+                      {" "}
+                      <span className="sources-lines">
+                        {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
+                      </span>
+                    </>
+                  )}
                 </li>
               ))}
             </ol>
           )}
-          {mode === "keyword" && (
+          {keyword && (
             <p className="sources-mode" data-testid="sources-keyword-only">
               {progress ?? KEYWORD_ONLY}
             </p>

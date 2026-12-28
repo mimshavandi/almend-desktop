@@ -697,6 +697,24 @@ impl Sealed {
         Ok(())
     }
 
+    /// A message's parent is never itself, and is in the message's chat if the Node holds it.
+    fn check_parent(conn: &Connection, id: &str, parent: &str, chat: &str) -> Result<()> {
+        if parent == id {
+            return Err(SyncError::Protocol("a message can't follow itself"));
+        }
+        let parent_chat: Option<String> = conn
+            .query_row(
+                "SELECT parent FROM sync_node_records WHERE collection = 'message' AND id = ?1",
+                [parent],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if parent_chat.is_some_and(|p| p != chat) {
+            return Err(SyncError::Protocol("a parent in another chat"));
+        }
+        Ok(())
+    }
+
     fn ids_with_parent(conn: &Connection, collection: &str, parent: &str) -> Result<Vec<String>> {
         let mut stmt = conn.prepare(
             "SELECT id FROM sync_node_records WHERE collection = ?1 AND parent = ?2 ORDER BY id",
@@ -726,6 +744,31 @@ impl Collection for Sealed {
     }
     fn read(&self, conn: &Connection, id: &str) -> Result<Option<Map<String, Value>>> {
         self.get(conn, id)
+    }
+    fn accepts_new(
+        &self,
+        conn: &Connection,
+        id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        if !matches!(self.spec, Spec::Messages) {
+            return Ok(true);
+        }
+        // A record that doesn't parse fails in `write`, as before; only its parent is judged.
+        let Ok((row, _)) = checked::<MessageRow>(None, id, fields) else {
+            return Ok(true);
+        };
+        let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) else {
+            return Ok(true);
+        };
+        if sync_rows::canonical_id(parent).is_err() {
+            return Ok(false);
+        }
+        match Self::check_parent(conn, id, parent, &row.conversation_id) {
+            Ok(()) => Ok(true),
+            Err(SyncError::Protocol(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
     fn accepts_removal(
         &self,
@@ -788,6 +831,30 @@ impl Collection for Sealed {
                 // go, so a device that starts from the Node's copy gets none (ADR-0022).
                 if let Some(mut have) = self.get(conn, id)? {
                     let removal = written.iter().any(|w| w.field == records::REDACTED);
+                    let moved = written.iter().any(|w| w.field == records::PARENT);
+                    if moved && !removal {
+                        // A put-back moved it (dn-sync.md §6.3.1): only its parent changes.
+                        let parent = row
+                            .parent_id
+                            .as_deref()
+                            .filter(|p| !p.is_empty() && *p != id)
+                            .ok_or(SyncError::Protocol("a move needs a parent message"))?;
+                        sync_rows::canonical_id(parent).map_err(store_err)?;
+                        // It stays in its chat, under a parent of that chat if the Node holds
+                        // the parent; the chat it's filed under is the one held, never the
+                        // sender's.
+                        let chat = have
+                            .get("conversation_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .ok_or(SyncError::Protocol("a held message without its chat"))?;
+                        if chat != row.conversation_id {
+                            return Err(SyncError::Protocol("a move into another chat"));
+                        }
+                        Self::check_parent(conn, id, parent, &chat)?;
+                        have.insert(records::PARENT.into(), Value::String(parent.to_owned()));
+                        return self.put(conn, id, Some(&chat), &have, written);
+                    }
                     if !removal {
                         return Ok(());
                     }
@@ -810,6 +877,11 @@ impl Collection for Sealed {
                     }
                     // Sealed again either way, so the bookkeeping written with it still opens.
                     return self.put(conn, id, Some(&row.conversation_id), &have, written);
+                }
+                // A new message's stored parent: never itself, and in its chat if held here.
+                if let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) {
+                    sync_rows::canonical_id(parent).map_err(store_err)?;
+                    Self::check_parent(conn, id, parent, &row.conversation_id)?;
                 }
                 self.put(conn, id, Some(&row.conversation_id), &m, written)
             }
@@ -1285,6 +1357,197 @@ mod tests {
         assert_eq!(got["redacted_at"], 5);
     }
 
+    fn parent_of(conn: &rusqlite::Connection, id: dn_core::Id) -> Option<String> {
+        conn.query_row(
+            "SELECT parent_id FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The Node skips a new message whose parent is itself or held in another chat, rather
+    /// than failing the change.
+    #[test]
+    fn the_node_skips_a_new_message_with_a_bad_parent() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let col = node.records.collections()[MESSAGES];
+        let mut f = records::Messages
+            .read(&a.conn, &q.id.to_string())
+            .unwrap()
+            .unwrap();
+        let id = dn_core::Id::new().to_string();
+        f.insert("parent_id".into(), x.id.to_string().into());
+        assert!(!col.accepts_new(&node.conn, &id, &f).unwrap());
+        f.insert("parent_id".into(), id.clone().into());
+        assert!(!col.accepts_new(&node.conn, &id, &f).unwrap());
+        f.insert("parent_id".into(), q.id.to_string().into());
+        assert!(col.accepts_new(&node.conn, &id, &f).unwrap());
+    }
+
+    /// The Node doesn't move the clock floor: it writes no messages of its own, so the bound
+    /// on a new message's time never applies there. It applies changes (moves included) all the
+    /// same.
+    #[test]
+    fn the_node_applies_changes_with_no_clock_floor() {
+        let (mut a, node, key, members) = device_and_node();
+        a.conn
+            .execute("UPDATE store_message_versions SET versions_on = 1", [])
+            .unwrap();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let m = chat::add_message_after(&a.conn, q.id, NewMessage::user_text("back")).unwrap();
+        node.take(&a.send(&key, NOW + 1), &key, &members, NOW + 1);
+        let floor: i64 = node
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(floor, 0);
+        assert_eq!(
+            node.read(MESSAGES, next.id).unwrap()["parent_id"],
+            Value::String(m.id.to_string())
+        );
+    }
+
+    /// A snapshot that moves a held message into another chat, with a later write, installs:
+    /// that move is skipped and not recorded, the rest goes on; and no write counts as later
+    /// than the snapshot's own clock for the clock floor.
+    #[test]
+    fn a_snapshot_with_a_bogus_move_installs_without_it() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let cols = node.records.collections();
+        let (_, sealed) =
+            crate::snapshot::build(&node.conn, &cols, &node.keys, GROUP, &key).unwrap();
+        let b = Dev::new();
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &sealed,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 1,
+        )
+        .unwrap();
+        let id = next.id.to_string();
+        let author = a.keys.id().to_hex();
+        let far = crate::hlc::Hlc::from_parts(NOW + 9_000_000, 0).0;
+        let bad = crate::snapshot::rewritten(&sealed, &key, &node.keys, GROUP, |v| {
+            for r in v["records"].as_array_mut().unwrap() {
+                if r["id"] == id.as_str() {
+                    r["fields"]["conversation_id"] = other.id.to_string().into();
+                    r["fields"]["parent_id"] = x.id.to_string().into();
+                    r["writes"].as_array_mut().unwrap().push(serde_json::json!({
+                        "field": "parent_id", "author": author, "seq": 1, "hlc": far
+                    }));
+                }
+            }
+        });
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &bad,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(parent_of(&b.conn, next.id), Some(q.id.to_string()));
+        let w =
+            crate::records::field_write(&b.conn, "message", &id, crate::records::PARENT).unwrap();
+        assert!(
+            w.is_none_or(|w| w.hlc.0 < far),
+            "the bogus move isn't recorded"
+        );
+        let floor: i64 = b
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            floor < (NOW + 9_000_000) as i64,
+            "bounded by the snapshot's clock: {floor}"
+        );
+    }
+
+    /// A chat's first message (`''`) and a message with no stored parent (NULL) reach the
+    /// Node and a new device from its snapshot unchanged, and so does a put-back's move.
+    #[test]
+    fn parents_reach_the_node_and_a_new_device_unchanged() {
+        let (mut a, node, key, members) = device_and_node();
+        a.conn
+            .execute("UPDATE store_message_versions SET versions_on = 1", [])
+            .unwrap();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let old = chat::add_message(&a.conn, c.id, NewMessage::user_text("old")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        // As a device below minor 10 writes it: no parent.
+        a.conn
+            .execute(
+                "UPDATE store_messages SET parent_id = NULL WHERE id = ?1",
+                [old.id.to_string()],
+            )
+            .unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        assert_eq!(node.read(MESSAGES, q.id).unwrap()["parent_id"], "");
+        assert!(
+            node.read(MESSAGES, old.id)
+                .unwrap()
+                .get("parent_id")
+                .is_none_or(Value::is_null)
+        );
+        let m = chat::add_message_after(&a.conn, old.id, NewMessage::user_text("back")).unwrap();
+        node.take(&a.send(&key, NOW + 1), &key, &members, NOW + 1);
+        assert_eq!(
+            node.read(MESSAGES, next.id).unwrap()["parent_id"],
+            Value::String(m.id.to_string())
+        );
+        let (_, sealed) = crate::snapshot::build(
+            &node.conn,
+            &node.records.collections(),
+            &node.keys,
+            GROUP,
+            &key,
+        )
+        .unwrap();
+        let b = Dev::new();
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &sealed,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(parent_of(&b.conn, q.id), Some(String::new()));
+        assert_eq!(parent_of(&b.conn, old.id), None);
+        assert_eq!(parent_of(&b.conn, next.id), Some(m.id.to_string()));
+    }
+
     /// A device that starts from the Node's snapshot after a redaction gets no content, and
     /// the redaction isn't sent back again.
     #[test]
@@ -1327,6 +1590,46 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(got[0].redacted);
         assert!(!got[0].text().contains("secret"), "{:?}", got[0].text());
+    }
+
+    /// A put-back's move on the Node keeps the message in its chat: a move naming another
+    /// chat, or a parent the Node holds in another chat, is refused.
+    #[test]
+    fn the_node_refuses_a_move_into_another_chat() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("m")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let fields = records::Messages
+            .read(&a.conn, &m.id.to_string())
+            .unwrap()
+            .unwrap();
+        let col = node.records.collections()[MESSAGES];
+        let w = Written {
+            field: records::PARENT,
+            author: a.keys.id(),
+            seq: 50,
+            hlc: crate::hlc::Hlc::from_parts(NOW + 1, 0),
+        };
+        let mut into_other = fields.clone();
+        into_other.insert("conversation_id".into(), other.id.to_string().into());
+        into_other.insert("parent_id".into(), x.id.to_string().into());
+        assert!(
+            col.write(&node.conn, &m.id.to_string(), &into_other, &[w])
+                .is_err()
+        );
+        let mut under_x = fields.clone();
+        under_x.insert("parent_id".into(), x.id.to_string().into());
+        assert!(
+            col.write(&node.conn, &m.id.to_string(), &under_x, &[w])
+                .is_err()
+        );
+        let got = node.read(MESSAGES, m.id).unwrap();
+        assert_eq!(got["conversation_id"], Value::String(c.id.to_string()));
+        assert_eq!(got["parent_id"], Value::String(q.id.to_string()));
     }
 
     /// The Node applies a removal only, and keeps its record readable when it already had it.

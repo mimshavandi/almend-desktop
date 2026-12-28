@@ -1,4 +1,4 @@
-//! Shared domain types for demios-desktop. Every other crate depends on these;
+//! Shared domain types for almend-desktop. Every other crate depends on these;
 //! changes here are contract changes and need an ADR reference in the PR.
 //!
 //! Modules map to ADRs: [`model`] → ADR-0003/0005, [`chat`] → ADR-0003,

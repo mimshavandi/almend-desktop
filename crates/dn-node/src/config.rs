@@ -458,9 +458,9 @@ mod tests {
             SecretsConfig::Keychain
         );
         assert_eq!(
-            SecretsConfig::parse("systemd-credential:demios").unwrap(),
+            SecretsConfig::parse("systemd-credential:almend").unwrap(),
             SecretsConfig::SystemdCredential {
-                name: "demios".into()
+                name: "almend".into()
             }
         );
         assert_eq!(
@@ -544,7 +544,7 @@ mod tests {
             "Home server".into(),
             "127.0.0.1:7443".parse().unwrap(),
             SecretsConfig::ContainerSecret {
-                name: "demios".into(),
+                name: "almend".into(),
             },
             "Europe/Berlin".into(),
         )
@@ -594,7 +594,7 @@ mod tests {
             ("OPENAI_API_KEY", "sk-test"),
             ("PATH", "/usr/bin"),
             ("ALMEND_PROVIDER_KEY", "x"),
-            ("ALMEND_DATA_DIR", "/var/lib/demios"),
+            ("ALMEND_DATA_DIR", "/var/lib/almend"),
             ("ALMEND_KEYBOARD_LAYOUT", "de"),
             ("HF_TOKEN", ""),
         ]

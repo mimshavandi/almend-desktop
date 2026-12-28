@@ -13,6 +13,7 @@ function row(state: DownloadState, over: Partial<LocalModelRow> = {}): LocalMode
   return {
     id: "qwen3-8b",
     origin: "catalog",
+    on_list: true,
     location: null,
     model_ref: "local:qwen3-8b",
     name: "Qwen3 8B",
@@ -26,7 +27,7 @@ function row(state: DownloadState, over: Partial<LocalModelRow> = {}): LocalMode
     card_url: "https://huggingface.co/Qwen/Qwen3-8B-GGUF",
     notes: "",
     state,
-    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null },
+    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false },
     traits: null,
     remove_blocked: null,
     ...over,
@@ -43,6 +44,8 @@ function fake(initial: LocalModelRow) {
     act(() => sink?.({ type: "changed", row: r }));
   };
   const api = {
+    modelCheckResult: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), [current]),
     removeLocalModel: async (id: string) => {
       calls.push(`remove ${id}`);
@@ -91,7 +94,7 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await screen.findByText("Qwen3 8B removed (5.0 GB)");
     expect(calls).toEqual(["remove qwen3-8b"]);
     expect(changed).toBe(1);
-    // The row says so and offers Undo too; Remove and Set as default are gone meanwhile.
+    // The row says so and offers Undo too; Remove is gone meanwhile.
     expect(await screen.findByText("Removed. The file is deleted in a few seconds.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Remove Qwen3 8B/ })).toBeNull();
     // The toast's Undo (the row's is "Undo removing Qwen3 8B").
@@ -233,6 +236,24 @@ describe("On this device: the download controls are icon buttons on the progress
     expect(screen.queryByTestId("dl-strip")).toBeNull();
   });
 
+  it("the built-in search model is a plain row: what it is for, no Recommended chip, Download only while it is missing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, recommended: false });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByText("Recommended")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" }).textContent).toBe("Download");
+    expect(screen.queryByRole("button", { name: "Download model" })).toBeNull();
+  });
+
+  it("the built-in search model after the download has no Download or Retry", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Download|Retry)/ })).toBeNull();
+  });
+
   it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
     const r = row({ state: "not_downloaded" });
     const { api } = fake(r);
@@ -265,7 +286,7 @@ describe("On this device: the download controls are icon buttons on the progress
 
 describe("On this device: files found on this computer (#1049)", () => {
   it("falls back to the row's name when the repository id has no name part", async () => {
-    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
+    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", on_list: false, repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
     const { api } = fake(r);
     ui(api, r);
     expect(await screen.findByRole("heading", { name: "Found on this computer" })).toBeTruthy();
@@ -273,11 +294,82 @@ describe("On this device: files found on this computer (#1049)", () => {
     expect(screen.getByText("x.gguf")).toBeTruthy();
     expect(screen.queryByText("/Users/me/.cache/x.gguf")).toBeNull();
   });
+
+  it("labels a model that isn't in Almend's list, and only that one (#1248)", async () => {
+    const found = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", on_list: false, repo: "owner/x-GGUF", name: "x", location: "/m/x.gguf" });
+    ui(fake(found).api, found);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText("Almend hasn't tested this model. It comes from Hugging Face (owner/x-GGUF).")).toBeTruthy();
+    cleanup();
+    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", on_list: false, repo: "org/y-GGUF", name: "y" });
+    ui(fake(hub).api, hub);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    cleanup();
+    const listed = row({ state: "ready" }, { id: "qwen3-8b", origin: "catalog", name: "Qwen3 8B" });
+    ui(fake(listed).api, listed);
+    await screen.findByText("Qwen3 8B");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+  });
+
+  it("shows a catalogue file found on this computer as that model, with its location and no label (#1641)", async () => {
+    const found = row({ state: "ready" }, { origin: "hf_cache", on_list: true, location: "/Users/me/.cache/huggingface/hub/models--Qwen--Qwen3-8B-GGUF/snapshots/x/Qwen3-8B-Q4_K_M.gguf" });
+    ui(fake(found).api, found);
+    await screen.findByText("Qwen3 8B");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+    expect(screen.queryByText("Found on this computer")).toBeNull();
+    expect(screen.getByText("Qwen3-8B-Q4_K_M.gguf")).toBeTruthy();
+  });
+});
+
+describe("On this device: Almend's list of blocked models (#1248)", () => {
+  const blockedBy = { reason: "Known to ignore its safety rules.", listed: "2026-12-01" };
+
+  it("a blocked model that is on disk can't be set as default but can be removed", async () => {
+    const r = row({ state: "ready" }, { blocked: blockedBy });
+    ui(fake(r).api, r);
+    expect(await screen.findByText("Blocked by Almend")).toBeTruthy();
+    expect(screen.getByTestId("blocked-note").textContent).toBe(
+      "Almend blocked this model on 1 Dec 2026: Known to ignore its safety rules. It can't be used or downloaded.",
+    );
+    expect(screen.queryByText("Use as default")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Set .* as default|Use/ })).toBeNull();
+    expect((screen.getByRole("button", { name: /^Remove / }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a blocked model that isn't downloaded has no Download button", async () => {
+    const r = row({ state: "not_downloaded" }, { blocked: blockedBy });
+    ui(fake(r).api, r);
+    await screen.findByText("Blocked by Almend");
+    expect(screen.queryByText("Download model")).toBeNull();
+  });
+
+  it("says when this build has no list yet, can't read it, or has an old one; nothing when it is fresh", async () => {
+    const r = row({ state: "ready" });
+    const withList = (status: object) => {
+      const f = fake(r).api as unknown as { denylistStatus: () => Promise<object> };
+      f.denylistStatus = async () => status;
+      return f as unknown as Api;
+    };
+    ui(withList({ state: "no_key", issued: null, stale: false, message: null }), r);
+    expect(await screen.findByText("This version of Almend doesn't block any models yet.")).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "invalid", issued: null, stale: false, message: "bad signature." }), r);
+    expect((await screen.findByText(/can't be read, so no model is blocked\. bad signature\./)).textContent).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "active", issued: "2026-12-03", stale: true, message: null }), r);
+    expect(
+      await screen.findByText("This version of Almend has a list of blocked models from 3 Dec 2026. Update Almend to get the latest."),
+    ).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "active", issued: "2026-12-20", stale: false, message: null }), r);
+    await screen.findByText(r.name);
+    expect(screen.queryByText(/list of blocked models/)).toBeNull();
+  });
 });
 
 describe("On this device: best fit first (#1049)", () => {
   const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
-    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
+    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false }, ...over });
   const ids = (rows: LocalModelRow[]) => bestFitFirst(rows).map((r) => r.id);
 
   it("puts the small model after the larger ones that fit, and what won't fit last", () => {
@@ -309,14 +401,14 @@ describe("On this device: best fit first (#1049)", () => {
   });
 
   it("ranks an estimated fit like a measured one", () => {
-    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null } });
+    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false } });
     expect(ids([m("measured-small", 1_000, "ready"), est("estimated-big", 9_000)])).toEqual(["estimated-big", "measured-small"]);
   });
 
   it("leaves Hugging Face cache files last and in their own order", () => {
     const list = [
-      m("c2", 9_000, "ready", { origin: "hf_cache" }),
-      m("c1", 1_000, "ready", { origin: "hf_cache" }),
+      m("c2", 9_000, "ready", { origin: "hf_cache", on_list: false }),
+      m("c1", 1_000, "ready", { origin: "hf_cache", on_list: false }),
       m("cat", 500, "ready"),
     ];
     expect(ids(list)).toEqual(["cat", "c2", "c1"]);
@@ -325,7 +417,7 @@ describe("On this device: best fit first (#1049)", () => {
 
 describe("On this device: the fit sentence (#1049)", () => {
   const sentence = "Fits this computer with room to spare.";
-  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null });
+  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false });
 
   it("shows a Fits badge and keeps the sentence for screen readers only", async () => {
     const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("ready", sentence) });
@@ -342,5 +434,56 @@ describe("On this device: the fit sentence (#1049)", () => {
     ui(api, r);
     expect(await screen.findByText("Tight fit")).toBeTruthy();
     expect(screen.getByText(reason).className).toBe("dn-help");
+  });
+});
+
+describe("On this device: how a file differs from the other copies of its model (#1726)", () => {
+  const copy = (id: string, quant: string, size: number) =>
+    row({ state: "ready" }, { id, name: "Qwen3 30B A3B", quant, size, params_b: 30.5, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 21e9, n_ctx: 4096, split: false } });
+
+  it("says Best quality for the larger copy and what the smaller one saves, with the details behind an ⓘ button", async () => {
+    const rows = [copy("q4", "Q4_K_M", 18.6e9), copy("iq4", "IQ4_XS", 16.5e9), row({ state: "ready" }, { id: "solo", name: "Gemma 3 4B", quant: "Q4_K_M", size: 3e9, params_b: 4 })];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("Best quality · 18.6 GB")).toBeTruthy();
+    expect(screen.getByText("Smaller · uses about 2 GB less memory · 16.5 GB")).toBeTruthy();
+    // A model with one copy has nothing to compare: its size only.
+    expect(screen.getByText("3.0 GB")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Best quality" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Gemma 3 4B" })).toBeTruthy();
+    // The format is in the details, not in the name.
+    fireEvent.click(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("GGUF · IQ4_XS (4-bit, extra small)");
+  });
+  it("compares only the copies that are on this computer: a model still to download or being removed is not one of them", async () => {
+    const rows = [
+      copy("q4", "Q4_K_M", 18.6e9),
+      copy("iq4", "IQ4_XS", 16.5e9),
+      { ...copy("q8", "Q8_0", 32e9), state: { state: "not_downloaded" } as DownloadState },
+    ];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("Best quality · 18.6 GB");
+    const buttons = screen.getAllByRole("button", { name: /^About this file: Qwen3 30B A3B/ });
+    // The Q8_0 (not downloaded) is not compared: no label, and nothing claims it is about the same size as a copy here.
+    const q8 = buttons.find((b) => b.getAttribute("aria-label") === "About this file: Qwen3 30B A3B")!;
+    fireEvent.click(q8);
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of this model here");
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of the same model");
   });
 });

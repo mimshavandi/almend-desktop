@@ -5,7 +5,7 @@ Eighteen starter Roles (twenty were approved; two are held back, below) for smal
 (`name`, `description`, `license`, `skills`, `allowed-tools`, `checks`, `output`, `run`) and the job
 description as the body. No new keys, no new schema.
 
-**Status: approved by the owner on 2026-12-19.** The Role
+**Status: approved.** The Role
 loader is not built yet (ADR-0033 action items), and nothing here is loaded by the app.
 
 | Area | Role | Checks others' work | Run | Writes without asking? | First set |
