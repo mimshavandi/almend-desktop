@@ -149,7 +149,7 @@ fn delete_keys(
             // deletes its records and group keys under the desktop's service too.
             super::legacy_identity(store, &dn_secrets::KeyringStore::default(), &conn)?;
         }
-        deleted += dn_sync::at_rest::delete_keys(&conn, store)
+        deleted += dn_sync_engine::at_rest::delete_keys(&conn, store)
             .map_err(|e| format!("couldn't delete the synced records' keys: {e}"))?;
         let node = DeviceList::members(&conn)
             .map_err(|e| format!("couldn't read the device list: {e}"))?
@@ -373,9 +373,9 @@ mod tests {
             1,
         )
         .unwrap();
-        dn_sync::group::NodeGroup::load_or_create(&conn, &*store, &keys, "Test node", None)
+        dn_sync_engine::group::NodeGroup::load_or_create(&conn, &*store, &keys, "Test node", None)
             .unwrap();
-        dn_sync::at_rest::RecordsKeys::load(&conn, &*store).unwrap();
+        dn_sync_engine::at_rest::RecordsKeys::load(&conn, &*store).unwrap();
         store
             .set(
                 &SecretId::device("other"),

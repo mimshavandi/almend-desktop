@@ -1,0 +1,43 @@
+[package]
+name = "almend-desktop-node"
+version.workspace = true
+edition.workspace = true
+license = "Elastic-2.0"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The desktop app's Node features: this computer as the Node, pairing with a Node, syncing with it, its activity, add-ons and Connect (ADR-0014, ADR-0025)"
+
+[dependencies]
+dn-addons.workspace = true
+dn-connect.workspace = true
+dn-core.workspace = true
+dn-ipc.workspace = true
+dn-jobs = { path = "../../../crates/dn-jobs", version = "0.2.0" }
+dn-node.workspace = true
+dn-plugin-api.workspace = true
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client"] }
+dn-secrets.workspace = true
+dn-store.workspace = true
+dn-sync-engine.workspace = true
+dn-sync.workspace = true
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0" }
+qrcode.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+tauri-plugin-opener = "2"
+tauri.workspace = true
+tokio = { workspace = true, features = ["sync", "macros", "time", "rt", "net", "io-util"] }
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+dn-addons = { workspace = true, features = ["test-util"] }
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client", "server"] }
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0", features = ["test-seams"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "test-util"] }
+
+[lints]
+workspace = true

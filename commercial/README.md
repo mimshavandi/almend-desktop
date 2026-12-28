@@ -10,6 +10,9 @@ The paid features of Almend. Everything in this folder is under the Elastic Lice
 |---|---|---|
 | `crates/dn-node` | The Almend Node: holds the device group, syncs with paired devices, runs background jobs and add-ons while your computer is away, and checks the licence before any of it runs. Also the desktop's Node role and the licence service client. | Pro |
 | `crates/dn-connect` | Connect on the Node: the signed messages a paired desktop sends to add, remove and sign in to tool servers on the Node. | Pro |
+| `crates/dn-sync-engine` | Sync with the Node: the session, the synced records and their sealing at rest, snapshots, the group's key, shared spaces, paused jobs and calls to the Node. The free `dn-sync` keeps the protocol core (identity, pairing, the link, transport, message versions) and every table's migration, so a database keeps one migration history in either build. | Pro |
+| `crates/desktop-node` | The desktop app's Node features (`almend-desktop-node`): pairing with a Node, syncing with it, its add-ons and activity, Connect on the Node, this computer as the Node, and Settings › Plan. The app hands it its state through the `Host` trait. | Pro |
+| `crates/dn-node-cli` | `dn node`: the Node's command line and the Background model it loads, checked by `dn`'s own model checks. | Pro |
 
 ## Rules for this folder
 
@@ -17,6 +20,7 @@ The paid features of Almend. Everything in this folder is under the Elastic Lice
   with `// SPDX-License-Identifier: Elastic-2.0`.
 - Every entry point of a paid feature checks the licence before it runs. A new public function
   that does user-visible work names the entitlement that gates it, or says why it needs none.
+  The device side (`dn-sync-engine`, `desktop-node`) works only with a Node, which checks it.
 - Crates here may use the free crates in `../crates`. Free crates never use crates here; only
   the desktop app and `dn` do, through their `commercial` Cargo feature.
 
@@ -30,5 +34,5 @@ cargo build -p almend-desktop --no-default-features
 cargo build -p dn --no-default-features
 ```
 
-In such a build `dn` has no `node` command, and the desktop app's Plan, Node role and Node
-Connect commands answer that the build doesn't include them.
+In such a build `dn` has no `node` command, the desktop app's Node and Plan commands answer
+that the build doesn't include them, and the app leaves out Settings › Devices and Plan.

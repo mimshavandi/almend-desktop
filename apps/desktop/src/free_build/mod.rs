@@ -5,9 +5,8 @@
 
 use crate::error::IpcError;
 
-pub mod node_connect;
-pub mod node_role;
-pub mod plan;
+pub mod node_commands;
+pub mod node_host;
 
 pub(crate) fn not_in_this_build() -> IpcError {
     IpcError::new(

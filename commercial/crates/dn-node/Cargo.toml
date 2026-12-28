@@ -15,6 +15,7 @@ dn-runtime.workspace = true
 dn-secrets.workspace = true
 dn-store.workspace = true
 dn-sync.workspace = true
+dn-sync-engine.workspace = true
 dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client"] }
 # The Node's licence check (ADR-0014 §9a, #377).
 dn-licence.workspace = true

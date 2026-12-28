@@ -22,25 +22,6 @@ const UNDO_WINDOW: Duration = Duration::from_secs(30);
 /// The longest search text taken from the page.
 const MAX_QUERY: usize = 200;
 
-impl From<mem::MemoryError> for IpcError {
-    fn from(e: mem::MemoryError) -> Self {
-        use mem::MemoryError as E;
-        match e {
-            E::Off => IpcError::new("memory_off", "Memory is off. Turn it on to add memories."),
-            E::NotFound(_) => IpcError::new("not_found", "That memory doesn't exist any more."),
-            E::SourcesGone | E::OriginRemoved => IpcError::new("expired", e.to_string()),
-            // The project it belonged to was deleted since: the same words as an Undo that ran out.
-            E::ScopeGone(_) => IpcError::new("expired", "That can no longer be undone."),
-            E::AliasTaken { .. } => IpcError::new("alias_taken", e.to_string()),
-            E::Invalid(m) => IpcError::invalid(m),
-            E::Sqlite(e) => {
-                tracing::warn!("memory: {e}");
-                IpcError::new("storage", "Couldn't read or save your memories.")
-            }
-        }
-    }
-}
-
 // ---- what the page gets
 
 /// A place memories apply: Everywhere (the account), or one project.

@@ -94,6 +94,7 @@ import type {
   StopRunning,
   StopSummary,
   TourState,
+  BuildFeatures,
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
@@ -355,6 +356,7 @@ interface Commands {
   close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
+  build_features: { args: Record<string, never>; ret: BuildFeatures };
   get_tour: { args: Record<string, never>; ret: TourState };
   set_tour: { args: { tour: TourState }; ret: TourState };
   model_context: { args: { modelRef: string }; ret: ModelContext };
@@ -811,6 +813,7 @@ export const api = {
   closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
+  buildFeatures: () => call("build_features", {}),
   getTour: () => call("get_tour", {}),
   setTour: (tour: TourState) => call("set_tour", { tour }),
   modelContext: (modelRef: string) => call("model_context", { modelRef }),

@@ -66,6 +66,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { usePlanReminder } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -378,6 +379,7 @@ function Shell({
     if (approvals.length > 0) approvalWas.current = true;
     else if (approvalWas.current) setApprovalSeen(true);
   }, [approvals.length]);
+  const paidFeatures = useHasPaidFeatures(api);
   const tourFacts: Facts = {
     ...downloadFacts(catalog),
     hasModel: hasChatModel(catalog),
@@ -387,6 +389,7 @@ function Shell({
     artifactOpened,
     approvalSeen,
     hasDictation: true,
+    hasNode: paidFeatures,
   };
   const showForTour = (id: ItemId) => {
     switch (id) {

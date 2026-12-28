@@ -751,6 +751,7 @@ function fakeApi() {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tourState,
     setTour: async (t) => {
       tourState = t;
@@ -5405,6 +5406,27 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+  });
+
+  it("leaves out Devices and Plan in a build without the paid features", async () => {
+    const { api } = fakeApi();
+    api.buildFeatures = async () => ({ paid: false });
+    render(<App api={api} />);
+    await openSettings("General");
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await waitFor(() =>
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "General",
+        "Models",
+        "Voice",
+        "Tools",
+        "Activity",
+        "Performance",
+        "Skills",
+        "Memory",
+        "About",
+      ]),
+    );
   });
 
   it("shows Add-ons only in a build with add-ons", async () => {

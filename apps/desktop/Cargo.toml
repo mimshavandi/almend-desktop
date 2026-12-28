@@ -19,10 +19,11 @@ path = "src/main.rs"
 
 [features]
 default = ["commercial"]
-# The paid features in commercial/ (Elastic License 2.0): the Node role, the Plan screen's
-# licence service and Connect on the Node. On by default; without it the build holds only
-# PolyForm Shield code, and those commands answer that this build doesn't include them.
-commercial = ["dep:dn-node", "dep:dn-connect"]
+# The paid features in commercial/ (Elastic License 2.0): the Node and this computer's link to
+# it (pairing, sync, its add-ons and activity, Connect on the Node), the Node role and the Plan
+# screen. On by default; without it the build holds only PolyForm Shield code, and those
+# commands answer that this build doesn't include them.
+commercial = ["dep:almend-desktop-node", "dep:dn-node"]
 # T-SHELL-03: registers `FakeChatModel` as `local:dev-fake` so the app answers before a
 # real backend merges. Debug builds only: build.rs sets `cfg(fake_model)` when this feature
 # is on *and* debug assertions are enabled, so a release build never contains it.
@@ -52,6 +53,8 @@ tauri-build.workspace = true
 
 [dependencies]
 dn-core.workspace = true
+# The error type every command returns.
+dn-ipc.workspace = true
 dn-store = { workspace = true, features = ["sqlcipher"] }
 dn-secrets.workspace = true
 dn-agent.workspace = true
@@ -78,13 +81,12 @@ dn-whisper = { path = "../../crates/dn-whisper", version = "0.2.0" }
 dn-runtime.workspace = true
 dn-sync.workspace = true
 # Paid features (commercial/, Elastic License 2.0), only with the `commercial` feature.
-dn-connect = { workspace = true, optional = true }
+# `dn-node` only for a test of Delete all with a Node role on this computer.
+almend-desktop-node = { workspace = true, optional = true }
 dn-node = { workspace = true, optional = true }
-dn-relay = { path = "../../crates/dn-relay", version = "0.2.0", features = ["client"] }
-# This computer's name on the Node's device list.
+# Memory and processor use (Performance).
 sysinfo.workspace = true
 starship-battery.workspace = true
-qrcode.workspace = true
 # Add-ons (ADR-0013): the interface they build against, and the background-job scheduler.
 dn-plugin-api.workspace = true
 dn-addons.workspace = true
@@ -126,7 +128,6 @@ aws-lc-rs.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-dn-relay = { path = "../../crates/dn-relay", version = "0.2.0", features = ["client", "server"] }
 dn-addons = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "test-util"] }
 # Their test seams, for the app's no-leftovers test of connected services' content (ADR-0022).

@@ -25,6 +25,7 @@ pub mod model;
 pub mod runtime;
 pub mod signed_consent;
 pub mod store;
+pub mod views;
 
 use dn_plugin_api::{
     Consent, Grants, Permission, Plugin, PluginError, PluginManifest, Registrar, Registrations,

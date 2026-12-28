@@ -2623,7 +2623,7 @@ fn lock_report(st: &AppState) -> String {
     };
     [
         held("tool_sync", &a.tool_sync),
-        held("main db", st.db_mutex()),
+        held("main db", st.db_handle()),
         jobs_db,
         held("entries", &a.entries),
         held("cloud_refused", &a.cloud_refused),

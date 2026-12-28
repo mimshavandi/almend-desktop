@@ -46,12 +46,12 @@ use dn_secrets::SecretStore;
 use dn_secrets::server::{self, ServerStore, StoreReport};
 use dn_store::{Connection, MigrationSet};
 use dn_sync::SyncError;
-use dn_sync::at_rest::{NodeRecords, RecordsKeys};
 use dn_sync::devices::{DeviceKind, DeviceList};
-use dn_sync::group::NodeGroup;
 use dn_sync::identity::DeviceKeys;
-use dn_sync::session::NodeSync;
 use dn_sync::transport::{self, Message, NodeStatus};
+use dn_sync_engine::at_rest::{NodeRecords, RecordsKeys};
+use dn_sync_engine::group::NodeGroup;
+use dn_sync_engine::session::NodeSync;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -4042,7 +4042,8 @@ mod tests {
         };
         let send = |paused: bool, at: i64, n: u8| {
             let (m, s) =
-                dn_sync::pause::sign_pause(&desk, node.device_id(), paused, at, [n; 16]).unwrap();
+                dn_sync_engine::pause::sign_pause(&desk, node.device_id(), paused, at, [n; 16])
+                    .unwrap();
             addon_messages::set_paused(
                 &shared,
                 &device,
@@ -4452,12 +4453,12 @@ mod tests {
                 &self,
                 addr: SocketAddr,
                 node: &PublicIdentity,
-            ) -> Result<dn_sync::session::Report, SyncError> {
+            ) -> Result<dn_sync_engine::session::Report, SyncError> {
                 let stream = TcpStream::connect(addr).await?;
                 let mut ch = transport::connect(stream, &self.keys, &node.ed25519).await?;
-                let cols = dn_sync::records::store_collections();
+                let cols = dn_sync_engine::records::store_collections();
                 let now = || dn_store::now_ms() as u64;
-                let dev = dn_sync::session::Device {
+                let dev = dn_sync_engine::session::Device {
                     db: &self.db,
                     store: &self.secrets,
                     me: &self.keys,
@@ -4465,7 +4466,7 @@ mod tests {
                     collections: &cols,
                     now_ms: &now,
                 };
-                let report = dn_sync::session::run(&mut ch, &dev).await;
+                let report = dn_sync_engine::session::run(&mut ch, &dev).await;
                 let _ = ch.close().await;
                 report
             }

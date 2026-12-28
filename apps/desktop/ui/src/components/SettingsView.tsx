@@ -58,6 +58,7 @@ import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
 import { PlanSettings } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
@@ -211,7 +212,11 @@ export function SettingsView({
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
       });
   }, [api, toast]);
-  const sections = SECTIONS.filter((x) => x.id !== "addons" || hasAddons);
+  // Devices and Plan: only in a build with the paid features.
+  const paid = useHasPaidFeatures(api);
+  const sections = SECTIONS.filter(
+    (x) => (x.id !== "addons" || hasAddons) && ((x.id !== "node" && x.id !== "plan") || paid),
+  );
   const section = sections.some((x) => x.id === route.section) ? route.section : "general";
   const tab: ModelsTab = route.tab ?? "device";
   const title = SECTIONS.find((x) => x.id === section)?.label ?? "Settings";

@@ -20,7 +20,7 @@
 //!
 //! **Rotating the records key** (`dn node rotate-records-key`, #335): the Node makes a new
 //! key for its synced records, re-seals them in batches, reporting how many are left, then
-//! deletes the old key and vacuums its database ([`dn_sync::at_rest`]).
+//! deletes the old key and vacuums its database ([`dn_sync_engine::at_rest`]).
 //!
 //! One pairing at a time. Messages are JSON, one per line, at most [`MAX_LINE`] bytes.
 
@@ -148,7 +148,7 @@ pub enum Reply {
 #[derive(Clone)]
 pub struct Records {
     pub db: Arc<std::sync::Mutex<dn_store::Connection>>,
-    pub records: Arc<dn_sync::at_rest::NodeRecords>,
+    pub records: Arc<dn_sync_engine::at_rest::NodeRecords>,
     pub secrets: Arc<dyn dn_secrets::SecretStore>,
 }
 

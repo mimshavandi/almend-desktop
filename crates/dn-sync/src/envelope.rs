@@ -30,6 +30,7 @@ const HEADER_LEN: usize = 1 + 16 + 4 + SALT_LEN;
 pub const MAX_ENVELOPE_BYTES: usize = HEADER_LEN + SIG_LEN + MAX_CHANGE_BYTES + 16;
 
 /// A group key of one epoch. `Debug` shows only the epoch.
+#[derive(Clone)]
 pub struct GroupKey {
     pub epoch: u32,
     key: Zeroizing<[u8; 32]>,
@@ -50,7 +51,7 @@ impl GroupKey {
     }
 
     /// The key's bytes, to wrap it for a device or keep it in the secret store.
-    pub(crate) fn bytes(&self) -> &[u8; 32] {
+    pub fn bytes(&self) -> &[u8; 32] {
         &self.key
     }
 
@@ -151,8 +152,10 @@ pub fn seal(change: &Change, author: &DeviceKeys, key: &GroupKey) -> Result<Vec<
 
 /// Signs `body` with `signer` and seals `signature ‖ body` with `key`, like an envelope but
 /// with its own HKDF label and associated data (`label`), so a sealed blob of one kind can
-/// never be opened as another (used for snapshots).
-pub(crate) fn seal_blob(
+/// never be opened as another. Only the sync engine seals blobs (snapshots and shared spaces
+/// in `dn-sync-engine`); it stays here because it needs the group key's derivation, which
+/// never leaves this module.
+pub fn seal_blob(
     label: &[u8],
     group: &GroupId,
     body: &[u8],
@@ -190,7 +193,7 @@ fn blob_aad(label: &[u8], group: &GroupId, epoch: u32) -> Vec<u8> {
 
 /// Opens a blob sealed with [`seal_blob`] and the same `label`, and checks its signature
 /// against `signer`. Returns the body.
-pub(crate) fn open_blob(
+pub fn open_blob(
     label: &[u8],
     sealed: &[u8],
     key: &GroupKey,
@@ -204,7 +207,7 @@ pub(crate) fn open_blob(
 /// Opens a blob sealed with [`seal_blob`] and the same `label`, and returns its signature and
 /// body **without checking the signature**: for a body that names its own signer, which the
 /// caller looks up and checks before it trusts anything in it.
-pub(crate) fn open_blob_unchecked(
+pub fn open_blob_unchecked(
     label: &[u8],
     sealed: &[u8],
     key: &GroupKey,

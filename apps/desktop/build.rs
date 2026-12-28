@@ -171,6 +171,7 @@ const COMMANDS: &[&str] = &[
     "node_pair_progress",
     "node_pair_answer",
     "node_pair_cancel",
+    "build_features",
     "get_tour",
     "set_tour",
     "node_role",

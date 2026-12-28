@@ -805,10 +805,6 @@ impl NodeChain {
         &self.key
     }
 
-    pub(crate) fn key_bytes(&self) -> &[u8; 32] {
-        self.key.bytes()
-    }
-
     fn push(&mut self, node: &DeviceKeys, event: Event) -> Result<Entry> {
         let entry = self.sign(node, event)?;
         self.chain.append(entry.clone())?;

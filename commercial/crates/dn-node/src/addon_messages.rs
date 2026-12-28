@@ -26,7 +26,7 @@ pub(super) fn list(shared: &Shared) -> Message {
         .collect();
     match addons {
         Ok(addons) => {
-            let state = match dn_sync::pause::state(&conn) {
+            let state = match dn_sync_engine::pause::state(&conn) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("dn node: reading the pause state failed: {e}");
@@ -388,7 +388,7 @@ pub(super) fn set_paused(
             "not base64url",
         );
     };
-    if message.len() > dn_sync::pause::MAX_MESSAGE {
+    if message.len() > dn_sync_engine::pause::MAX_MESSAGE {
         return refuse("malformed", Some("it's too big".into()), "too big");
     }
     let now_ms = dn_store::now_ms();
@@ -398,17 +398,18 @@ pub(super) fn set_paused(
         devices: &conn,
         now_ms,
     };
-    let result = dn_sync::pause::verify(&message, &signature, &ctx).and_then(|(env, paused)| {
-        // The flag is written inside the transaction: if it fails, nothing is kept.
-        dn_sync::pause::apply(
-            &conn,
-            &env,
-            paused,
-            now_ms,
-            |tx, v| dn_jobs::store::set_paused(tx, v).map_err(|e| e.to_string()),
-            |_| {},
-        )
-    });
+    let result =
+        dn_sync_engine::pause::verify(&message, &signature, &ctx).and_then(|(env, paused)| {
+            // The flag is written inside the transaction: if it fails, nothing is kept.
+            dn_sync_engine::pause::apply(
+                &conn,
+                &env,
+                paused,
+                now_ms,
+                |tx, v| dn_jobs::store::set_paused(tx, v).map_err(|e| e.to_string()),
+                |_| {},
+            )
+        });
     let name = result
         .as_ref()
         .ok()
