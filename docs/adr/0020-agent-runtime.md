@@ -15,7 +15,7 @@ Today every surface does this on its own, or not at all. Read from `main` @6bb73
 - **Duplicated pieces.** System-prompt text is assembled in four places; "untrusted" marking exists for knowledge excerpts (`dn-knowledge/src/context.rs`) and as an unrendered type in the plugin API (`Quoted`), and MCP tool output isn't wrapped at all; truncation is by characters in four places; model choice happens in five places; reasoning is switched per caller tag.
 - **No measurement.** Usage is summed per turn and dropped; nothing is traced; there's no eval suite beyond benchmarks of raw model speed.
 
-If the Twin, the Node and every later add-on each solved these again, we'd have several weaker copies. This ADR makes them one runtime.
+If each add-on and the Node each solved these again, we'd have several weaker copies. This ADR makes them one runtime.
 
 What the field does (research summarised in §9): one context assembler with fixed slots and a policy per surface; compaction instead of silent truncation; two memory layers (an explicit, editable list plus past chats searched as a tool); memory scoped per project with an incognito mode; full-context project knowledge that switches to retrieval when it no longer fits; a per-request router between fast, thinking and frontier models; tool search instead of every tool in every prompt; skills loaded progressively; byte-stable prompt prefixes for caching; and eval suites tied to every prompt and model change.
 

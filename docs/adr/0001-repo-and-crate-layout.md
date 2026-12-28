@@ -8,7 +8,7 @@
 > **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
 
 ## Context
-The open-source app and any proprietary add-ons share one base. The app and every shared crate are public; proprietary add-ons live in a separate private repository. Almend suffered from copied helpers across 11 services with no shared package; we want one source of truth per concern from day one.
+The open-source app and any proprietary add-ons share one base. The app and every shared crate are public; proprietary add-ons live in a separate repository. Almend suffered from copied helpers across 11 services with no shared package; we want one source of truth per concern from day one.
 
 ## Decision
 Two repos, one Cargo workspace each:
@@ -45,7 +45,7 @@ Two repos, one Cargo workspace each:
    evals/           eval datasets and harness
    docs/            contributor docs
    ```
-2. **A private repository** for proprietary add-ons, which plug in through `dn-plugin-api`. It depends on `almend-desktop` crates by git tag.
+2. **A separate repository** for proprietary add-ons, which plug in through `dn-plugin-api`. It depends on `almend-desktop` crates by git tag.
 
 ## Options considered
 
