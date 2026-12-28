@@ -49,6 +49,7 @@ fn local(n_ctx: u32) -> Fake {
 
 fn template() -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model: "local:qwen3-8b".parse().unwrap(),
         messages: vec![],
         tools: vec![],

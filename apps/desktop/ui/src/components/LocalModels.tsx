@@ -7,20 +7,30 @@
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
 import { Dialog } from "./Dialog";
+import { ModelCheck } from "./ModelCheck";
 import { onHubDownloadFinished, pauseHubDownload, startHubDownload, useHubDownloads } from "../hubDownloads";
 
 export const SMALL = { size: 12, strokeWidth: 1.5 } as const;
 
 /** How long Undo stays on the toast after Remove (#176); the app deletes the file a little later. */
 export const REMOVE_UNDO_MS = 10_000;
+
+/** `2026-12-03` as "3 Dec 2026" (fixed, not the device's locale, so the line reads the same everywhere). */
+function day(iso: string | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");
+  if (m === null) return iso ?? "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${Number(m[3])} ${months[Number(m[2]) - 1] ?? m[2]} ${m[1]}`;
+}
 
 /** One of the models we recommend, from the catalogue's flag (#219). */
 export function RecommendedBadge() {
@@ -62,7 +72,7 @@ const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_press
  * person put them there, so they are not ranked. Plain code over the fit result and the size. */
 export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
   const key = (r: LocalModelRow): [number, number, number] =>
-    r.origin === "hf_cache"
+    r.origin === "hf_cache" && !r.on_list
       ? [3, 0, 0]
       : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
   return [...rows].sort((a, b) => {
@@ -96,6 +106,7 @@ export function LocalModelsCard({
   onLinkClosed?: () => void;
 }) {
   const [rows, setRows] = useState<LocalModelRow[]>(initial);
+  const copies = fileCopies(rows);
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const [announce, setAnnounce] = useState("");
@@ -106,6 +117,20 @@ export function LocalModelsCard({
   const fresh = useRef<Set<string>>(new Set());
   const prev = useRef<Map<string, string>>(new Map(initial.map((r) => [r.id, r.state.state])));
   const wasRemoving = useRef<Set<string>>(new Set(initial.filter((r) => r.removing === true).map((r) => r.id)));
+
+  // Almend's list of blocked models (#1248): say when this build can't block, or its list is old.
+  const [list, setList] = useState<DenylistStatus | null>(null);
+  const [listError, setListError] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .denylistStatus()
+      .then((s) => alive && setList(s))
+      .catch(() => alive && setListError(true));
+    return () => {
+      alive = false;
+    };
+  }, [api]);
 
   useEffect(() => {
     let alive = true;
@@ -183,6 +208,20 @@ export function LocalModelsCard({
         Runs on this computer; nothing leaves it. Downloads resume if interrupted and are checked
         against their published checksum.
       </p>
+      {listError && <InlineMessage tone="warning">Couldn't read Almend's list of blocked models.</InlineMessage>}
+      {list?.state === "no_key" && (
+        <InlineMessage tone="info">This version of Almend doesn't block any models yet.</InlineMessage>
+      )}
+      {list?.state === "invalid" && (
+        <InlineMessage tone="error">
+          Almend's list of blocked models can't be read, so no model is blocked. {list.message}
+        </InlineMessage>
+      )}
+      {list?.state === "active" && list.stale && (
+        <InlineMessage tone="warning">
+          This version of Almend has a list of blocked models from {day(list.issued)}. Update Almend to get the latest.
+        </InlineMessage>
+      )}
       {compute !== null &&
         (compute.mode === "cpu" ? (
           <div data-testid="local-compute" data-mode="cpu">
@@ -206,6 +245,7 @@ export function LocalModelsCard({
         <AddFromHub
           api={api}
           {...(link !== null ? { link } : {})}
+          compute={compute}
           onClose={closeDialog}
           isDownloading={(key) => hub[key]?.kind === "running"}
           onDownload={(d) => {
@@ -295,17 +335,17 @@ export function LocalModelsCard({
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
       {bestFitFirst(rows)
-        .filter((r) => r.origin !== "hf_cache")
+        .filter((r) => !(r.origin === "hf_cache" && !r.on_list))
         .map((r) => (
-          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
         ))}
-      {rows.some((r) => r.origin === "hf_cache") && (
+      {rows.some((r) => r.origin === "hf_cache" && !r.on_list) && (
         <>
           <h3 className="local-found">Found on this computer</h3>
           {rows
-            .filter((r) => r.origin === "hf_cache")
+            .filter((r) => r.origin === "hf_cache" && !r.on_list)
             .map((r) => (
-              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
             ))}
         </>
       )}
@@ -316,21 +356,38 @@ export function LocalModelsCard({
   );
 }
 
+/** The name a row is shown under: a file found in the cache is its repository's name. */
+const shownName = (r: LocalModelRow) => (r.origin === "hf_cache" && !r.on_list ? cachedName(r.repo) || r.name : r.name);
+
+/** The copies of a model on this computer, to compare with each other: the files that are ready, per model and size class. */
+export function fileCopies(rows: LocalModelRow[]): FileCopy[] {
+  return rows
+    .filter((r) => r.state.state === "ready" && r.removing !== true && r.built_in !== true)
+    .map((r) => ({ id: r.id, group: `${shownName(r)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }));
+}
+
 function LocalModelRowView({
   api,
   row,
   onChanged,
+  copies,
+  compute,
 }: {
   api: Api;
   row: LocalModelRow;
   /** The model's tasks or availability changed (Remove, Undo): refresh pickers. */
   onChanged: () => void;
+  /** The files on this computer, for saying how this one differs from its other copies (#1726). */
+  copies: FileCopy[];
+  compute: LocalCompute | null;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const s = row.state;
   const fit = FIT[row.fit.status];
   const nameId = `local-${row.id}`;
+  const file: FileCopy = { id: row.id, group: `${shownName(row)}|${Math.round(row.params_b)}`, quant: row.quant, size: row.size };
+  const plain = plainLabels(copies).get(row.id);
 
   const act = async (f: () => Promise<unknown>) => {
     setBusy(true);
@@ -406,24 +463,58 @@ function LocalModelRowView({
     </IconButton>
   );
 
+  const blocked = row.blocked ?? null;
+
   return (
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.origin === "hf_cache" ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {shownName(row)}
           {row.recommended && (
             <>
               {" "}
               <RecommendedBadge />
             </>
           )}
-          {row.origin !== "catalog" && (
+          {!row.on_list && (
             <>
               {" "}
               <NotOnListBadge />
             </>
           )}
+          {blocked && (
+            <>
+              {" "}
+              <Badge tone="danger">Blocked by Almend</Badge>
+            </>
+          )}
         </span>
+        {row.built_in !== true && (
+          <span className="dn-help mf-sub">
+            <span>{[plain, formatBytes(row.size)].filter((x) => x !== undefined).join(" · ")}</span>
+            <FileTip
+              kind="button"
+              id={`${idPart(nameId)}-details`}
+              label={`About this file: ${shownName(row)}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
+              details={fileDetails({
+                name: shownName(row),
+                quant: row.quant,
+                size: row.size,
+                paramsB: row.params_b > 0 ? row.params_b : null,
+                fit: row.fit,
+                compute,
+                // Only a copy that is compared in the list has a sentence about it.
+                compare: copies.some((c) => c.id === row.id) ? compareSentence(file, copies) : null,
+              })}
+            />
+          </span>
+        )}
+        {row.built_in === true && <span className="dn-help">Built in · used for project search</span>}
+        {blocked && (
+          <span className="dn-help" data-testid="blocked-note">
+            Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
+          </span>
+        )}
         {row.origin !== "catalog" && (
           <>
             <span className="dn-help local-origin">
@@ -435,7 +526,7 @@ function LocalModelRowView({
                 </>
               ) : null}
             </span>
-            <span className="dn-help">{notOnListNote(row.repo)}</span>
+            {!row.on_list && <span className="dn-help">{notOnListNote(row.repo)}</span>}
           </>
         )}
         <span className="local-meta">
@@ -483,6 +574,9 @@ function LocalModelRowView({
         {!removing && row.remove_error != null && (
           <InlineMessage tone="error">Couldn't remove {row.name}. {row.remove_error}</InlineMessage>
         )}
+        {s.state === "ready" && !removing && !blocked && row.traits?.kind === "chat" && (
+          <ModelCheck api={api} modelId={row.id} modelName={row.name} />
+        )}
         {s.state === "ready" && !removing && row.remove_blocked !== null && (
           <span className="dn-help" id={blockedId}>
             {row.remove_blocked}
@@ -490,7 +584,7 @@ function LocalModelRowView({
         )}
       </div>
       <div className="row-actions local-actions">
-        {s.state === "not_downloaded" && (
+        {s.state === "not_downloaded" && !blocked && (
           <Button
             icon={<Download {...ICON} aria-hidden="true" />}
             loading={busy}
@@ -498,10 +592,10 @@ function LocalModelRowView({
             aria-describedby={nameId}
             {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
-            Download model
+            {row.built_in === true ? "Download" : "Download model"}
           </Button>
         )}
-        {s.state === "failed" && (
+        {s.state === "failed" && !blocked && (
           <Button icon={<RotateCcw {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void download()}>
             Retry
           </Button>
@@ -513,7 +607,6 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            <SetDefault modelRef={row.model_ref} name={row.name} />
             <IconButton
               size="sm"
               label="Remove model"
@@ -576,6 +669,7 @@ function LocalModelRowView({
         strip(
           bar(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`),
           <>
+            {!blocked && (
             <IconButton
               size="sm"
               label="Resume download"
@@ -585,6 +679,7 @@ function LocalModelRowView({
             >
               <Play {...ICON} aria-hidden="true" />
             </IconButton>
+            )}
             {cancelButton}
           </>,
         )}

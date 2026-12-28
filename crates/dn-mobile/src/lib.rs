@@ -41,7 +41,7 @@ const CONNECT_SECS: u64 = 10;
 /// What went wrong, with words the app shows as they are.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MobileError {
-    /// The link isn't a Demios pairing link, or has expired.
+    /// The link isn't a Almend pairing link, or has expired.
     #[error("{reason}")]
     Link { reason: String },
     /// The Node is reachable only through a Relay, which this version can't use yet.

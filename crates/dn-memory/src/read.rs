@@ -302,6 +302,7 @@ mod tests {
                     conversation_id: Some("c1".into()),
                     title: "Mail".into(),
                     at: 1,
+                    quote: None,
                 }],
                 origins: Default::default(),
             },

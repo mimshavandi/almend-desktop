@@ -44,6 +44,132 @@ CREATE TABLE sync_versions_seen (
 );
 ";
 
+/// On devices: the minors of the group's members as the Node last told them, for the hint
+/// "Versions turn on once … is updated", and the forks made on two devices at the same time,
+/// for "Continued on two devices".
+pub(crate) const MIGRATION_SHOWN: &str = "
+CREATE TABLE sync_group_minor (
+    device TEXT    PRIMARY KEY NOT NULL,
+    minor  INTEGER NOT NULL
+);
+CREATE TABLE sync_message_fork (
+    after  TEXT NOT NULL,
+    device TEXT NOT NULL,
+    chat   TEXT NOT NULL,
+    PRIMARY KEY (after, device)
+);
+CREATE INDEX sync_message_fork_chat ON sync_message_fork (chat);
+";
+
+/// On devices: keeps the members' minors from the Node's answer, replacing the last ones.
+/// A Node below minor 10 sends none: it is kept as the one member below 10.
+pub fn remember_minors(
+    conn: &Connection,
+    node: DeviceId,
+    minors: &BTreeMap<String, u16>,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM sync_group_minor", [])?;
+    let node_only = BTreeMap::from([(node.to_hex(), 0)]);
+    let rows = if minors.is_empty() {
+        &node_only
+    } else {
+        minors
+    };
+    for (device, minor) in rows {
+        tx.execute(
+            "INSERT INTO sync_group_minor (device, minor) VALUES (?1, ?2)",
+            params![device, minor],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// On devices: the members' minors as last kept, by device id (hex). Empty before the first
+/// sync with a Node.
+pub fn group_minors(conn: &Connection) -> Result<BTreeMap<String, u16>> {
+    let mut stmt = conn.prepare("SELECT device, minor FROM sync_group_minor")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let (device, minor) = row?;
+        out.insert(device, u16::try_from(minor).unwrap_or(0));
+    }
+    Ok(out)
+}
+
+/// On devices: the message `after`, in the chat `chat`, was continued on each of `devices` at
+/// the same time.
+pub fn note_fork(conn: &Connection, chat: &str, after: &str, devices: &[DeviceId]) -> Result<()> {
+    for d in devices {
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_message_fork (after, device, chat) VALUES (?1, ?2, ?3)",
+            params![after, d.to_hex(), chat],
+        )?;
+    }
+    Ok(())
+}
+
+/// On devices: the messages of `chat` continued on two or more devices at the same time,
+/// each with those devices (hex ids, sorted).
+pub fn forks(conn: &Connection, chat: &str) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT after, device FROM sync_message_fork WHERE chat = ?1 ORDER BY after, device",
+    )?;
+    let rows = stmt.query_map([chat], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let (after, device) = row?;
+        out.entry(after).or_default().push(device);
+    }
+    Ok(out)
+}
+
+/// The most characters of a device name shown in a versions notice.
+pub const SHOWN_NAME_CHARS: usize = 40;
+
+/// A device name as versions notices show it: control and format characters (direction marks
+/// included) left out, spaces collapsed, and at most [`SHOWN_NAME_CHARS`] characters.
+pub fn shown_name(name: &str) -> String {
+    // Format characters that hide or turn text: soft hyphen, the Arabic letter mark,
+    // zero-width and joiner characters, direction marks and isolates, interlinear marks, tag
+    // characters and variation selectors, and characters that draw nothing (the Braille
+    // blank and the Hangul fillers).
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}' | '\u{202a}'..='\u{202e}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'))
+        .collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let joined = words.join(" ");
+    if joined.chars().count() <= SHOWN_NAME_CHARS {
+        return if joined.is_empty() {
+            "a device".into()
+        } else {
+            joined
+        };
+    }
+    let mut cut: String = joined.chars().take(SHOWN_NAME_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// On devices: forgets the fork at `after`, once it no longer has two versions here.
+pub fn forget_fork(conn: &Connection, after: &str) -> Result<()> {
+    conn.execute("DELETE FROM sync_message_fork WHERE after = ?1", [after])?;
+    Ok(())
+}
+
+/// On devices: forgets the forks of chats deleted for good.
+pub fn forget_chat_forks(conn: &Connection, chats: &[String]) -> Result<()> {
+    for chat in chats {
+        conn.execute("DELETE FROM sync_message_fork WHERE chat = ?1", [chat])?;
+    }
+    Ok(())
+}
+
 /// On the Node: the minor `device` reported, now.
 pub fn record_minor(conn: &Connection, device: DeviceId, minor: u16, now_ms: u64) -> Result<()> {
     conn.execute(
@@ -188,9 +314,13 @@ pub fn mark_seen(conn: &Connection, now_ms: u64) -> Result<()> {
     Ok(())
 }
 
-/// On a device leaving its group: forgets the group's flag.
+/// On a device leaving its group: forgets the group's flag, its members' minors and the forks
+/// made in it.
 pub fn forget_seen(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM sync_versions_seen", [])?;
+    conn.execute_batch(
+        "DELETE FROM sync_versions_seen; DELETE FROM sync_group_minor;
+         DELETE FROM sync_message_fork;",
+    )?;
     Ok(())
 }
 

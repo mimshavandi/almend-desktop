@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-key-make"
+description = "Enables the recovery_key_make command without any pre-configured scope."
+commands.allow = ["recovery_key_make"]
+
+[[permission]]
+identifier = "deny-recovery-key-make"
+description = "Denies the recovery_key_make command without any pre-configured scope."
+commands.deny = ["recovery_key_make"]

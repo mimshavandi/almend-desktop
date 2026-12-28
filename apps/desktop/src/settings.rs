@@ -112,24 +112,17 @@ pub struct SlotInfo {
 pub const SLOTS: &[SlotInfo] = &[
     SlotInfo {
         slot_id: "chat",
-        label: "Chat",
-        description: "Answers in conversations.",
+        label: "New chats",
+        description: "The model a new chat starts with. You can change it in any chat's model picker.",
         capability: Capability::Chat,
         shown: true,
     },
     SlotInfo {
-        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
+        // The saved id stays `fast` (ModelTasks, #1667).
         slot_id: "fast",
-        label: "Background",
+        label: "Background jobs",
         description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
-        shown: true,
-    },
-    SlotInfo {
-        slot_id: "embed",
-        label: "Project search",
-        description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.",
-        capability: Capability::Embedding,
         shown: true,
     },
 ];
@@ -152,9 +145,20 @@ pub struct Settings {
     /// Check for updates once when Almend starts (#95). Off by default; only self-updating
     /// direct downloads ever act on it.
     pub check_updates_at_launch: bool,
+    /// Let chats with a pay-per-use model read each answer for things worth
+    /// remembering. Off by default: each read is another request that costs money. A model on
+    /// this computer or the local network is always allowed. A cloud model counts as paid unless its server was added from a free-plan preset (Settings › Memory).
+    pub memory_from_paid_models: bool,
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
+    /// The one-time note before the first incognito chat was read and accepted, so it is not
+    /// shown again. "Delete all local data" clears it.
+    pub incognito_intro_seen: bool,
+    /// The address of the SearXNG instance the web search tool uses (http or https, the
+    /// person's own). Empty or missing: no search tool. Read when Almend starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search_url: Option<String>,
     /// MCP servers the tool runtime connects to at startup (secret *ids* only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<dn_tools::McpServerConfig>,
@@ -166,6 +170,11 @@ pub struct Settings {
     /// recorded on first connect, #567). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// server id → hash of what the server runs or reaches (`tool_review::trust_hash`) when
+    /// its tools were last taken as reviewed. A server whose hash differs now (it was edited
+    /// outside the app) loses its review and its saved ways of asking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewed_destinations: BTreeMap<String, String>,
     /// Per server added through Connect, what its catalogue entry says about its tools
     /// (risk levels, approval-required marks, only listed tools). #245, #332.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -185,6 +194,10 @@ pub struct Settings {
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_servers: Vec<RemoteServer>,
+    /// The chat models each provider's own API listed for the person's key (provider id →
+    /// model ids), kept so the list is there offline. Set only by `refresh_provider_models`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_models: BTreeMap<String, Vec<String>>,
     /// Context sizes the person set (model ref → tokens) for models whose provider doesn't
     /// report one and that aren't in the published table (ADR-0020 §2.1, design ContextSize).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,6 +217,15 @@ pub struct Settings {
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,
+    /// Settings › Models: the thinking level a new chat starts with (#1548). `None`: Auto, the
+    /// reasoning policy decides. The chat screen copies it into the chat when the chat is made,
+    /// and only if the chat's model has that level; later changes touch no chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<dn_core::chat::ThinkingLevel>,
+    /// Settings › Plan: the end-of-trial reminders already shown (`crate::plan::reminder_key`),
+    /// so each shows at most once (design PlanSettings: at most twice per trial).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub plan_reminders_shown: BTreeSet<String>,
 }
 
 /// The default of [`Settings::answer_token_limit`].
@@ -332,7 +354,9 @@ impl Settings {
         self.mcp_servers = stored.mcp_servers;
         self.tool_overrides = stored.tool_overrides;
         self.reviewed_tools = stored.reviewed_tools;
+        self.reviewed_destinations = stored.reviewed_destinations;
         self.remote_servers = stored.remote_servers;
+        self.provider_models = stored.provider_models;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
@@ -383,7 +407,14 @@ pub fn load(conn: &Connection) -> Result<Settings> {
         .optional()?;
     match raw {
         None => Ok(Settings::default()),
-        Some(s) => Ok(serde_json::from_str(&s)?),
+        Some(s) => {
+            let mut s: Settings = serde_json::from_str(&s)?;
+            // Project search has no slot any more (one built-in model, #1667): a saved value is
+            // never read, and must not fail the next save as an unknown slot.
+            s.slots.remove("embed");
+            s.slots_filled.remove("embed");
+            Ok(s)
+        }
     }
 }
 
@@ -531,11 +562,25 @@ mod tests {
         assert!(!s.slots.contains_key("chat"));
         // A slot the user set is recorded, so clearing it later also keeps it empty.
         let mut t = Settings::default();
-        t.slots.insert("embed".into(), "local:e".into());
-        assert!(t.fill_slot("embed", None));
-        t.slots.remove("embed");
-        assert!(!t.fill_slot("embed", Some("local:f".into())));
-        assert!(!t.slots.contains_key("embed"));
+        t.slots.insert("fast".into(), "local:e".into());
+        assert!(t.fill_slot("fast", None));
+        t.slots.remove("fast");
+        assert!(!t.fill_slot("fast", Some("local:f".into())));
+        assert!(!t.slots.contains_key("fast"));
+    }
+
+    #[test]
+    fn a_saved_project_search_slot_is_dropped_on_load_and_never_blocks_a_save() {
+        let c = db();
+        c.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('settings', ?1, 0)",
+            [r#"{"slots":{"chat":"local:a","embed":"local:old"},"slots_filled":["chat","embed"]}"#],
+        )
+        .unwrap();
+        let s = load(&c).unwrap();
+        assert_eq!(s.slots.keys().collect::<Vec<_>>(), ["chat"]);
+        assert!(!s.slots_filled.contains("embed"));
+        save(&c, &s).unwrap();
     }
 
     #[test]
@@ -554,6 +599,24 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
         let old: Settings = serde_json::from_str(r#"{"slots":{"chat":"local:a"}}"#).unwrap();
         assert!(old.slots_filled.is_empty());
+    }
+
+    #[test]
+    fn the_search_address_round_trips_and_is_left_out_when_unset() {
+        let mut s = Settings::default();
+        assert!(
+            !serde_json::to_string(&s)
+                .unwrap()
+                .contains("web_search_url")
+        );
+        s.web_search_url = Some("http://localhost:8080".into());
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(
+            back.web_search_url.as_deref(),
+            Some("http://localhost:8080")
+        );
+        let old: Settings = serde_json::from_str(r#"{"slots":{}}"#).unwrap();
+        assert_eq!(old.web_search_url, None);
     }
 
     fn db() -> Connection {
@@ -593,6 +656,9 @@ mod tests {
             .reviewed_tools
             .insert("work".into(), [("write".into(), "fp".into())].into());
         stored
+            .reviewed_destinations
+            .insert("work".into(), "h".into());
+        stored
             .context_sizes
             .insert("byok:openai:gpt-new".into(), 128_000);
         // What the UI sends: its own fields only, or an edited copy of the stored ones.
@@ -608,6 +674,7 @@ mod tests {
         assert_eq!(from_ui.mcp_servers, stored.mcp_servers);
         assert_eq!(from_ui.tool_overrides, stored.tool_overrides);
         assert_eq!(from_ui.reviewed_tools, stored.reviewed_tools);
+        assert_eq!(from_ui.reviewed_destinations, stored.reviewed_destinations);
         assert_eq!(from_ui.context_sizes, stored.context_sizes);
     }
 
@@ -656,6 +723,7 @@ mod tests {
         assert!(!s.ai_notice_seen);
         assert!(!s.check_updates_at_launch, "the launch check is opt-in");
         assert!(!s.launch_check_offered);
+        assert!(!s.incognito_intro_seen);
         assert!(s.slots.is_empty());
     }
 

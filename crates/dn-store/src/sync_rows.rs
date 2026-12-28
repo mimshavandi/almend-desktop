@@ -606,6 +606,23 @@ pub fn removal_of(
     })
 }
 
+/// The ids of the held messages of `conversation_id` that follow `parent` (its versions,
+/// once it has more than one), at most [`crate::chat::MAX_VERSIONS`] + 1: for sync, to tell a
+/// fork made on two devices at the same time. The chat lets it use the parent index.
+pub fn continuing(conn: &Connection, conversation_id: &str, parent: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM store_messages WHERE conversation_id = ?1 AND parent_id = ?2
+         ORDER BY id LIMIT ?3",
+    )?;
+    let limit = crate::chat::MAX_VERSIONS as i64 + 1;
+    let ids = stmt
+        .query_map(rusqlite::params![conversation_id, parent, limit], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(ids)
+}
+
 /// Checks a synced message's stored parent against what is here: never itself, and a parent
 /// that is here is in the same chat. `''` (the chat's first) and a parent not here yet pass.
 pub fn check_parent(conn: &Connection, row: &MessageRow) -> Result<()> {
@@ -851,6 +868,27 @@ mod tests {
             after
                 .iter()
                 .any(|e| e.kind == Kind::Message && e.id == streaming.to_string())
+        );
+    }
+
+    /// The siblings read for the fork check are bounded: at most 21, in the chat only,
+    /// whatever a peer sent.
+    #[test]
+    fn continuing_reads_at_most_one_more_than_the_versions_kept() {
+        let conn = crate::open_in_memory(&[]).unwrap();
+        let c = chat::create_conversation(&conn, "Plans").unwrap();
+        let other = chat::create_conversation(&conn, "Other").unwrap();
+        for _ in 0..25 {
+            chat::add_message(&conn, c.id, NewMessage::user_text("q")).unwrap();
+        }
+        chat::add_message(&conn, other.id, NewMessage::user_text("q")).unwrap();
+        conn.execute("UPDATE store_messages SET parent_id = ''", [])
+            .unwrap();
+        let held = continuing(&conn, &c.id.to_string(), "").unwrap();
+        assert_eq!(held.len(), chat::MAX_VERSIONS + 1);
+        assert_eq!(
+            continuing(&conn, &other.id.to_string(), "").unwrap().len(),
+            1
         );
     }
 

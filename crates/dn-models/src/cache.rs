@@ -1,9 +1,9 @@
 //! Models already on disk (ADR-0011): GGUFs in the standard Hugging Face cache, and the ones
-//! Demios downloaded itself.
+//! Almend downloaded itself.
 //!
 //! **Read-only.** This module only lists directories, reads metadata, symlink targets and
 //! `refs/*` files. It has no delete or write API: the Hugging Face cache belongs to other
-//! tools, and Demios never removes files it didn't download (those carry a
+//! tools, and Almend never removes files it didn't download (those carry a
 //! [`SourceManifest`]; see [`list_downloaded`]).
 //!
 //! Cache layout (huggingface_hub): `<cache>/models--<owner>--<name>/snapshots/<commit>/<path>`,
@@ -61,7 +61,7 @@ pub struct CachedModel {
     pub path: PathBuf,
 }
 
-/// A model Demios downloaded from the Hub (has a source manifest).
+/// A model Almend downloaded from the Hub (has a source manifest).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DownloadedModel {
     pub path: PathBuf,
@@ -151,7 +151,7 @@ pub fn discover_default() -> Vec<CachedModel> {
     hf_cache_dir().map(|d| discover(&d)).unwrap_or_default()
 }
 
-/// Models Demios downloaded into `models_dir/hf/…`: each has `<first part>.source.json`, and
+/// Models Almend downloaded into `models_dir/hf/…`: each has `<first part>.source.json`, and
 /// only complete, verified downloads are returned (every part present with its size and a
 /// `.sha256` marker matching the manifest, i.e. it passed the hash check when downloaded).
 pub fn list_downloaded(models_dir: &Path) -> Vec<DownloadedModel> {

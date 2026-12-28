@@ -15,10 +15,15 @@ test-support = []
 # The workspace no-leftovers test seeds stored tool results through this (ADR-0022 §4);
 # never in a build.
 test-seams = []
+# Trust the throwaway TEST key (apps/desktop/models/test-key.pub) for the shipped list of
+# blocked models. Debug builds only.
+test-key = []
 
 [dependencies]
 zeroize.workspace = true
+tracing.workspace = true
 dn-core.workspace = true
+dn-models.workspace = true
 dn-agent.workspace = true
 # Stored full tool results refuse revoked origins (`retention::check_writable`, ADR-0022).
 dn-store.workspace = true
@@ -26,13 +31,18 @@ dn-secrets.workspace = true
 # Only for `held::Approved`, the proof a person answered a held call (ADR-0013 §9.4).
 dn-jobs.workspace = true
 # Stdio servers in the OS sandbox with the egress proxy (ADR-0021 Amendment A, #515).
-dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+dn-sandbox = { path = "../dn-sandbox", version = "0.2.0" }
+dn-web = { path = "../dn-web", version = "0.2.0" }
 # Ed25519 check of the Connect catalogue's signature (`catalogue::verify`).
 aws-lc-rs.workspace = true
 # The token patterns of the activity list's redaction (`redact.rs`); already approved for dn-skillscan.
 fancy-regex = "0.20.2"
 serde.workspace = true
 serde_json.workspace = true
+# NFKD before the copy check compares a call with what the chat read (#1617).
+unicode-normalization.workspace = true
+# A tool call is checked against the schemas its server declared (#1245).
+jsonschema.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "process", "net", "io-util"] }
 rusqlite.workspace = true

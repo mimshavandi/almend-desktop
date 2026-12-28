@@ -5,8 +5,8 @@ Information under § 5 of the German Digital Services Act (Digitale-Dienste-Gese
 ## Provider
 
 Mahdi Shavandi
-[address removed]
-[address removed]
+Bilker Allee 165
+40217 Düsseldorf
 Germany
 
 ## Contact

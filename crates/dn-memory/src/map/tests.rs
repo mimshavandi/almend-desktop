@@ -17,6 +17,7 @@ fn msg(id: &str) -> Source {
         conversation_id: None,
         title: "Registration paperwork".into(),
         at: 1,
+        quote: None,
     }
 }
 

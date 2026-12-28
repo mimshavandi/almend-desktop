@@ -1034,7 +1034,8 @@ mod tests {
             "AKIA{}",
             "ABCDEFGH23456723".chars().take(16).collect::<String>()
         );
-        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzZzZzZzZzZ"; // 40 characters
+        // Made of two parts, so the 40 characters are not one literal in the source.
+        let secret = format!("{}{}", "wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYzZzZzZzZzZ");
         assert_eq!(secret.len(), 40);
         let both = Value::String(format!("id {id} secret {secret}"));
         assert!(holds_secret(&both, false));

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plan-check-payment"
+description = "Enables the plan_check_payment command without any pre-configured scope."
+commands.allow = ["plan_check_payment"]
+
+[[permission]]
+identifier = "deny-plan-check-payment"
+description = "Denies the plan_check_payment command without any pre-configured scope."
+commands.deny = ["plan_check_payment"]

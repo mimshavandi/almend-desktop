@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-key-confirm"
+description = "Enables the recovery_key_confirm command without any pre-configured scope."
+commands.allow = ["recovery_key_confirm"]
+
+[[permission]]
+identifier = "deny-recovery-key-confirm"
+description = "Denies the recovery_key_confirm command without any pre-configured scope."
+commands.deny = ["recovery_key_confirm"]

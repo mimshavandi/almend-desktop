@@ -127,6 +127,7 @@ pub async fn run(a: SetupEvalArgs) -> Result<(), String> {
         let inp = input(case);
         let t0 = Instant::now();
         let mut s = m.chat(ChatRequest {
+            thinking: None,
             model: model_ref.clone(),
             messages: vec![
                 ChatMessage::text(Role::System, inp.system.clone()),

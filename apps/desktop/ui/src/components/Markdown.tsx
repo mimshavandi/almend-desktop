@@ -48,6 +48,10 @@ export function Markdown({ source, onOpenLink }: { source: string; onOpenLink?: 
   // Buttons are added after sanitising, so model output can never inject one.
   useEffect(() => {
     ref.current?.querySelectorAll("a").forEach((a) => a.setAttribute("draggable", "false"));
+    // A table that scrolls sideways can be reached from the keyboard.
+    ref.current?.querySelectorAll(".md-table").forEach((box) => {
+      box.setAttribute("tabindex", "0");
+    });
     ref.current?.querySelectorAll("pre.code").forEach((pre) => {
       if (pre.querySelector("button.code-copy") !== null) return;
       const b = document.createElement("button");

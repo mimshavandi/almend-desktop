@@ -3,7 +3,7 @@
 // choose OUTSIDE the repository and never into CI or repo secrets; the public key is written
 // to apps/desktop/connect/catalogue.pub (commit that file) and printed.
 //
-//   node scripts/connect/new-key.mjs <path-outside-the-repo>/demios-catalogue-key.pem
+//   node scripts/connect/new-key.mjs <path-outside-the-repo>/almend-catalogue-key.pem
 //
 // Refuses a path inside the repository and an existing file. Zero dependencies (node:crypto).
 import { generateKeyPairSync } from "node:crypto";

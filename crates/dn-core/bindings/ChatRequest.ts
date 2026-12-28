@@ -3,6 +3,7 @@ import type { AdapterRef } from "./AdapterRef";
 import type { ChatMessage } from "./ChatMessage";
 import type { NativeWebSearch } from "./NativeWebSearch";
 import type { Reasoning } from "./Reasoning";
+import type { ThinkingLevel } from "./ThinkingLevel";
 import type { ToolSpec } from "./ToolSpec";
 
 export type ChatRequest = { model: string, messages: Array<ChatMessage>, tools?: Array<ToolSpec>, max_tokens?: number | null, temperature?: number | null, 
@@ -30,4 +31,9 @@ adapter?: AdapterRef | null,
 /**
  * The provider's own web search, when the person chose it (#369). `None`: off.
  */
-native_web_search?: NativeWebSearch | null, };
+native_web_search?: NativeWebSearch | null, 
+/**
+ * The thinking level the person chose for this chat. `Some` is used as it is, over
+ * `reasoning` and any caller policy. `None`: `reasoning` decides.
+ */
+thinking?: ThinkingLevel | null, };

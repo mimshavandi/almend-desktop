@@ -37,6 +37,7 @@ async fn model() -> LoadedModel<LlamaCppBackend> {
 
 fn req(prompt: &str, tools: Vec<ToolSpec>) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model: "local:test".parse().unwrap(),
         messages: vec![ChatMessage::text(Role::User, prompt)],
         tools,
@@ -71,7 +72,8 @@ async fn streams_tokens_then_done() {
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     assert!(deltas > 1, "expected several deltas, got {deltas}");
@@ -186,7 +188,8 @@ async fn run(m: &LoadedModel<LlamaCppBackend>, r: ChatRequest) -> (String, dn_co
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     (text, usage.expect("done"))

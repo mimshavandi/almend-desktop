@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-pair-progress"
+description = "Enables the node_pair_progress command without any pre-configured scope."
+commands.allow = ["node_pair_progress"]
+
+[[permission]]
+identifier = "deny-node-pair-progress"
+description = "Denies the node_pair_progress command without any pre-configured scope."
+commands.deny = ["node_pair_progress"]

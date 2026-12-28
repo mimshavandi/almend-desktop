@@ -56,6 +56,9 @@ pub enum ToolFailure {
     Refused,
     /// The server couldn't be reached or didn't answer in time.
     Unreachable,
+    /// It never ran: the model hit its output limit while writing the call, and goes on in
+    /// smaller steps.
+    CutOff,
     /// It ran and failed (or its outcome isn't known).
     Failed,
 }
@@ -69,6 +72,7 @@ impl ToolFailure {
             Self::Declined => "declined",
             Self::Refused => "refused",
             Self::Unreachable => "unreachable",
+            Self::CutOff => "cut_off",
             Self::Failed => "failed",
         }
     }
@@ -85,6 +89,7 @@ impl ToolFailure {
             Some("declined") => Self::Declined,
             Some("refused") => Self::Refused,
             Some("unreachable") => Self::Unreachable,
+            Some("cut_off") => Self::CutOff,
             _ => Self::Failed,
         }
     }
@@ -170,6 +175,31 @@ pub trait ToolExecutor: Send + Sync {
     fn is_own_tool(&self, _name: &str) -> bool {
         false
     }
+
+    /// Whether a call to `name` only reads and needs no approval, so the loop may run it at
+    /// the same time as the calls next to it. The default is `false`, the safe answer: an
+    /// executor that wraps another must pass this on, and one that forgets only loses the
+    /// speed.
+    fn is_read_only(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether this call may ask the person first because of what the chat has read from
+    /// outside (ADR-0033 §3.5), judged now, from what was read before it. The loop runs a
+    /// call beside others only if it is read-only and this is `false`: a call that asks comes
+    /// up alone, in its place. What a call of the same group reads counts only for the calls
+    /// after the group. The default is `false`: an executor that has no such rule has
+    /// nothing to ask about.
+    fn may_ask(&self, _call: &ToolCall, _ctx: &ToolContext) -> bool {
+        false
+    }
+
+    /// The connected server a call to `name` goes to, if it is one that may handle only one
+    /// request at a time: the loop sends one call at a time to each. `None` for a tool with
+    /// no such limit.
+    fn server_of(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.
@@ -200,6 +230,7 @@ mod tests {
             ToolFailure::Declined,
             ToolFailure::Refused,
             ToolFailure::Unreachable,
+            ToolFailure::CutOff,
             ToolFailure::Failed,
         ] {
             assert!(f.stored().starts_with("tool_failure:"));
