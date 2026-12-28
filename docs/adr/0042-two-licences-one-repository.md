@@ -37,7 +37,7 @@ The Elastic License 2.0 protects what the licence key protects. Code under `comm
 | The app, `dn`, shared crates, the Relay client and server, the share viewer | `crates/`, `apps/` | PolyForm Shield 1.0.0 |
 | The licence check (`dn-licence`) and the add-on interface (`dn-plugin-api`) | `crates/` | PolyForm Shield 1.0.0 |
 | The Node: the parts the paid plan pays for (sorted in phase 2) | `commercial/` | Elastic License 2.0 |
-| Team and Enterprise features: organisation admin, single sign-on, audit, retention controls, and similar | `commercial/`, from their first line | Elastic License 2.0 |
+| Features for teams and organisations: organisation admin, single sign-on, audit, retention controls, and similar | `commercial/`, from their first line | Elastic License 2.0 |
 | The paid add-on: its code, its calls to the licence check, the rules engine (mail and calendar reading, sender checks, triage, jobs, the decision model, meeting briefs), its prompts and answer schemas | `commercial/` | Elastic License 2.0 |
 | The add-on's held-back test sets (holdout inboxes, prompt-injection tests) and the tool that runs them | separate repository | not published |
 | The licence service and the signing tool (ADR-0041) | separate repository | not published |
@@ -45,7 +45,7 @@ The Elastic License 2.0 protects what the licence key protects. Code under `comm
 
 - **Why the add-on's prompts are published:** from now on they're compiled into every release build (§4), so anyone can read them from the binary. Keeping their source private protects nothing. Publishing them under the Elastic License 2.0 adds legal protection, and lets people see what the add-on is told.
 - **Why the test sets stay private:** published, they stop being fair tests, and attackers would see exactly which injection attempts are checked. They're synthetic (no real mail), so privacy isn't the reason.
-- **The Relay stays free code.** What a company pays for in Enterprise is the set of features around it, under `commercial/`.
+- **The Relay stays free code.** What a company pays for is the set of features around it, under `commercial/`.
 
 ### 4. One app, with a build switch
 - **Our release builds contain the paid code**, switched off until a valid licence turns it on. This replaces ADR-0001's "a build with add-ons is a different build target, not a runtime unlock" and ADR-0013 §1's "the open-source build links no add-ons and contains no add-on code".
@@ -103,7 +103,7 @@ Before a licence key unlocks anything on iOS, check the App Store rules on unloc
 3. Is the trademark policy enforceable before the "Almend" trademark is registered?
 
 ## Action items
-1. **Phase 1, documents:** `commercial/LICENSE`, `TRADEMARKS.md`, `docs/licensing.md`, and the README and CONTRIBUTING updates (each needs the owner's approval; lawyer review of the licence pairing first). From the merge of `commercial/LICENSE`, new Team and Enterprise code starts under `commercial/`.
+1. **Phase 1, documents:** `commercial/LICENSE`, `TRADEMARKS.md`, `docs/licensing.md`, and the README and CONTRIBUTING updates (each needs the owner's approval; lawyer review of the licence pairing first). From the merge of `commercial/LICENSE`, new code for teams and organisations starts under `commercial/`.
 2. **Phase 1, build:** the `commercial` Cargo feature, the empty `commercial/` workspace member, CI for both builds, `deny.toml` and cargo-about accepting `Elastic-2.0` for our own crates (as ADR-0017 does for PolyForm Shield), and the §2 review rule.
 3. **Phase 2, the Node:** sort the Node's code into free and paid in a short note, then move the paid parts once the current merge queue has drained. Every commit to the Node code so far comes from the publisher's account, so no outside contributor's consent is needed; later outside contributions are covered by the Apache-2.0 grant in CONTRIBUTING.md.
 4. **Phase 3, the paid add-on:** clean up, security pass, copy in under `commercial/`, switch the separate repository to the test sets, the licence service and the signing tool.

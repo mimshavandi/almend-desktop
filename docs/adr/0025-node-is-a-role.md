@@ -279,20 +279,20 @@ The same screen, in the other cases:
 ```
 (E) Without a paid licence: Node is a paid feature
 ┌──────────────────────────────────────────────────────────────┐
-│ Node is a paid feature                                  │
+│ Node is a paid feature                                       │
 │ A Node keeps your jobs and approvals running when Almend is  │
 │ closed, and lets your phone reach your computer. Almend      │
 │ works as before without it.                                  │
-│ [ Get the paid plan ]            [ Start free trial ]            │
+│ [ Get the paid plan ]     [ Start free trial ]               │
 └──────────────────────────────────────────────────────────────┘
 
 (F) The paid plan has ended
 ┌──────────────────────────────────────────────────────────────┐
 │ Your Node is paused                                          │
-│ The paid plan ended on 3 Dec. Jobs and remote access are off.    │
-│ Nothing was deleted. Renew the paid plan and your Node starts    │
-│ again.                                                       │
-│ [ Renew the paid plan ]          [ Remove a lost Node ]          │
+│ The paid plan ended on 3 Dec. Jobs and remote access are    │
+│ off. Nothing was deleted. Renew the paid plan and your Node  │
+│ starts again.                                                │
+│ [ Renew the paid plan ]   [ Remove a lost Node ]             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
