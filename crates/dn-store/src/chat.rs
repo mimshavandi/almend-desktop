@@ -1616,6 +1616,31 @@ mod tests {
         assert!(stored_message_ids(&c, &[]).unwrap().is_empty());
     }
 
+    #[test]
+    fn stored_message_ids_counts_hidden_versions_and_takes_duplicates_and_many_ids() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q"))
+            .unwrap()
+            .id;
+        add_message(&c, conv, NewMessage::assistant_placeholder(None)).unwrap();
+        c.execute("UPDATE store_messages SET status = 'complete'", [])
+            .unwrap();
+        let edited = edit_message(&c, conv, q, NewMessage::user_text("x"))
+            .unwrap()
+            .id;
+        assert!(
+            !shown(&c, conv).contains(&"q".to_owned()),
+            "q is hidden now"
+        );
+        let (q, edited) = (q.to_string(), edited.to_string());
+        let mut ids: Vec<String> = (0..500).map(|_| Id::new().to_string()).collect();
+        ids.extend([q.clone(), q.clone(), edited.clone()]);
+        assert_eq!(
+            stored_message_ids(&c, &ids).unwrap(),
+            HashSet::from([q, edited])
+        );
+    }
+
     fn text(t: &str) -> Vec<ContentPart> {
         vec![ContentPart::Text { text: t.into() }]
     }

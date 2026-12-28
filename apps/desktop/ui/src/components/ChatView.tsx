@@ -21,7 +21,7 @@ import {
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
-import { markPhrase, markWords } from "../foundMarks";
+import { focusFound, markPhrase, markWords } from "../foundMarks";
 import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
@@ -460,9 +460,7 @@ export function ChatView(p: Props) {
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
     // The view it came from has gone, so focus goes to the message itself (#1789).
-    const hadTabIndex = el.hasAttribute("tabindex");
-    if (!hadTabIndex) el.tabIndex = -1;
-    el.focus({ preventScroll: true });
+    focusFound(el);
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();
@@ -480,7 +478,6 @@ export function ChatView(p: Props) {
     window.addEventListener("keydown", onKey);
     return () => {
       el.removeAttribute("data-found");
-      if (!hadTabIndex) el.removeAttribute("tabindex");
       unmark();
       foundCount.current = null;
       setFoundShown(false);
