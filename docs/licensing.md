@@ -61,6 +61,30 @@ Release builds include the code in `commercial/`, switched off until a licence t
 
 The Node was free code under PolyForm Shield in the versions published before it moved into `commercial/`; those versions stay available under PolyForm Shield.
 
+## What counts as competing
+
+This section explains how we read the PolyForm Shield licence. It is not part of the licence and doesn't change it. The licence text in the repository on GitHub (`LICENSE`, and `commercial/LICENSE` for the paid features) is the legal reference; if this section and a licence differ, the licence applies.
+
+PolyForm Shield lets you use the free code for any purpose except providing a product that competes with Almend, or with another product its publisher offers using the code. The licence says products compete even when they are free, run on a different platform or are written in a different language.
+
+**Usually fine:**
+
+- Using Almend for your own work or your company's, at any size.
+- Changing the code for yourself or your team, for example to fix a bug or add a setting.
+- Building an internal tool for your organisation on the code.
+- Writing an add-on that works with Almend through the add-on interface.
+- Using a piece of the code inside a product that does something different, for example a game or an accounting tool that runs a model.
+- Packaging Almend for a Linux distribution or an internal software catalogue.
+- Teaching, studying and research.
+
+**Not allowed:**
+
+- Publishing the app, or a rebranded copy of it, as your own AI desktop app, even for free.
+- Offering an AI chat or workspace service to others that is built on this code.
+- Selling or giving away a product built on this code whose main purpose is to replace Almend or one of its parts, such as its model runner or its Relay.
+
+**Not sure?** Write to hello@almend.ai before you start; we'll tell you how we read your case. If a product of yours doesn't compete today and we later release something that competes with it, the licence lets you keep using the versions published before that for your product, but not later versions.
+
 ## Contributing
 
 Contributions to either folder are licensed to the publisher under the Apache License 2.0, with your commits signed off, so the publisher can publish them under the folder's licence. See [CONTRIBUTING.md](../CONTRIBUTING.md).
