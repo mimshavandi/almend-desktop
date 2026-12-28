@@ -132,6 +132,8 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     request), or for substantial content they may reuse or iterate on; not for short answers, \
     and not for a general question about what you can do, which gets a plain answer and an \
     offer. Never name this tool to the person, and do not link the artifact after its card. \
+    When the person asks for a file to download (a CSV, an Excel file), use file_create when it \
+    is offered, never a page that builds the file. \
     You cannot make images or photos: say so, and offer a drawing (svg) only where one fits. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
     A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
@@ -141,8 +143,8 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     can ask for any. \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
-    react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
-    (SheetJS spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
+    react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (reading CSV), xlsx \
+    (SheetJS, reading spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
     Import only these; any other import is not supported. A larger React app can be several files: give `files` instead of \
     `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \

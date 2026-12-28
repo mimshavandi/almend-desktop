@@ -244,7 +244,7 @@ fn the_signer_refuses_a_payload_that_makes_no_sense() {
     p.expires_at = None;
     assert!(
         signing_bytes(&p).is_ok(),
-        "an Almend Mesh licence may not end"
+        "an Almend Pro licence may not end"
     );
 }
 

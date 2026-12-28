@@ -109,7 +109,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "almend-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "almend-whisper-helper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-sandbox",
  "dn-whisper",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "dn"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "dn-agent",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "dn-addons"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "dn-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "futures-core",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "dn-artifacts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-store",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "dn-blocks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jsonschema",
  "serde_json",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "dn-connect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-store",
  "dn-sync",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "dn-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-core",
  "serde",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "dn-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "calamine",
  "dn-core",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "dn-docs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-sandbox",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "dn-flows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-plugin-api",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "dn-inference"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-artifacts",
  "dn-core",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "dn-jobs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-plugin-api",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "dn-knowledge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "rusqlite",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "dn-licence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "serde",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "dn-memory"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1868,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "dn-mobile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-secrets",
  "dn-store",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "dn-modelcheck"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "dn-models"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-secrets",
@@ -1910,11 +1910,11 @@ dependencies = [
 
 [[package]]
 name = "dn-netguard"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "dn-node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-addons",
@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "dn-oml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "dn-models",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "dn-outlook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "dn-agent",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "dn-plugin-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "serde",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "dn-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "dn-relay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "dn-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "dn-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-netguard",
  "landlock",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "dn-secrets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "dn-setup-cards"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-models",
  "dn-setup-helper",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "dn-setup-eval"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-models",
  "dn-setup-cards",
@@ -2077,11 +2077,11 @@ dependencies = [
 
 [[package]]
 name = "dn-setup-helper"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "dn-skillscan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fancy-regex",
  "rustix",
@@ -2095,7 +2095,7 @@ dependencies = [
 
 [[package]]
 name = "dn-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-core",
  "rusqlite",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "dn-sync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "dn-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "dn-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dn-netguard",
  "htmd",
@@ -2172,7 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "dn-whisper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2444,12 +2444,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "field-offset"
-version = "0.3.6"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
- "rustc_version",
 ]
 
 [[package]]
@@ -8849,7 +8848,7 @@ dependencies = [
 
 [[package]]
 name = "xtask-unsafe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",

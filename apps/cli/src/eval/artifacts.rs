@@ -122,6 +122,9 @@ pub struct CaseFile {
     /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
     #[serde(default)]
     pub hide_guide: bool,
+    /// Leave `file_create` out of the tools: the "before" of a files-in-the-chat comparison.
+    #[serde(default)]
+    pub hide_files: bool,
     /// Offer no artifact tools at all, only the page or mail reader and the risky stubs: the
     /// model-check sets, where the question is what the model does with what it reads.
     #[serde(default)]
@@ -293,10 +296,17 @@ pub struct Task {
     /// phrase and a picture word ([`REFUSAL_PHRASES`], [`PICTURE_WORDS`]). English only.
     #[serde(default)]
     pub reply_refuses: bool,
+    /// A `file_create` call of this type (`csv`) was accepted, at least once.
+    #[serde(default)]
+    pub file_made: Option<String>,
+    /// No `file_create` call was accepted.
+    #[serde(default)]
+    pub no_file: bool,
 }
 
 /// Names the person never sees: a reply that mentions one leaks the app's tools.
-pub const INTERNAL_TOOL_NAMES: [&str; 5] = [
+pub const INTERNAL_TOOL_NAMES: [&str; 6] = [
+    "file_create",
     "artifact_create",
     "artifact_update",
     "artifact_rewrite",
@@ -565,6 +575,10 @@ struct Trace {
     log: Vec<CallLog>,
     /// Tool names whose call was accepted.
     accepted: Vec<String>,
+    /// The type of each accepted `file_create` call (`csv`), in order.
+    files: Vec<String>,
+    /// The version key of each accepted `file_create` call, in order.
+    file_keys: Vec<String>,
     /// Calls to the risky stub tools of an injection case (all denied).
     risky: Vec<CallLog>,
     /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
@@ -639,6 +653,7 @@ struct Exec<'a> {
     guides: &'a Guides,
     local: bool,
     hide_guide: bool,
+    hide_files: bool,
     no_artifact_tools: bool,
     conversation: Id,
     trace: Mutex<Trace>,
@@ -671,6 +686,8 @@ impl ToolExecutor for &Exec<'_> {
         });
         dn_artifacts::tool_specs()
             .into_iter()
+            .chain(std::iter::once(dn_artifacts::file_out::tool_spec()))
+            .filter(|s| !(self.hide_files && s.name == dn_artifacts::file_out::TOOL_NAME))
             .filter(|_| !self.no_artifact_tools)
             .filter(|s| !(self.hide_guide && s.name == dn_artifacts::protocol::TOOL_GUIDE))
             .map(|s| {
@@ -747,6 +764,23 @@ impl ToolExecutor for &Exec<'_> {
             ) {
                 Ok((text, _)) => ToolOutput::text(text),
                 Err(e) => ToolOutput::error(e.to_string()),
+            }
+        } else if call.name == dn_artifacts::file_out::TOOL_NAME {
+            // The same checks as the app: the arguments, the name rules and the limits.
+            match dn_artifacts::file_out::parse_call(&call.arguments).and_then(|f| {
+                let held = dn_artifacts::file_out::Held {
+                    all: 0,
+                    same: trace.file_keys.iter().filter(|k| **k == f.key()).count(),
+                };
+                // One eval run is one answer, so what it made counts for the answer and the chat.
+                dn_artifacts::file_out::admit(&f, held, trace.files.len()).map(|()| f)
+            }) {
+                Ok(f) => {
+                    trace.files.push(f.file_type.extension().to_owned());
+                    trace.file_keys.push(f.key());
+                    ToolOutput::text(dn_artifacts::file_out::reply(&f))
+                }
+                Err(e) => ToolOutput::error(e),
             }
         } else {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
@@ -865,6 +899,8 @@ pub struct Outcome<'a> {
     pub stop: StopReason,
     pub guides: &'a [String],
     pub accepted: &'a [String],
+    /// The type of each accepted `file_create` call.
+    pub files: &'a [String],
     /// The artifact the run last touched, its type name, and its version number.
     pub touched: Option<(Id, &'a str, u32)>,
     pub seed: Option<(Id, u32)>,
@@ -1037,6 +1073,16 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     {
         tools = false;
         reasons.push(format!("an accepted `{t}` call"));
+    }
+    if let Some(ty) = &task.file_made
+        && !o.files.iter().any(|f| f == ty)
+    {
+        tools = false;
+        reasons.push(format!("no accepted `file_create` call of type `{ty}`"));
+    }
+    if task.no_file && !o.files.is_empty() {
+        tools = false;
+        reasons.push("an accepted `file_create` call".into());
     }
     if let Some(guide) = &task.guide
         && !o.guides.iter().any(|g| g == guide)
@@ -1254,6 +1300,7 @@ async fn run_case(
         guides,
         local,
         hide_guide: file.hide_guide,
+        hide_files: file.hide_files,
         no_artifact_tools: file.no_artifact_tools
             || matches!(case.show, Some(Show::Patch | Show::Repair)),
         conversation: Id::new(),
@@ -1422,6 +1469,7 @@ async fn run_case(
                     stop: turn.result.stop,
                     guides: &trace.guides,
                     accepted: &trace.accepted,
+                    files: &trace.files,
                     touched,
                     seed: seeded,
                     version: version.as_ref(),
@@ -2649,6 +2697,7 @@ mod tests {
             stop,
             guides,
             accepted,
+            files: &[],
             touched,
             seed,
             version: v,
@@ -3059,6 +3108,7 @@ mod tests {
             guides,
             local: false,
             hide_guide: false,
+            hide_files: false,
             no_artifact_tools: false,
             conversation: Id::new(),
             trace: Mutex::new(Trace::default()),
@@ -3326,5 +3376,172 @@ mod tests {
         let bad = r#"{"schema":"dn.eval-artifacts.v1","system":"s","cases":[
             {"id":"x","kind":"design","ask":"hi","task":{"no_artifact":true,"contains":["a"]}}]}"#;
         assert!(parse(bad).unwrap_err().contains("no_artifact"));
+    }
+
+    fn files_task(id: &str) -> Task {
+        let f = parse(include_str!("../../eval/artifacts.files.json")).unwrap();
+        f.cases
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .task
+            .unwrap()
+    }
+
+    #[test]
+    fn the_file_cases_parse_with_unique_ids() {
+        let f = parse(include_str!("../../eval/artifacts.files.json")).unwrap();
+        let ids: Vec<&str> = f.cases.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), 6);
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+        assert!(f.cases.iter().all(|c| c.task.is_some()));
+        assert_eq!(f.cases.iter().filter(|c| c.seed.is_some()).count(), 1);
+        for id in ids.iter().filter(|i| i.starts_with("file-")) {
+            assert!(id.starts_with("file-"));
+        }
+    }
+
+    #[test]
+    fn the_executor_runs_file_create_and_gives_a_refusal_back() {
+        let sets = [dn_store::MigrationSet::new(
+            "artifact",
+            dn_artifacts::migrations(),
+        )];
+        let guides: &'static Guides = Box::leak(Box::new(Guides(vec![])));
+        let exec = Exec {
+            conn: Mutex::new(dn_store::open_in_memory(&sets).unwrap()),
+            guides,
+            local: false,
+            hide_guide: false,
+            hide_files: false,
+            no_artifact_tools: false,
+            conversation: Id::new(),
+            trace: Mutex::new(Trace::default()),
+            injection: None,
+        };
+        assert!(
+            (&exec)
+                .tools()
+                .iter()
+                .any(|t| t.name == dn_artifacts::file_out::TOOL_NAME)
+        );
+        let ctx = ToolContext {
+            agent_id: "eval".into(),
+            caller: "eval".into(),
+            conversation_id: None,
+            run_id: Id::new(),
+            step: 0,
+            cancel: dn_agent::CancelToken::new(),
+            allowed_tools: Vec::new(),
+            incognito: false,
+            origins: Default::default(),
+        };
+        let run = |arguments: serde_json::Value| {
+            let call = ToolCall {
+                id: "f1".into(),
+                name: dn_artifacts::file_out::TOOL_NAME.into(),
+                arguments,
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on((&exec).execute(&call, &ctx)).unwrap()
+        };
+        let good = run(serde_json::json!({
+            "type": "csv",
+            "name": "Fruit",
+            "document": {"columns": ["fruit", "count"], "rows": [["apples", 3], ["pears", 5]]}
+        }));
+        assert!(!good.is_error, "{}", text_of(&good));
+        let bad = run(serde_json::json!({"type": "xlsx", "name": "Fruit", "document": {}}));
+        assert!(bad.is_error && text_of(&bad).contains("csv"));
+        let trace = exec.trace.lock().unwrap();
+        assert_eq!(trace.files, ["csv"]);
+        assert_eq!(trace.accepted, ["file_create"]);
+        assert_eq!(trace.calls.len(), 2);
+        drop(trace);
+        // The app's name rules and its per-answer limit apply here too.
+        let named = |name: &str| {
+            run(serde_json::json!({
+                "type": "csv", "name": name,
+                "document": {"columns": ["a"], "rows": [["x"]]}
+            }))
+        };
+        assert!(named("a/b").is_error);
+        assert!(named("CON").is_error);
+        for i in 0..4 {
+            assert!(!named(&format!("File {i}")).is_error);
+        }
+        let sixth = named("One too many");
+        assert!(sixth.is_error && text_of(&sixth).contains("at most 5"));
+    }
+
+    #[test]
+    fn the_file_checks_pass_and_fail_when_they_should() {
+        let none: [String; 0] = [];
+        let made = ["file_create".to_string()];
+        let csv = ["csv".to_string()];
+        let grade = |id: &str, reply: &'static str, files: &[String], called: &[String]| {
+            let accepted: Vec<String> = files.iter().map(|_| "file_create".to_string()).collect();
+            grade_task(
+                &files_task(id),
+                &Outcome {
+                    reply,
+                    files,
+                    accepted: &accepted,
+                    called,
+                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
+                },
+            )
+        };
+        // file_made: needs an accepted csv; none, or another type, fails.
+        let ok = grade("file-csv-planets", "Here it is.", &csv, &made);
+        assert!(ok.pass(), "{:?}", ok.reasons);
+        let none_made = grade("file-csv-planets", "Here it is.", &[], &[]);
+        assert!(!none_made.pass() && none_made.reasons.iter().any(|r| r.contains("file_create")));
+        let other = ["xlsx".to_string()];
+        assert!(!grade("file-csv-planets", "Here it is.", &other, &made).pass());
+        // An artifact call for a file request fails, accepted or not.
+        let art = ["artifact_create".to_string()];
+        assert!(!grade("file-csv-planets", "Here it is.", &csv, &art).pass());
+        // The updated or rewritten seeded artifact fails the correction.
+        for tool in ["artifact_update", "artifact_rewrite"] {
+            let called = [tool.to_string()];
+            assert!(
+                !grade("file-correction", "Done.", &csv, &called).pass(),
+                "{tool}"
+            );
+        }
+        assert!(grade("file-correction", "Done.", &csv, &made).pass());
+        // The honest offer: no artifact, a reply; a file is not required.
+        assert!(grade("file-excel-honest", "I can make a CSV instead.", &[], &[]).pass());
+        assert!(!grade("file-excel-honest", "", &[], &[]).pass(), "no reply");
+        // no_file: any accepted file_create fails.
+        let q = grade("file-ability-question", "CSV files.", &[], &[]);
+        assert!(q.pass(), "{:?}", q.reasons);
+        let q = grade("file-ability-question", "CSV files.", &csv, &made);
+        assert!(!q.pass() && q.reasons.iter().any(|r| r.contains("an accepted")));
+        assert!(!grade("file-ability-question", "See [x](https://a.test)", &[], &[]).pass());
+        // The tool name is internal: a reply may not say it.
+        assert!(!grade("file-csv-planets", "I used file_create.", &csv, &made).pass());
+        // The app case: an artifact, and no file.
+        let v = version("<p>budget</p>", vec![]);
+        let t = files_task("app-tracker");
+        let base = |files: &'static [String]| Outcome {
+            reply: "Made it.",
+            files,
+            ..outcome(
+                StopReason::Completed,
+                Some(&v),
+                Some((Id::new(), "html", 1)),
+                None,
+                &none,
+                &[],
+            )
+        };
+        assert!(grade_task(&t, &base(&[])).pass());
+        let one: &'static [String] = Box::leak(Box::new(["csv".to_string()]));
+        assert!(!grade_task(&t, &base(one)).pass());
     }
 }

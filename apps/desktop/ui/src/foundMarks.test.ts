@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { FOUND_HIGHLIGHT, markWords } from "./foundMarks";
+import { FOUND_HIGHLIGHT, markWords, phraseRange } from "./foundMarks";
 
 const g = globalThis as unknown as { CSS?: { highlights?: unknown }; Highlight?: unknown };
 
@@ -52,5 +52,20 @@ describe("markWords", () => {
     g.CSS = { highlights: { set: () => {}, delete: () => {} } };
     g.Highlight = class {};
     expect(() => markWords(article, [])()).not.toThrow();
+  });
+});
+
+describe("phraseRange", () => {
+  it("finds a memory's quote across the message's elements, ignoring case and spacing", () => {
+    document.body.innerHTML = `<div id="m"><p>Well, I <strong>ALWAYS</strong>\n  fly from Hamburg, sadly.</p><button>Copy</button></div>`;
+    const r = phraseRange(document.getElementById("m")!, "i always fly from hamburg");
+    expect(r?.toString()).toBe("I ALWAYS\n  fly from Hamburg");
+  });
+
+  it("finds nothing for words that aren't there, or in a button, or an empty quote", () => {
+    document.body.innerHTML = `<div id="m"><p>I fly from Bremen.</p><button>fly from Hamburg</button></div>`;
+    const m = document.getElementById("m")!;
+    expect(phraseRange(m, "fly from Hamburg")).toBeNull();
+    expect(phraseRange(m, "   ")).toBeNull();
   });
 });

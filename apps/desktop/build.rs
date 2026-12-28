@@ -11,6 +11,9 @@ const COMMANDS: &[&str] = &[
     "performance_sample",
     "performance_disk",
     "performance_stop",
+    "performance_loaded_models",
+    "performance_gpus",
+    "performance_unload",
     "report_problem",
     "open_link",
     "list_mcp_servers",
@@ -222,6 +225,7 @@ const COMMANDS: &[&str] = &[
     "delete_artifact",
     "restore_artifact",
     "export_artifact",
+    "download_file",
     // Export chat…: main webview only.
     "export_chat",
     // The artifact pane's permissions (ADR-0024 §4).

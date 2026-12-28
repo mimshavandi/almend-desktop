@@ -15,7 +15,7 @@ test-seams = []
 [dependencies]
 dn-agent.workspace = true
 dn-core.workspace = true
-dn-knowledge = { path = "../dn-knowledge", version = "0.1.0" }
+dn-knowledge = { path = "../dn-knowledge", version = "0.2.0" }
 dn-store.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

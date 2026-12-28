@@ -78,7 +78,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise an Almend Mesh licence.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise an Almend Pro licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -173,7 +173,7 @@ export function createMockApi(): Api {
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 5 * 86_400_000,
       updated_at: Date.now() - 5 * 86_400_000,
-      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat", message_id: "mock-message", quote: { text: "I fly to Lisbon on the 12th", start: 0, end: 27 }, gone: false },
     },
   ];
   const memoryPending: MemoryItem[] = [
@@ -191,7 +191,7 @@ export function createMockApi(): Api {
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 2 * 3_600_000,
       updated_at: Date.now() - 2 * 3_600_000,
-      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat", gone: false },
     },
   ];
   // The people, organisations and projects in memory.
@@ -234,7 +234,7 @@ export function createMockApi(): Api {
       trust: "third_party",
       created_by: "model:qwen3-8b@3",
       updated_at: NOW - 2 * 3_600_000,
-      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000 },
+      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000, gone: false },
     }),
   ];
   let merges: MergeProposalView[] = [
@@ -1035,6 +1035,30 @@ export function createMockApi(): Api {
       partial: false,
     }),
     performanceStop: async () => null,
+    performanceLoadedModels: async () => [
+      {
+        id: "qwen3-30b-a3b",
+        name: "Qwen3 30B A3B",
+        quant: "Q4_K_M",
+        weights_bytes: 18_600_000_000,
+        kv_bytes: 1_600_000_000,
+        n_ctx: 16384,
+        placement: "gpu" as const,
+        last_used_unix_ms: Date.now() - 60_000,
+        in_use: false,
+      },
+    ],
+    performanceGpus: async () => [
+      {
+        name: "Metal",
+        description: "Apple M3 Max",
+        backend: "Metal",
+        kind: "igpu" as const,
+        memory_total: 96 * 2 ** 30,
+        memory_free: 70 * 2 ** 30,
+      },
+    ],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,
@@ -2273,6 +2297,7 @@ export function createMockApi(): Api {
       return null;
     },
     // The browser mock has no save dialog: it behaves as if the person closed it.
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async (cid, aid) => {
       findArtifact(cid, aid);
       return { status: "cancelled", made_safe: false };

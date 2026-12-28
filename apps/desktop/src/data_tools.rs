@@ -563,6 +563,7 @@ mod tests {
             artifacts: None,
             contrast: false,
             blocks: false,
+            files: None,
             data: Some(DataTools {
                 state: Arc::clone(&st),
                 project_id: Some(project),

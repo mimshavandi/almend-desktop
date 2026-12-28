@@ -1315,6 +1315,31 @@ export interface PerformanceSample {
   battery_unreadable: boolean;
 }
 
+/** A chat model held in memory. Weights and cache sizes are estimates. */
+export interface LoadedChatModel {
+  id: string;
+  name: string;
+  quant: string | null;
+  weights_bytes: number;
+  /** 0: not known. */
+  kv_bytes: number;
+  n_ctx: number;
+  placement: "gpu" | "cpu" | "split";
+  last_used_unix_ms: number;
+  /** An answer is being written with it now. */
+  in_use: boolean;
+}
+
+/** A graphics (or other compute) device and its memory, in bytes. */
+export interface GpuDevice {
+  name: string;
+  description: string;
+  backend: string;
+  kind: "cpu" | "gpu" | "igpu" | "accel" | "unknown";
+  memory_total: number;
+  memory_free: number;
+}
+
 export interface PerformanceDisk {
   models_bytes: number;
   /** Chats, projects, files, artifacts, memory and the search index. */
@@ -1610,6 +1635,14 @@ export interface LibraryPage {
 }
 
 /** Where "Save as…" ended: written, or the person closed the dialog. */
+/** What Download answers (ADR-0047): `confirm` when the file holds data read from a service. */
+export interface DownloadResult {
+  status: "saved" | "cancelled" | "confirm";
+  /** For `confirm`: the services the file's content came from. */
+  services: string[];
+  made_safe: boolean;
+}
+
 export interface ExportResult {
   status: "saved" | "cancelled";
   /** A name was changed to be safe (`.txt` added to a script's). */
@@ -1882,6 +1915,12 @@ export interface MemorySource {
   title: string;
   at: number;
   conversation_id?: string;
+  /** The message it came from (message sources). */
+  message_id?: string;
+  /** The words it came from, as written; offsets are characters in the message (ADR-0046). */
+  quote?: { text: string; start: number; end: number };
+  /** The message isn't stored any more: Source gone. */
+  gone: boolean;
 }
 
 export interface MemoryItem {
@@ -1901,6 +1940,8 @@ export interface MemoryItem {
   valid_from: number;
   updated_at: number;
   source?: MemorySource;
+  /** When the person edited it: the Edited tag. */
+  edited_at?: number;
 }
 
 export interface MemoryList {

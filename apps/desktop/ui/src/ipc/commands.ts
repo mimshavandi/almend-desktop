@@ -38,6 +38,7 @@ import type {
   ArtifactPermissionsView,
   ArtifactSite,
   ArtifactSummary,
+  DownloadResult,
   ExportResult,
   LibraryPage,
   LibraryQuery,
@@ -96,6 +97,8 @@ import type {
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
+  GpuDevice,
+  LoadedChatModel,
   PerformanceDisk,
   PerformanceMachine,
   PerformanceSample,
@@ -191,6 +194,9 @@ interface Commands {
   performance_sample: { args: Record<string, never>; ret: PerformanceSample };
   performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
   performance_stop: { args: Record<string, never>; ret: null };
+  performance_loaded_models: { args: Record<string, never>; ret: LoadedChatModel[] };
+  performance_gpus: { args: Record<string, never>; ret: GpuDevice[] };
+  performance_unload: { args: { id: string }; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
@@ -412,6 +418,10 @@ interface Commands {
   rename_artifact: { args: { conversationId: Id; artifactId: Id; title: string }; ret: ArtifactSummary };
   delete_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
   restore_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  download_file: {
+    args: { conversationId: Id; messageId: Id; callId: string; confirmed: boolean };
+    ret: DownloadResult;
+  };
   export_artifact: { args: { conversationId: Id; artifactId: Id; version: number | null }; ret: ExportResult };
   rollback_artifact: {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
@@ -548,6 +558,10 @@ export const api = {
   performanceDisk: () => call("performance_disk", {}),
   /** The tab closed: stop measuring the disk. */
   performanceStop: () => call("performance_stop", {}),
+  performanceLoadedModels: () => call("performance_loaded_models", {}),
+  performanceGpus: () => call("performance_gpus", {}),
+  /** Takes a chat model out of memory; the next message to it loads it again. */
+  performanceUnload: (id: string) => call("performance_unload", { id }),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
   exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
@@ -883,6 +897,9 @@ export const api = {
   /** Hidden at once, gone for good at the next start; `restoreArtifact` is its Undo. */
   deleteArtifact: (conversationId: Id, artifactId: Id) => call("delete_artifact", { conversationId, artifactId }),
   restoreArtifact: (conversationId: Id, artifactId: Id) => call("restore_artifact", { conversationId, artifactId }),
+  /** Builds the file of a stored `file_create` call and asks where to save it (ADR-0047). */
+  downloadFile: (conversationId: Id, messageId: Id, callId: string, confirmed: boolean) =>
+    call("download_file", { conversationId, messageId, callId, confirmed }),
   /** Asks where to save, then writes the artifact there (`version`: the latest when none). */
   exportArtifact: (conversationId: Id, artifactId: Id, version: number | null = null) =>
     call("export_artifact", { conversationId, artifactId, version }),

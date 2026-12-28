@@ -219,6 +219,10 @@ pub struct Item {
     /// data. An edit keeps them; only deleting the item clears them.
     #[serde(default)]
     pub origins: Origins,
+    /// When the person last edited it. `None` if never, or if edited before this was kept
+    /// (then the `edit:` settings source's date is the first edit).
+    #[serde(default)]
+    pub edited_at: Option<i64>,
 }
 
 /// An earlier version of an item (Why › Earlier versions).
@@ -298,7 +302,7 @@ pub struct Deleted {
 
 const COLS: &str = "id, scope, kind, subject, text, status, trust, third_party, created_by, \
                     valid_from, valid_to, superseded_by, last_used_at, last_used_in, created_at, \
-                    updated_at, origins";
+                    updated_at, origins, edited_at";
 
 pub(crate) fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
     r.map_err(|e| {
@@ -328,6 +332,7 @@ fn item_from(row: &Row<'_>) -> rusqlite::Result<Item> {
             Origins::from_json(row.get::<_, Option<String>>(16)?.as_deref())
                 .map_err(|e| MemoryError::Invalid(e.to_string())),
         )?,
+        edited_at: row.get(17)?,
     })
 }
 
@@ -341,7 +346,7 @@ pub(crate) fn clean(field: &str, s: &str) -> Result<String> {
 
 fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
     conn.execute(
-        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
+        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
         params![
             it.id,
             it.scope.to_string(),
@@ -359,7 +364,8 @@ fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
             it.last_used_in,
             it.created_at,
             it.updated_at,
-            it.origins.to_json()
+            it.origins.to_json(),
+            it.edited_at
         ],
     )?;
     for s in sources {
@@ -414,6 +420,7 @@ fn new_item(scope: Scope, kind: Kind, subject: String, text: String) -> Item {
         created_at: now,
         updated_at: now,
         origins: Origins::new(),
+        edited_at: None,
     }
 }
 
@@ -834,7 +841,7 @@ pub fn edit(conn: &Connection, id: &str, e: Edit) -> Result<Item> {
     )?;
         conn.execute(
         "UPDATE memory_items SET text = ?2, kind = ?3, subject = ?4, scope = ?5, status = 'active', \
-         trust = 3, third_party = 0, valid_from = ?6, updated_at = ?6 WHERE id = ?1",
+         trust = 3, third_party = 0, valid_from = ?6, updated_at = ?6, edited_at = ?6 WHERE id = ?1",
         params![id, text, e.kind.as_str(), subject, e.scope.to_string(), now],
     )?;
         // Now the person's: kept when the chat it came from is deleted.

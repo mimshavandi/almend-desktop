@@ -158,6 +158,8 @@ interface Props {
   renderAddonView?: (v: AddonViewSummary) => ReactNode;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
+  /** Memory › Why › Open in chat: the chat, the message and the quote to mark. */
+  onOpenMemorySource?: (chat: string, message: string, quote: string) => void;
 }
 
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; catalog: ModelCatalog };
@@ -181,6 +183,7 @@ export function SettingsView({
   onContextSizeSaved,
   settingsViews,
   renderAddonView,
+  onOpenMemorySource,
 }: Props) {
   const contextTarget = useMemo(
     () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
@@ -396,7 +399,7 @@ export function SettingsView({
           {section === "voice" && <VoicePage api={api} />}
           {section === "activity" && <ActivityLog api={api} />}
 
-          {section === "memory" && <MemoryPage api={api} />}
+          {section === "memory" && <MemoryPage api={api} onOpenSource={onOpenMemorySource} />}
 
           {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
           {section === "plan" && <PlanSettings api={api} />}

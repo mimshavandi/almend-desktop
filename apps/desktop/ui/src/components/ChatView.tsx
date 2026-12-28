@@ -1,4 +1,4 @@
-import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
+import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
@@ -21,7 +21,7 @@ import {
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
-import { markWords } from "../foundMarks";
+import { markPhrase, markWords } from "../foundMarks";
 import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
@@ -42,6 +42,7 @@ import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { InlineBlock, SHOW_BLOCK } from "./InlineBlock";
+import { FILE_CREATE, FileCard, FileList, fileVersions, type FileVersion } from "./FileCard";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
@@ -54,6 +55,15 @@ import type { PickerGroup } from "./ChatModelPicker";
 import { RetryButton } from "./RetryButton";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
+
+/** A message to open at: found by search, or the source of a memory (ADR-0046). */
+export interface Found {
+  chat: Id;
+  message: Id;
+  /** The search words, or the memory's quote. */
+  query: string;
+  from?: "search" | "memory";
+}
 
 interface Props {
   state: ChatState;
@@ -76,8 +86,11 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
-  /** Search opened this chat at a message (#1718): it is scrolled to, highlighted and its words marked. */
-  found?: { chat: Id; message: Id; query: string } | null;
+  /**
+   * Search opened this chat at a message (#1718): it is scrolled to, highlighted and its words
+   * marked. From a memory's Why (`memory`), the words the memory came from are marked instead.
+   */
+  found?: Found | null;
   /** The highlight was dismissed (a click, a scroll, Esc, a message sent, or its ×). */
   onFoundClear?: () => void;
   /** The message found isn't in the chat any more. */
@@ -443,8 +456,9 @@ export function ChatView(p: Props) {
     }
     const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTop = Math.max(0, top - list.clientHeight / 3);
-    el.setAttribute("data-found", "true");
-    const unmark = markWords(el, textWords(found.query));
+    const memory = found.from === "memory";
+    el.setAttribute("data-found", memory ? "memory" : "true");
+    const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();
@@ -510,6 +524,8 @@ export function ChatView(p: Props) {
       results.set(m.tool_call_id, { text: messageText(m), isError, failure: isError ? toolFailureOf(m.error) : undefined });
     }
   }
+
+  const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
     <section className="chat" aria-label="Conversation">
@@ -671,6 +687,7 @@ export function ChatView(p: Props) {
                   onChooseModel={p.onChooseModel}
                   onBlockAction={p.onBlockAction}
                   sentBlocks={p.sentBlocks}
+                  fileVersions={versionsOfFiles}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                   user={m.role === "user" ? userActions(m) : undefined}
                 />
@@ -725,13 +742,13 @@ export function ChatView(p: Props) {
         </div>
         {/* There before its text, so a screen reader announces the change. */}
         <span className="dn-visually-hidden" role="status">
-          {found !== null && foundShown ? "Showing the message found by search" : ""}
+          {found !== null && foundShown ? (found.from === "memory" ? "Showing the words a memory came from" : "Showing the message found by search") : ""}
         </span>
         {found !== null && foundShown && (
           <div className="found-pill-wrap">
             <span className="found-pill" data-testid="found-pill">
-              <Search {...ICON} aria-hidden="true" />
-              <span className="found-pill-text">Found by search: {found.query}</span>
+              {found.from === "memory" ? <BookmarkCheck {...ICON} aria-hidden="true" /> : <Search {...ICON} aria-hidden="true" />}
+              <span className="found-pill-text">{found.from === "memory" ? "The words a memory came from" : `Found by search: ${found.query}`}</span>
               <IconButton label="Clear highlight" onClick={() => p.onFoundClear?.()}>
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
@@ -1047,6 +1064,7 @@ export function Message({
   onChooseModel,
   onBlockAction,
   sentBlocks,
+  fileVersions: versionsOfFiles,
   switched = false,
   user,
 }: {
@@ -1077,6 +1095,8 @@ export function Message({
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
   onBlockAction?: ((messageId: Id, callId: string, action: BlockAction) => Promise<boolean>) | undefined;
+  /** The version of each file call of the chat that worked, by call id (ADR-0047). */
+  fileVersions?: ReadonlyMap<string, FileVersion> | undefined;
   sentBlocks?: SentBlock[] | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
@@ -1130,8 +1150,10 @@ export function Message({
   const isBlock = (c: { name: string; status: string }) =>
     c.name === SHOW_BLOCK && c.status === "done" && m.tool_calls.length > 0;
   const blocks = calls.filter(isBlock);
+  // A `file_create` call is drawn as a file card in every state, never as a tool card.
+  const files = calls.filter((c) => c.name === FILE_CREATE);
   const cards = orderCards<LiveToolCall>(
-    calls.filter((c) => !isBlock(c)),
+    calls.filter((c) => !isBlock(c) && c.name !== FILE_CREATE),
     artifacts,
     known,
     problems,
@@ -1194,6 +1216,21 @@ export function Message({
         <SearchSuggestions messageId={m.id} onOpenLink={onOpenLink} />
       ) : (
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
+      )}
+      {files.length > 0 && (
+        <FileList>
+          {files.map((c) => (
+            <FileCard
+              key={c.call_id}
+              args={c.arguments}
+              state={c.status === "running" ? "running" : c.status === "error" ? "error" : "done"}
+              conversationId={m.conversation_id}
+              messageId={m.id}
+              callId={c.call_id}
+              version={versionsOfFiles?.get(c.call_id)}
+            />
+          ))}
+        </FileList>
       )}
       {cards.map((c) =>
         c.kind === "problem" ? (

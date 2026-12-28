@@ -1,5 +1,5 @@
 // Settings › Plan (#1486; design: PlanSettings; ADR-0041): which plan this computer is on,
-// what the Mesh plan adds, and the ways to start a trial, buy, enter a licence, restore a
+// what the Pro plan includes, and the ways to start a trial, buy, enter a licence, restore a
 // purchase or manage the subscription. Every licence is checked by the Node's own check and
 // stored through the Node role; this page only shows what comes back.
 
@@ -10,7 +10,7 @@ import { errorCode, errorMessage, type NodeLicence, type NodeOverview, type Plan
 import { Dialog } from "./Dialog";
 import { dateText, daysLeft } from "./NodeSettings";
 import { Badge, Button, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
-import { PLAN_NAME } from "../plan";
+import { PLAN_NAME, PLAN_SHORT } from "../plan";
 import { useToast } from "./toast";
 
 const DAY = 86_400;
@@ -33,7 +33,7 @@ type Checkout = "idle" | "waiting" | "slow" | "done";
 const nowSecs = () => Math.floor(Date.now() / 1000);
 const shortDate = (s: number) => dateText(s).replace(/ \d{4}$/, "");
 
-/** The Mesh plan's features, as the app already names them. */
+/** The Pro plan's features, as the app already names them. */
 function Adds({ paused }: { paused: boolean }) {
   const pausedBadge = paused ? (
     <>
@@ -43,7 +43,7 @@ function Adds({ paused }: { paused: boolean }) {
   ) : null;
   return (
     <>
-      <h3 className="card-subhead">Mesh adds</h3>
+      <h3 className="card-subhead">{PLAN_SHORT} includes</h3>
       <ul className="plan-adds">
         <li>
           <strong>A Node</strong>
@@ -231,7 +231,7 @@ export function PlanSettings({ api }: { api: Api }) {
   }
 
   const { view, overview } = load;
-  const getPlan = (label = `Get ${PLAN_NAME}`, primary = true) => (
+  const getPlan = (label = `Upgrade to ${PLAN_SHORT}`, primary = true) => (
     <Button
       variant={primary ? "primary" : "secondary"}
       icon={<OpensBrowser />}
@@ -416,7 +416,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
       content: (
         <>
           <p className="pl-lead">
-            {PLAN_NAME} trial, {left} {left === 1 ? "day" : "days"} left.
+            {PLAN_SHORT} trial, {left} {left === 1 ? "day" : "days"} left.
           </p>
           <dl className="plan-facts">
             <dt>Ends</dt>
@@ -535,7 +535,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
       ),
       actions: (
         <>
-          {a.getPlan(trial ? `Get ${PLAN_NAME}` : `Renew ${PLAN_NAME}`)}
+          {a.getPlan(trial ? `Upgrade to ${PLAN_SHORT}` : `Renew ${PLAN_SHORT}`)}
           {a.enter}
           {a.restore}
         </>
@@ -635,7 +635,7 @@ function CodeDialog({
     try {
       if (mode === "trial") {
         const view = await api.planStartTrial(email.trim(), code.trim());
-        onDone(view, `Your ${PLAN_NAME} trial started.`);
+        onDone(view, `Your ${PLAN_SHORT} trial started.`);
       } else {
         const view = await api.planRestore(email.trim(), code.trim());
         const l = view.node.role === "active" ? view.node.licence : null;
@@ -854,8 +854,8 @@ export function usePlanReminder(api: Api, openPlan: () => void, answering: boole
           duration: Infinity,
           title: ended
             ? "Your trial has ended. Your Node and sync are paused. Nothing was deleted."
-            : `Your trial ends on ${shortDate(end)}. Get ${PLAN_NAME} to keep your Node and sync running. Nothing is deleted either way.`,
-          action: { label: `Get ${PLAN_NAME}`, onAction: openPlan },
+            : `Your trial ends on ${shortDate(end)}. Upgrade to ${PLAN_SHORT} to keep your Node and sync running. Nothing is deleted either way.`,
+          action: { label: `Upgrade to ${PLAN_SHORT}`, onAction: openPlan },
         });
       })
       // A plan that can't be read shows its error on the Plan screen; the reminder waits

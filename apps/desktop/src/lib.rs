@@ -38,6 +38,7 @@ pub mod error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
+pub mod file_out;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -628,6 +629,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::performance_sample,
             commands::performance_disk,
             commands::performance_stop,
+            commands::performance_loaded_models,
+            commands::performance_gpus,
+            commands::performance_unload,
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
@@ -832,6 +836,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::delete_artifact,
             commands::restore_artifact,
             artifact_export::export_artifact,
+            file_out::download_file,
             chat_export::export_chat,
             commands::artifact_permissions,
             commands::artifact_set_grant,

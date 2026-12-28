@@ -78,7 +78,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "project", label: "Projects" },
 ];
 
-export function MemoryPage({ api }: { api: Api }) {
+export function MemoryPage({ api, onOpenSource }: { api: Api; onOpenSource?: ((chat: string, message: string, quote: string) => void) | undefined }) {
   const toast = useToast();
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [pending, setPending] = useState<MemoryItem[]>([]);
@@ -484,6 +484,7 @@ export function MemoryPage({ api }: { api: Api }) {
             setForm({ kind: "edit", id: m.id });
           }}
           onDelete={(m) => void remove(m)}
+          onOpenSource={onOpenSource}
         />
       )}
 
@@ -584,12 +585,11 @@ function MemoryRow({ m, onWhy, onEdit, onDelete }: { m: MemoryItem; onWhy: () =>
     <div className="row" data-testid="memory-row">
       <div className="row-main">
         <span className={`row-title memory-text${more ? "" : " memory-oneline"}`}>{m.text}</span>
-        {m.third_party && (
-          <span className="dn-help">
-            <Badge tone="warning">From someone else</Badge>
-          </span>
-        )}
+        <MemoryTags m={m} />
         {more && <span className="dn-help">{helpLine(m)}</span>}
+        {more && m.source?.kind === "message" && (
+          <span className="dn-help">{m.source.quote !== undefined ? `“${short(m.source.quote.text)}” in ${m.source.title}` : `From ${m.source.title}`}</span>
+        )}
         <span>
           <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
             {more ? "Hide details" : "Show details"}
@@ -707,12 +707,14 @@ function WhyPanel({
   onClose,
   onEdit,
   onDelete,
+  onOpenSource,
 }: {
   api: Api;
   id: string;
   onClose: () => void;
   onEdit: (m: MemoryItem) => void;
   onDelete: (m: MemoryItem) => void;
+  onOpenSource?: ((chat: string, message: string, quote: string) => void) | undefined;
 }) {
   const [why, setWhy] = useState<MemoryWhy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -761,11 +763,7 @@ function WhyPanel({
           <section aria-label="The memory">
             <p className="memory-text">{m.text}</p>
             <p className="dn-help">{[KIND_LABEL[m.kind], m.subject, m.scope_label].join(" · ")}</p>
-            {m.third_party && (
-              <p className="dn-help">
-                <Badge tone="warning">From someone else</Badge>
-              </p>
-            )}
+            <MemoryTags m={m} inWhy />
           </section>
           <section aria-labelledby="memory-why-src">
             <h3 id="memory-why-src">Where it came from</h3>
@@ -776,7 +774,7 @@ function WhyPanel({
                 {why.sources.map((s) => (
                   <li key={`${s.kind}:${s.title}:${s.at}`}>
                     {s.kind === "file" ? <FileText {...ICON} aria-hidden="true" /> : <MessageSquare {...ICON} aria-hidden="true" />}
-                    <span>{sourceLine(s)}</span>
+                    <WhySource s={s} edited={m.edited_at !== undefined} onOpen={onOpenSource} />
                   </li>
                 ))}
               </ul>
@@ -817,6 +815,79 @@ function WhyPanel({
         </>
       )}
     </aside>
+  );
+}
+
+/** One source in Why: the quote as written, the chat and date, and Open in chat (ADR-0046). */
+function WhySource({ s, edited, onOpen }: { s: MemorySource; edited: boolean; onOpen?: ((chat: string, message: string, quote: string) => void) | undefined }) {
+  const message = s.kind === "message";
+  const chat = s.conversation_id;
+  const id = s.message_id;
+  return (
+    <div className="memory-source">
+      {s.quote !== undefined && (
+        <figure className="memory-quote">
+          <blockquote className="web-sources-quote">“{s.quote.text}”</blockquote>
+          {edited && <figcaption className="dn-help">The words the memory first came from, before your edit.</figcaption>}
+        </figure>
+      )}
+      {message && s.quote === undefined && !edited && (
+        <>
+          <span>
+            <Badge tone="neutral">No quote kept</Badge>
+          </span>
+          <p className="dn-help">This memory is older than quotes in Almend, so only the chat is known.</p>
+        </>
+      )}
+      <span>{sourceLine(s)}</span>
+      {s.gone ? (
+        <>
+          <span>
+            <Badge tone="warning">Source gone</Badge>
+          </span>
+          <p className="dn-help">
+            This message isn't in the chat any more, for example after Regenerate or an edit.
+            {s.quote !== undefined && " The quote above is the copy Almend kept."}
+          </p>
+        </>
+      ) : (
+        message &&
+        chat !== undefined &&
+        id !== undefined &&
+        onOpen !== undefined && (
+          <span>
+            <Button size="sm" variant="ghost" onClick={() => onOpen(chat, id, s.quote?.text ?? "")}>
+              Open in chat
+              <span className="dn-visually-hidden"> “{s.title}”</span>
+            </Button>
+          </span>
+        )
+      )}
+    </div>
+  );
+}
+
+/**
+ * The tags beside a memory on its row, shown even when the row is collapsed. In Why
+ * (`inWhy`) only From someone else and Edited sit beside the memory: Source gone and No quote
+ * kept are shown with the source they're about.
+ */
+function MemoryTags({ m, inWhy = false }: { m: MemoryItem; inWhy?: boolean }) {
+  const s = m.source;
+  const gone = !inWhy && s?.gone === true;
+  const noQuote = !inWhy && s?.kind === "message" && s.quote === undefined && m.edited_at === undefined;
+  if (!m.third_party && !gone && m.edited_at === undefined && !noQuote) return null;
+  return (
+    <span className="dn-help memory-tags">
+      {m.third_party && <Badge tone="warning">From someone else</Badge>}
+      {gone && <Badge tone="warning">Source gone</Badge>}
+      {m.edited_at !== undefined && (
+        <Badge tone="neutral" icon={<Pencil {...ICON} aria-hidden="true" />}>
+          Edited · {day(m.edited_at)}
+        </Badge>
+      )}
+      {noQuote && <Badge tone="neutral">No quote kept</Badge>}
+    </span>
   );
 }
 

@@ -46,11 +46,12 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
+import { configureFiles } from "./FileCard";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
-import { ChatView, type ArtifactCardInfo } from "./ChatView";
+import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
@@ -75,6 +76,7 @@ import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { StartActions } from "./StartGate";
+import { noteAnswerSpeed } from "../state/speed";
 
 type View =
   | { kind: "chat" }
@@ -111,6 +113,7 @@ export function App({
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   configureBlocks(api.blockCheck);
+  configureFiles(api.downloadFile);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -335,7 +338,7 @@ function Shell({
   const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
   // Search opened a chat at a message (#1718): the chat shows it highlighted until dismissed.
-  const [foundMessage, setFoundMessage] = useState<{ chat: Id; message: Id; query: string } | null>(null);
+  const [foundMessage, setFoundMessage] = useState<Found | null>(null);
   // Leaving the chat view ends it: coming back shows the chat as it is.
   useEffect(() => {
     if (view.kind !== "chat") setFoundMessage(null);
@@ -923,6 +926,7 @@ function Shell({
         return;
       }
       dispatch({ kind: "event", event, at: Date.now() });
+      if (event.type === "done") noteAnswerSpeed(event.usage);
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -2430,6 +2434,10 @@ function Shell({
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            onOpenMemorySource={(chat, message, quote) => {
+              void open(chat);
+              setFoundMessage({ chat, message, query: quote, from: "memory" });
+            }}
             settingsViews={addonViews.filter((v) => v.placement === "settings")}
             renderAddonView={(v) => (
               <AddonView
