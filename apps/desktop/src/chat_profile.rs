@@ -9,6 +9,9 @@
 //!   removed or no longer active, after a compaction (the prefix changes anyway), or when the
 //!   model's locality changes.
 //! - **Never** in an incognito chat, or with memory off.
+//! - **Source check (ADR-0046 §4.2):** a memory whose source changed or went (an edit,
+//!   Regenerate, a redaction) isn't in the profile, and a frozen profile holding one is built
+//!   again, until the person keeps or deletes it.
 //! - **Origins (ADR-0022):** an item whose origin needs consent to go to a cloud model, and
 //!   doesn't have it, isn't in the profile for a cloud model. The profile's origins join the
 //!   run's, so the answer is stored with them, and removing an origin removes the frozen
@@ -92,8 +95,10 @@ pub fn for_turn(
     if let Some(f) = frozen(db, conversation.id, locality, &scopes, settings)? {
         return Ok(Some(f));
     }
+    let flagged = flagged(db, &scopes)?;
     let keep = |i: &dn_memory::Item| {
         crate::origins::missing_consent(settings, &i.origins, locality).is_none()
+            && !flagged.contains(&i.id)
     };
     let built = dn_memory::read::profile_with(
         db,
@@ -171,7 +176,8 @@ fn frozen(
                     && scopes.contains(&i.scope)
                     && crate::origins::missing_consent(settings, &i.origins, locality)
                         .is_none()
-                    && fingerprint(&i) == *fp => {}
+                    && fingerprint(&i) == *fp
+                    && source_found(db, id)? => {}
             _ => return Ok(None),
         }
     }
@@ -180,6 +186,41 @@ fn frozen(
         labels: serde_json::from_str(&labels)?,
         origins: Origins::from_json(origins.as_deref())?,
     }))
+}
+
+/// Whether a memory's source check passes (ADR-0046 §4.2).
+fn source_found(db: &Connection, id: &str) -> Result<bool, Error> {
+    let sources = dn_memory::detail(db, id)?
+        .map(|d| d.sources)
+        .unwrap_or_default();
+    Ok(crate::memory::source_check(db, &sources)? == dn_memory::SourceCheck::Found)
+}
+
+/// The profile's candidates in `scopes` whose source changed or went.
+fn flagged(
+    db: &Connection,
+    scopes: &[dn_memory::Scope],
+) -> Result<std::collections::HashSet<String>, Error> {
+    let mut out = std::collections::HashSet::new();
+    for scope in scopes {
+        let items = dn_memory::list(
+            db,
+            &dn_memory::Filter {
+                status: Some(dn_memory::Status::Active),
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+        )?;
+        for i in items {
+            if i.trust >= dn_memory::Trust::UserConfirmed
+                && !i.third_party
+                && !source_found(db, &i.id)?
+            {
+                out.insert(i.id);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Forgets the chat's frozen profile: the next turn builds it again (after a compaction, or
@@ -510,12 +551,130 @@ mod tests {
         assert!(turn(&db, &c, Locality::Cloud).is_none_or(|p| !p.text.contains("Porto")));
     }
 
+    /// A kept memory from what the person said in chat `c`, with its quote.
+    fn from_chat(
+        db: &Connection,
+        c: &dn_store::chat::Conversation,
+        said: &str,
+        quote: &str,
+        text: &str,
+    ) -> (dn_memory::Item, dn_store::chat::StoredMessage) {
+        let m = dn_store::chat::add_message(db, c.id, dn_store::chat::NewMessage::user_text(said))
+            .unwrap();
+        let start = said.find(quote).unwrap();
+        let it = dn_memory::suggest(
+            db,
+            dn_memory::Suggestion {
+                scope: Scope::Account,
+                kind: Kind::Fact,
+                subject: "home".into(),
+                text: text.into(),
+                third_party: false,
+                created_by: "model:test@1".into(),
+                sources: vec![dn_memory::Source {
+                    kind: dn_memory::SourceKind::Message,
+                    ref_id: m.id.to_string(),
+                    conversation_id: Some(c.id.to_string()),
+                    title: "x".into(),
+                    at: 1,
+                    quote: Some(dn_memory::Quote {
+                        text: quote.into(),
+                        start: start as u32,
+                        end: (start + quote.len()) as u32,
+                    }),
+                }],
+                origins: Origins::new(),
+            },
+        )
+        .unwrap();
+        dn_memory::keep(db, &it.id).unwrap();
+        (it, m)
+    }
+
+    #[test]
+    fn a_memory_whose_message_regenerate_removed_leaves_the_profile_until_kept() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        let (it, m) = from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        remember(&db, "Prefers short answers.");
+        assert!(
+            turn(&db, &c, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+        // Regenerate or an edit removes the message: the frozen copy is built again
+        // without it, and it stays out of new profiles.
+        dn_store::chat::truncate_from(&db, c.id, m.id).unwrap();
+        let after = turn(&db, &c, Locality::OnDevice).unwrap();
+        assert!(!after.text.contains("Lisbon"));
+        assert!(after.text.contains("short answers"));
+        // Not deleted: the person decides.
+        assert_eq!(
+            dn_memory::get(&db, &it.id).unwrap().unwrap().status,
+            dn_memory::Status::Active
+        );
+        // Kept: used again.
+        dn_memory::keep_source(&db, &it.id).unwrap();
+        forget_chat(&db, c.id).unwrap();
+        assert!(
+            turn(&db, &c, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+    }
+
+    #[test]
+    fn a_memory_whose_message_no_longer_has_the_words_leaves_the_profile() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        let (_, m) = from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        remember(&db, "Prefers short answers.");
+        assert!(
+            turn(&db, &c, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+        // Redacted (ADR-0022): the words are gone from the message.
+        db.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [m.id.to_string()],
+        )
+        .unwrap();
+        assert!(
+            !turn(&db, &c, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+    }
+
     #[test]
     fn a_memory_forgotten_with_its_chat_leaves_no_copy_in_another_chats_profile() {
         let (st, y) = setup();
         // Made before the lock is taken: `create_conversation` takes it too.
         let x = st.create_conversation().unwrap();
         let db = st.db().unwrap();
+        let said = dn_store::chat::add_message(
+            &db,
+            x.id,
+            dn_store::chat::NewMessage::user_text("I live in Lisbon."),
+        )
+        .unwrap();
         // A memory whose only source is chat X, kept by the person.
         let it = dn_memory::suggest(
             &db,
@@ -528,7 +687,7 @@ mod tests {
                 created_by: "model:test@1".into(),
                 sources: vec![dn_memory::Source {
                     kind: dn_memory::SourceKind::Message,
-                    ref_id: "m1".into(),
+                    ref_id: said.id.to_string(),
                     conversation_id: Some(x.id.to_string()),
                     title: "x".into(),
                     at: 1,

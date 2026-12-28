@@ -156,6 +156,7 @@
     "allow-add-memory",
     "allow-edit-memory",
     "allow-keep-memory",
+    "allow-keep-memory-source",
     "allow-dismiss-memory",
     "allow-dismiss-all-memories",
     "allow-undo-dismiss-memories",

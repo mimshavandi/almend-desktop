@@ -1172,3 +1172,98 @@ fn a_database_from_before_the_edit_date_migrates_and_its_memories_read_as_never_
     assert_eq!(it.edited_at, None);
     assert_eq!(it.text, "Lives in Graz");
 }
+
+#[test]
+fn the_source_check_finds_changed_or_gone_and_never_flags_the_persons_own() {
+    let quoted = |text: &str| Source {
+        quote: Some(Quote {
+            text: text.into(),
+            start: 0,
+            end: text.chars().count() as u32,
+        }),
+        ..msg("m1", "c1")
+    };
+    fn now(
+        m1: Option<&'static str>,
+    ) -> impl FnMut(&str) -> std::result::Result<Option<String>, ()> {
+        move |id| {
+            Ok(if id == "m1" {
+                m1.map(str::to_owned)
+            } else {
+                Some("other".into())
+            })
+        }
+    }
+    let src = [quoted("I fly from Hamburg"), msg("m2", "c1")];
+    // The message still has the words (as whole words, after the same normalisation).
+    let still = now(Some("Well, I fly from Hamburg."));
+    assert_eq!(check_sources(&src, still), Ok(SourceCheck::Found));
+    // Edited away, or redacted (the caller gives empty text): Source changed.
+    assert_eq!(
+        check_sources(&src, now(Some("I fly from Bremen"))),
+        Ok(SourceCheck::Changed)
+    );
+    assert_eq!(check_sources(&src, now(Some(""))), Ok(SourceCheck::Changed));
+    // Removed by Regenerate or an edit: Source gone, even with another message left.
+    assert_eq!(check_sources(&src, now(None)), Ok(SourceCheck::Gone));
+    // Without a quote (made before quotes were kept): gone only when every message is.
+    let old = [msg("m1", "c1"), msg("m2", "c1")];
+    assert_eq!(check_sources(&old, now(None)), Ok(SourceCheck::Found));
+    let none = |_: &str| -> std::result::Result<Option<String>, ()> { Ok(None) };
+    assert_eq!(check_sources(&old, none), Ok(SourceCheck::Gone));
+    // Edited, kept or added by the person: never flagged.
+    let mut mine = src.to_vec();
+    mine.push(Source {
+        kind: SourceKind::Settings,
+        ref_id: "edit:x".into(),
+        conversation_id: None,
+        title: "Edited by you".into(),
+        at: 1,
+        quote: None,
+    });
+    assert_eq!(check_sources(&mine, none), Ok(SourceCheck::Found));
+    // A lookup that fails is an error, not a verdict.
+    let broken = |_: &str| -> std::result::Result<Option<String>, &str> { Err("disk") };
+    assert_eq!(check_sources(&src, broken), Err("disk"));
+}
+
+#[test]
+fn keeping_a_flagged_memory_clears_its_quote_and_makes_it_the_persons() {
+    let c = db();
+    let mut s = suggestion(Scope::Account, "Flies from Hamburg", false, Kind::Fact);
+    s.sources[0].quote = Some(Quote {
+        text: "I fly from Hamburg".into(),
+        start: 0,
+        end: 18,
+    });
+    let it = suggest(&c, s).unwrap();
+    keep(&c, &it.id).unwrap();
+    let kept = keep_source(&c, &it.id).unwrap();
+    assert_eq!(kept.status, Status::Active);
+    let d = detail(&c, &it.id).unwrap().unwrap();
+    assert!(d.sources.iter().all(|s| s.quote.is_none()));
+    assert!(
+        d.sources
+            .iter()
+            .any(|s| s.kind == SourceKind::Settings && s.ref_id == format!("kept:{}", it.id))
+    );
+    let gone = |_: &str| -> std::result::Result<Option<String>, ()> { Ok(None) };
+    assert_eq!(check_sources(&d.sources, gone), Ok(SourceCheck::Found));
+    // Kept when the chat it came from is deleted, like an edited memory.
+    forget(&c, Forget::Conversation("c1")).unwrap();
+    assert!(get(&c, &it.id).unwrap().is_some());
+    // A suggestion that wasn't kept yet can't skip the queue this way.
+    let p = suggest(
+        &c,
+        suggestion(Scope::Account, "Likes tea", false, Kind::Preference),
+    )
+    .unwrap();
+    assert!(matches!(
+        keep_source(&c, &p.id),
+        Err(MemoryError::Invalid(_))
+    ));
+    assert!(matches!(
+        keep_source(&c, "nope"),
+        Err(MemoryError::NotFound(_))
+    ));
+}

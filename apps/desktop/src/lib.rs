@@ -719,6 +719,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             memory::add_memory,
             memory::edit_memory,
             memory::keep_memory,
+            memory::keep_memory_source,
             memory::dismiss_memory,
             memory::dismiss_all_memories,
             memory::undo_dismiss_memories,

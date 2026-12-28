@@ -109,19 +109,40 @@ fn edit_source(s: &Source) -> bool {
     s.kind == SourceKind::Settings && s.ref_id.starts_with("edit:")
 }
 
+/// The `settings` source keeping a changed or gone source adds (dn-memory `keep_source`).
+fn kept_source(s: &Source) -> bool {
+    s.kind == SourceKind::Settings && s.ref_id.starts_with("kept:")
+}
+
+/// A message's text as the source check reads it: `None` when it isn't stored any more (or
+/// the id isn't a stored message's), empty when it was redacted (ADR-0022).
+pub(crate) fn message_now(
+    conn: &rusqlite::Connection,
+    ref_id: &str,
+) -> Result<Option<String>, dn_store::StoreError> {
+    let Ok(id) = serde_json::from_value::<dn_core::Id>(serde_json::Value::String(ref_id.into()))
+    else {
+        return Ok(None);
+    };
+    match dn_store::chat::get_message(conn, id) {
+        Ok(m) if m.redacted => Ok(Some(String::new())),
+        Ok(m) => Ok(Some(m.text())),
+        Err(dn_store::StoreError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The source check of one memory (ADR-0046 §4.2), against the chat as it is now.
+pub(crate) fn source_check(
+    conn: &rusqlite::Connection,
+    sources: &[Source],
+) -> Result<mem::SourceCheck, dn_store::StoreError> {
+    mem::check_sources(sources, |r| message_now(conn, r))
+}
+
 fn source_view(conn: &rusqlite::Connection, s: &Source) -> IpcResult<SourceView> {
     let message = s.kind == SourceKind::Message;
-    let gone = message
-        && match serde_json::from_value::<dn_core::Id>(serde_json::Value::String(s.ref_id.clone()))
-        {
-            // Not a stored message's id, so it can't be opened.
-            Err(_) => true,
-            Ok(id) => match dn_store::chat::get_message(conn, id) {
-                Ok(_) => false,
-                Err(dn_store::StoreError::NotFound(_)) => true,
-                Err(e) => return Err(e.into()),
-            },
-        };
+    let gone = message && message_now(conn, &s.ref_id)?.is_none();
     Ok(SourceView {
         kind: s.kind,
         title: s.title.clone(),
@@ -164,6 +185,12 @@ pub struct MemoryView {
     /// the first edit for memories edited before that was kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<i64>,
+    /// When the person kept it after its source changed or went (the Kept tag).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_at: Option<i64>,
+    /// Whether the words it came from are still there (ADR-0046 §4.2). A changed or gone
+    /// source keeps it out of chats until the person keeps or deletes it.
+    pub source_check: mem::SourceCheck,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -268,11 +295,13 @@ fn view(
     let first = sources
         .iter()
         .find(|s| s.kind == SourceKind::Message)
-        .or_else(|| sources.iter().find(|s| !edit_source(s)));
+        .or_else(|| sources.iter().find(|s| !edit_source(s) && !kept_source(s)));
     let source = first.map(|s| source_view(conn, s)).transpose()?;
     let edited_at = it
         .edited_at
         .or_else(|| sources.iter().find(|s| edit_source(s)).map(|s| s.at));
+    let kept_at = sources.iter().find(|s| kept_source(s)).map(|s| s.at);
+    let source_check = source_check(conn, &sources)?;
     Ok(MemoryView {
         id: it.id.clone(),
         text: it.text.clone(),
@@ -289,6 +318,8 @@ fn view(
         updated_at: it.updated_at,
         source,
         edited_at,
+        kept_at,
+        source_check,
     })
 }
 
@@ -380,11 +411,11 @@ pub fn why(state: &AppState, id: &str) -> IpcResult<WhyView> {
         .ok_or_else(|| IpcError::new("not_found", "That memory doesn't exist any more."))?;
     Ok(WhyView {
         memory: view(&db, &all, &d.item)?,
-        // An edit is shown as the Edited tag, not as a source.
+        // An edit or a keep is shown as a tag, not as a source.
         sources: d
             .sources
             .iter()
-            .filter(|s| !edit_source(s))
+            .filter(|s| !edit_source(s) && !kept_source(s))
             .map(|s| source_view(&db, s))
             .collect::<IpcResult<_>>()?,
         versions: d
@@ -470,6 +501,14 @@ pub fn keep(state: &AppState, id: &str) -> IpcResult<MemoryView> {
     let db = state.db()?;
     own(&db, id)?;
     let it = mem::keep(&db, id)?;
+    view(&db, &page_scopes(&db)?, &it)
+}
+
+/// Keep a memory whose source changed or went: it's used in chats again (ADR-0046 §4.2).
+pub fn keep_source(state: &AppState, id: &str) -> IpcResult<MemoryView> {
+    let db = state.db()?;
+    own(&db, id)?;
+    let it = mem::keep_source(&db, id)?;
     view(&db, &page_scopes(&db)?, &it)
 }
 
@@ -715,6 +754,11 @@ pub async fn keep_memory(state: AppStateRef<'_>, id: String) -> IpcResult<Memory
 }
 
 #[tauri::command]
+pub async fn keep_memory_source(state: AppStateRef<'_>, id: String) -> IpcResult<MemoryView> {
+    blocking(&state, move |s| keep_source(s, &id)).await
+}
+
+#[tauri::command]
 pub async fn dismiss_memory(state: AppStateRef<'_>, id: String) -> IpcResult<Undoable> {
     blocking(&state, move |s| dismiss(s, &id)).await
 }
@@ -867,6 +911,22 @@ mod tests {
         let w = why(&st, &gone.id).unwrap();
         assert!(w.sources[0].gone);
         assert!(w.memory.source.as_ref().is_some_and(|s| s.gone));
+        assert_eq!(
+            why(&st, &kept.id).unwrap().memory.source_check,
+            mem::SourceCheck::Found
+        );
+        assert_eq!(w.memory.source_check, mem::SourceCheck::Gone);
+        // Kept by the person: no longer flagged, its quote cleared, the keep not listed.
+        {
+            let db = st.db().unwrap();
+            mem::keep(&db, &gone.id).unwrap();
+        }
+        let k = keep_source(&st, &gone.id).unwrap();
+        assert_eq!(k.source_check, mem::SourceCheck::Found);
+        assert!(k.kept_at.is_some());
+        let w = why(&st, &gone.id).unwrap();
+        assert_eq!(w.sources.len(), 1);
+        assert!(w.sources[0].quote.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

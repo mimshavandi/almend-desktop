@@ -269,6 +269,7 @@ interface Commands {
   add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
   edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
   keep_memory: { args: { id: string }; ret: MemoryItem };
+  keep_memory_source: { args: { id: string }; ret: MemoryItem };
   dismiss_memory: { args: { id: string }; ret: MemoryUndo };
   dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
   undo_dismiss_memories: { args: { undo: Id }; ret: number };
@@ -688,6 +689,7 @@ export const api = {
   addMemory: (input: MemoryInput) => call("add_memory", { input }),
   editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
   keepMemory: (id: string) => call("keep_memory", { id }),
+  keepMemorySource: (id: string) => call("keep_memory_source", { id }),
   dismissMemory: (id: string) => call("dismiss_memory", { id }),
   dismissAllMemories: () => call("dismiss_all_memories", {}),
   undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
