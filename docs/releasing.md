@@ -15,11 +15,21 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 
 ## At release time
 
-1. Pick the version. Before 1.0, a minor bump (0.1 → 0.2) for new features or breaking changes, a patch bump for fixes only.
-2. In `CHANGELOG.md`, rename **Unreleased** to the version and date, for example `## [0.2.0] - 2027-01-15`, and add a new empty **Unreleased** section above it. This pull request, and any later correction to a released section, needs the label `changelog: edit released`, or the `changelog` check fails. The same check fails when a pull request removes more than half of `CHANGELOG.md`.
-3. Update the links at the bottom of the file: the new version compares against the previous tag, and **Unreleased** compares the new tag against `main`.
-4. Set the same version in the workspace `Cargo.toml`, `apps/desktop/tauri.conf.json` and `apps/desktop/package.json`. Add a `<release>` for it at the top of `packaging/flatpak/ai.almend.app.metainfo.xml` (`type="stable"`, same date, a short summary of the CHANGELOG section).
-5. **Check the published context sizes.** Run `cargo test -p dn-providers --lib published_sizes_are_recent -- --ignored`. It fails, naming them, for entries of the table of model context sizes (`crates/dn-providers/src/limits.rs`, `PUBLISHED`) last checked more than six months ago. For each one, open its `source`, correct the size if the page says otherwise, and set `checked` to today. Add a new model only from the page that states its size, never by analogy with a sibling: a model that isn't in the table stays unknown, and the app asks the person for its size. OpenAI's sizes aren't in that table: to update them, set `COMMIT` in `scripts/models/openai_context.py` to a newer LiteLLM commit, run the script once to see the file's new SHA-256, set `SHA256` to it, run it again, review the diff of `crates/dn-providers/src/openai_context.rs`, and update the commit named in `crates/dn-providers/NOTICE`.
+A macOS release takes three steps from the maintainer; the workflows do the rest (see [The release workflows](#the-release-workflows)):
+
+1. **Prepare.** In **Actions › release-prepare › Run workflow** (from `main`), enter the version. It opens the release pull request with the version edits (steps 2 to 4 below) and reports steps 5 and 7 in its description.
+2. **Review and merge** the release pull request, after the checks below (steps 1 to 8). Merging it tags the merge commit `v<version>` and starts the macOS release.
+3. **Approve and publish.** The release waits for the maintainer's approval of the `release` environment before it signs anything, then builds, signs, notarizes and tests the Mac installers and creates a **draft** release. Check the draft (steps 9 and 10), then select **Publish release**.
+
+The release checklist: what the release pull request contains, and what to check around it:
+
+1. The version. Before 1.0, a minor bump (0.1 → 0.2) for new features or breaking changes, a patch bump for fixes only. A version with a `-` part (`0.3.0-rc.1`) is a pre-release.
+2. In `CHANGELOG.md`, **Unreleased** is renamed to the version and date, for example `## [0.2.0] - 2027-01-15`, with a new empty **Unreleased** section above it. Edit the section's wording in the pull request if needed: it becomes the release notes. The pull request has the label `changelog: edit released`, as does any later correction to a released section; without it the `changelog` check fails. The same check fails when a pull request removes more than half of `CHANGELOG.md`.
+3. The links at the bottom of the file: the new version compares against the previous tag, and **Unreleased** compares the new tag against `main`.
+4. The same version in the workspace `Cargo.toml` (and the path dependencies between our own crates), `Cargo.lock`, `apps/desktop/tauri.conf.json`, `apps/desktop/package.json` and `apps/desktop/package-lock.json`, and a `<release>` for it at the top of `packaging/flatpak/ai.almend.app.metainfo.xml` (`type="stable"`, or `development` for a pre-release, same date). The workflow lists the CHANGELOG entries there by their bold title; shorten or reword them into a short summary in the pull request. The entry is made here, not later by the Linux release, because a Linux build of this version is built from the same tagged commit and must find it there.
+
+   To make the same edits by hand: `node scripts/release/prepare.mjs <version>`, then `cargo update --workspace`.
+5. **Check the published context sizes.** The release pull request reports this check. To run it yourself: `cargo test -p dn-providers --lib published_sizes_are_recent -- --ignored`. It fails, naming them, for entries of the table of model context sizes (`crates/dn-providers/src/limits.rs`, `PUBLISHED`) last checked more than six months ago. For each one, open its `source`, correct the size if the page says otherwise, and set `checked` to today. Add a new model only from the page that states its size, never by analogy with a sibling: a model that isn't in the table stays unknown, and the app asks the person for its size. OpenAI's sizes aren't in that table: to update them, set `COMMIT` in `scripts/models/openai_context.py` to a newer LiteLLM commit, run the script once to see the file's new SHA-256, set `SHA256` to it, run it again, review the diff of `crates/dn-providers/src/openai_context.rs`, and update the commit named in `crates/dn-providers/NOTICE`.
 6. **Check the Linux tool-server sandbox's network path.** A tool server with allowed hosts gets its own network namespace on Linux (ADR-0021 Amendment A3). Where the system restricts user namespaces (Ubuntu 23.10 and later, and maybe CI's Linux runner) and the launcher isn't covered by its AppArmor profile, the tests check only that the run is refused, with the reason. So run the full path yourself, once per release:
    - On Ubuntu 22.04 with the HWE kernel, or Debian 12 with the bookworm-backports kernel (Linux 6.2 or later, where user namespaces aren't restricted):
 
@@ -48,23 +58,23 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
      - That server stops, and its row shows **Needs permission**.
    - Select **Allow…** again and cancel the password prompt. The dialog says "Password cancelled. Nothing was changed."
    - Without `pkexec` installed (`sudo apt remove pkexec`, then reinstall it), **Allow** says "your system has no way to ask for your password here".
-7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
+7. **Sign the Connect catalogue (maintainer).** The release pull request says whether `apps/desktop/connect/catalogue.json` changed since it was last signed. If it did, sign it on your own computer with your catalogue key and push the signature to the release pull request's branch:
 
    ```sh
    node scripts/connect/sign-catalogue.mjs ~/path/to/almend-catalogue-key.pem
    git add apps/desktop/connect/catalogue.json.sig
    ```
 
-   The script checks that the key matches `apps/desktop/connect/catalogue.pub`. The release workflows run `node scripts/connect/check-signature.mjs` first and stop the release if the signature is missing, stale or made with another key; no secret is involved. While `catalogue.pub` is empty, releases go ahead and show Connect as not available (see [Connect catalogue key](#connect-catalogue-key-owner)).
-   **Also sign the list of blocked models (owner).** If `apps/desktop/models/denylist.json` changed since it was last signed, sign it the same way, with its own key:
+   The script checks that the key matches `apps/desktop/connect/catalogue.pub`. The release workflows run `node scripts/connect/check-signature.mjs` first and stop the release if the signature is missing, stale or made with another key; no secret is involved. While `catalogue.pub` is empty, releases go ahead and show Connect as not available (see [Connect catalogue key](#connect-catalogue-key-maintainer)).
+   **Also sign the list of blocked models (maintainer).** If the release pull request says `apps/desktop/models/denylist.json` changed since it was last signed, sign it the same way, with its own key:
 
    ```sh
    node scripts/models/denylist.mjs sign ~/path/to/almend-denylist-key.pem
    git add apps/desktop/models/denylist.json.sig
    ```
 
-   The release workflow runs `node scripts/models/denylist.mjs check` beside the catalogue's check (it needs no secret). While `apps/desktop/models/denylist.pub` is empty, releases go ahead and the Models page says "This version of Almend doesn't block any models yet" (see [Blocked-models key](#blocked-models-key-owner)). Raise `serial` and set `issued` to the day you sign: a list more than 30 days old shows a warning on the Models page, so every release is a reason to re-issue it.
-8. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
+   The release workflows run `node scripts/models/denylist.mjs check` beside the catalogue's check (it needs no secret). While `apps/desktop/models/denylist.pub` is empty, releases go ahead and the Models page says "This version of Almend doesn't block any models yet" (see [Blocked-models key](#blocked-models-key-maintainer)). Raise `serial` and set `issued` to the day you sign: a list more than 30 days old shows a warning on the Models page, so every release is a reason to re-issue it.
+8. **Merge the release pull request.** A pull request opened by a workflow starts no checks, so close and reopen it once before reviewing. Merging it to `main` creates the tag `v<version>` on the merge commit and starts the macOS release (`release-tag.yml`, then `release-macos.yml`). Approve the `release` environment when GitHub asks (the run's page shows **Review deployments**): nothing is signed before that. The run ends in a **draft** release (see [Signed releases](#signed-releases)).
 9. **Check dictation's first use on macOS, before publishing** (ADR-0026 stage 1). This needs a person: macOS shows its microphone prompt only to someone at the computer, so no test can answer it. On a Mac where the release's build has never been given the microphone (or after `tccutil reset Microphone ai.almend.app`), install the signed build from the draft release, then:
    - In **Settings › Voice**, download the recommended speech model. Nothing downloads before the click.
    - Press the mic in the composer. The macOS prompt shows "Almend uses the microphone only when you press the mic button." Select **Allow**.
@@ -74,11 +84,11 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
    - Start again and press Esc: "Dictation cancelled", nothing added.
    - Quit Almend, then check in Activity Monitor that no `almend-whisper` is left running.
    - In System Settings › Privacy & Security › Microphone, turn Almend off and press the mic: the composer says "Almend can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone".
-10. Check the draft: the assets, the "-unsigned" labels if any, and the notes. Its notes are the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
+10. Check the draft. Its notes end with a short checklist (dictation's first use, the signed and notarized labels, the assets): work through it, then delete the checklist from the notes. The rest is the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
 
-## Connect catalogue key (owner)
+## Connect catalogue key (maintainer)
 
-The Connect list (ADR-0018) is used only if the catalogue is signed with the owner's key. The key stays on the owner's own hardware: it is never in the repository, in CI or in repo secrets. To make it, once:
+The Connect list (ADR-0018) is used only if the catalogue is signed with the maintainer's key. The key stays on the maintainer's own hardware: it is never in the repository, in CI or in repo secrets. To make it, once:
 
 ```sh
 node scripts/connect/new-key.mjs ~/path/outside/the/repo/almend-catalogue-key.pem
@@ -86,9 +96,9 @@ node scripts/connect/new-key.mjs ~/path/outside/the/repo/almend-catalogue-key.pe
 
 It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
 
-## Blocked-models key (owner)
+## Blocked-models key (maintainer)
 
-Almend's list of blocked models (`apps/desktop/models/denylist.json`, see the Models page) is read only if it is signed with its own owner key, separate from the catalogue's. The key stays on the owner's own hardware: never in the repository, in CI or in repo secrets. To make it, once:
+Almend's list of blocked models (`apps/desktop/models/denylist.json`, see the Models page) is read only if it is signed with its own maintainer key, separate from the catalogue's. The key stays on the maintainer's own hardware: never in the repository, in CI or in repo secrets. To make it, once:
 
 ```sh
 node scripts/models/denylist.mjs new-key ~/path/outside/the/repo/almend-denylist-key.pem
@@ -98,41 +108,51 @@ It writes the private key where you say (it refuses a path inside the repository
 
 ## Signed releases
 
-Two workflows build installers, and both call the same build workflows (`build-macos.yml`, `build-windows.yml`, `build-linux.yml` in `.github/workflows/`):
+The release workflows and the preview build all call the same build workflows (`build-macos.yml`, `build-windows.yml`, `build-linux.yml` in `.github/workflows/`):
 
-- **`release.yml`** runs for a `v<version>` tag and makes the release (see [The release workflow](#the-release-workflow)).
+- **`release-macos.yml`** makes the macOS release for a `v<version>` tag (see [The release workflows](#the-release-workflows)). **`release-windows.yml`** and **`release-linux.yml`** are the Windows and Linux releases, each its own pipeline, started only by hand on a tag.
 - **`release-preview.yml`** makes preview builds, signed only in a run started by hand from `main`. Its published pre-release is tagged `preview-v<version>.<short commit>`, outside `v*`, so it is never mistaken for a release tag (older previews keep their `v<version>-preview.<short>` tags).
 
-Signing in both (the jobs `macos-signed` and `windows-signed` run in the Environment `release`; in the release workflow they always run):
+Signing (the jobs `macos-signed` and `windows-signed` run in the Environment `release`; in the release workflows they always run):
 
 - **macOS, run by hand from `main`** (or for a release tag; job `macos-signed`): the job uses the GitHub Environment **`release`**, which only `main` and release tags may use. If the environment has every Apple secret and variable in the table below, Tauri imports the certificate into a temporary keychain, signs the app and its external binaries (`dn-sandbox-launch`, `almend-whisper`) with the Developer ID, the hardened runtime and `Entitlements.plist`, and notarizes and staples the app. The workflow then notarizes and staples the `.dmg`. The smoke tests also run `spctl --assess --type execute -vv` on the app, `xcrun stapler validate` on the app and the `.dmg`, and `codesign --verify --strict` on both external binaries, and check that they carry the app's team and the hardened runtime.
 - **If the environment has none of the Apple secrets**, the build keeps its ad-hoc signature, and the run summary says "not notarized".
 - **If it has only some of them**, the run fails and names the missing ones, never their values (`scripts/release/signing-check.mjs`).
 - **A `release-preview-check-*` tag, or a run from another branch** (job `macos`), never uses the environment and always builds with an ad-hoc signature.
-- **Windows, run by hand from `main`** (or for a release tag; job `windows-signed`): with every eSigner secret in the table below, the app, the speech helper (`almend-whisper.exe`), the Vulkan loader (`vulkan-1.dll`) and the NSIS installer are signed with the owner's SSL.com certificate and time-stamped. See [Windows code signing](#windows-code-signing-owner). The smoke tests run `signtool verify /pa /v` on the installer and on the installed app, helper and loader, and fail if one isn't signed or has no timestamp.
-- **Windows, without any eSigner secret in the environment**: a preview build is unsigned, and the run summary and the release notes say so. A release (`release.yml`) fails at once, before building: there is no unsigned Windows release. In `release-preview`, a `release-preview-check-*` tag or a run from another branch (job `windows`) never uses the environment and is always unsigned.
+- **Windows, run by hand from `main`** (or for a release tag; job `windows-signed`): with every eSigner secret in the table below, the app, the speech helper (`almend-whisper.exe`), the Vulkan loader (`vulkan-1.dll`) and the NSIS installer are signed with the maintainer's SSL.com certificate and time-stamped. See [Windows code signing](#windows-code-signing-maintainer). The smoke tests run `signtool verify /pa /v` on the installer and on the installed app, helper and loader, and fail if one isn't signed or has no timestamp.
+- **Windows, without any eSigner secret in the environment**: a preview build is unsigned, and the run summary and the release notes say so. A release (`release-windows.yml`) fails at once, before building: there is no unsigned Windows release. In `release-preview`, a `release-preview-check-*` tag or a run from another branch (job `windows`) never uses the environment and is always unsigned.
 - **Windows, with only some eSigner secrets**: the run fails and names the missing ones, never their values.
 
 The App Store Connect key for notarization is written to the runner's temporary folder with mode 600 and deleted at the end of the job, whatever its result. Linux preview builds stay unsigned.
 
-### The release workflow
+### The release workflows
 
-Tag the merge commit of the release pull request `v<version>` and push the tag (step 8). `release.yml` then:
+Each platform has its own release pipeline. A macOS release never builds Windows or Linux, and never spends a Windows signing.
 
-1. **Checks the tag, before building anything** (`scripts/release/tag-check.mjs`): it is `v` and the version in `apps/desktop/tauri.conf.json`, `apps/desktop/package.json` and the workspace `Cargo.toml`, `CHANGELOG.md` has a section for it, and the tagged commit is on `main`. It also runs the catalogue and blocked-models signature checks (step 7). A version with a `-` part (`0.2.0-rc.1`) is a pre-release.
-2. **Checks the updater key** (job `updater-key`, in the Environment `release`): without `TAURI_SIGNING_PRIVATE_KEY`, its password and `ALMEND_UPDATER_PUBKEY`, no release is built, because every release has to be able to update itself.
-3. **Builds, signs and tests** macOS (arm64 and x64), Windows and Linux, with the self-updater on, in the Environment `release`. The smoke tests are the same as the preview's. A platform's signing is decided from the environment as described under [What happens without them](#what-happens-without-them).
-4. **Creates a draft GitHub release** (job `draft`, only if every build passed) with the installers, the update bundles and their `.sig` files, `latest.json` and `SHA256SUMS.txt`. Its notes are the version's section of `CHANGELOG.md`, as written. Before it creates the draft, it checks that the tag still points at the commit the run built, and that every `.sig` file is a signature, made with the key pair of `ALMEND_UPDATER_PUBKEY`, of the file beside it (`scripts/release/verify-sigs.mjs`): a key pair that doesn't match fails the run here, not on every installed app. The draft's tag is the built commit. A pre-release version makes a draft marked as pre-release. The workflow **never publishes**: you check the draft (step 10) and select **Publish release**.
+**macOS** runs in three workflows:
 
-The release names its files `Almend-Desktop-<version>-<os>-<arch>.<ext>`. Without the Apple secrets the Mac files get `-unsigned` before the extension (`…-macos-arm64-unsigned.dmg`) and have no update bundle. `latest.json` lists macOS only when it is signed, Windows always (a release without Windows signing doesn't get this far), and the Linux AppImage (`linux-x86_64-appimage`). Linux packages aren't code-signed; deb and rpm installs aren't offered updates, and the AppImage's update is signed with the updater key.
+1. **`release-prepare.yml`** (run by hand from `main`, with the version) makes the version edits with `scripts/release/prepare.mjs` and `cargo update --workspace`, checks the result with `scripts/release/tag-check.mjs`, runs the published context sizes check and the catalogue and blocked-models signature checks, pushes the branch `release/v<version>` and opens the release pull request with the label `changelog: edit released`. The pull request's description reports the checks. It uses no secret, only the workflow's own token.
+2. **`release-tag.yml`** runs for every push to `main` that changes `apps/desktop/tauri.conf.json`. When the push changes the app's version and is the merge of this repository's `release/v<version>` pull request, it runs `tag-check.mjs` and the signature checks again, creates the tag `v<version>` on the merge commit with the workflow's own token, and calls `release-macos.yml` with the tag. (A tag pushed with the workflow's token starts no workflow, so the call is direct.) Any other push to `main` stops at a notice.
+3. **`release-macos.yml`**, called with the tag from `main`, or run by hand on a `v*` tag that already exists (**Run workflow › Use workflow from**: the tag), for example to retry a release or for a tag the maintainer pushed:
+   1. **Checks the tag, before building anything**: the run is for a release tag, the commit is on `main` and the tag points at it, and `tag-check.mjs` passes (the tag is `v` and the version in `apps/desktop/tauri.conf.json`, `apps/desktop/package.json` and the workspace `Cargo.toml`, and `CHANGELOG.md` has a section for it). It also runs the catalogue and blocked-models signature checks (step 7).
+   2. **Waits for the maintainer's approval** of the Environment `release`. Two jobs use it, and both wait at the same time, so one approval starts them: `updater-key` (without `TAURI_SIGNING_PRIVATE_KEY`, its password and `ALMEND_UPDATER_PUBKEY` no release is built, because every release has to be able to update itself) and the macOS build.
+   3. **Builds, signs, notarizes and tests** macOS arm64 and x64 with the self-updater on. The smoke tests are the same as the preview's.
+   4. **Creates a draft GitHub release** (job `draft`, only if both builds passed, and only if they are signed) with the `.dmg` installers, the `.app.tar.gz` update bundles and their `.sig` files, `latest.json` listing only `darwin-aarch64` and `darwin-x86_64`, and `SHA256SUMS.txt`. Its notes are the version's section of `CHANGELOG.md`, as written, followed by the checklist for step 10. Before it creates the draft, it checks that only Mac files are in it, that the tag still points at the commit the run built, and that every `.sig` file is a signature, made with the key pair of `ALMEND_UPDATER_PUBKEY`, of the file beside it (`scripts/release/verify-sigs.mjs`): a key pair that doesn't match fails the run here, not on every installed app. A pre-release version makes a draft marked as pre-release. The workflow **never publishes**: you check the draft (step 10) and select **Publish release**.
 
-**Owner settings the workflow needs**, in GitHub (not in the repository):
+No workflow passes a secret to another (no `secrets: inherit`). Only the jobs that name the Environment `release` read its secrets: `updater-key` and the build's `macos-signed`. The jobs that check, tag and draft have no signing secret; the ones that tag and draft have a token that can write tags and releases.
 
-- **Settings › Environments › release › Deployment branches and tags:** add a rule of type **Tag** with the pattern `v*` beside `main` (a branch rule named `v*` would let a branch called `v…` reach the environment). Without it a tag run is refused by the environment.
-- **A tag ruleset for `v*`** (Settings › Rules › Rulesets, target tags): only you may create them, and nobody may update or delete one. A pushed `v*` tag runs the workflow file of the tagged commit with the signing secrets, so who can create such a tag decides who can sign: the check that the commit is on `main` catches mistakes, not someone who edits the workflow.
+**Windows and Linux** (`release-windows.yml`, `release-linux.yml`) are started only by hand on a `v*` tag; a pushed tag alone never starts them. Each checks the tag the same way, builds and tests its platform and creates a draft release with only its files and a `latest.json` for its platform. Each refuses a tag that already has a release: adding a platform to a release another pipeline made, and merging the platforms in `latest.json`, is for when those pipelines are taken up. Until then, a published `latest.json` lists only the platforms of the pipeline that made it.
+
+The release names its files `Almend-Desktop-<version>-<os>-<arch>.<ext>`. A macOS release must be signed: without the Apple secrets the Mac files would get `-unsigned` before the extension (`…-macos-arm64-unsigned.dmg`), and the draft job refuses them. Linux packages aren't code-signed; deb and rpm installs aren't offered updates, and the AppImage's update is signed with the updater key.
+
+**Settings the workflows need**, in GitHub (not in the repository), made by the maintainer:
+
+- **Settings › Environments › release:** the maintainer as required reviewer, and under **Deployment branches and tags** the branch `main` and a rule of type **Tag** with the pattern `v*` (a branch rule named `v*` would let a branch called `v…` reach the environment). The macOS release called on merge runs on `main`; one started by hand runs on its tag.
+- **Settings › Actions › General › Workflow permissions:** "Allow GitHub Actions to create and approve pull requests" on, so `release-prepare` can open the release pull request. Without it the workflow pushes the branch and its run summary gives the link and the description to open the pull request by hand.
+- **A tag ruleset for `v*`** (Settings › Rules › Rulesets, target tags): nobody may update or delete a `v*` tag, and only the maintainer and GitHub Actions may create one. GitHub Actions needs the bypass for creation so `release-tag` can tag the merge; keep update and deletion without it (for example in a second ruleset with no bypass). A tag created by a workflow starts no workflow, and a release still waits for the maintainer's approval of the environment, which allows only `main` and `v*` tags. If the tag can't be created, `release-tag` fails and says so: create the tag on the merge commit yourself and run `release-macos` on it.
 - The variable `ALMEND_UPDATER_PUBKEY` (repository or environment) and the updater secrets, see below.
 
-### Secrets and variables (owner)
+### Secrets and variables (maintainer)
 
 Set these in **Settings › Environments › release**, or with `gh secret set <NAME> --env release` and `gh variable set <NAME> --env release`:
 
@@ -144,7 +164,7 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 
 The updater secrets and `ALMEND_UPDATER_PUBKEY` are for the release workflow. Keep the two secrets in the `release` environment only: a repository-level secret can be read by a workflow on any branch. The release workflows pass no secret to the build workflows they call (no `secrets: inherit`): only the jobs that name the Environment `release` read its secrets. (The public key is not secret and may be a repository variable.) See [Signed updates](store/updates.md) for how to make the updater key.
 
-### Windows code signing (owner)
+### Windows code signing (maintainer)
 
 The certificate is an SSL.com individual-validation ("Personal ID") code-signing certificate, valid until 2027-12-23, used through eSigner cloud signing: the private key stays at SSL.com and each signing is an API call. The certificate's yearly signing allowance is 240 signings, with one credential. Put these four secrets in the `release` environment (Settings › Environments › release, or `gh secret set <NAME> --env release`). Nobody but you needs to see their values, and the workflow never prints them.
 
