@@ -1,8 +1,8 @@
 # ADR-0036: App language: a Language setting, the whole app translated in phases, right to left throughout
 
-**Status:** Accepted (2026-12-19, owner; questions 1 to 9 answered as recommended) · **Date:** 2026-12-19 · **Deciders:** project owner, lead · **Extends:** [ADR-0029](0029-setup-helper.md) (§6, §11 and action item 6: the seven languages, and how translated text is stored and chosen), [ADR-0010](0010-design-system.md) · **Relates to:** [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) (native-speaker review), [#1069](https://github.com/mimshavandi/almend-desktop/issues/1069) (the first-run tour in seven languages, closed) · **Updates:** the paragraph on languages and right to left in `docs/design/design-system.md` (§3), which says the page is not mirrored
+**Status:** Accepted (2026-12-19; questions 1 to 9 answered as recommended) · **Date:** 2026-12-19 · **Extends:** [ADR-0029](0029-setup-helper.md) (§6, §11 and action item 6: the seven languages, and how translated text is stored and chosen), [ADR-0010](0010-design-system.md) · **Relates to:** [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) (native-speaker review), [#1069](https://github.com/mimshavandi/almend-desktop/issues/1069) (the first-run tour in seven languages, closed) · **Updates:** the paragraph on languages and right to left in `docs/design/design-system.md` (§3), which says the page is not mirrored
 
-This is a plan. No product code changes with it. It answers a question from the owner: "where do I change the app's language to the website's languages?" Today nowhere: there is no language setting, and only the first-run tour is translated. The setup screens of ADR-0029 are planned in seven languages but not built. The screens in §1 go to the Design System for the owner's review before anything is built.
+This is a plan. No product code changes with it. It answers the question "where do I change the app's language to the website's languages?" Today nowhere: there is no language setting, and only the first-run tour is translated. The setup screens of ADR-0029 are planned in seven languages but not built. The screens in §1 go to the Design System for review before anything is built.
 
 ## Context
 
@@ -20,7 +20,7 @@ This is a plan. No product code changes with it. It answers a question from the 
 ## Decision
 
 1. **A Language setting in Settings › General.** The seven languages and "Same as this computer", which is the default. It switches live, with no restart, and is stored in `Settings` as `language: Option<String>`, checked against the seven on read (a value this version doesn't know is a typed error that shows English and says so, not a failed start; an enum would fail the whole settings file on a hand-edited or newer value). `None` means the computer's language, resolved as today. Delete all local data clears it. (§1)
-2. ([#1227](https://github.com/mimshavandi/almend-desktop/issues/1227)) **One catalogue, typed, no library.** The tour's approach, generalised: each area of the app has a typed text object per language, English is the source, and a string missing in any language is a type error. A small helper handles `{name}` filling and plurals. No i18n library, unless the owner agrees (§2, Q1). One small dependency is needed for right to left, and goes to the lead (§3, Q9).
+2. ([#1227](https://github.com/mimshavandi/almend-desktop/issues/1227)) **One catalogue, typed, no library.** The tour's approach, generalised: each area of the app has a typed text object per language, English is the source, and a string missing in any language is a type error. A small helper handles `{name}` filling and plurals. No i18n library, unless that is agreed otherwise (§2, Q1). One small dependency is needed for right to left, and is recorded (§3, Q9).
 3. ([#1228](https://github.com/mimshavandi/almend-desktop/issues/1228)) **Phases by screen.** Foundation first, then sidebar and shell, chat and composer, approvals and tool cards, Settings, errors and Rust-built text, and the rest. A phase is done when its screens have no hard-coded literal, tracked by a count that may only go down (§2).
 4. **Right to left across the whole app.** Logical CSS properties, mirrored direction icons, `lang` and `dir` on the page, bidirectional isolation for model names, paths, numbers and code, and a script that stops new physical left and right CSS. The audit is in §3.
 5. ([#1235](https://github.com/mimshavandi/almend-desktop/issues/1235)) **Translation by model draft and native review.** Drafts come from a model with a glossary and per-string context; a native speaker reviews each language by area, highest-risk text first. A ledger tracks what is reviewed. A new string must exist in all seven languages in the PR that adds it, and CI checks it (§4).
@@ -105,7 +105,7 @@ A **pseudo-language** helps find what the script misses. A dev-only `?lang=pseud
 
 **Text built in Rust (phase 5).** The UI cannot translate a sentence Rust has already assembled. Rules:
 
-- Messages Almend itself writes become a stable **key and arguments** (for example `{ key: "download_disk_full", args: { needed_gb, free_gb } }`), and the UI renders the sentence from its catalogue. `IpcError { code, message }` (`apps/desktop/src/error.rs`) gains the key and arguments; `message` stays as the English developer text for logs, the CLI and the iPhone app. `CoreError` is already tagged `#[serde(tag = "code")]`, so its new field cannot be called `code`. Adding a field to `dn-core`'s error type is a contract change: it goes through the lead with this ADR as the reference, and the ts-rs bindings are regenerated (CI checks them).
+- Messages Almend itself writes become a stable **key and arguments** (for example `{ key: "download_disk_full", args: { needed_gb, free_gb } }`), and the UI renders the sentence from its catalogue. `IpcError { code, message }` (`apps/desktop/src/error.rs`) gains the key and arguments; `message` stays as the English developer text for logs, the CLI and the iPhone app. `CoreError` is already tagged `#[serde(tag = "code")]`, so its new field cannot be called `code`. Adding a field to `dn-core`'s error type is a contract change: it is made with this ADR as the reference, and the ts-rs bindings are regenerated (CI checks them).
 - The work is large: about 400 `IpcError` call sites in 33 files. They move over in the phase of the screen that shows them, and the phase 5 estimate is for the rest and the plumbing.
 - Text that comes from **outside Almend** (a tool server's error, a provider's error, an OS message) is shown as received, under our translated sentence, as a quoted detail: "The tool server answered: …". It is not translated and not hidden.
 - The **native dialogs** (at least seven, with their bodies and button labels) get a small typed catalogue in Rust of the same shape, with a test that every language has every key. Rust learns the language from the UI (`set_ui_language`, §1), not from the OS locale, so no locale crate is needed.
@@ -139,7 +139,7 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 - Five back buttons use a left-pointing icon: `ArrowLeft` in `Licences`, `AddFromHub`, `ProjectView` and `ArtifactPane`, and `ChevronLeft` in `Addons.tsx:497`. They become a `DirIcon` that mirrors under `[dir="rtl"]`; icons that point up or down do not flip. Disclosure and submenu chevrons mirror too (`ChevronRight` in `DropdownMenu`, `McpServers`, `Connect`, `McpTools`, `ToolCards`, `Addons`). The sidebar toggles `PanelLeft` and `PanelRight` (`App.tsx`) swap. In all there are about 26 direction icons and 48 lines with arrow glyphs; the phase that touches a screen decides each one.
 - `primitives.tsx` handles `ArrowLeft` and `ArrowRight` in a roving tab list: next and previous swap in right to left.
 - `toast.tsx` sets Radix `swipeDirection="right"`: it follows `dir` (swipe towards the edge the toast came from).
-- Radix primitives (dialog, alert dialog, select, dropdown menu, toast, tooltip, switch) take their direction from a single `DirectionProvider` at the root, which also fixes menu and submenu opening sides. `DirectionProvider` is in `@radix-ui/react-direction` 1.2.0 (MIT), today only a transitive dependency in `package-lock.json`. Using it directly is a new dependency; the owner approved it (Q9) and it has its row in `docs/dependencies.md`. The alternative, a `dir` prop on each Radix root, would cost about seven props.
+- Radix primitives (dialog, alert dialog, select, dropdown menu, toast, tooltip, switch) take their direction from a single `DirectionProvider` at the root, which also fixes menu and submenu opening sides. `DirectionProvider` is in `@radix-ui/react-direction` 1.2.0 (MIT), today only a transitive dependency in `package-lock.json`. Using it directly is a new dependency; it was approved (Q9) and it has its row in `docs/dependencies.md`. The alternative, a `dir` prop on each Radix root, would cost about seven props.
 - The two-pane layout (sidebar, chat, artifact pane) mirrors: the sidebar sits at the inline start, the artifact pane at the inline end. Grid areas use logical order, so one rule serves both directions.
 - **The title bar needs design time.** It is a grid with `max()` paddings (`styles.css:53-62`). The macOS traffic lights stay at the physical left, so in right to left the sidebar toggle and the lights end up on opposite sides; the Design System decides the layout.
 - **Also:** the 7 `localeCompare` calls (`Sidebar.tsx`, `ProjectsPage.tsx`, `McpServers.tsx`) pass no language, so sorting follows the computer; Arabic and Persian need a font that has the script (`--dn-font-sans` in `tokens.css` lists none) and a check of `letter-spacing` and `text-transform`; the page `<title>` and the Tauri window title (`tauri.conf.json`) follow the language.
@@ -152,7 +152,7 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 ## 4. Translation and review
 
 - **Who translates.** A model drafts each language from the English source, with the per-string `context` comment and a **glossary** (one file, `text/glossary.md`: model, chat, skill, tool server, artifact, project, approval, memory, and so on, with the agreed word in each language, taken from the website's wording first). The drafts are made by the maintainers as development work, not by the app, and nothing about a person's data is sent. The tour was produced this way ("translated from the approved English, for native-speaker review").
-- **Who reviews.** A native speaker, per language, per area, highest risk first: approvals, consent and delete confirmations, error messages, then everything else. [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) records that the owner reviews the setup-helper translations personally (those are also the first catalogue areas, §2). For the whole app, that is thousands of strings per language, so the owner decides who else reviews (Q4).
+- **Who reviews.** A native speaker, per language, per area, highest risk first: approvals, consent and delete confirmations, error messages, then everything else. [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) records that the setup-helper translations are reviewed personally by someone who reads those languages (those are also the first catalogue areas, §2). For the whole app, that is thousands of strings per language, so who else reviews is decided per language (Q4).
 - **Ledger.** `text/review.json` records, per area and language, who reviewed it and against which English text (a hash of the source strings). A change to an English string makes its area "needs review" again in every language. The ledger does not block the build, because blocking would mean an English typo fix needs six reviewers; it drives the "beta" label (Q5) and a report in CI.
 - **New strings stay in step.** The type system already fails the build when one language lacks a key. The area test then checks placeholders and plural forms. A new string therefore arrives in all seven languages in the same PR, drafted by the model and marked "needs review" in the ledger. No language is allowed to fall behind quietly.
 - **CI checks.** The area tests run with `npm test` in the existing UI job. The two lint rules run in the existing `design-tokens` job (`node ui/design-tokens/scripts/lint-ui.mjs`). The ledger report is a short Node script added to the UI job. Together they add seconds.
@@ -179,14 +179,14 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 | Option | Verdict |
 |---|---|
 | Typed catalogue per area, as the tour does (chosen) | No dependency, a missing string is a compile error, plurals via `Intl.PluralRules`. Costs: strings are functions, a plain-text export for outside translators needs a small script. |
-| i18next or FormatJS (ICU messages, JSON catalogues) | Best tooling for outside translators and plurals, but a dependency, strings that fail at run time instead of build time, and a new JSON format beside the tour's. Revisit if the typed approach hurts (§Trade-offs). Needs the owner's yes (Q1). |
-| Translate only the high-traffic screens and leave Settings in English | Cheapest, and exactly the "mix" the owner objected to. Rejected as an end state; accepted as an order of work. |
+| i18next or FormatJS (ICU messages, JSON catalogues) | Best tooling for outside translators and plurals, but a dependency, strings that fail at run time instead of build time, and a new JSON format beside the tour's. Revisit if the typed approach hurts (§Trade-offs). Needs agreement first (Q1). |
+| Translate only the high-traffic screens and leave Settings in English | Cheapest, and exactly the "mix" this plan is meant to avoid. Rejected as an end state; accepted as an order of work. |
 | Machine-translate at run time inside the app | Sends the person's screens to a model, shows unreviewed text in approvals, and fails offline. Rejected. |
 | A language setting per window or per chat | Nobody asked for it; one app-wide value keeps the state small. |
 
 ## Trade-offs
 
-- **A string is now a PR cost.** Every new English string needs six drafts and a ledger entry. The model draft makes it minutes, not days, but it is the price of "no language quietly falls behind". The alternative, English with an explicit marker, is what the owner's no-silent-fallback rule forbids.
+- **A string is now a PR cost.** Every new English string needs six drafts and a ledger entry. The model draft makes it minutes, not days, but it is the price of "no language quietly falls behind". The alternative, English with an explicit marker, is what the no-silent-fallback rule forbids.
 - **Typed text is harder for outside translators** than a JSON file. A plain export (`text-export.mjs`, a CSV or XLIFF per language, and an import back that regenerates the `.ts`) is cheap and is added only if a translator asks for it.
 - **Right to left across the whole app is a layout change, not a text change.** It touches about 56 CSS declarations and a handful of components, but it needs a person to look at every screen. That time is in the estimate.
 - **Longer text.** German and French run about 30 % longer than English. The pseudo-language and a German pass catch overflow; fixed-width controls in the stylesheet are reviewed in phases 1 to 4.
@@ -196,14 +196,14 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 - One setting, one provider, and `<html lang dir>` set properly; the tour stops carrying its own language logic.
 - A visible count of what is left, and a ratchet that stops it growing.
 - The Design System gets the Language card (§1), its Select gains a per-option `lang` and `dir`, and its paragraph on languages and right to left (§3 of `design-system.md`) is rewritten: the page is mirrored, and `Controls` stop being English everywhere.
-- `IpcError` and the `dn-core` error type gain a key and arguments in phase 5; the lead is told before that PR.
+- `IpcError` and the `dn-core` error type gain a key and arguments in phase 5; that PR is announced first.
 - One new dependency, `@radix-ui/react-direction` (approved, Q9).
 - Documentation: `docs/user/getting-started.md` says "the rest of the app is in English for now" and is updated as phases ship; a user page "Language" is added with phase 0.
 - The iPhone app and the CLI are not translated by this ADR. The catalogue's shape makes an export possible later.
 
 ## Effort
 
-One worker, in working days, including the review round trips on the code side but not the translators' time.
+Effort is in working days for one person, including the review round trips on the code side but not the translators' time.
 
 | Phase | Days | Notes |
 |---|---|---|
@@ -214,7 +214,7 @@ One worker, in working days, including the review round trips on the code side b
 | 4. Settings | 10 to 14 | Eight sections and three Models tabs, in files of 1,000 lines and more. |
 | 5. Errors and Rust text | 8 to 10 | About 400 `IpcError` call sites, native dialogs, a `dn-core` change, bindings, tests on both sides. |
 | 6. The rest and the sweep | 5 to 6 | Plus a pass through every screen in Arabic and Persian. |
-| **Total** | **about 41 to 50** | About eight to ten working weeks for one worker; phases 0 to 3 (what people see first) are about 18 to 20 days. The ranges are wide because the real count of strings is measured only in phase 0. |
+| **Total** | **about 41 to 50** | About eight to ten working weeks for one person; phases 0 to 3 (what people see first) are about 18 to 20 days. The ranges are wide because the real count of strings is measured only in phase 0. |
 
 Translation drafting and native review run beside the phases; native review is the usual critical path.
 
@@ -225,14 +225,14 @@ Translation drafting and native review run beside the phases; native review is t
 - The iPhone app, the Node's CLI and the website.
 - A per-chat or per-window language.
 
-## Questions for the owner, with recommendations
+## Questions, with recommendations
 
-**Answered 2026-12-19: the owner accepted every recommendation below ("yes all agreed as recommended"), including the new dependency in question 9.**
+**Answered 2026-12-19: every recommendation below was accepted, including the new dependency in question 9.**
 
 1. **A translation library?** Recommend no: the typed catalogue is what the tour already uses and it fails at build time. Revisit only if plurals or an outside translator's workflow become the bottleneck.
-2. **Ship the setting before everything is translated?** Recommend yes, from phase 1, with the Language card saying which screens are still English (§1) until phase 6 removes that sentence. The alternative is to wait about two months with the owner unable to switch the language.
-3. **Digits in Arabic and Persian.** The tour writes Arabic-Indic digits for Arabic and Persian digits for Persian (`i18n.ts::num`). Recommend keeping that app-wide for consistency with the tour, because that is what the owner has already seen and approved. The alternative is Western digits (0 to 9) in Arabic, which some regions prefer.
-4. **Who reviews each language?** Recommend the owner reviews the approval, consent, delete-confirmation and error text in the languages they read, and a native reviewer per other language is found for the same areas first and the rest after. This is the main schedule risk.
+2. **Ship the setting before everything is translated?** Recommend yes, from phase 1, with the Language card saying which screens are still English (§1) until phase 6 removes that sentence. The alternative is to wait about two months with no way to switch the language.
+3. **Digits in Arabic and Persian.** The tour writes Arabic-Indic digits for Arabic and Persian digits for Persian (`i18n.ts::num`). Recommend keeping that app-wide for consistency with the tour, because that is what people have already seen in the tour. The alternative is Western digits (0 to 9) in Arabic, which some regions prefer.
+4. **Who reviews each language?** Recommend a native reviewer per language, for the approval, consent, delete-confirmation and error text first and the rest after. This is the main schedule risk.
 5. **Label a language "beta" until reviewed?** Recommend yes: a language shows "(beta)" in the picker until its approval, consent and error text is reviewed by a native speaker, so an unreviewed warning is never presented as final. All seven languages are selectable from the first phase.
 6. **More languages than the website's seven?** Recommend no for now.
 7. **Should the UI language tell the model to answer in that language?** Recommend no: the model should answer in the language the person writes in, and a Persian UI with an English question should get English.
@@ -244,7 +244,7 @@ Translation drafting and native review run beside the phases; native review is t
 1. ([#1226](https://github.com/mimshavandi/almend-desktop/issues/1226)) Phase 0: the `language` setting, the language read before first render, the provider, `<html lang dir>`, the Language card (Design System first), the catalogue pattern with the sidebar as the first area, `useFormat`, `DirectionProvider`.
 2. ([#1227](https://github.com/mimshavandi/almend-desktop/issues/1227)) The `hardcoded-text` and `physical-css` rules in `lint-ui.mjs` with their baselines and allowlist, the pseudo-language, and the ledger report.
 3. ([#1228](https://github.com/mimshavandi/almend-desktop/issues/1228)) The glossary and the review ledger, and the first drafts of the glossary in the seven languages for review.
-4. ([#1229](https://github.com/mimshavandi/almend-desktop/issues/1229) to [#1234](https://github.com/mimshavandi/almend-desktop/issues/1234)) Phases 1 to 6, one issue each, with the Rust-side contract change (code and arguments on user-facing errors) filed under phase 5 and told to the lead before its PR.
+4. ([#1229](https://github.com/mimshavandi/almend-desktop/issues/1229) to [#1234](https://github.com/mimshavandi/almend-desktop/issues/1234)) Phases 1 to 6, one issue each, with the Rust-side contract change (code and arguments on user-facing errors) filed under phase 5 and announced before its PR.
 5. ([#1235](https://github.com/mimshavandi/almend-desktop/issues/1235)) `DirIcon` and `Isolate` components, and the switch thumb's right-to-left behaviour with a test.
 6. ([#1236](https://github.com/mimshavandi/almend-desktop/issues/1236)) A native-speaker review plan per language and area (extends #1033).
 7. ([#1237](https://github.com/mimshavandi/almend-desktop/issues/1237)) Update `docs/user/getting-started.md` and add a user page, "Language", with phase 1; update both as phases ship. Rewrite the languages paragraph of `docs/design/design-system.md` (§3).
