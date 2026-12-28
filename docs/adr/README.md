@@ -49,3 +49,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0045](0045-shared-load.md) | Shared load: a person's own computers share model work | Accepted |
 | [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Accepted |
 | [0047](0047-files-in-chat.md) | Files in the chat: a request for a file gives a file card with Download, made from typed data | Accepted |
+| [0048](0048-compatible-interface.md) | Other programs use the person's models through OpenAI- and Ollama-compatible endpoints, as Open Model Link's compatibility profile | Proposed |
