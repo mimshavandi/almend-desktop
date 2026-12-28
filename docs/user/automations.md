@@ -38,7 +38,7 @@ On this computer while the app is open. If you have paired an Almend Node, the N
 
 ## Missed runs
 
-If the computer was off at the time a timed run was due, a fixed rule decides: it either runs once, marked late, if the missed time is recent enough, or it is dropped. Quiet hours hold a timed run until they end.
+If the computer (or the Node) was off when a timed run was due, a rule for that automation decides what happens when Almend starts again. The default runs it **once**, marked late, if the missed time is recent enough, and skips it if not. The other two rules ask you ("Run now" or "Skip") or drop the missed run. However many runs were missed, there is at most one catch-up, never a burst. The status says what happened, such as "missed at 07:00, ran late at 10:02" or "skipped". Quiet hours hold a timed run until they end.
 
 ## Limits and failing safely
 
