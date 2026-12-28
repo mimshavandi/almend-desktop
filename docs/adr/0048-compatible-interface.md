@@ -111,7 +111,7 @@ People who used Ollama have models on disk already. ADR-0039 says local models c
 
 - **HTTP server:** `axum` 0.8, already approved for `dn-relay`'s server; the same features. No new server stack.
 - **TLS:** `rustls` and `tokio-rustls`, already approved for the paired transport.
-- **Certificate:** making a self-signed X.509 certificate needs a new dependency, `rcgen` (MIT OR Apache-2.0), listed for the owner's approval before it is added (Dependencies).
+- **Certificate:** making a self-signed X.509 certificate needs a new dependency, `rcgen` (MIT OR Apache-2.0), to be approved before it is added (Dependencies).
 - **Ollama's API** is followed from its public documentation; no Ollama code is copied.
 
 ### 12. Phases
@@ -166,7 +166,7 @@ OML §9.8 holds the protocol's threat table; this adds what is specific to Almen
 
 ## Dependencies
 
-- `rcgen` (MIT OR Apache-2.0), for the self-signed certificate (§11). To be approved by the owner before phase 2, then recorded in `docs/dependencies.md`.
+- `rcgen` (MIT OR Apache-2.0), for the self-signed certificate (§11). To be approved before phase 2, then recorded in `docs/dependencies.md`.
 - `axum`, `rustls` and `tokio-rustls` are already approved; using `axum` in `dn-oml` adds a row for that crate in `docs/dependencies.md`.
 
 ## Action items
