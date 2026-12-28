@@ -1,6 +1,6 @@
 # ADR-0026: Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens in §11 go to the owner before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
+**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens in §11 go to the owner before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
 
 ## Context
 

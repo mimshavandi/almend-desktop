@@ -171,6 +171,38 @@ pub struct LoadOptions {
     /// than once. Options compare equal when their adapters have the same ids and sha256s.
     #[serde(skip)]
     pub adapters: Arc<[AdapterFile]>,
+    /// The model publisher's sampling settings, used when a request sets no temperature
+    /// (#1364). `None`: [`Sampling::GENERAL`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<ModelSampling>,
+}
+
+/// Sampling settings for one model. A filter left `None` isn't applied.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sampling {
+    pub temperature: f32,
+    pub top_p: Option<f32>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f32>,
+}
+
+impl Sampling {
+    /// For a model whose publisher gives no settings, and for a request that sets its own
+    /// temperature (with that temperature).
+    pub const GENERAL: Self = Self {
+        temperature: 0.7,
+        top_p: Some(0.95),
+        top_k: Some(40),
+        min_p: Some(0.05),
+    };
+}
+
+/// A model's sampling: one set, and another while it thinks when its publisher gives one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelSampling {
+    pub default: Sampling,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Sampling>,
 }
 
 /// What the model check found of a model's own chat template ([`LoadOptions::checked_template`]).
@@ -361,6 +393,7 @@ impl Default for LoadOptions {
             chat_template: None,
             checked_template: None,
             adapters: Arc::new([]),
+            sampling: None,
         }
     }
 }

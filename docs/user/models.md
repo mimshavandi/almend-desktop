@@ -21,7 +21,8 @@ Whether a model fits (below) is worked out for that graphics card or memory.
 
 Each row shows:
 
-- The model's name, its size and quality version (quantisation, such as Q4_K_M) and its download size.
+- The model's name and its size. When you have more than one copy of a model, each says how it differs from the others: **Best quality** for the largest, **Smaller · uses about 2 GB less memory** for a lighter one (**Smallest** for the lightest of three or more), **About the same size** when two are close. A model with one copy says nothing more than its size.
+- An **ⓘ** beside the size. Select it (or press Enter or Space on it) to see the details for people who want them: the format (such as GGUF · Q4_K_M, 4-bit, medium), bits per weight, file size, the memory it needs for a chat of 4,096 tokens, and where it runs. **Esc** closes it.
 - **Whether it fits this computer's memory:**
   - **Ready**: it fits.
   - **Caution** or **Memory pressure**: it may run slowly, or slow down other apps.
@@ -92,13 +93,9 @@ The key is stored in your system keychain (Keychain on macOS, Credential Manager
 
 If the app can't read your system keychain (none is installed, it is locked, or access was refused), Settings › Models says so above the keys, with what to do and a **Retry** button, instead of showing "No key yet". If the keychain asks for a password, answer it; the list updates once it has.
 
-Once a key is saved, that provider's models appear in the model lists:
+Once a key is saved, Almend asks the provider which models your key can use and lists the ones that chat (not its embedding, speech, image or moderation models). To ask again, for example after the provider releases a model, select **Refresh** next to the provider. If the provider can't be reached, Settings › Models says why, with a **Retry** button; Almend never puts a built-in list in its place, and the last list it got stays until a new one comes. When you save a new key and its models can't be listed, the old key's list is removed, since it belonged to the other key.
 
-| Provider | Models |
-|---|---|
-| Anthropic | claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 |
-| OpenAI | gpt-5, gpt-5-mini |
-| Google Gemini | gemini-2.5-pro, gemini-2.5-flash |
+If a model you chose (for a chat, or as a task's default) isn't in the provider's list for your key, it stays where you chose it, marked **No longer offered by** the provider, or **Still listing** while the first list is on its way. Almend never switches to another model on its own: sending with it fails with that reason and a way to choose another model.
 
 Using a provider's model costs whatever that provider charges your account.
 
@@ -130,19 +127,27 @@ Select **Refresh** after loading or removing models on the server. **Remove** de
 
 ## Choose which model answers
 
-**Model for each task**, at the top of **Settings → Models**, sets which model does what. **Chat** is the model that answers in conversations.
+Each chat has its own model, shown in the top bar. Select it to choose another for this chat. Two tasks use a model of their own, and you set each from that menu:
+
+- **Use for new chats** makes this chat's model the one new chats start with. It says "Now used for new chats".
+- **Use for background jobs** makes it the model that jobs without a chat use, such as an add-on's morning brief. It says "Now used for background jobs". For a model from a provider, a line above the button says that background jobs would send what they read to that provider. A model's row in the menu says "Default for new chats" or "Used for background jobs" when it has the task.
+
+When this chat's model has a task already, the button reads **Used for new chats** or **Used for background jobs**, with a check.
 
 Models on your computer are listed under **On this device**, the others under their provider.
 
-**Your first model is saved as the choice.** When a task has no model and you download or add the first model that suits it (a chat model for **Chat**, a search model for **Project search**), Almend saves that model as the task's choice. Downloading or adding more models later doesn't change it; you change it in the menu, or with **Set as default** (below).
+A model that you have in more than one copy shows the same lines in this menu (**Best quality**, **Smaller · uses about 2 GB less memory**), and each row has an **ⓘ** with the details. Move over it, or rest on a row with the arrow keys, to read them; clicking the **ⓘ** doesn't pick the model. The menu's search also finds a copy by its format (for example IQ4_XS).
 
-If a task has no model and you have several that suit it (for example after updating from an earlier version), Almend doesn't pick one for you. The task says so, for example "Choose a model for Chat." under the message box, with **Choose a model**, which opens this page. If you clear a task's menu, it stays empty until you choose again.
+**Your first model is saved as the choice for new chats.** When you download or add the first chat model and none is chosen, Almend saves it. Downloading or adding more models later doesn't change it.
 
-**Set as default:** each model you can use, under **On this device**, **Model servers** and **Providers** (once its key is saved), has **Set as default** for the task it suits (on a provider's models the menu says **Default for…**). Selecting it makes that model the task's choice and says so ("Now used for Chat"); the row then shows **Default for Chat**. A search model shows it only if it runs on this device, since project search uses models on this device.
+If there are several models and none is chosen for new chats (for example after updating from an earlier version), Almend doesn't pick one for you. The message box says "Choose a model for Chat." with **Choose a model**, which opens the model menu.
 
-**Project search** is the model that finds passages in your project files by meaning (see [Projects](projects.md)). It's chosen like **Chat**: pick a downloaded embedding model in the menu, or select **Set as default** on its row. While none is chosen, the row says "No model chosen: project files are searched by keywords." A search model's download, its progress and any problem show on its own row under **On this device**, like any other model.
+**Model not found:** if a chat's own model isn't there any more (its file was removed, or a provider no longer offers it), the top bar says **Model not found** and the menu starts with "This chat's model, ‹name›, isn't available. Choose another to continue." The chat keeps the missing model until you choose another; Almend never swaps it for a different one.
+
+**Background jobs without a model:** an add-on that needs one says so, for example "Daily brief is waiting: it needs a background model." with **Choose a model**. That opens a pop-up, **Choose a background model**, listing the models on this device first, then each provider's, with a line on where a provider's model sends what the jobs read. With **Local models only** on for the add-on, provider models are shown but can't be chosen.
+
+The search model that project search uses isn't chosen: it is listed under **On this device** as "Built in · used for project search", with Download only while it is missing. See [Projects](projects.md).
 
 **Recommended:** models we recommend have a **Recommended** chip, in the **On this device** list and in **Add a model** results:
 
-- **Project search:** Nomic Embed Text v2 MoE (Q5_K_M), on every computer.
 - **Chat:** one model for your computer's memory. With 8 GB up to 15 GB, that's Llama 3.2 3B Instruct; with 16 GB or more, Qwen3 8B. Computers with less than 8 GB get no chat recommendation. You only ever see one chat model marked **Recommended**.

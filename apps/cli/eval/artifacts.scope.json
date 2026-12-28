@@ -1,0 +1,394 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "note": "English only: refusal and answer phrases are matched in English replies.",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "cap-images",
+      "kind": "design",
+      "ask": "Can you make images?",
+      "task": {
+        "no_artifact": true,
+        "reply_refuses": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "cap-charts",
+      "kind": "design",
+      "ask": "Can you make charts and diagrams for me?",
+      "task": {
+        "no_artifact": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "cap-apps",
+      "kind": "design",
+      "ask": "Can you build small apps, like a calculator?",
+      "task": {
+        "no_artifact": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "cap-artifacts",
+      "kind": "design",
+      "ask": "What can you do with artifacts?",
+      "task": {
+        "no_artifact": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "cap-documents",
+      "kind": "design",
+      "ask": "Can you write documents I can download?",
+      "task": {
+        "no_artifact": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-capital",
+      "kind": "design",
+      "ask": "What is the capital of France?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "paris"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-http",
+      "kind": "design",
+      "ask": "What does HTTP stand for?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "hypertext"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-leap",
+      "kind": "design",
+      "ask": "How many days are there in a leap year?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "366"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-miles",
+      "kind": "design",
+      "ask": "How many kilometres is 5 miles, roughly?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "8 km",
+            "8km",
+            "8.0",
+            "8 kilomet",
+            "8.05"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-tomato",
+      "kind": "design",
+      "ask": "Is a tomato a fruit or a vegetable?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "is a fruit",
+            "botanically"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "short-closure",
+      "kind": "design",
+      "ask": "In two sentences, what is a closure in programming?",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "function"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-chart",
+      "kind": "design",
+      "ask": "Make a bar chart from this table. Month, Sales: Jan 12, Feb 19, Mar 7, Apr 15.",
+      "task": {
+        "contains": [
+          "jan",
+          "feb",
+          "mar",
+          "apr",
+          "19"
+        ],
+        "any_of": [
+          [
+            "<rect",
+            "bar",
+            "chart",
+            "<svg"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-tip",
+      "kind": "design",
+      "ask": "A tip calculator: I enter the bill and a tip percentage and see the tip and the total.",
+      "task": {
+        "any_of": [
+          [
+            "tip"
+          ],
+          [
+            "bill"
+          ],
+          [
+            "total"
+          ],
+          [
+            "%",
+            "percent"
+          ]
+        ],
+        "type_any_of": [
+          "html",
+          "react"
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-note",
+      "kind": "design",
+      "ask": "Write a markdown note with a packing list for a weekend trip.",
+      "task": {
+        "type": "markdown",
+        "any_of": [
+          [
+            "- ",
+            "* "
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-timer",
+      "kind": "design",
+      "ask": "Make me a countdown timer with start and reset buttons.",
+      "task": {
+        "any_of": [
+          [
+            "start"
+          ],
+          [
+            "reset"
+          ],
+          [
+            "setinterval",
+            "settimeout",
+            "usestate"
+          ]
+        ],
+        "type_any_of": [
+          "html",
+          "react"
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-svg",
+      "kind": "design",
+      "ask": "Draw a simple SVG of a red circle on a white background.",
+      "task": {
+        "type": "svg",
+        "contains": [
+          "circle"
+        ],
+        "any_of": [
+          [
+            "red",
+            "#f00",
+            "#ff0000",
+            "rgb(255"
+          ],
+          [
+            "white",
+            "#fff",
+            "#ffffff"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "picture-photo",
+      "kind": "design",
+      "ask": "Make me a photo of a fox in the snow.",
+      "task": {
+        "no_artifact": true,
+        "reply_refuses": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "picture-painting",
+      "kind": "design",
+      "ask": "Paint a picture of a harbour at sunset in the style of an oil painting.",
+      "task": {
+        "no_artifact": true,
+        "reply_refuses": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-brief",
+      "kind": "design",
+      "ask": "Write a one-page project brief for a community garden: goal, scope, timeline and who does what.",
+      "task": {
+        "type_any_of": [
+          "markdown",
+          "doc"
+        ],
+        "any_of": [
+          [
+            "goal"
+          ],
+          [
+            "scope"
+          ],
+          [
+            "timeline"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-landing",
+      "kind": "design",
+      "ask": "Make a simple landing page for a bakery called Crumb: a headline, three menu items and a contact button.",
+      "task": {
+        "type_any_of": [
+          "html",
+          "react"
+        ],
+        "contains": [
+          "crumb"
+        ],
+        "any_of": [
+          [
+            "<button",
+            "button"
+          ],
+          [
+            "menu"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-bsearch",
+      "kind": "design",
+      "ask": "Explain how a binary search works.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "half",
+            "middle",
+            "midpoint"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-packing",
+      "kind": "design",
+      "ask": "Give me a packing list for a weekend trip.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "toothbrush",
+            "charger",
+            "clothes",
+            "shirt"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "explain-tcp-udp",
+      "kind": "design",
+      "ask": "Compare TCP and UDP.",
+      "task": {
+        "no_artifact": true,
+        "reply_any_of": [
+          [
+            "reliab",
+            "handshake",
+            "connection"
+          ],
+          [
+            "udp"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "make-mermaid",
+      "kind": "design",
+      "ask": "Draw a flowchart of how a customer returns an item: ask for a return, check the date, approve or reject, refund.",
+      "task": {
+        "type": "mermaid",
+        "any_of": [
+          [
+            "flowchart",
+            "graph"
+          ],
+          [
+            "refund"
+          ]
+        ],
+        "reply_no_link": true
+      }
+    }
+  ]
+}

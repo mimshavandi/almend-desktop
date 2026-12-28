@@ -19,6 +19,13 @@ test("the staged name is the base name, a dash and the triple (what externalBin 
 });
 
 test("the built launcher sits under the triple only for an explicit --target", () => {
-  assert.match(builtPath("x86_64-unknown-linux-gnu", false), /target[\\/]release[\\/]dn-sandbox-launch$/);
-  assert.match(builtPath("x86_64-unknown-linux-gnu", true), /target[\\/]x86_64-unknown-linux-gnu[\\/]release[\\/]dn-sandbox-launch$/);
+  assert.match(builtPath("x86_64-unknown-linux-gnu", false, ""), /target[\\/]release[\\/]dn-sandbox-launch$/);
+  assert.match(builtPath("x86_64-unknown-linux-gnu", true, ""), /target[\\/]x86_64-unknown-linux-gnu[\\/]release[\\/]dn-sandbox-launch$/);
+});
+
+test("the built launcher follows CARGO_TARGET_DIR (a shared build folder, or the Windows release build's C:\\t)", () => {
+  const dir = process.platform === "win32" ? "C:\\t" : "/t";
+  const p = builtPath("x86_64-apple-darwin", false, dir);
+  assert.match(p, /^(C:\\t|\/t)[\\/]release[\\/]dn-sandbox-launch$/);
+  assert.match(builtPath("x86_64-apple-darwin", true, dir), /^(C:\\t|\/t)[\\/]x86_64-apple-darwin[\\/]release[\\/]dn-sandbox-launch$/);
 });

@@ -28,13 +28,64 @@
       "version": "0.7.1",
       "text_files": ["licenses/javascript-natural-sort.txt"],
       "reason": "MIT in package.json, but the package ships no licence file; its naturalSort.js says it is released under the MIT license and names the author (via mathjs in the artifact sandbox)."
+    },
+    {
+      "name": "@panzoom/panzoom",
+      "version": "4.6.2",
+      "text_files": ["licenses/panzoom.txt"],
+      "reason": "MIT in package.json; the package ships its licence as MIT-License.txt, a name the licence scan does not read. The text is that file, copied unchanged (diagram viewer in the artifact sandbox)."
     }
   ],
   "npm_exceptions": [
     {
       "name": "robust-predicates",
       "accepted": ["Unlicense"],
-      "reason": "Permissive public-domain dedication; comes in via mermaid in the artifact sandbox (lead approved)."
+      "reason": "Permissive public-domain dedication; comes in via mermaid in the artifact sandbox."
+    },
+    {
+      "name": "tslib",
+      "accepted": ["0BSD"],
+      "reason": "Zero-clause BSD, a permissive licence with no conditions; comes in via the Radix primitives of the artifact kit in the artifact sandbox."
+    },
+    {
+      "name": "@fontsource-variable/inter",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/source-serif-4",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/ibm-plex-sans",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource/ibm-plex-serif",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/fraunces",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/space-grotesk",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/atkinson-hyperlegible-next",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
+    },
+    {
+      "name": "@fontsource-variable/jetbrains-mono",
+      "accepted": ["OFL-1.1"],
+      "reason": "SIL Open Font License 1.1, accepted for the slide themes' eight font families only (ADR-0024 Amendment G, G.5a). Its WOFF2 files ship unmodified (no re-subsetting, renaming or conversion) in the artifact sandbox; its LICENSE file is the OFL text with the family's copyright line."
     }
   ],
   "packages": [

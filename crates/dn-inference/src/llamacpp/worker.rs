@@ -329,13 +329,18 @@ impl<'m> Worker<'m> {
         let live = self.live()?;
         let n_batch = l.opts.n_batch.max(1) as usize;
         let mut batch = LlamaBatch::new(n_batch, 1);
+        let read_start = Instant::now();
         if !decode_from(live, &tokens, cached, n_batch, &mut batch, &|| {
             tx.is_closed()
         })? {
             return Ok(());
         }
+        // decode() may return before the GPU finishes; wait so the timing is real.
+        live.ctx.synchronize();
+        let prompt_ms = read_start.elapsed().as_millis() as u32;
+        let write_start = Instant::now();
 
-        let mut sampler = sampler(l, req)?;
+        let mut sampler = sampler(l, req, effort)?;
         let mut out = Emitter {
             tx,
             vocab: &vocab,
@@ -357,6 +362,7 @@ impl<'m> Worker<'m> {
         let mut usage = Usage {
             input_tokens: n_prompt as u32,
             cached_input_tokens: cached as u32,
+            prompt_ms,
             ..Usage::default()
         };
         let finish = match l.draft.as_ref() {
@@ -392,11 +398,16 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
+        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        if let Some(why) = out.parser.refused() {
+            return Err(InferenceError::Runtime(why.into()));
+        }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
         }
         usage.output_tokens = out.generated as u32;
         usage.reasoning_tokens = out.reasoning as u32;
+        usage.gen_ms = write_start.elapsed().as_millis() as u32;
         send(
             tx,
             StreamEvent::Done {
@@ -545,6 +556,14 @@ impl Reader {
         }
     }
 
+    /// A tool call that did not run (see [`TagParser::refused`]); harmony reads none from text.
+    fn refused(&self) -> Option<&'static str> {
+        match self {
+            Self::Tags(t) => t.refused(),
+            Self::Harmony(_) => None,
+        }
+    }
+
     fn tool_calls(&self) -> u32 {
         match self {
             Self::Tags(t) => t.tool_calls(),
@@ -653,6 +672,10 @@ impl Emitter<'_, '_> {
             }
             // A harmony model that began a turn that isn't the assistant's.
             if matches!(&self.parser, Reader::Harmony(h) if h.stopped()) {
+                return Flow::Stop(FinishReason::Stop);
+            }
+            // A call that can't run: stop writing; the turn fails with the reason.
+            if self.parser.refused().is_some() {
                 return Flow::Stop(FinishReason::Stop);
             }
         }

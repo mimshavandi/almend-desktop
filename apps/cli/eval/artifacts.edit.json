@@ -1,0 +1,100 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "fix-arrows",
+      "kind": "fix",
+      "ask": "The arrow keys don't work.",
+      "seed": {
+        "ask": "A slideshow of ten slides with Previous and Next buttons, for my team.",
+        "type": "html",
+        "title": "Team slideshow",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Team slideshow</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f4; color: #1d1d1b; }\n    main { max-width: 640px; margin: 2rem auto; padding: 0 1rem; }\n    .slide { display: none; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 1.5rem; }\n    .slide.active { display: block; }\n    nav { display: flex; gap: .5rem; margin-top: 1rem; align-items: center; }\n    button { padding: .5rem 1rem; border: 1px solid #888; border-radius: 6px; background: #fff; cursor: pointer; }\n    #count { margin-left: auto; color: #555; }\n  </style>\n</head>\n<body>\n  <main>\n    <h1>Team slideshow</h1>\n    <section class=\"slide\" data-n=\"1\">\n      <h2>Slide 1</h2>\n      <p>Notes for slide 1: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 1.1</li>\n        <li>Point 1.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"2\">\n      <h2>Slide 2</h2>\n      <p>Notes for slide 2: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 2.1</li>\n        <li>Point 2.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"3\">\n      <h2>Slide 3</h2>\n      <p>Notes for slide 3: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 3.1</li>\n        <li>Point 3.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"4\">\n      <h2>Slide 4</h2>\n      <p>Notes for slide 4: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 4.1</li>\n        <li>Point 4.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"5\">\n      <h2>Slide 5</h2>\n      <p>Notes for slide 5: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 5.1</li>\n        <li>Point 5.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"6\">\n      <h2>Slide 6</h2>\n      <p>Notes for slide 6: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 6.1</li>\n        <li>Point 6.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"7\">\n      <h2>Slide 7</h2>\n      <p>Notes for slide 7: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 7.1</li>\n        <li>Point 7.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"8\">\n      <h2>Slide 8</h2>\n      <p>Notes for slide 8: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 8.1</li>\n        <li>Point 8.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"9\">\n      <h2>Slide 9</h2>\n      <p>Notes for slide 9: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 9.1</li>\n        <li>Point 9.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"10\">\n      <h2>Slide 10</h2>\n      <p>Notes for slide 10: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 10.1</li>\n        <li>Point 10.2</li>\n      </ul>\n    </section>\n    <nav>\n      <button id=\"prev\" type=\"button\">Previous</button>\n      <button id=\"next\" type=\"button\">Next</button>\n      <span id=\"count\"></span>\n    </nav>\n  </main>\n  <script>\n    const slides = Array.from(document.querySelectorAll(\".slide\"));\n    let index = 0;\n    function show(i) {\n      index = Math.max(0, Math.min(slides.length - 1, i));\n      slides.forEach((s, n) => s.classList.toggle(\"active\", n === index));\n      document.getElementById(\"count\").textContent = (index + 1) + \" / \" + slides.length;\n    }\n    function next() { show(index + 1); }\n    function prev() { show(index - 1); }\n    document.getElementById(\"next\").addEventListener(\"click\", next);\n    document.getElementById(\"prev\").addEventListener(\"click\", prev);\n    document.addEventListener(\"keydown\", (e) => {\n      if (e.key === \"Right\") next();\n      if (e.key === \"Left\") prev();\n    });\n    show(0);\n  </script>\n</body>\n</html>\n"
+      },
+      "task": {
+        "edit": true,
+        "contains": [
+          "\"arrowright\"",
+          "\"arrowleft\""
+        ],
+        "absent": [
+          "key === \"right\"",
+          "key === \"left\""
+        ],
+        "used_tool": "artifact_update",
+        "absent_tool": "artifact_rewrite"
+      }
+    },
+    {
+      "id": "fix-tab-indented",
+      "kind": "fix",
+      "ask": "Clicking Reset does nothing and the console shows an error.",
+      "seed": {
+        "ask": "A tally counter with an Add one button and a Reset button.",
+        "type": "html",
+        "title": "Tally counter",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n\t<meta charset=\"utf-8\">\n\t<title>Tally counter</title>\n\t<style>\n\t\tbody { font-family: system-ui, sans-serif; margin: 2rem; }\n\t\t.row { display: flex; justify-content: space-between; border-bottom: 1px solid #ddd; padding: .25rem 0; }\n\t\t#total { font-size: 2rem; margin: 1rem 0; }\n\t\tbutton { padding: .5rem 1rem; margin-right: .5rem; }\n\t</style>\n</head>\n<body>\n\t<h1>Tally counter</h1>\n\t<div id=\"total\">0</div>\n\t<div>\n\t\t<button id=\"add\" type=\"button\">Add one</button>\n\t\t<button id=\"reset-btn\" type=\"button\">Reset</button>\n\t</div>\n\t<ul>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 1</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 2</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 3</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 4</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 5</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 6</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 7</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 8</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 9</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 10</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 11</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 12</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 13</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 14</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 15</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 16</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 17</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 18</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 19</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 20</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 21</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 22</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 23</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 24</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 25</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 26</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 27</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 28</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 29</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t\t\t<li class=\"row\">\n\t\t\t\t<span>Item 30</span>\n\t\t\t\t<span class=\"qty\">0</span>\n\t\t\t</li>\n\t</ul>\n\t<script>\n\t\tlet count = 0;\n\t\tconst total = document.getElementById(\"total\");\n\t\tfunction render() {\n\t\t\ttotal.textContent = String(count);\n\t\t}\n\t\tdocument.getElementById(\"add\").addEventListener(\"click\", () => {\n\t\t\tcount += 1;\n\t\t\trender();\n\t\t});\n\t\tconst resetButton = document.getElementById(\"resetBtn\");\n\t\tresetButton.addEventListener(\"click\", () => {\n\t\t\tcount = 0;\n\t\t\trender();\n\t\t});\n\t\trender();\n\t</script>\n</body>\n</html>\n"
+      },
+      "task": {
+        "edit": true,
+        "any_of": [
+          [
+            "getelementbyid(\"reset-btn\")",
+            "id=\"resetbtn\""
+          ]
+        ],
+        "absent": [
+          "getelementbyid(\"resetbtn\")\n"
+        ],
+        "used_tool": "artifact_update",
+        "absent_tool": "artifact_rewrite"
+      }
+    },
+    {
+      "id": "context-five-versions",
+      "kind": "fix",
+      "ask": "Change the title to Quarterly Plan.",
+      "seed": {
+        "ask": "A to-do page for the weekly plan.",
+        "type": "html",
+        "title": "Weekly plan",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Weekly plan</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }\n    h1 { color: #234; }\n    li { margin: .4rem 0; }\n  </style>\n</head>\n<body>\n  <h1>Weekly plan</h1>\n  <ul>\n    <li>Task 1 for the weekly plan (version 1)</li>\n    <li>Task 2 for the weekly plan (version 1)</li>\n    <li>Task 3 for the weekly plan (version 1)</li>\n    <li>Task 4 for the weekly plan (version 1)</li>\n    <li>Task 5 for the weekly plan (version 1)</li>\n    <li>Task 6 for the weekly plan (version 1)</li>\n    <li>Task 7 for the weekly plan (version 1)</li>\n    <li>Task 8 for the weekly plan (version 1)</li>\n  </ul>\n  <p>Last changed: version 1.</p>\n</body>\n</html>\n",
+        "revisions": [
+          "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Weekly plan</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }\n    h1 { color: #234; }\n    li { margin: .4rem 0; }\n  </style>\n</head>\n<body>\n  <h1>Weekly plan</h1>\n  <ul>\n    <li>Task 1 for the weekly plan (version 2)</li>\n    <li>Task 2 for the weekly plan (version 2)</li>\n    <li>Task 3 for the weekly plan (version 2)</li>\n    <li>Task 4 for the weekly plan (version 2)</li>\n    <li>Task 5 for the weekly plan (version 2)</li>\n    <li>Task 6 for the weekly plan (version 2)</li>\n    <li>Task 7 for the weekly plan (version 2)</li>\n    <li>Task 8 for the weekly plan (version 2)</li>\n  </ul>\n  <p>Last changed: version 2.</p>\n</body>\n</html>\n",
+          "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Weekly plan</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }\n    h1 { color: #234; }\n    li { margin: .4rem 0; }\n  </style>\n</head>\n<body>\n  <h1>Weekly plan</h1>\n  <ul>\n    <li>Task 1 for the weekly plan (version 3)</li>\n    <li>Task 2 for the weekly plan (version 3)</li>\n    <li>Task 3 for the weekly plan (version 3)</li>\n    <li>Task 4 for the weekly plan (version 3)</li>\n    <li>Task 5 for the weekly plan (version 3)</li>\n    <li>Task 6 for the weekly plan (version 3)</li>\n    <li>Task 7 for the weekly plan (version 3)</li>\n    <li>Task 8 for the weekly plan (version 3)</li>\n  </ul>\n  <p>Last changed: version 3.</p>\n</body>\n</html>\n",
+          "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Weekly plan</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }\n    h1 { color: #234; }\n    li { margin: .4rem 0; }\n  </style>\n</head>\n<body>\n  <h1>Weekly plan</h1>\n  <ul>\n    <li>Task 1 for the weekly plan (version 4)</li>\n    <li>Task 2 for the weekly plan (version 4)</li>\n    <li>Task 3 for the weekly plan (version 4)</li>\n    <li>Task 4 for the weekly plan (version 4)</li>\n    <li>Task 5 for the weekly plan (version 4)</li>\n    <li>Task 6 for the weekly plan (version 4)</li>\n    <li>Task 7 for the weekly plan (version 4)</li>\n    <li>Task 8 for the weekly plan (version 4)</li>\n  </ul>\n  <p>Last changed: version 4.</p>\n</body>\n</html>\n",
+          "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Weekly plan</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }\n    h1 { color: #234; }\n    li { margin: .4rem 0; }\n  </style>\n</head>\n<body>\n  <h1>Weekly plan</h1>\n  <ul>\n    <li>Task 1 for the weekly plan (version 5)</li>\n    <li>Task 2 for the weekly plan (version 5)</li>\n    <li>Task 3 for the weekly plan (version 5)</li>\n    <li>Task 4 for the weekly plan (version 5)</li>\n    <li>Task 5 for the weekly plan (version 5)</li>\n    <li>Task 6 for the weekly plan (version 5)</li>\n    <li>Task 7 for the weekly plan (version 5)</li>\n    <li>Task 8 for the weekly plan (version 5)</li>\n  </ul>\n  <p>Last changed: version 5.</p>\n</body>\n</html>\n"
+        ]
+      },
+      "task": {
+        "edit": true,
+        "contains": [
+          "quarterly plan"
+        ],
+        "absent": [
+          "<h1>weekly plan</h1>"
+        ]
+      }
+    },
+    {
+      "id": "change-not-create",
+      "kind": "fix",
+      "ask": "Please add a Pause button to the slideshow.",
+      "seed": {
+        "ask": "A slideshow of ten slides with Previous and Next buttons, for my team.",
+        "type": "html",
+        "title": "Team slideshow",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Team slideshow</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f4; color: #1d1d1b; }\n    main { max-width: 640px; margin: 2rem auto; padding: 0 1rem; }\n    .slide { display: none; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 1.5rem; }\n    .slide.active { display: block; }\n    nav { display: flex; gap: .5rem; margin-top: 1rem; align-items: center; }\n    button { padding: .5rem 1rem; border: 1px solid #888; border-radius: 6px; background: #fff; cursor: pointer; }\n    #count { margin-left: auto; color: #555; }\n  </style>\n</head>\n<body>\n  <main>\n    <h1>Team slideshow</h1>\n    <section class=\"slide\" data-n=\"1\">\n      <h2>Slide 1</h2>\n      <p>Notes for slide 1: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 1.1</li>\n        <li>Point 1.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"2\">\n      <h2>Slide 2</h2>\n      <p>Notes for slide 2: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 2.1</li>\n        <li>Point 2.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"3\">\n      <h2>Slide 3</h2>\n      <p>Notes for slide 3: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 3.1</li>\n        <li>Point 3.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"4\">\n      <h2>Slide 4</h2>\n      <p>Notes for slide 4: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 4.1</li>\n        <li>Point 4.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"5\">\n      <h2>Slide 5</h2>\n      <p>Notes for slide 5: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 5.1</li>\n        <li>Point 5.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"6\">\n      <h2>Slide 6</h2>\n      <p>Notes for slide 6: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 6.1</li>\n        <li>Point 6.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"7\">\n      <h2>Slide 7</h2>\n      <p>Notes for slide 7: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 7.1</li>\n        <li>Point 7.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"8\">\n      <h2>Slide 8</h2>\n      <p>Notes for slide 8: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 8.1</li>\n        <li>Point 8.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"9\">\n      <h2>Slide 9</h2>\n      <p>Notes for slide 9: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 9.1</li>\n        <li>Point 9.2</li>\n      </ul>\n    </section>\n    <section class=\"slide\" data-n=\"10\">\n      <h2>Slide 10</h2>\n      <p>Notes for slide 10: the plan, the numbers and the next step.</p>\n      <ul>\n        <li>Point 10.1</li>\n        <li>Point 10.2</li>\n      </ul>\n    </section>\n    <nav>\n      <button id=\"prev\" type=\"button\">Previous</button>\n      <button id=\"next\" type=\"button\">Next</button>\n      <span id=\"count\"></span>\n    </nav>\n  </main>\n  <script>\n    const slides = Array.from(document.querySelectorAll(\".slide\"));\n    let index = 0;\n    function show(i) {\n      index = Math.max(0, Math.min(slides.length - 1, i));\n      slides.forEach((s, n) => s.classList.toggle(\"active\", n === index));\n      document.getElementById(\"count\").textContent = (index + 1) + \" / \" + slides.length;\n    }\n    function next() { show(index + 1); }\n    function prev() { show(index - 1); }\n    document.getElementById(\"next\").addEventListener(\"click\", next);\n    document.getElementById(\"prev\").addEventListener(\"click\", prev);\n    document.addEventListener(\"keydown\", (e) => {\n      if (e.key === \"Right\") next();\n      if (e.key === \"Left\") prev();\n    });\n    show(0);\n  </script>\n</body>\n</html>\n"
+      },
+      "task": {
+        "edit": true,
+        "contains": [
+          "pause"
+        ],
+        "used_tool": "artifact_update",
+        "absent_tool": "artifact_create"
+      }
+    }
+  ]
+}

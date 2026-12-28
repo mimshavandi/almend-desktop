@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { PairOffer, PairProgress } from "../ipc/types";
@@ -229,8 +229,23 @@ describe("Pair a device", () => {
       },
     });
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" })));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    // Focus is checked the moment the new button is on the page, not some time later: moving it
+    // once the page is idle left it on the dialog on a slow machine (#1573).
+    let whenDrawn: boolean | undefined;
+    const watch = new MutationObserver(() => {
+      const again = screen.queryByRole("button", { name: "Try again" });
+      if (again !== null && whenDrawn === undefined) whenDrawn = document.activeElement === again;
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    try {
+      fireEvent.click(retry);
+      await waitFor(() => expect(whenDrawn).toBeDefined());
+    } finally {
+      watch.disconnect();
+    }
+    expect(whenDrawn).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" }));
   });
 
   it("after Show a new code, focus goes to the status line", async () => {
@@ -242,6 +257,33 @@ describe("Pair a device", () => {
     again.focus();
     set({ state: "waiting", expires_at: 0 });
     fireEvent.click(again);
+    const status = await screen.findByText("Waiting for your device to connect…");
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+
+  it("focus that moved away while the new code was being made comes back on Waiting (#1327)", async () => {
+    let release: (() => void) | null = null;
+    let starts = 0;
+    const { api, set } = fake({
+      nodePairStart: async () => {
+        starts += 1;
+        // The second code waits until the test lets it through.
+        if (starts > 1) await new Promise<void>((r) => (release = r));
+        return offer();
+      },
+    });
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "locked" });
+    const again = await screen.findByRole("button", { name: "Show a new code" }, { timeout: 4000 });
+    again.focus();
+    set({ state: "waiting", expires_at: 0 });
+    fireEvent.click(again);
+    const making = await screen.findByText("Making a code…");
+    expect(document.activeElement).toBe(making);
+    // Something else takes focus while the code is being made.
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await act(async () => release?.());
     const status = await screen.findByText("Waiting for your device to connect…");
     await waitFor(() => expect(document.activeElement).toBe(status));
   });

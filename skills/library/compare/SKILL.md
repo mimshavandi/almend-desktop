@@ -1,6 +1,7 @@
 ---
 name: compare
 description: Compares two or more options, products or texts side by side and says where they differ.
+# Text-only on purpose: it compares what the user pastes, with no tool to call.
 allowed-tools: []
 license: Apache-2.0
 ---

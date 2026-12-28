@@ -1,6 +1,6 @@
 # Shared spaces, phase 1: design and build plan
 
-**Status:** Draft for review · **Date:** 2026-12-19 · **Implements:** [ADR-0035](../adr/0035-shared-spaces.md) §11 phase 1 · **Builds on:** [dn-sync design](dn-sync.md), [ADR-0016](../adr/0016-demios-relay.md), [ADR-0014](../adr/0014-demios-node.md), [ADR-0025](../adr/0025-node-is-a-role.md), [ADR-0007](../adr/0007-local-storage-and-secrets.md)
+**Status:** Draft for review · **Date:** 2026-12-19 · **Implements:** [ADR-0035](../adr/0035-shared-spaces.md) §11 phase 1 · **Builds on:** [dn-sync design](dn-sync.md), [ADR-0016](../adr/0016-almend-relay.md), [ADR-0014](../adr/0014-almend-node.md), [ADR-0025](../adr/0025-node-is-a-role.md), [ADR-0007](../adr/0007-local-storage-and-secrets.md)
 
 This is a plan, not code. **Phase 1** shares one project between people over the Relay, with no organisation and no company sign-in:
 - a steward, space chains and per-space identities;
@@ -485,7 +485,7 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 | **The removal window is misunderstood** | Screen 6's wording and live count; the epoch signal shortens the window |
 | **Metadata** | The clear space id and epoch tie mailboxes to a space (ADR-0035 §9). **Descriptors show each member's Relay address to every co-member,** so a person on a personal Relay can be linked across spaces by people who share two spaces with them. Both are stated on screen 1 |
 | **Prerequisites slip** | Steps 0 to 6 need none of them |
-| **Amendment C undecided** | An owner decision before step 7, or one Relay per space as the ADR states |
+| **Amendment C undecided** | A decision before step 7, or one Relay per space as the ADR states |
 
 ## 9. Open questions for the owner
 

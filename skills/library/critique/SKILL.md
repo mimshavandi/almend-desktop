@@ -1,6 +1,7 @@
 ---
 name: critique
 description: Gives honest, specific feedback on a piece of writing or a design the user shares, with concrete fixes.
+# Text-only on purpose: it reviews what the user shares, with no tool to call.
 allowed-tools: []
 license: Apache-2.0
 ---

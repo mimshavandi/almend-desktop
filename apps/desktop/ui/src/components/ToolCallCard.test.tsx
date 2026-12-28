@@ -39,7 +39,7 @@ describe("ToolCallCard labels (design ToolCallCard)", () => {
   });
 });
 
-describe("ToolCallAttempts (design, approved 2026-12-19)", () => {
+describe("ToolCallAttempts (design)", () => {
   const tries = [
     { args: { id: "a" }, result: "The model left out a required field, “content”." },
     { args: { id: "a", content: "" }, result: "content is empty\nmore detail" },
@@ -132,6 +132,15 @@ describe("Why a call failed (declined, refused, unreachable)", () => {
   it("says Didn't run for a refused call", () => {
     render(<ToolCallCard name="web_search" args={{}} status="error" result="It's off." failure="refused" />);
     expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Didn't run");
+  });
+
+  it("says Cut off, in plain words and not the model's text, for a call the output limit cut off", () => {
+    render(<ToolCallCard name="artifact_create" args={{}} status="error" result="Not run: your reply hit its output limit" failure="cut_off" onRetry={() => {}} />);
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Cut off");
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.getByText("Cut off at the model's output limit. It's continuing in smaller steps.")).toBeTruthy();
+    expect(screen.queryByText(/your reply hit/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("offers Reconnect when a connected server couldn't be reached, next to Retry", () => {

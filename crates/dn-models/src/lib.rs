@@ -12,6 +12,7 @@ pub mod cache;
 pub mod catalog;
 pub mod check;
 pub mod compute;
+pub mod denylist;
 pub mod download;
 pub mod fit;
 pub mod gguf;
@@ -28,7 +29,9 @@ mod testserver;
 #[cfg(windows)]
 mod winfile;
 
-pub use catalog::{Catalog, CatalogEntry, EffectiveContext, LoadPin, Recommendation};
+pub use catalog::{
+    Catalog, CatalogEntry, EffectiveContext, LoadPin, ModelSampling, Recommendation, Sampling,
+};
 pub use fit::{FitReport, Machine, MemoryKind, ModelFootprint, fit};
 pub use gguf::Gguf;
 

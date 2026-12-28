@@ -2,8 +2,18 @@
 // for it; only the ones granted in `capabilities/default.json` are callable (ADR-0009).
 const COMMANDS: &[&str] = &[
     "app_info",
+    "block_check",
+    // Settings › General › Stored on this computer: is the disk encrypted (read only).
+    "disk_encryption",
     "delete_all_local_data",
     "local_data_summary",
+    "performance_machine",
+    "performance_sample",
+    "performance_disk",
+    "performance_stop",
+    "performance_loaded_models",
+    "performance_gpus",
+    "performance_unload",
     "report_problem",
     "open_link",
     "list_mcp_servers",
@@ -35,6 +45,17 @@ const COMMANDS: &[&str] = &[
     "hub_cancel",
     "hub_pull_status",
     "watch_add_links",
+    "watch_start",
+    "restart_app",
+    "recover_with_key",
+    "start_empty",
+    "data_protection",
+    "recovery_key_status",
+    "recovery_key_make",
+    "recovery_key_confirm",
+    "recovery_key_discard",
+    "recovery_key_save",
+    "recovery_key_print",
     "add_link_done",
     "hub_resolve_link",
     "hf_token_status",
@@ -51,12 +72,16 @@ const COMMANDS: &[&str] = &[
     "reload_skills",
     "open_skills_folder",
     "pick_skill_folder",
+    "pick_skill_zip",
     "import_picked_skill",
     "cancel_skill_import",
     "get_chat_skill",
     "set_chat_skill",
+    "get_chat_thinking",
+    "set_chat_thinking",
     "set_chat_model",
     "restore_conversation",
+    "discard_incognito_chat",
     "list_projects",
     "create_project",
     "update_project",
@@ -108,9 +133,11 @@ const COMMANDS: &[&str] = &[
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
+    "list_block_sends",
     "list_messages",
     "get_chat_summary",
     "send_message",
+    "send_block_action",
     "regenerate",
     "edit_message",
     "choose_version",
@@ -119,6 +146,8 @@ const COMMANDS: &[&str] = &[
     "stop_everything",
     "stop_everything_running",
     "stop_everything_watch",
+    "close_window_watch",
+    "close_window",
     "get_settings",
     "update_settings",
     "model_context",
@@ -145,6 +174,17 @@ const COMMANDS: &[&str] = &[
     "set_tour",
     "node_role",
     "node_role_activate",
+    "plan_view",
+    "plan_send_code",
+    "plan_start_trial",
+    "plan_buy",
+    "plan_check_payment",
+    "plan_cancel_payment",
+    "plan_enter_licence",
+    "plan_restore",
+    "plan_refresh",
+    "plan_subscription_page",
+    "plan_reminder_shown",
     "set_provider_key",
     "add_remote_server",
     // Free-plan presets (#854).
@@ -152,6 +192,7 @@ const COMMANDS: &[&str] = &[
     "add_free_plan_server",
     "set_gemini_region",
     "check_provider_key",
+    "refresh_provider_models",
     "refresh_remote_server",
     "remove_remote_server",
     "restore_remote_server",
@@ -159,30 +200,53 @@ const COMMANDS: &[&str] = &[
     "set_remote_model_tools",
     "server_address",
     "set_remote_server_forwards",
+    "update_remote_server",
     "delete_provider_key",
     "restore_provider_key",
     "watch_tools",
     "respond_approval",
     "list_unknown_outcomes",
     "list_activity",
+    "export_activity",
     "delete_activity",
     "node_activity_status",
     "retry_node_activity",
     "set_activity_full_text",
     "resolve_unknown_outcome",
+    "reopen_unknown_outcome",
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    "save_artifact_repair",
+    "send_repair_message",
+    // The Artifacts library page (D-335): main webview only.
+    "list_all_artifacts",
+    "rename_artifact",
+    "delete_artifact",
+    "restore_artifact",
+    "export_artifact",
+    "download_file",
+    // Export chat…: main webview only.
+    "export_chat",
     // The artifact pane's permissions (ADR-0024 §4).
     "artifact_permissions",
     "artifact_set_grant",
     "artifact_resolve_paused",
+    "artifact_sites",
+    "artifact_add_site",
+    "artifact_remove_site",
     "artifact_clear_storage",
     // The artifact bridge (ADR-0024 §4): main webview only.
     "artifact_render_open",
+    "artifact_blocked_sites",
     "artifact_render_close",
     "artifact_bridge_call",
     "watch_local_models",
+    "denylist_status",
+    "model_check_result",
+    "model_check_start",
+    "model_check_stop",
+    "model_check_delete",
     "download_model",
     "pause_download",
     "remove_local_model",
@@ -240,9 +304,12 @@ const COMMANDS: &[&str] = &[
     "voice_download",
     "voice_cancel",
     "voice_transcribe",
-    // The embedding-model offer (#171).
+    // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
-    "knowledge_offer",
+    "knowledge_download",
+    "knowledge_skip_setup",
+    // Search over message text and project files (#1718).
+    "search_messages",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",
@@ -447,6 +514,17 @@ fn main() {
     {
         panic!(
             "connect/catalogue.pub must be empty or 64 hex digits (scripts/connect/new-key.mjs)"
+        );
+    }
+    // The list of blocked models (#1248): the owner's key, the same rule.
+    println!("cargo::rerun-if-changed=models/denylist.pub");
+    let deny_key = std::fs::read_to_string("models/denylist.pub").expect("models/denylist.pub");
+    let deny_key = deny_key.trim();
+    if !(deny_key.is_empty()
+        || (deny_key.len() == 64 && deny_key.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        panic!(
+            "models/denylist.pub must be empty or 64 hex digits (scripts/models/denylist.mjs new-key)"
         );
     }
     println!("cargo::rustc-check-cfg=cfg(connect_test_key)");

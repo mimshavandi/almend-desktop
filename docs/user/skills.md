@@ -4,7 +4,7 @@ A skill changes how the assistant works in one chat. It adds instructions for th
 
 ## Choose a skill
 
-In the message box, open the list that shows **No skill** and choose one. The skill applies from the next answer, and the chat keeps it until you change it. In a new chat, the skill you choose is saved when you send the first message.
+In the message box, click **+**, then **Skill**, and choose one. The skill shows as a chip next to **+**: click its name to choose another, or × to remove it. The skill applies from the next answer, and the chat keeps it until you change it. In a new chat, the skill you choose is saved when you send the first message. **Manage skills** at the end of the list opens Settings → Skills.
 
 A skill never skips a tool approval. It can only narrow the tools a model may use, never add tools or let one run without asking. See [Tools and approvals](tools-and-approvals.md).
 
