@@ -26,6 +26,7 @@ use crate::devices::{Device, DeviceKind, DeviceList};
 use crate::identity::{DeviceKeys, PublicIdentity};
 use crate::pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer, join_proof};
 use crate::{Result, SyncError, VersionMismatch, b64};
+use ::aws_lc_rs::digest::{SHA256, digest};
 use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs};
@@ -781,7 +782,7 @@ pub struct HeldItem {
     pub arguments: String,
     pub arguments_sha256: String,
     /// Where the arguments' content came from (origin ids, sorted): part of what an answer
-    /// covers ([`crate::held_answer::call_sha256`]).
+    /// covers ([`call_sha256`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub origins: Vec<String>,
     /// Unix seconds, as the Node's job clock keeps them.
@@ -792,9 +793,9 @@ pub struct HeldItem {
 impl HeldItem {
     /// What a desktop signs to answer this call: the hash of the call exactly as it was
     /// received, its `arguments` string untouched (not parsed and written again), so it is
-    /// the hash the Node computes from its own row ([`crate::held_answer::call_sha256`]).
+    /// the hash the Node computes from its own row ([`call_sha256`]).
     pub fn call_sha256(&self) -> [u8; 32] {
-        crate::held_answer::call_sha256(&self.id, &self.tool, &self.arguments, &self.origins)
+        call_sha256(&self.id, &self.tool, &self.arguments, &self.origins)
     }
 }
 
@@ -1227,6 +1228,29 @@ pub async fn finish_join<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await?;
     added.map(Some)
+}
+
+/// SHA-256 of a held call as a person is shown it: its id, the capability, the exact
+/// arguments text and the origins of their content (sorted, each once). Each part is length
+/// prefixed, so no two calls frame to the same bytes.
+pub fn call_sha256(approval: &str, tool: &str, arguments: &str, origins: &[String]) -> [u8; 32] {
+    let mut origins: Vec<&str> = origins.iter().map(String::as_str).collect();
+    origins.sort_unstable();
+    origins.dedup();
+    let mut bytes = b"dn-held-call v1".to_vec();
+    let mut part = |text: &str| {
+        bytes.extend(u32::try_from(text.len()).unwrap_or(u32::MAX).to_be_bytes());
+        bytes.extend(text.as_bytes());
+    };
+    part(approval);
+    part(tool);
+    part(arguments);
+    for o in origins {
+        part(o);
+    }
+    let mut h = [0u8; 32];
+    h.copy_from_slice(digest(&SHA256, &bytes).as_ref());
+    h
 }
 
 /// A Node that answers the handshake with another minor version, for tests of what a device

@@ -3,18 +3,18 @@
 //! note "Connect on the Node" §3a). The connection loop has already checked that the sender
 //! is a current member.
 //!
-//! The answer is checked (`dn_sync::held_answer::verify`), then applied by
-//! [`dn_sync::signed::apply`] in one transaction: the signer's membership again, the nonce
+//! The answer is checked (`dn_sync_engine::held_answer::verify`), then applied by
+//! [`dn_sync_engine::signed::apply`] in one transaction: the signer's membership again, the nonce
 //! spent, and the call moved held → approved or denied. So a nonce answers once, a removed
 //! device's answer applies nothing, and two answers for one call settle it once.
 
 use super::{Shared, lock, now_secs};
 use dn_jobs::JobsError;
 use dn_sync::b64;
-use dn_sync::held_answer::{self, HeldAnswer, call_sha256};
-use dn_sync::signed::{self, ApplyRefusal, Ctx, Nonce, signer_holds};
 use dn_sync::transport::Message;
+use dn_sync_engine::held_answer::{self, HeldAnswer, call_sha256};
 use dn_sync_engine::node_wire;
+use dn_sync_engine::signed::{self, ApplyRefusal, Ctx, Nonce, signer_holds};
 
 /// A refused answer: its code, the sentence sent with it (none for `unavailable`), and what
 /// the Node's log says.

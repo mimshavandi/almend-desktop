@@ -406,7 +406,7 @@ impl RelayOffer {
                 Some(
                     DeviceList::add(&conn, &r.identity, &r.name, r.kind, by, now_ms).and_then(
                         |d| {
-                            dn_sync::versions::record_minor(&conn, d.id, 0, now_ms.max(0) as u64)?;
+                            crate::versions::record_minor(&conn, d.id, 0, now_ms.max(0) as u64)?;
                             Ok(d)
                         },
                     ),

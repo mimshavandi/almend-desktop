@@ -19,7 +19,7 @@ use dn_core::run::{MemoryUse, UsedMemory};
 use dn_core::untrusted::SourceRef;
 use rusqlite::Connection;
 
-/// The memory citation rule, verbatim as in answer.rules v2 (agreed with W-docs, #371). Added
+/// The memory citation rule, verbatim as in answer.rules v2 (#371). Added
 /// to the system part only on surfaces that don't get answer.rules, whenever memory is on for
 /// the chat (fixed, so caching holds).
 pub const CITE_INSTRUCTION: &str = "When something you remember about the person shapes the \

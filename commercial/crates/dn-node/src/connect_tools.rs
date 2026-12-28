@@ -16,7 +16,7 @@ use dn_core::Id;
 use dn_secrets::SecretStore;
 use dn_store::Connection;
 use dn_sync::identity::DeviceId;
-use dn_sync::signed::Ctx;
+use dn_sync_engine::signed::Ctx;
 use dn_tools::{ApprovalGate, CallContext, Executor, JobCall, McpClient, OAuthManager, PluginCall};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

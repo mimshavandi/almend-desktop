@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! Changes and version vectors (docs/design/dn-sync.md §4.1, §7.1).
 //!
 //! - Every device numbers its own changes 1, 2, 3, … with no gaps.
@@ -9,8 +10,8 @@
 //! canonical encoding is needed.
 
 use crate::hlc::Hlc;
-use crate::identity::DeviceId;
-use crate::{Result, SyncError, b64};
+use dn_sync::identity::DeviceId;
+use dn_sync::{Result, SyncError, b64};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

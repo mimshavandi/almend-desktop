@@ -938,14 +938,14 @@ impl Collection for Sealed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::GroupId;
+    use crate::envelope::{GroupKey, open as open_envelope};
     use crate::inbox;
     use crate::records::{outbox, pump, scan, store_collections};
     use dn_secrets::MemoryStore;
     use dn_store::MigrationSet;
     use dn_store::chat::{self, NewMessage};
     use dn_store::project;
-    use dn_sync::change::GroupId;
-    use dn_sync::envelope::{GroupKey, open as open_envelope};
     use dn_sync::identity::{DeviceKeys, PublicIdentity};
 
     const GROUP: GroupId = GroupId([9; 16]);
@@ -1140,7 +1140,7 @@ mod tests {
         }
         assert!(chat::list_conversations(&node.conn).unwrap().is_empty());
         // Field hashes are keyed: the plain hash of a value isn't there.
-        let plain = dn_sync::envelope::change_hash(
+        let plain = crate::envelope::change_hash(
             &serde_json::to_vec(&Value::String("Tomato blight".into())).unwrap(),
         );
         let hashes: Vec<Vec<u8>> = node
@@ -1427,7 +1427,7 @@ mod tests {
         .unwrap();
         let id = next.id.to_string();
         let author = a.keys.id().to_hex();
-        let far = dn_sync::hlc::Hlc::from_parts(NOW + 9_000_000, 0).0;
+        let far = crate::hlc::Hlc::from_parts(NOW + 9_000_000, 0).0;
         let bad = crate::snapshot::rewritten(&sealed, &key, &node.keys, GROUP, |v| {
             for r in v["records"].as_array_mut().unwrap() {
                 if r["id"] == id.as_str() {
@@ -1591,7 +1591,7 @@ mod tests {
             field: records::PARENT,
             author: a.keys.id(),
             seq: 50,
-            hlc: dn_sync::hlc::Hlc::from_parts(NOW + 1, 0),
+            hlc: crate::hlc::Hlc::from_parts(NOW + 1, 0),
         };
         let mut into_other = fields.clone();
         into_other.insert("conversation_id".into(), other.id.to_string().into());
@@ -1627,7 +1627,7 @@ mod tests {
             field: records::REDACTED,
             author: a.keys.id(),
             seq,
-            hlc: dn_sync::hlc::Hlc::from_parts(NOW, 1),
+            hlc: crate::hlc::Hlc::from_parts(NOW, 1),
         };
         let write = |f: &Map<String, Value>, seq| -> Result<()> {
             let col = node.records.collections()[MESSAGES];
@@ -1641,7 +1641,7 @@ mod tests {
                 &Value::Null,
                 a.keys.id(),
                 seq,
-                dn_sync::hlc::Hlc::from_parts(NOW, 1),
+                crate::hlc::Hlc::from_parts(NOW, 1),
             )
         };
         // A rewrite under the name of a redaction: refused, the record unchanged.
@@ -1746,7 +1746,7 @@ mod tests {
                         field: "",
                         author: a.keys.id(),
                         seq: 99,
-                        hlc: dn_sync::hlc::Hlc::from_parts(NOW, 0),
+                        hlc: crate::hlc::Hlc::from_parts(NOW, 0),
                     }],
                 )
                 .is_err()

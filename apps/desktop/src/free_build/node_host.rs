@@ -71,3 +71,39 @@ pub fn plan_claim_id() -> dn_secrets::SecretId {
 pub fn migration_sets() -> Vec<dn_store::MigrationSet> {
     Vec::new()
 }
+
+/// What a chat shows about message versions. With no Node in this build, no other device
+/// is waited for and no message is continued on two devices: only whether this device keeps
+/// versions. Same shape as the paid build's answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatVersions {
+    pub on: bool,
+    pub max: usize,
+    pub behind: Vec<NoEntry>,
+    pub forks: Vec<NoEntry>,
+}
+
+/// An entry this build never lists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NoEntry {}
+
+pub fn chat_versions(
+    db: &rusqlite::Connection,
+    _conversation_id: dn_core::Id,
+) -> Result<ChatVersions, String> {
+    Ok(ChatVersions {
+        on: dn_store::chat::versions_on(db).map_err(|e| e.to_string())?,
+        max: dn_store::chat::MAX_VERSIONS,
+        behind: Vec::new(),
+        forks: Vec::new(),
+    })
+}
+
+/// At start-up: message versions turn on, since no other device has to show them. A pairing
+/// a build with the paid features made is left as it is.
+pub fn versions_at_start(db: &rusqlite::Connection) -> Result<(), String> {
+    if dn_sync::link::get(db).map_err(|e| e.to_string())?.is_none() {
+        dn_store::chat::turn_versions_on(db).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

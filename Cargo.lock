@@ -1642,7 +1642,6 @@ dependencies = [
  "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "dn-sync",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2118,12 +2117,9 @@ name = "dn-sync"
 version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
- "dn-core",
  "dn-licence",
- "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "hpke",
  "rusqlite",
  "rustls",
  "serde",
@@ -2131,7 +2127,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tracing",
  "zeroize",
 ]
 
@@ -2151,6 +2146,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "zeroize",
 ]
 

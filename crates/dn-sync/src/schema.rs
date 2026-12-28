@@ -305,3 +305,59 @@ CREATE TABLE sync_space_followed (
     PRIMARY KEY (space, pos)
 ) WITHOUT ROWID;
 ";
+
+pub const SIGNED_MIGRATION: &str = "
+-- The nonces of signed messages applied in the last 20 minutes (ADR-0014 §6a), every
+-- message kind in one table: a pair (signer, nonce) is used once, whatever the label.
+CREATE TABLE sync_signed_nonces (
+    signer      TEXT    NOT NULL,
+    nonce       BLOB    NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    PRIMARY KEY (signer, nonce)
+);
+CREATE INDEX sync_signed_nonces_signer_expiry ON sync_signed_nonces (signer, expires_at);
+CREATE INDEX sync_signed_nonces_expiry ON sync_signed_nonces (expires_at);
+";
+
+pub const MEMBERSHIP_MIGRATION: &str = "
+-- The membership chain as the Node signed it, in order (docs/design/dn-sync.md §8.2).
+CREATE TABLE sync_membership (
+    n         INTEGER PRIMARY KEY NOT NULL,
+    bytes     BLOB    NOT NULL,
+    signature BLOB    NOT NULL CHECK (length(signature) = 64)
+);
+";
+
+pub const VERSIONS_MIGRATION: &str = "
+CREATE TABLE sync_member_minor (
+    device  TEXT    PRIMARY KEY NOT NULL,
+    minor   INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL
+);
+CREATE TABLE sync_versions_on (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    on_at INTEGER NOT NULL
+);
+CREATE TABLE sync_versions_seen (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    seen_at INTEGER NOT NULL
+);
+";
+
+/// On devices: the minors of the group's members as the Node last told them, for the hint
+/// "Versions turn on once … is updated", and the forks made on two devices at the same time,
+/// for "Continued on two devices".
+pub const VERSIONS_SHOWN_MIGRATION: &str = "
+CREATE TABLE sync_group_minor (
+    device TEXT    PRIMARY KEY NOT NULL,
+    minor  INTEGER NOT NULL
+);
+CREATE TABLE sync_message_fork (
+    after  TEXT NOT NULL,
+    device TEXT NOT NULL,
+    chat   TEXT NOT NULL,
+    PRIMARY KEY (after, device)
+);
+CREATE INDEX sync_message_fork_chat ON sync_message_fork (chat);
+";

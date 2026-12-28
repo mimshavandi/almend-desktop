@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The hybrid logical clock (docs/design/dn-sync.md §4.2, §4.3).
 //!
 //! An HLC time is 64 bits: 48 bits of Unix milliseconds and a 16-bit counter. It breaks ties

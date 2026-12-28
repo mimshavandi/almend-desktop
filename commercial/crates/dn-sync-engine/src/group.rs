@@ -11,11 +11,11 @@
 //!   - it gets each epoch's key from the chain, unwrapped with this device's key, and keeps
 //!     it in the device's secret store.
 
+use crate::envelope::GroupKey;
+use crate::membership::{self, Chain, Entry, NodeChain};
 use dn_secrets::SecretStore;
 use dn_sync::devices::DeviceKind;
-use dn_sync::envelope::GroupKey;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::membership::{self, Chain, Entry, NodeChain};
 use dn_sync::{Result, SyncError};
 use rusqlite::Connection;
 

@@ -8,12 +8,12 @@
 //! - [`signin`]: `dn-connect-signin v1`, start the Node's own sign-in, and
 //!   `dn-connect-callback v1`, the browser's answer, sealed to the Node.
 //!
-//! Each is a kind of signed message on the envelope in [`dn_sync::signed`]: the signer, the
+//! Each is a kind of signed message on the envelope in [`dn_sync_engine::signed`]: the signer, the
 //! node, the time and the nonce are the envelope's, and the checks the envelope runs come
 //! first. This crate adds each kind's own fields and checks. Storing and running what was
 //! verified is the Node's, with two rules:
 //!
-//! - **Every kind goes through [`dn_sync::signed::apply`]**, which records the nonce and
+//! - **Every kind goes through [`dn_sync_engine::signed::apply`]**, which records the nonce and
 //!   checks `replaces` and the signer's membership in the transaction that writes. A
 //!   verified message that skips it can be replayed.
 //! - **A callback is checked by [`signin::check_callback`] inside the transaction that deletes
@@ -73,7 +73,7 @@ pub const MAX_MESSAGE: usize = 16 * 1024;
 pub const MAX_EMBEDDED_PERCENT: usize = 75;
 
 use dn_sync::identity::DeviceId;
-use dn_sync::signed;
+use dn_sync_engine::signed;
 use serde_json::{Map, Value, json};
 
 /// Why a Connect message was refused, with its code on the paired channel. Nothing changed.

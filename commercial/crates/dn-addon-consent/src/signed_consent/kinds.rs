@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 //! The signed-message envelope's kinds together on a Node (ADR-0014 §6a): the add-on
 //! consent beside a kind for these tests only, sharing the nonce table and its caps. The
-//! envelope itself (`Kind`, `sign`, `verify`, `signer_holds`) is [`dn_sync::signed`], with
+//! envelope itself (`Kind`, `sign`, `verify`, `signer_holds`) is [`dn_sync_engine::signed`], with
 //! its own tests; these need the consent, which is this crate's.
 
 use crate::signed_consent as consent;
@@ -9,7 +9,7 @@ use crate::signed_consent::test_util;
 use dn_store::{Connection, MigrationSet};
 use dn_sync::devices::{DeviceKind, DeviceList};
 use dn_sync::identity::DeviceKeys;
-use dn_sync::signed::{
+use dn_sync_engine::signed::{
     ApplyRefusal, Ctx, Kind, NONCES_PER_SIGNER, Nonce, Refusal, sign, signer_holds, verify,
 };
 use serde::Deserialize;
@@ -94,7 +94,7 @@ impl World {
         let (m, s) = sign::<Ping>(keys, body).unwrap();
         let (env, payload) = verify::<Ping>(&m, &s, &self.ctx()).map_err(|e| e.to_string())?;
         let signer = env.signer.to_hex();
-        dn_sync::signed::apply::<ApplyRefusal>(
+        dn_sync_engine::signed::apply::<ApplyRefusal>(
             &self.conn,
             &Nonce {
                 signer: &signer,

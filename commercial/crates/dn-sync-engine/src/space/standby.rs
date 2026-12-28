@@ -28,11 +28,11 @@
 use super::chain::SignedMessage;
 use super::request::{self, Ask, SignedRequest};
 use super::{Chain, Mailbox};
+use crate::signed::lower_hex;
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_plugin_api::canonical_json;
 use dn_sync::b64;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use dn_sync::signed::lower_hex;
 use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -138,7 +138,7 @@ pub fn read(bytes: &[u8]) -> Result<Claim> {
     let w: ClaimWire = serde_json::from_value(value).map_err(|_| bad("unreadable claim"))?;
     let id = |text: &str, what| lower_hex(text, what).map_err(|_| bad("bad id in a claim"));
     Ok(Claim {
-        space: dn_sync::change::GroupId(
+        space: crate::change::GroupId(
             b64::decode_array::<16>(&w.space).ok_or(bad("bad space in a claim"))?,
         ),
         signer: DeviceId(id(&w.signer, "signer")?),
@@ -487,7 +487,7 @@ pub fn read_cosign(bytes: &[u8]) -> Result<Cosign> {
         serde_json::from_value(value).map_err(|_| bad("unreadable co-signature"))?;
     let id = |text: &str, what| lower_hex(text, what).map_err(|_| bad("bad id in a co-signature"));
     Ok(Cosign {
-        space: dn_sync::change::GroupId(
+        space: crate::change::GroupId(
             b64::decode_array::<16>(&w.space).ok_or(bad("bad space in a co-signature"))?,
         ),
         signer: DeviceId(id(&w.signer, "signer")?),

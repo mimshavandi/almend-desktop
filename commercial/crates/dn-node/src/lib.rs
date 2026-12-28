@@ -375,7 +375,7 @@ impl Node {
         // ownership claims. On a Node only consent signed on a paired desktop grants
         // (ADR-0014 §6a), never the app's rows in node.db: each stored consent is checked
         // again against the device list, and only those that hold are passed to `load`.
-        dn_sync::signed::prune_nonces(&conn, dn_store::now_ms())
+        dn_sync_engine::signed::prune_nonces(&conn, dn_store::now_ms())
             .map_err(|e| format!("couldn't clear old signed-message nonces: {e}"))?;
         // The manifests are the add-ons' own code: one that panics is left out here, and
         // `load` says why it isn't running.
@@ -1042,12 +1042,16 @@ fn remove_member(
             .map_err(SyncError::from)
             .and_then(|tx| {
                 DeviceList::remove(&tx, id, dn_store::now_ms())?;
-                let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
+                let forgotten = dn_addon_consent::consent::forget_signer(&tx, &id.to_hex())?;
                 group.remove(&tx, &*shared.secrets, keys, id, by)?;
                 // Message versions switch on now if this was the last member below minor 10
                 // (dn-sync.md §6.3.1), in the same transaction as the removal.
-                dn_sync::versions::forget_member(&tx, id)?;
-                dn_sync::versions::check(&tx, group.chain(), dn_store::now_ms().max(0) as u64)?;
+                dn_sync_engine::versions::forget_member(&tx, id)?;
+                dn_sync_engine::versions::check(
+                    &tx,
+                    group.chain(),
+                    dn_store::now_ms().max(0) as u64,
+                )?;
                 tx.commit()?;
                 Ok(forgotten)
             });
@@ -1095,7 +1099,7 @@ fn undo_pairing(
     let conn = lock(db);
     let tx = conn.unchecked_transaction()?;
     DeviceList::remove(&tx, id, dn_store::now_ms())?;
-    let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
+    let forgotten = dn_addon_consent::consent::forget_signer(&tx, &id.to_hex())?;
     tx.commit()?;
     for a in addon_grants.iter() {
         if forgotten.contains(&a.manifest.id) {
@@ -2320,7 +2324,7 @@ mod tests {
     /// settles a held call once, and only for exactly what it showed.
     #[tokio::test]
     async fn a_desktop_answers_a_held_call_once() {
-        use dn_sync::held_answer::{AnswerBody, call_sha256};
+        use dn_sync_engine::held_answer::{AnswerBody, call_sha256};
         let dir = TempDir::new("held-answer");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
         let hold = |conn: &Connection, tool: &str, to: &str, expires_at: Option<i64>| {
@@ -3206,8 +3210,9 @@ mod tests {
                 "clock",
                 &s.laptop,
                 with(&|b| {
-                    b["signed_at"] =
-                        serde_json::json!(dn_store::now_ms() - dn_sync::signed::WINDOW_MS - 60_000)
+                    b["signed_at"] = serde_json::json!(
+                        dn_store::now_ms() - dn_sync_engine::signed::WINDOW_MS - 60_000
+                    )
                 }),
             ),
             // `brief` is in the build but doesn't run.
@@ -3263,7 +3268,7 @@ mod tests {
         {
             let conn = lock(&s.db);
             let far = dn_store::now_ms() + 600_000;
-            for i in 0..dn_sync::signed::NONCES_PER_SIGNER {
+            for i in 0..dn_sync_engine::signed::NONCES_PER_SIGNER {
                 conn.execute(
                     "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
                      VALUES (?1, ?2, 0, ?3)",

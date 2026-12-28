@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! `dn-held-answer v1`: a paired desktop's answer to a held call on a Node (ADR-0014 action
 //! item 7; design note "Connect on the Node", section 3a), a kind of signed message on the
 //! envelope in [`crate::signed`]. One code for both ends: the desktop builds its body
@@ -14,10 +15,9 @@
 //! The 10-minute window covers the message only; the call's own expiry is checked again
 //! when it is answered and when it runs.
 
-use crate::devices::DeviceKind;
-use crate::identity::{DeviceId, DeviceKeys};
 use crate::signed::{self, Ctx, Envelope, Kind, lower_hex};
-use aws_lc_rs::digest::{SHA256, digest};
+use dn_sync::devices::DeviceKind;
+use dn_sync::identity::{DeviceId, DeviceKeys};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -78,28 +78,7 @@ pub struct Payload {
     pub allow: bool,
 }
 
-/// SHA-256 of a held call as a person is shown it: its id, the capability, the exact
-/// arguments text and the origins of their content (sorted, each once). Each part is length
-/// prefixed, so no two calls frame to the same bytes.
-pub fn call_sha256(approval: &str, tool: &str, arguments: &str, origins: &[String]) -> [u8; 32] {
-    let mut origins: Vec<&str> = origins.iter().map(String::as_str).collect();
-    origins.sort_unstable();
-    origins.dedup();
-    let mut bytes = b"dn-held-call v1".to_vec();
-    let mut part = |text: &str| {
-        bytes.extend(u32::try_from(text.len()).unwrap_or(u32::MAX).to_be_bytes());
-        bytes.extend(text.as_bytes());
-    };
-    part(approval);
-    part(tool);
-    part(arguments);
-    for o in origins {
-        part(o);
-    }
-    let mut h = [0u8; 32];
-    h.copy_from_slice(digest(&SHA256, &bytes).as_ref());
-    h
-}
+pub use dn_sync::transport::call_sha256;
 
 /// The signed fields of one answer, as a desktop writes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +140,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::DeviceList;
+    use dn_sync::devices::DeviceList;
 
     const NOW: i64 = 1_000_000_000;
     const APPROVAL: &str = "0b9f5a0e-3c1d-4d6e-9a54-5f2d8c1a7b11";
@@ -177,7 +156,7 @@ mod tests {
         fn new() -> Self {
             let conn = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
                 "sync",
-                crate::migrations(),
+                dn_sync::migrations(),
             )])
             .unwrap();
             let (node, laptop, phone) = (
@@ -277,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_desktop_hashes_the_arguments_string_exactly_as_it_received_it() {
-        let item = |arguments: &str| crate::transport::HeldItem {
+        let item = |arguments: &str| dn_sync::transport::HeldItem {
             id: APPROVAL.into(),
             plugin: "brief".into(),
             job: "morning".into(),

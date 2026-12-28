@@ -127,3 +127,12 @@ pub fn migration_sets() -> Vec<dn_store::MigrationSet> {
         almend_desktop_node::node_addons::migrations(),
     )]
 }
+
+/// What a chat shows about message versions (dn-sync.md §6.3.1).
+pub use almend_desktop_node::chat_versions::{ChatVersions, chat_versions};
+
+/// At start-up: message versions turn on when no Node is paired; with one, sync turns them
+/// on once the group has them on.
+pub fn versions_at_start(db: &Connection) -> Result<(), String> {
+    almend_desktop_node::chat_versions::versions_when_unpaired(db)
+}

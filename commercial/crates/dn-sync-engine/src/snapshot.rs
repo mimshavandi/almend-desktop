@@ -28,16 +28,16 @@
 //! not seen for [`STALE_MEMBER_MS`] stops holding the log back, and gets a snapshot when it's
 //! back (§9.2). A device that's behind the floor gets a snapshot instead of envelopes.
 
+use crate::change::{GroupId, Vector};
+use crate::envelope::{self, GroupKey, open_blob, seal_blob};
+use crate::hlc::Hlc;
 use crate::inbox;
+use crate::membership::Chain;
 use crate::records::{self, Collection, CollectionKind, ConflictAt, Written};
 use dn_store::sync_rows;
 use dn_sync::b64;
-use dn_sync::change::{GroupId, Vector};
 use dn_sync::devices::DeviceList;
-use dn_sync::envelope::{self, GroupKey, open_blob, seal_blob};
-use dn_sync::hlc::Hlc;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::membership::Chain;
 use dn_sync::{Result, SyncError};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};

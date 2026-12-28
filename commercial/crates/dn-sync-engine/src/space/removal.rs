@@ -371,7 +371,7 @@ pub fn answer(
     }
     let before = (
         sc.chain().clone(),
-        dn_sync::envelope::GroupKey::from_bytes(sc.key().epoch, sc.key().bytes()),
+        crate::envelope::GroupKey::from_bytes(sc.key().epoch, sc.key().bytes()),
     );
     let by = checked.request.signer;
     let answers: Option<Answer> = Some(checked.answer.clone());

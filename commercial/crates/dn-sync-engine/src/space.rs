@@ -5,7 +5,7 @@
 //! This part is the space's membership:
 //! - [`chain`]: the **space chain**, a hash-chained list of entries signed by one member
 //!   device, the **steward** (§3), and the steward's side that writes it. It is its own
-//!   chain, separate from the device group's ([`dn_sync::membership`]): its entries, roles and
+//!   chain, separate from the device group's ([`crate::membership`]): its entries, roles and
 //!   checkpoints are new, and only the patterns (hash links, `term`, `Handover`) carry over.
 //! - **Space identities** (§4.1): each member device makes a fresh Ed25519 and X25519 key
 //!   pair for each space it joins ([`identity`]). It signs the device's space changes and
@@ -33,10 +33,10 @@ pub mod verdict;
 
 pub use chain::{Chain, CutoffAt, Device, Entry, Event, Member, StewardChain};
 
+use crate::change::GroupId;
+use crate::envelope::GroupKey;
 use dn_secrets::{Secret, SecretId, SecretStore};
 use dn_sync::b64;
-use dn_sync::change::GroupId;
-use dn_sync::envelope::GroupKey;
 use dn_sync::identity::{DeviceKeys, PublicIdentity};
 use dn_sync::pairing::{MailboxId, valid_relay_url};
 use dn_sync::{Result, SyncError};

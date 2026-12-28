@@ -5,7 +5,7 @@
 use crate::{MAX_MESSAGE, Refusal, check_server_id, envelope};
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use dn_sync::signed::{self, Ctx, Envelope, Kind};
+use dn_sync_engine::signed::{self, Ctx, Envelope, Kind};
 use serde::Deserialize;
 use serde_json::Value;
 

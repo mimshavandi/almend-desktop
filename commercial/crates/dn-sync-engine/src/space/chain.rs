@@ -56,15 +56,15 @@
 //! space key, so a device that lacks the newest epoch can still read them.
 
 use super::{Mailbox, MemberId, Role, SpaceId};
+use crate::change::Vector;
+use crate::envelope::GroupKey;
+use crate::membership::Wrapped;
+use crate::seal::{Sealed, open_from, seal_to_device};
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_plugin_api::canonical_json;
 use dn_sync::b64;
-use dn_sync::change::Vector;
 use dn_sync::devices::{DeviceKind, clean_name};
-use dn_sync::envelope::GroupKey;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::membership::Wrapped;
-use dn_sync::seal::{Sealed, open_from, seal_to_device};
 use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -690,7 +690,7 @@ impl Chain {
         if created_by != *steward {
             return Err(SyncError::StewardMismatch);
         }
-        let space = dn_sync::change::GroupId(
+        let space = crate::change::GroupId(
             b64::decode_array::<16>(&wire.space).ok_or(bad("bad space id"))?,
         );
         let mut chain = Self {
@@ -1181,12 +1181,12 @@ impl Chain {
         }
         c.mailbox.owner()?;
         check_name(&c.owner_name)?;
-        let owner = parse_member(&c.owner)?;
+        let first = parse_member(&c.owner)?;
         if parse_device(&c.key.device)? != keys.id() {
             return Err(bad("Create carries epoch 0's key for the steward"));
         }
         self.st.members.insert(
-            owner,
+            first,
             Member {
                 name: c.owner_name.clone(),
                 role: Role::Owner,
@@ -1198,13 +1198,13 @@ impl Chain {
             Device {
                 keys,
                 kind,
-                member: owner,
+                member: first,
                 mailbox: c.mailbox.clone(),
                 removed: None,
                 added_at: 0,
             },
         );
-        self.st.roles.insert(owner, vec![(0, Some(Role::Owner))]);
+        self.st.roles.insert(first, vec![(0, Some(Role::Owner))]);
         Ok(())
     }
 

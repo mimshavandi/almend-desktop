@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
+use crate::change::{Change, GroupId, Vector};
+use crate::envelope::GroupKey;
+use crate::hlc::Hlc;
 use crate::space::Mailbox;
 use crate::space::chain::StewardChain;
 use crate::space::change::{SpaceChange, open, seal};
-use dn_sync::change::{Change, GroupId, Vector};
 use dn_sync::devices::DeviceKind;
-use dn_sync::envelope::GroupKey;
-use dn_sync::hlc::Hlc;
 use dn_sync::identity::DeviceKeys;
 use serde_json::json;
 use std::collections::BTreeMap;

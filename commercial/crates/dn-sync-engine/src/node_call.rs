@@ -7,12 +7,12 @@
 //! does no network I/O and doesn't read the inner message. The inner message keeps its own
 //! signature and is handled by its own kind.
 
+use crate::seal::{Sealed, open_from, seal_to_device};
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_plugin_api::canonical_json;
 use dn_sync::b64;
 use dn_sync::devices::DeviceList;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::seal::{Sealed, open_from, seal_to_device};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 

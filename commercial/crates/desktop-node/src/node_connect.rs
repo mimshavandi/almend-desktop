@@ -56,7 +56,7 @@ fn waiting() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
 }
 
 fn unix_nonce() -> IpcResult<[u8; 16]> {
-    dn_sync::change::GroupId::random()
+    dn_sync_engine::change::GroupId::random()
         .map(|g| g.0)
         .map_err(|e| IpcError::new("node", e.to_string()))
 }

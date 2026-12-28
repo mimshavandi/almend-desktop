@@ -8,7 +8,7 @@
 use crate::{MAX_MESSAGE, Refusal, check_server_id, envelope, hex};
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use dn_sync::signed::{self, Ctx, Envelope, Kind, lower_hex};
+use dn_sync_engine::signed::{self, Ctx, Envelope, Kind, lower_hex};
 use dn_tools::catalogue::{self, Entry, SignIn};
 use serde::Deserialize;
 use serde_json::{Value, json};

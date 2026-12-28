@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The signed messages of the Node role (ADR-0025 §7): the rules each kind fixes, and the
 //! fields of the four a `Takeover` entry carries.
 //!
@@ -11,11 +12,11 @@
 //! [`signed::open_envelope`] and checked against the chain's own members, not a Node's device
 //! list.
 
-use crate::b64;
-use crate::devices::DeviceKind;
-use crate::identity::{DeviceId, PublicIdentity};
 use crate::membership::HistoryKeys;
 use crate::signed::{self, Kind, WINDOW_MS};
+use dn_sync::b64;
+use dn_sync::devices::DeviceKind;
+use dn_sync::identity::{DeviceId, PublicIdentity};
 use serde::Deserialize;
 
 /// Minutes a claim may be dated ahead of a device's own clock when it first sees it.

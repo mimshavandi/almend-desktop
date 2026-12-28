@@ -429,7 +429,7 @@ fn finish_start(
     if let Err(e) = state
         .db()
         .map_err(|e| e.message)
-        .and_then(|db| dn_sync::chat_versions::versions_when_unpaired(&db))
+        .and_then(|db| crate::node_host::versions_at_start(&db))
     {
         tracing::warn!("couldn't settle message versions: {e}");
     }

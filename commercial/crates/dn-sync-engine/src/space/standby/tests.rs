@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
+use crate::change::GroupId;
 use crate::space::chain::standby_statement;
 use crate::space::{MemberId, Role, StewardChain};
-use dn_sync::change::GroupId;
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::PublicIdentity;
 
@@ -348,7 +348,7 @@ fn a_claim_is_dated_within_bounds() {
 fn a_claim_on_a_chain_this_device_doesnt_hold_yet_or_another_branch() {
     let mut w = world();
     let behind = w.sc.chain().clone();
-    w.sc.checkpoint(&w.steward, &dn_sync::change::Vector::default(), &[0; 32])
+    w.sc.checkpoint(&w.steward, &crate::change::Vector::default(), &[0; 32])
         .unwrap();
     let c = claimed(&w, NOW);
     assert_eq!(
@@ -568,7 +568,7 @@ fn a_superseded_waiting_request_carries_no_claim() {
 fn a_cleared_former_standby_is_told_nothing_about_the_chain() {
     let mut w = world();
     let c = claimed(&w, NOW);
-    w.sc.checkpoint(&w.steward, &dn_sync::change::Vector::default(), &[0; 32])
+    w.sc.checkpoint(&w.steward, &crate::change::Vector::default(), &[0; 32])
         .unwrap();
     // The standby that stands is sent the entries after its claim.
     assert!(matches!(

@@ -810,24 +810,6 @@ pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A device removed from a Node: deletes every consent in force that `signer` (its device
-/// id, lowercase hex) signed, and returns the add-ons it was for, whose grants the Node then
-/// sets to none (ADR-0014 §6a). The Node runs it in the transaction that removes the device.
-/// The nonces and tombstones stay, so none of its consents can be applied again.
-pub fn forget_signer(conn: &Connection, signer: &str) -> rusqlite::Result<Vec<PluginId>> {
-    let mut stmt =
-        conn.prepare("DELETE FROM app_addon_signed_consent WHERE signer = ?1 RETURNING plugin_id")?;
-    let ids = stmt
-        .query_map([signer], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // A stored id that no longer parses was never a loaded add-on, so it has no grants to
-    // zero, and it must not keep a lost device from being removed.
-    Ok(ids
-        .into_iter()
-        .filter_map(|id| PluginId::new(&id).ok())
-        .collect())
-}
-
 /// "Delete all local data". A Node's signed consent goes too; its nonces and tombstones
 /// stay, so no earlier consent, even an add-on's first, can be replayed (ADR-0014 §6a).
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {

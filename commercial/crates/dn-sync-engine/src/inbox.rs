@@ -12,9 +12,9 @@
 //!   isn't too far ahead (§4.3). The caller opens and applies it, then calls [`applied`].
 //! - [`waiting`] lists what waits and why, for the device list.
 
-use dn_sync::change::{Change, GroupId, Op, Vector};
-use dn_sync::envelope::Opened;
-use dn_sync::hlc::{Hlc, HlcClock};
+use crate::change::{Change, GroupId, Op, Vector};
+use crate::envelope::Opened;
+use crate::hlc::{Hlc, HlcClock};
 use dn_sync::identity::DeviceId;
 use dn_sync::{Result, SyncError};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -107,7 +107,7 @@ pub(crate) fn next_change_in(
     };
     // Recorded like a received change, so a different change signed with this device's key
     // under one of its numbers is caught when it comes back (§9.3).
-    let hash = dn_sync::envelope::change_hash(&change.to_bytes()?);
+    let hash = crate::envelope::change_hash(&change.to_bytes()?);
     tx.execute(
         "INSERT INTO sync_seen (author, seq, hash) VALUES (?1, ?2, ?3)",
         params![hex(me), seq as i64, hash.as_slice()],
@@ -239,7 +239,7 @@ pub fn queue_kept(
 /// them (direct, Relay, or passed on by another device).
 pub fn receive_from_group(
     conn: &Connection,
-    chain: &dn_sync::membership::Chain,
+    chain: &crate::membership::Chain,
     opened: &Opened,
     now_ms: u64,
 ) -> Result<Received> {
@@ -378,8 +378,8 @@ pub fn waiting(conn: &Connection, now_ms: u64) -> Result<Vec<(DeviceId, usize, W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::{GroupKey, open, seal};
     use dn_store::MigrationSet;
-    use dn_sync::envelope::{GroupKey, open, seal};
     use dn_sync::identity::{DeviceKeys, PublicIdentity};
     use std::collections::BTreeMap;
 
@@ -643,8 +643,8 @@ mod tests {
 
     #[test]
     fn a_removed_devices_later_changes_are_refused_at_the_inbox() {
+        use crate::membership::NodeChain;
         use dn_sync::devices::DeviceKind;
-        use dn_sync::membership::NodeChain;
         let node = DeviceKeys::generate().unwrap();
         let mut nc = NodeChain::create(&node, "Home server").unwrap();
         let laptop = Replica::new();

@@ -28,16 +28,16 @@
 //! The device lets go of the database between batches, so a first sync of a long history
 //! doesn't block the app. Any failure ends the round with an error: nothing is retried here.
 
+use crate::change::Vector;
+use crate::envelope::{self, GroupKey, Opened};
 use crate::group::{ClientGroup, NodeGroup};
 use crate::inbox::{self, Received};
+use crate::membership::{Chain, Entry};
 use crate::records::{self, Collection};
 use crate::snapshot;
 use dn_secrets::SecretStore;
 use dn_sync::b64;
-use dn_sync::change::Vector;
-use dn_sync::envelope::{self, GroupKey, Opened};
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::membership::{Chain, Entry};
 use dn_sync::transport::{ChainEntry, Channel, Message};
 use dn_sync::{Result, SyncError};
 use rusqlite::{Connection, params};
@@ -230,7 +230,7 @@ impl NodeSync<'_> {
         }
         // Once message versions are on, a device below minor 10 is refused at every exchange,
         // so a session open at the switch-on stops at its next one.
-        dn_sync::versions::admit(&conn, self.peer_minor)?;
+        crate::versions::admit(&conn, self.peer_minor)?;
         match message {
             Message::SyncStart {
                 chain_len,
@@ -244,13 +244,12 @@ impl NodeSync<'_> {
                 // All in one transaction, so the minor, the claim and the switch land together.
                 let (versions_on, minors) = {
                     let tx = conn.unchecked_transaction()?;
-                    dn_sync::versions::record_minor(&tx, from, self.peer_minor, now_ms)?;
-                    if versions_on && dn_sync::versions::honors_claim(&tx, chain, self.peer_minor)?
-                    {
-                        dn_sync::versions::switch_on(&tx, now_ms)?;
+                    crate::versions::record_minor(&tx, from, self.peer_minor, now_ms)?;
+                    if versions_on && crate::versions::honors_claim(&tx, chain, self.peer_minor)? {
+                        crate::versions::switch_on(&tx, now_ms)?;
                     }
-                    let on = dn_sync::versions::check(&tx, chain, now_ms)?;
-                    let minors = dn_sync::versions::minors(&tx, chain)?;
+                    let on = crate::versions::check(&tx, chain, now_ms)?;
+                    let minors = crate::versions::minors(&tx, chain)?;
                     tx.commit()?;
                     (on, minors)
                 };
@@ -416,9 +415,9 @@ fn versions_for_group(
     now_ms: u64,
 ) -> Result<()> {
     let store = |e: dn_store::StoreError| SyncError::Store(e.to_string());
-    dn_sync::versions::remember_minors(conn, group.chain().node().id(), minors)?;
+    crate::versions::remember_minors(conn, group.chain().node().id(), minors)?;
     if versions_on {
-        return dn_sync::versions::mark_seen(conn, now_ms);
+        return crate::versions::mark_seen(conn, now_ms);
     }
     if !dn_store::chat::holds_versions(conn).map_err(store)? {
         return dn_store::chat::set_versions_on(conn, false).map_err(store);
@@ -432,9 +431,9 @@ fn versions_for_group(
         .current_members()
         .filter(|(id, _)| *id != me)
         .filter(|(id, _)| {
-            minors.get(&id.to_hex()).copied().unwrap_or(0) < dn_sync::versions::VERSIONS_MINOR
+            minors.get(&id.to_hex()).copied().unwrap_or(0) < crate::versions::VERSIONS_MINOR
         })
-        .map(|(_, m)| dn_sync::versions::shown_name(&m.name))
+        .map(|(_, m)| crate::versions::shown_name(&m.name))
         .min()
         .unwrap_or_else(|| "your Node".into());
     Err(SyncError::VersionsHeld(behind))
@@ -456,7 +455,7 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
             len as u64,
             held(&conn)?,
             inbox::vector(&conn)?,
-            dn_sync::versions::seen(&conn)?,
+            crate::versions::seen(&conn)?,
         )
     };
     let Message::SyncState {
@@ -647,7 +646,7 @@ async fn fetch_snapshot<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let conn = lock(dev.db)?;
     let chain = group.chain();
-    let key = group.key(dev.store, dev.me, dn_sync::envelope::header(&sealed)?.epoch)?;
+    let key = group.key(dev.store, dev.me, crate::envelope::header(&sealed)?.epoch)?;
     let done = snapshot::install(
         &conn,
         dev.collections,
@@ -668,10 +667,10 @@ async fn fetch_snapshot<S: AsyncRead + AsyncWrite + Unpin>(
 /// can't be checked against `node`, so it goes the way of [`reset_unreadable`]: Forget must
 /// finish. Returns what that returns: `false` when some group keys may remain.
 pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) -> Result<bool> {
-    match dn_sync::membership::load(conn, node) {
+    match crate::membership::load(conn, node) {
         Ok(Some(chain)) => {
             for epoch in 0..=chain.epoch() {
-                dn_sync::membership::delete_key(store, &chain.group(), epoch)?;
+                crate::membership::delete_key(store, &chain.group(), epoch)?;
             }
         }
         Ok(None) => {}
@@ -684,16 +683,16 @@ pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) 
 
 /// [`reset`] for a pairing record that can't be read, so the Node's key can't check the
 /// stored chain: the group and the epochs are read from the stored chain unchecked
-/// ([`dn_sync::membership::stored_group`]) and their keys deleted, then [`clear`] runs. The
+/// ([`crate::membership::stored_group`]) and their keys deleted, then [`clear`] runs. The
 /// keys go first, so a secret store that refuses leaves the chain in place and the next
 /// Forget tries again. Returns `false` when a stored chain's first entry can't be read, so
 /// no group could be named: the sync tables are cleared anyway (Forget must work), and the
 /// caller reports that keys may remain. `true` otherwise.
 pub fn reset_unreadable(conn: &Connection, store: &dyn SecretStore) -> Result<bool> {
-    let named = match dn_sync::membership::stored_group(conn) {
+    let named = match crate::membership::stored_group(conn) {
         Ok(Some((group, top))) => {
             for epoch in 0..=top {
-                dn_sync::membership::delete_key(store, &group, epoch)?;
+                crate::membership::delete_key(store, &group, epoch)?;
             }
             true
         }
@@ -716,7 +715,7 @@ pub fn clear(conn: &Connection) -> Result<()> {
          DELETE FROM sync_outbox; DELETE FROM sync_notices; DELETE FROM sync_envelopes;
          DELETE FROM sync_membership;",
     )?;
-    dn_sync::versions::forget_seen(conn)?;
+    crate::versions::forget_seen(conn)?;
     sp.release()?;
     Ok(())
 }
@@ -1069,18 +1068,18 @@ mod tests {
         let conn = laptop.db.lock().unwrap();
         let group = node.group.lock().unwrap().chain().group();
         assert!(
-            dn_sync::membership::load_key(&laptop.store, &group, 0)
+            crate::membership::load_key(&laptop.store, &group, 0)
                 .unwrap()
                 .is_some()
         );
         reset(&conn, &laptop.store, &node.keys.public()).unwrap();
         assert!(
-            dn_sync::membership::load_key(&laptop.store, &group, 0)
+            crate::membership::load_key(&laptop.store, &group, 0)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            dn_sync::membership::load(&conn, &node.keys.public())
+            crate::membership::load(&conn, &node.keys.public())
                 .unwrap()
                 .is_none()
         );
@@ -1105,13 +1104,13 @@ mod tests {
         let conn = laptop.db.lock().unwrap();
         let group = node.group.lock().unwrap().chain().group();
         // A later epoch's key, and a key of a group this device is not in.
-        let later = dn_sync::envelope::GroupKey::generate(1).unwrap();
-        dn_sync::membership::store_key(&laptop.store, &group, &later).unwrap();
-        let other = dn_sync::change::GroupId([7; 16]);
-        let foreign = dn_sync::envelope::GroupKey::generate(0).unwrap();
-        dn_sync::membership::store_key(&laptop.store, &other, &foreign).unwrap();
+        let later = crate::envelope::GroupKey::generate(1).unwrap();
+        crate::membership::store_key(&laptop.store, &group, &later).unwrap();
+        let other = crate::change::GroupId([7; 16]);
+        let foreign = crate::envelope::GroupKey::generate(0).unwrap();
+        crate::membership::store_key(&laptop.store, &other, &foreign).unwrap();
         let has = |g, e| {
-            dn_sync::membership::load_key(&laptop.store, g, e)
+            crate::membership::load_key(&laptop.store, g, e)
                 .unwrap()
                 .is_some()
         };
@@ -1120,7 +1119,7 @@ mod tests {
         assert!(reset_unreadable(&conn, &laptop.store).unwrap());
         assert!(!has(&group, 0) && !has(&group, 1), "the group's keys go");
         assert!(has(&other, 0), "another group's key stays");
-        assert!(dn_sync::membership::stored_group(&conn).unwrap().is_none());
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
         assert_eq!(held(&conn).unwrap(), Vector::default());
         // Nothing stored is nothing to delete.
         assert!(reset_unreadable(&conn, &laptop.store).unwrap());
@@ -1140,7 +1139,7 @@ mod tests {
         conn.execute("UPDATE sync_membership SET bytes = x'00' WHERE n = 0", [])
             .unwrap();
         assert!(!reset_unreadable(&conn, &laptop.store).unwrap());
-        assert!(dn_sync::membership::stored_group(&conn).unwrap().is_none());
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
     }
 
     /// A secret store whose second delete fails once, as a locked or denied keychain does.
@@ -1192,11 +1191,11 @@ mod tests {
             deletes: Default::default(),
         };
         for epoch in 0..=1 {
-            let key = dn_sync::envelope::GroupKey::generate(epoch).unwrap();
-            dn_sync::membership::store_key(&store, &group, &key).unwrap();
+            let key = crate::envelope::GroupKey::generate(epoch).unwrap();
+            crate::membership::store_key(&store, &group, &key).unwrap();
         }
         let has = |e| {
-            dn_sync::membership::load_key(&store, &group, e)
+            crate::membership::load_key(&store, &group, e)
                 .unwrap()
                 .is_some()
         };
@@ -1209,12 +1208,12 @@ mod tests {
             "the first delete went, the second failed"
         );
         assert!(
-            dn_sync::membership::stored_group(&conn).unwrap().is_some(),
+            crate::membership::stored_group(&conn).unwrap().is_some(),
             "the chain stays, so the keys can still be named"
         );
         assert!(reset_unreadable(&conn, &store).unwrap());
         assert!(!has(0) && !has(1));
-        assert!(dn_sync::membership::stored_group(&conn).unwrap().is_none());
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
     }
 
     /// A chain that names a group this device holds no keys for deletes nothing else.
@@ -1234,20 +1233,20 @@ mod tests {
                 b64::encode(&group.0)
             )))
             .unwrap();
-        let other = dn_sync::change::GroupId([9; 16]);
+        let other = crate::change::GroupId([9; 16]);
         for epoch in 0..=2 {
-            let key = dn_sync::envelope::GroupKey::generate(epoch).unwrap();
-            dn_sync::membership::store_key(&laptop.store, &other, &key).unwrap();
+            let key = crate::envelope::GroupKey::generate(epoch).unwrap();
+            crate::membership::store_key(&laptop.store, &other, &key).unwrap();
         }
         assert!(reset_unreadable(&conn, &laptop.store).unwrap());
         for epoch in 0..=2 {
             assert!(
-                dn_sync::membership::load_key(&laptop.store, &other, epoch)
+                crate::membership::load_key(&laptop.store, &other, epoch)
                     .unwrap()
                     .is_some()
             );
         }
-        assert!(dn_sync::membership::stored_group(&conn).unwrap().is_none());
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
     }
 
     /// A chain row stored as text, not a blob, is an unreadable entry: Forget finishes, with
@@ -1263,7 +1262,7 @@ mod tests {
             conn.execute("UPDATE sync_membership SET bytes = 'text' WHERE n = 0", [])
                 .unwrap();
             assert!(matches!(
-                dn_sync::membership::stored_group(&conn),
+                crate::membership::stored_group(&conn),
                 Err(SyncError::Protocol(_))
             ));
             let kept = if readable {
@@ -1727,7 +1726,7 @@ mod tests {
             group: &node.group,
             me: &node.keys,
             collections: &cols,
-            peer_minor: dn_sync::versions::VERSIONS_MINOR - 1,
+            peer_minor: crate::versions::VERSIONS_MINOR - 1,
         };
         match old.answer(
             a.keys.id(),
@@ -1736,7 +1735,7 @@ mod tests {
             },
             NOW,
         ) {
-            Err(SyncError::Refused(r)) => assert_eq!(r, dn_sync::versions::UPDATE_FOR_VERSIONS),
+            Err(SyncError::Refused(r)) => assert_eq!(r, crate::versions::UPDATE_FOR_VERSIONS),
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
@@ -1791,7 +1790,7 @@ mod tests {
         let (a, b) = (Dev::new(), Dev::new());
         node.add(&a);
         node.add(&b);
-        dn_sync::versions::record_minor(&node.db.lock().unwrap(), b.keys.id(), 9, NOW).unwrap();
+        crate::versions::record_minor(&node.db.lock().unwrap(), b.keys.id(), 9, NOW).unwrap();
         let cols = node.records.collections();
         let Ok(Message::SyncState { versions_on, .. }) = node_sync(
             &node,
@@ -1823,7 +1822,7 @@ mod tests {
         let (a, b) = (Dev::new(), Dev::new());
         node.add(&a);
         node.add(&b);
-        dn_sync::versions::record_minor(&node.db.lock().unwrap(), b.keys.id(), 0, NOW).unwrap();
+        crate::versions::record_minor(&node.db.lock().unwrap(), b.keys.id(), 0, NOW).unwrap();
         let cols = node.records.collections();
         let Ok(Message::SyncState { versions_on, .. }) = node_sync(
             &node,
@@ -1871,12 +1870,12 @@ mod tests {
                 1,
             )
             .unwrap();
-            dn_sync::versions::record_minor(&conn, late.id(), 9, NOW).unwrap();
+            crate::versions::record_minor(&conn, late.id(), 9, NOW).unwrap();
         }
         a.sync(&node).await.unwrap();
         assert!(!store_versions(&a), "the listed device is at 9");
         // A keeps the minors for the hint "Versions turn on once … is updated".
-        let kept = dn_sync::versions::group_minors(&a.db.lock().unwrap()).unwrap();
+        let kept = crate::versions::group_minors(&a.db.lock().unwrap()).unwrap();
         assert_eq!(kept[&late.id().to_hex()], 9);
         assert_eq!(
             kept[&a.keys.id().to_hex()],
@@ -1889,26 +1888,20 @@ mod tests {
 
     #[test]
     fn a_device_name_is_shown_clean_and_short() {
-        assert_eq!(dn_sync::versions::shown_name("Work  laptop"), "Work laptop");
+        assert_eq!(crate::versions::shown_name("Work  laptop"), "Work laptop");
+        assert_eq!(crate::versions::shown_name("Evil\u{202e}pot\n"), "Evilpot");
+        assert_eq!(crate::versions::shown_name("\u{200b}"), "a device");
         assert_eq!(
-            dn_sync::versions::shown_name("Evil\u{202e}pot\n"),
-            "Evilpot"
-        );
-        assert_eq!(dn_sync::versions::shown_name("\u{200b}"), "a device");
-        assert_eq!(
-            dn_sync::versions::shown_name("Pho\u{00ad}ne\u{061c}\u{2060}"),
+            crate::versions::shown_name("Pho\u{00ad}ne\u{061c}\u{2060}"),
             "Phone"
         );
         assert_eq!(
-            dn_sync::versions::shown_name("Ph\u{e0041}one\u{fe0f}"),
+            crate::versions::shown_name("Ph\u{e0041}one\u{fe0f}"),
             "Phone"
         );
-        assert_eq!(
-            dn_sync::versions::shown_name("\u{2800}\u{3164}"),
-            "a device"
-        );
-        let long = dn_sync::versions::shown_name(&"x".repeat(100));
-        assert_eq!(long.chars().count(), dn_sync::versions::SHOWN_NAME_CHARS);
+        assert_eq!(crate::versions::shown_name("\u{2800}\u{3164}"), "a device");
+        let long = crate::versions::shown_name(&"x".repeat(100));
+        assert_eq!(long.chars().count(), crate::versions::SHOWN_NAME_CHARS);
         assert!(long.ends_with('…'));
     }
 

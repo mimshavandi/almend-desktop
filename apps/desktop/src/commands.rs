@@ -920,9 +920,9 @@ pub async fn choose_version(
 pub async fn chat_versions(
     state: AppStateRef<'_>,
     conversation_id: Id,
-) -> IpcResult<dn_sync::chat_versions::ChatVersions> {
+) -> IpcResult<crate::node_host::ChatVersions> {
     blocking(&state, move |s| {
-        dn_sync::chat_versions::chat_versions(&*s.db()?, conversation_id)
+        crate::node_host::chat_versions(&*s.db()?, conversation_id)
             .map_err(|e| IpcError::new("storage", e))
     })
     .await

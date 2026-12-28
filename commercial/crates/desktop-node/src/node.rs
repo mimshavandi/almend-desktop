@@ -260,7 +260,7 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
             Err(SyncError::UnknownDevice) => {
                 tracing::warn!("this computer's pairing record can't be read");
                 Ok(Unreadable::Damaged(
-                    link::recorded_at(&db).ok().flatten().unwrap_or_default(),
+                    link_recorded_at(&db).ok().flatten().unwrap_or_default(),
                 ))
             }
             Err(e) => Err(IpcError::new("node", e.to_string())),
@@ -402,7 +402,7 @@ pub async fn join_begin(
     let st = state.clone();
     let keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<DeviceKeys> {
         // Any record counts, readable or not: a damaged one is cleared by Forget this Node.
-        if link::recorded_at(&*st.db()?)
+        if link_recorded_at(&*st.db()?)
             .map_err(|e| IpcError::new("node", e.to_string()))?
             .is_some()
         {
@@ -832,6 +832,20 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
+/// When the pairing record was made (unix milliseconds), if there is one, **whether or not it
+/// can be read**: `link::get` fails on a record whose Node's device entry is gone or whose id is
+/// damaged, and the caller still has to know a record is there to clear or refuse on it.
+fn link_recorded_at(conn: &rusqlite::Connection) -> dn_sync::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            "SELECT paired_at FROM sync_node_link WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,18 +1040,22 @@ mod tests {
             pair_with(&st, "Home desktop");
             // The group this device joined: its chain, and its key in the secret store.
             let node_keys = DeviceKeys::generate().unwrap();
-            let group = dn_sync::membership::NodeChain::create(&node_keys, "Home").unwrap();
-            dn_sync::membership::save(&st.db().unwrap(), group.chain()).unwrap();
-            dn_sync::membership::store_key(
+            let group = dn_sync_engine::membership::NodeChain::create(&node_keys, "Home").unwrap();
+            dn_sync_engine::membership::save(&st.db().unwrap(), group.chain()).unwrap();
+            dn_sync_engine::membership::store_key(
                 &**st.secret_store(),
                 &group.chain().group(),
                 group.key(),
             )
             .unwrap();
             let key_kept = || {
-                dn_sync::membership::load_key(&**st.secret_store(), &group.chain().group(), 0)
-                    .unwrap()
-                    .is_some()
+                dn_sync_engine::membership::load_key(
+                    &**st.secret_store(),
+                    &group.chain().group(),
+                    0,
+                )
+                .unwrap()
+                .is_some()
             };
             assert!(key_kept());
             st.db().unwrap().execute(damage, []).unwrap();
@@ -1058,7 +1076,7 @@ mod tests {
             assert!(view.paired.is_none(), "{damage}");
             assert_eq!(view.problem, None, "{damage}: every key was found");
             assert!(!key_kept(), "{damage}: the group key stays in the keychain");
-            assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+            assert_eq!(link_recorded_at(&st.db().unwrap()).unwrap(), None);
             crate::node_role::refuse_if_paired(&st.db().unwrap()).unwrap();
         }
     }
@@ -1073,8 +1091,8 @@ mod tests {
             let st = state();
             pair_with(&st, "Home desktop");
             let node_keys = DeviceKeys::generate().unwrap();
-            let group = dn_sync::membership::NodeChain::create(&node_keys, "Home").unwrap();
-            dn_sync::membership::save(&st.db().unwrap(), group.chain()).unwrap();
+            let group = dn_sync_engine::membership::NodeChain::create(&node_keys, "Home").unwrap();
+            dn_sync_engine::membership::save(&st.db().unwrap(), group.chain()).unwrap();
             st.db().unwrap().execute(damage, []).unwrap();
             // The record is unreadable too, so Forget takes the path without the Node's key.
             st.db()
@@ -1089,7 +1107,7 @@ mod tests {
                     && note.contains("device/group."),
                 "{note}"
             );
-            assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+            assert_eq!(link_recorded_at(&st.db().unwrap()).unwrap(), None);
         }
     }
 
@@ -1100,7 +1118,7 @@ mod tests {
         pair_with(&st, "Home desktop");
         let view = forget(&st).await.unwrap();
         assert!(view.paired.is_none());
-        assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+        assert_eq!(link_recorded_at(&st.db().unwrap()).unwrap(), None);
     }
 
     /// A computer that holds the Node role doesn't pair with a Node: not at the start, and not
@@ -1126,7 +1144,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, "node_role_active");
-        assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+        assert_eq!(link_recorded_at(&st.db().unwrap()).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

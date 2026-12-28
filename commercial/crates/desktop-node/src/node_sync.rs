@@ -14,9 +14,9 @@
 
 use crate::host::AppState;
 use dn_sync::SyncError;
-use dn_sync::chat_versions::{BehindDevice, behind};
 use dn_sync::identity::DeviceKeys;
 use dn_sync::link::{self, NodeLink};
+use dn_sync_engine::chat_versions::{BehindDevice, behind};
 use dn_sync_engine::records::store_collections;
 use dn_sync_engine::session::{self, Device, Report};
 use serde::Serialize;
@@ -104,7 +104,7 @@ impl SyncControl {
 /// update or remove.
 pub fn versions_when_paired(db: &rusqlite::Connection) -> Result<(), String> {
     let store = |e: dn_store::StoreError| e.to_string();
-    if !dn_sync::versions::seen(db).map_err(|e| e.to_string())?
+    if !dn_sync_engine::versions::seen(db).map_err(|e| e.to_string())?
         && !dn_store::chat::holds_versions(db).map_err(store)?
     {
         dn_store::chat::set_versions_on(db, false).map_err(store)?;
@@ -388,7 +388,7 @@ async fn after_purge(state: &Arc<AppState>, report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dn_sync::chat_versions::chat_versions;
+    use dn_sync_engine::chat_versions::chat_versions;
 
     /// A paired device names the members below minor 10 (a Node can't be removed), and the
     /// forks of the open chat only, by device name; a fork whose versions are gone is
@@ -413,7 +413,7 @@ mod tests {
             )
             .unwrap();
             let mut group =
-                dn_sync::membership::NodeChain::create(&node_keys, "Home server").unwrap();
+                dn_sync_engine::membership::NodeChain::create(&node_keys, "Home server").unwrap();
             group
                 .add(
                     &node_keys,
@@ -424,9 +424,9 @@ mod tests {
                     &[],
                 )
                 .unwrap();
-            dn_sync::membership::save(&db, group.chain()).unwrap();
+            dn_sync_engine::membership::save(&db, group.chain()).unwrap();
             let node = node_keys.id();
-            dn_sync::versions::remember_minors(
+            dn_sync_engine::versions::remember_minors(
                 &db,
                 node,
                 &std::collections::BTreeMap::from([(node.to_hex(), 10), (phone.id().to_hex(), 9)]),
@@ -437,9 +437,10 @@ mod tests {
             let q = chat::add_message(&db, c.id, NewMessage::user_text("q")).unwrap();
             chat::edit_message(&db, c.id, q.id, NewMessage::user_text("q2")).unwrap();
             let other = chat::create_conversation(&db, "Other").unwrap();
-            dn_sync::versions::note_fork(&db, &c.id.to_string(), "", &[node, phone.id()]).unwrap();
+            dn_sync_engine::versions::note_fork(&db, &c.id.to_string(), "", &[node, phone.id()])
+                .unwrap();
             // A fork whose versions are gone.
-            dn_sync::versions::note_fork(
+            dn_sync_engine::versions::note_fork(
                 &db,
                 &c.id.to_string(),
                 &q.id.to_string(),
@@ -465,7 +466,7 @@ mod tests {
         assert_eq!(names, ["Home server", "Work phone"]);
         assert_eq!(v.forks[0].messages.len(), 2);
         assert_eq!(
-            dn_sync::versions::forks(&db, &c.id.to_string())
+            dn_sync_engine::versions::forks(&db, &c.id.to_string())
                 .unwrap()
                 .len(),
             1,
@@ -479,9 +480,13 @@ mod tests {
         );
         leave(&state).unwrap();
         let db = state.db().unwrap();
-        assert!(dn_sync::versions::group_minors(&db).unwrap().is_empty());
         assert!(
-            dn_sync::versions::forks(&db, &c.id.to_string())
+            dn_sync_engine::versions::group_minors(&db)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            dn_sync_engine::versions::forks(&db, &c.id.to_string())
                 .unwrap()
                 .is_empty()
         );

@@ -221,7 +221,7 @@ const COMMANDS: &[&str] = &[
     "rollback_artifact",
     "save_artifact_repair",
     "send_repair_message",
-    // The Artifacts library page (D-335): main webview only.
+    // The Artifacts library page: main webview only.
     "list_all_artifacts",
     "rename_artifact",
     "delete_artifact",

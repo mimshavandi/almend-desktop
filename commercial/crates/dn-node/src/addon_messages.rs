@@ -11,11 +11,11 @@ use dn_addon_consent::signed_consent::{self as consent, Refusal, VerifyCtx, hex}
 use dn_store::Connection;
 use dn_sync::devices::DeviceList;
 use dn_sync::identity::DeviceId;
-use dn_sync::signed::signer_holds;
 use dn_sync::transport::{
     Message, NodeAddon, NodeAllowed, NodeConsent, NodeRequest, PROTOCOL_MINOR,
 };
 use dn_sync_engine::node_wire;
+use dn_sync_engine::signed::signer_holds;
 
 /// `AddonsRequest`: each add-on of the build, as its consent in force says.
 pub(super) fn list(shared: &Shared) -> Message {
@@ -396,7 +396,7 @@ pub(super) fn set_paused(
     }
     let now_ms = dn_store::now_ms();
     let conn = lock(&shared.db);
-    let ctx = dn_sync::signed::Ctx {
+    let ctx = dn_sync_engine::signed::Ctx {
         node: shared.keys.id(),
         devices: &conn,
         now_ms,

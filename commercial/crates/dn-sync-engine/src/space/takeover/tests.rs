@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
+use crate::change::{Change, GroupId, Op, Vector};
+use crate::envelope::GroupKey;
+use crate::hlc::Hlc;
 use crate::space::chain::{StewardChain, keys_in, standby_statement};
 use crate::space::change::{Opened, SpaceChange, open, seal};
 use crate::space::request::{self, Ask};
 use crate::space::standby::{Reason, WAIT_MS, claim};
 use crate::space::verdict::{Verdict, judge};
 use crate::space::{Mailbox, marks, removal};
-use dn_sync::change::{Change, GroupId, Op, Vector};
 use dn_sync::devices::DeviceKind;
-use dn_sync::envelope::GroupKey;
-use dn_sync::hlc::Hlc;
 use dn_sync::identity::{DeviceKeys, PublicIdentity};
 
 const NOW: i64 = 1_800_000_000_000;

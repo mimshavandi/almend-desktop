@@ -6,14 +6,14 @@
 //! its signature, so what the Node runs is checked again from what was signed, never from a
 //! copy of the entry that could be edited. `nonce` is the row's **revision**: the next
 //! message for the server must name it in `replaces`, so two desktops can't overwrite each
-//! other unseen ([`dn_sync::signed::apply`] checks it in the writing transaction).
+//! other unseen ([`dn_sync_engine::signed::apply`] checks it in the writing transaction).
 //!
 //! The tables are `connect_`-prefixed; `dn-store` composes [`migrations`].
 
 use crate::hex;
 use crate::server::Verified;
 use dn_sync::identity::DeviceId;
-use dn_sync::signed::{self, ApplyRefusal, Nonce};
+use dn_sync_engine::signed::{self, ApplyRefusal, Nonce};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// The tables, append-only.

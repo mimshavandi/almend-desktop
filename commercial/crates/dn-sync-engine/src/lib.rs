@@ -13,18 +13,33 @@
 //! - [`pause`]: pausing a Node's add-ons from a paired device.
 //! - [`space`]: shared spaces (ADR-0035): the space chain, its steward, space identities
 //!   and the space key.
+//! - [`membership`]: the Node-signed membership chain, with [`change`], [`hlc`], [`envelope`]
+//!   and [`seal`] for changes, clocks and sealing; [`signed`] and [`node_kinds`] for signed
+//!   messages to a Node; [`held_answer`], [`versions`] and [`chat_versions`] for held calls
+//!   and message versions; [`node_wire`] and [`relay_pair`] for the Node's requests and
+//!   pairing through the Relay.
 //!
 //! The tables these write are created by `dn_sync::migrations`, so a database keeps one
 //! schema whichever build opens it.
 
 pub mod at_rest;
+pub mod change;
+pub mod chat_versions;
+pub mod envelope;
 pub mod group;
+pub mod held_answer;
+pub mod hlc;
 pub mod inbox;
+pub mod membership;
 pub mod node_call;
+pub mod node_kinds;
 pub mod node_wire;
 pub mod pause;
 pub mod records;
 pub mod relay_pair;
+pub mod seal;
 pub mod session;
+pub mod signed;
 pub mod snapshot;
 pub mod space;
+pub mod versions;

@@ -19,7 +19,7 @@ use dn_secrets::SecretStore;
 use dn_secrets::server::{self, ENCRYPTED_FILE, PLAINTEXT_FILE};
 use dn_store::MigrationSet;
 use dn_sync::devices::{DeviceKind, DeviceList};
-use dn_sync::membership;
+use dn_sync_engine::membership;
 use std::path::Path;
 
 /// What was deleted, and what wasn't.

@@ -51,7 +51,7 @@
 
 use super::change::Opened;
 use super::{Chain, Entry, MemberId, Role};
-use dn_sync::change::Op;
+use crate::change::Op;
 use dn_sync::identity::DeviceId;
 use dn_sync::{Result, SyncError};
 
@@ -181,7 +181,7 @@ pub fn backing(chain: &Chain, opened: &Opened, claimed: Option<&Entry>) -> Resul
 /// Whether an envelope is sealed under an epoch newer than any the chain knows: the device
 /// then fetches the chain at once and holds the envelope until it has the key (§5.1).
 pub fn newer_epoch(chain: &Chain, envelope: &[u8]) -> Result<bool> {
-    let head = dn_sync::envelope::header(envelope)?;
+    let head = crate::envelope::header(envelope)?;
     if head.group != chain.space() {
         return Err(SyncError::Protocol("an envelope of another space"));
     }

@@ -20,21 +20,12 @@
 //! - [`schema`]: the SQL of every sync table, run as one migration set.
 
 pub mod b64;
-pub mod change;
-pub mod chat_versions;
 pub mod devices;
-pub mod envelope;
-pub mod held_answer;
-pub mod hlc;
 pub mod identity;
 pub mod link;
-pub mod membership;
-pub mod node_kinds;
 pub mod pairing;
 pub mod relay_pair;
 pub mod schema;
-pub mod seal;
-pub mod signed;
 pub mod transport;
 pub mod versions;
 
@@ -48,18 +39,18 @@ pub fn migrations() -> &'static [&'static str] {
         devices::MIGRATION_DEVICES,
         schema::INBOX_MIGRATION,
         devices::MIGRATION_NODE_LINK,
-        membership::MIGRATION,
+        schema::MEMBERSHIP_MIGRATION,
         schema::RECORDS_MIGRATION,
         schema::SESSION_MIGRATION,
         schema::AT_REST_MIGRATION,
         schema::SNAPSHOT_MIGRATION,
         devices::MIGRATION_NODE_LINK_RELAY,
-        signed::MIGRATION,
+        schema::SIGNED_MIGRATION,
         schema::PAUSE_MIGRATION,
         schema::NODE_CALL_MIGRATION,
         schema::RECORDS_MIGRATION_REMOVALS,
-        versions::MIGRATION,
-        versions::MIGRATION_SHOWN,
+        schema::VERSIONS_MIGRATION,
+        schema::VERSIONS_SHOWN_MIGRATION,
         schema::SPACE_MIGRATION,
         schema::SPACE_REQUEST_MIGRATION,
         schema::SPACE_REMOVAL_MIGRATION,

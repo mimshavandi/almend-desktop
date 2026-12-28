@@ -2670,7 +2670,7 @@ fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
 
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
-/// (the lock order on `Addons`; a bug W-artifacts found).
+/// (the lock order on `Addons`; a bug found in review).
 #[test]
 fn listing_add_ons_while_one_is_switched_does_not_hang() {
     with_state(async |st| {

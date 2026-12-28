@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! Envelopes: a change, signed by its author and sealed with the group key
 //! (docs/design/dn-sync.md §7.2).
 //!
@@ -14,11 +15,11 @@
 //! knows it, then that the change names the same group and epoch.
 
 use crate::change::{CHANGE_VERSION, Change, GroupId, MAX_CHANGE_BYTES};
-use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use crate::{Result, SyncError};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::hkdf;
+use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
+use dn_sync::{Result, SyncError};
 use zeroize::Zeroizing;
 
 const HKDF_INFO: &[u8] = b"dn-sync v1 envelope";

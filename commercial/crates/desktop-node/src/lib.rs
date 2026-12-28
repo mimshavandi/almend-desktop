@@ -22,3 +22,5 @@ mod test_host;
 
 /// The error every command returns, shared with the app.
 pub use dn_ipc as error;
+/// What a chat shows about message versions, read by the app's chat screen.
+pub use dn_sync_engine::chat_versions;

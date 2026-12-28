@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
-use dn_sync::change::GroupId;
+use crate::change::GroupId;
 
 const NOW: i64 = 1_800_000_000_000;
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! Sealing a message to one device (RFC 9180 HPKE, base mode: X25519, HKDF-SHA256,
 //! AES-256-GCM), with the caller's `info` and associated data.
 //!
@@ -6,8 +7,8 @@
 //! ciphertext made for one can't be opened as the other, and the associated data binds it to
 //! what it was made for (a recipient id, a sign-in id).
 
-use crate::identity::{DeviceKeys, PublicIdentity};
-use crate::{Result, SyncError};
+use dn_sync::identity::{DeviceKeys, PublicIdentity};
+use dn_sync::{Result, SyncError};
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;

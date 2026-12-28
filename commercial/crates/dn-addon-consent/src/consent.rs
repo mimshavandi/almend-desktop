@@ -5,10 +5,10 @@
 //! Checking the message and its signature is the caller's; this module only stores. The
 //! columns beside `message` and `signature` are a copy for lists: nothing grants from them.
 //! The nonce is recorded in dn-sync's table that every signed message kind shares
-//! ([`dn_sync::signed`]); the consent is its first caller.
+//! ([`dn_sync_engine::signed`]); the consent is its first caller.
 
 use dn_plugin_api::PluginId;
-use dn_sync::signed::{self, ApplyRefusal};
+use dn_sync_engine::signed::{self, ApplyRefusal};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// A consent that passed checks 1 to 6, with the fields its message names.
@@ -45,7 +45,7 @@ pub struct StoredConsent {
 }
 
 /// Why a consent wasn't applied. Nothing changed. The generic refusals of
-/// [`dn_sync::signed::apply`], said for a consent.
+/// [`dn_sync_engine::signed::apply`], said for a consent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsentRefusal {
     /// The signer isn't a device id in its one canonical form (32 lowercase hex digits).
@@ -117,9 +117,9 @@ impl From<ApplyRefusal> for ConsentRefusal {
     }
 }
 
-/// Steps 7 and 8, through [`dn_sync::signed::apply`] (one `BEGIN IMMEDIATE` transaction):
+/// Steps 7 and 8, through [`dn_sync_engine::signed::apply`] (one `BEGIN IMMEDIATE` transaction):
 /// `still_valid` (the caller checks membership and `added_at` again on the open transaction
-/// it's handed, with [`dn_sync::signed::signer_holds`]; it must not lock the connection
+/// it's handed, with [`dn_sync_engine::signed::signer_holds`]; it must not lock the connection
 /// again) refuses with [`ConsentRefusal::NotAMember`]; `replaces` must be the tombstone's
 /// nonce, `None` only for an add-on that never had a consent; the nonce mustn't be recorded;
 /// the signer and the Node must have room. Then it records the nonce, replaces the consent
@@ -227,11 +227,29 @@ fn fixed<const N: usize>(v: Vec<u8>, col: usize) -> rusqlite::Result<[u8; N]> {
     })
 }
 
+/// A device removed from a Node: deletes every consent in force that `signer` (its device
+/// id, lowercase hex) signed, and returns the add-ons it was for, whose grants the Node then
+/// sets to none (ADR-0014 §6a). The Node runs it in the transaction that removes the device.
+/// The nonces and tombstones stay, so none of its consents can be applied again.
+pub fn forget_signer(conn: &Connection, signer: &str) -> rusqlite::Result<Vec<PluginId>> {
+    let mut stmt =
+        conn.prepare("DELETE FROM app_addon_signed_consent WHERE signer = ?1 RETURNING plugin_id")?;
+    let ids = stmt
+        .query_map([signer], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A stored id that no longer parses was never a loaded add-on, so it has no grants to
+    // zero, and it must not keep a lost device from being removed.
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| PluginId::new(&id).ok())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dn_addons::store;
-    use dn_sync::signed::{NONCE_KEPT_MS, NONCES_PER_SIGNER, NONCES_TOTAL, prune_nonces};
+    use dn_sync_engine::signed::{NONCE_KEPT_MS, NONCES_PER_SIGNER, NONCES_TOTAL, prune_nonces};
 
     fn db() -> Connection {
         dn_store::open_in_memory(&[
@@ -378,7 +396,7 @@ mod tests {
             [device("aa")],
         )
         .unwrap();
-        let gone = store::forget_signer(&c, &device("aa")).unwrap();
+        let gone = forget_signer(&c, &device("aa")).unwrap();
         assert_eq!(gone, vec![id("diary")]);
         assert_eq!(
             c.query_row("SELECT COUNT(*) FROM app_addon_signed_consent", [], |r| r
@@ -398,7 +416,7 @@ mod tests {
         apply_consent(&c, &consent("diary", "aa", 1, None), 10, |_| true, || {}).unwrap();
         apply_consent(&c, &consent("brief", "aa", 2, None), 10, |_| true, || {}).unwrap();
         apply_consent(&c, &consent("notes", "bb", 3, None), 10, |_| true, || {}).unwrap();
-        let mut gone = store::forget_signer(&c, &device("aa")).unwrap();
+        let mut gone = forget_signer(&c, &device("aa")).unwrap();
         gone.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         assert_eq!(gone, vec![id("brief"), id("diary")]);
         assert_eq!(signed_consent(&c, &id("diary")).unwrap(), None);
@@ -424,7 +442,7 @@ mod tests {
             Err(ConsentRefusal::Replayed)
         );
         // A signer with none is nothing to forget.
-        assert!(store::forget_signer(&c, "cc").unwrap().is_empty());
+        assert!(forget_signer(&c, "cc").unwrap().is_empty());
     }
 
     /// Fills `signer`'s nonces directly, expiring from `expires_from` on, one ms apart.

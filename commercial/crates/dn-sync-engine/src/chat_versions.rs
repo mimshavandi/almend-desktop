@@ -1,8 +1,9 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! What a chat shows about message versions (dn-sync.md §6.3.1): whether this device keeps
 //! them, the devices to update before they turn on, and messages continued on two devices at
 //! once. The chat screen reads it with or without a Node; with no Node paired it is just "on".
 
-use crate::link;
+use dn_sync::link;
 use serde::Serialize;
 
 /// A canonical message id (lowercase hyphenated UUID) and nothing else.
@@ -70,7 +71,7 @@ pub fn behind(db: &rusqlite::Connection) -> Result<Vec<BehindDevice>, String> {
         .map(|(id, m)| BehindDevice {
             id: id.to_hex(),
             name: crate::versions::shown_name(&m.name),
-            removable: m.kind != crate::devices::DeviceKind::Node,
+            removable: m.kind != dn_sync::devices::DeviceKind::Node,
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
@@ -99,7 +100,7 @@ pub fn chat_versions(
             }
             let names: Vec<String> = devices
                 .iter()
-                .filter_map(|d| crate::identity::DeviceId::from_hex(d))
+                .filter_map(|d| dn_sync::identity::DeviceId::from_hex(d))
                 .filter_map(|d| {
                     chain
                         .as_ref()?
@@ -144,7 +145,7 @@ mod tests {
     #[test]
     fn a_chat_without_a_node_names_no_device() {
         let db =
-            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", crate::migrations())])
+            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", dn_sync::migrations())])
                 .unwrap();
         let c = dn_store::chat::create_conversation(&db, "Plans").unwrap();
         dn_store::chat::set_versions_on(&db, true).unwrap();

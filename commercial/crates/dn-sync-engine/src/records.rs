@@ -27,11 +27,11 @@
 //! the apply. A local edit is therefore always recorded as made before the incoming
 //! changes it never saw, and is never silently overwritten (§3.6).
 
+use crate::change::{Change, GroupId, Op};
+use crate::envelope::{GroupKey, Opened, change_hash, seal};
+use crate::hlc::Hlc;
 use crate::inbox;
 use dn_store::sync_rows::{self, ChatRow, Kind, MessageRow, ProjectRow};
-use dn_sync::change::{Change, GroupId, Op};
-use dn_sync::envelope::{GroupKey, Opened, change_hash, seal};
-use dn_sync::hlc::Hlc;
 use dn_sync::identity::{DeviceId, DeviceKeys};
 use dn_sync::{Result, SyncError};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -99,7 +99,7 @@ pub trait Collection: Sync {
     }
     /// For a new record that continues another (a message, after the one it follows): its
     /// chat, that one, and the held records that continue it too, so sync can tell a fork
-    /// made on two devices at the same time ([`dn_sync::versions::forks`]).
+    /// made on two devices at the same time ([`crate::versions::forks`]).
     fn continuing(
         &self,
         _conn: &Connection,
@@ -1097,7 +1097,7 @@ fn apply_counted(
                             Some(_) => None,
                         };
                         if let Some(d) = by_other {
-                            dn_sync::versions::note_fork(&tx, &chat, &after, &[change.author, d])?;
+                            crate::versions::note_fork(&tx, &chat, &after, &[change.author, d])?;
                         }
                     }
                 }
@@ -1366,10 +1366,10 @@ pub fn outbox(conn: &Connection, after_seq: u64) -> Result<Vec<(u64, Vec<u8>)>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::open as open_envelope;
     use dn_store::MigrationSet;
     use dn_store::chat::{self, NewMessage};
     use dn_store::project;
-    use dn_sync::envelope::open as open_envelope;
     use dn_sync::identity::PublicIdentity;
 
     const GROUP: GroupId = GroupId([9; 16]);
@@ -1564,7 +1564,7 @@ mod tests {
         chat::edit_message(&b.conn, c.id, q.id, NewMessage::user_text("q2")).unwrap();
         a.take(&b.send(&key, NOW + 2), &key, &members, NOW + 3);
         assert!(
-            dn_sync::versions::forks(&a.conn, &c.id.to_string())
+            crate::versions::forks(&a.conn, &c.id.to_string())
                 .unwrap()
                 .is_empty()
         );
@@ -1582,11 +1582,11 @@ mod tests {
         for dev in [&a, &b] {
             let other = chat::create_conversation(&dev.conn, "Other").unwrap();
             assert!(
-                dn_sync::versions::forks(&dev.conn, &other.id.to_string())
+                crate::versions::forks(&dev.conn, &other.id.to_string())
                     .unwrap()
                     .is_empty()
             );
-            let forks = dn_sync::versions::forks(&dev.conn, &c.id.to_string()).unwrap();
+            let forks = crate::versions::forks(&dev.conn, &c.id.to_string()).unwrap();
             assert_eq!(forks.len(), 1);
             assert_eq!(forks[&x.id.to_string()], both);
         }
@@ -1741,7 +1741,7 @@ mod tests {
             epoch: 0,
             author,
             seq,
-            deps: dn_sync::change::Vector::default(),
+            deps: crate::change::Vector::default(),
             hlc,
             ops: vec![Op::Append {
                 collection: "message".into(),

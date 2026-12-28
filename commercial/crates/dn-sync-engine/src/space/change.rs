@@ -4,16 +4,16 @@
 //! space key.
 //!
 //! The envelope has dn-sync's outside (version, space id, epoch, salt), so
-//! [`dn_sync::envelope::header`] reads its epoch, but its own HKDF label and associated data,
+//! [`crate::envelope::header`] reads its epoch, but its own HKDF label and associated data,
 //! so a space change never opens as a device group's change or a snapshot, nor the other way
 //! round. The signed bytes start with their own label too. [`open`] checks only the seal and
 //! the format: **an [`Opened`] change is not authenticated** until
 //! [`super::verdict::judge`] checks the author's signature with its key from the chain.
 
+use crate::change::{Change, MAX_CHANGE_BYTES, Op, Vector};
+use crate::envelope::{GroupKey, change_hash, open_blob_unchecked, seal_blob};
+use crate::hlc::Hlc;
 use dn_sync::b64;
-use dn_sync::change::{Change, MAX_CHANGE_BYTES, Op, Vector};
-use dn_sync::envelope::{GroupKey, change_hash, open_blob_unchecked, seal_blob};
-use dn_sync::hlc::Hlc;
 use dn_sync::identity::{DeviceId, DeviceKeys};
 use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
@@ -112,7 +112,7 @@ impl SpaceChange {
         }
         Ok(Self {
             change: Change {
-                group: dn_sync::change::GroupId(
+                group: crate::change::GroupId(
                     b64::decode_array::<16>(&wire.space).ok_or(bad("bad space id"))?,
                 ),
                 epoch: wire.epoch,
@@ -154,10 +154,10 @@ pub struct Opened {
 /// Opens a space envelope with `key`: the seal, the format, and that the change names the
 /// space and epoch the envelope shows.
 pub fn open(envelope: &[u8], key: &GroupKey) -> Result<Opened> {
-    if envelope.len() > dn_sync::envelope::MAX_ENVELOPE_BYTES {
+    if envelope.len() > crate::envelope::MAX_ENVELOPE_BYTES {
         return Err(bad("envelope too large"));
     }
-    let head = dn_sync::envelope::header(envelope)?;
+    let head = crate::envelope::header(envelope)?;
     let (signature, bytes) = open_blob_unchecked(LABEL, envelope, key)?;
     let change = SpaceChange::from_bytes(&bytes)?;
     if change.change.group != head.group || change.change.epoch != head.epoch {
@@ -174,7 +174,7 @@ pub fn open(envelope: &[u8], key: &GroupKey) -> Result<Opened> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dn_sync::change::GroupId;
+    use crate::change::GroupId;
 
     fn sample(author: DeviceId, seq: u64) -> SpaceChange {
         let mut deps = Vector::default();
@@ -208,10 +208,10 @@ mod tests {
             .verify_strict(&opened.bytes, &opened.signature)
             .unwrap();
         // Not a device group envelope, and not under another key.
-        assert!(dn_sync::envelope::open(&env, &key, |_, _| Ok(author.public())).is_err());
+        assert!(crate::envelope::open(&env, &key, |_, _| Ok(author.public())).is_err());
         assert!(open(&env, &GroupKey::generate(0).unwrap()).is_err());
         // A device group envelope doesn't open as a space change.
-        let group_env = dn_sync::envelope::seal(&c.change, &author, &key).unwrap();
+        let group_env = crate::envelope::seal(&c.change, &author, &key).unwrap();
         assert!(open(&group_env, &key).is_err());
     }
 

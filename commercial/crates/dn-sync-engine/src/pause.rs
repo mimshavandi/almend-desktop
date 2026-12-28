@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 //! Pause all background jobs on a Node, as a signed message from a paired desktop
 //! (ADR-0014 §6a, "Pause all background jobs on a Node"): `dn-node-pause v1`, a kind of the
-//! shared envelope ([`dn_sync::signed`]) with one field of its own, `paused`.
+//! shared envelope ([`crate::signed`]) with one field of its own, `paused`.
 //!
 //! The Node verifies with [`verify`] (the envelope's steps, then the clock bounds) and
 //! applies with [`apply`]: the latest signature wins, an unpause is the only thing that can
@@ -9,9 +9,9 @@
 //! check. Putting the pause in force (the jobs scheduler's flag) is the caller's, through
 //! `in_force`, once the commit succeeded.
 
+use crate::signed::{self, ApplyRefusal, Ctx, Envelope, Kind, Nonce, Refusal};
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use dn_sync::signed::{self, ApplyRefusal, Ctx, Envelope, Kind, Nonce, Refusal};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;

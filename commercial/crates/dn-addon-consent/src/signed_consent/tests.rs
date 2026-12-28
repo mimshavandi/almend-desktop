@@ -7,7 +7,7 @@ use dn_plugin_api::PermissionRequest as R;
 use dn_plugin_api::canonical_json;
 use dn_store::MigrationSet;
 use dn_sync::devices::DeviceList;
-use dn_sync::signed::WINDOW_MS;
+use dn_sync_engine::signed::WINDOW_MS;
 use serde_json::{Value, json};
 
 /// The Node's clock in these tests.

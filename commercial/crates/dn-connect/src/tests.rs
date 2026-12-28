@@ -5,7 +5,7 @@ use crate::{MAX_EMBEDDED_PERCENT, MAX_MESSAGE, Refusal, hex, remove};
 use dn_store::MigrationSet;
 use dn_sync::devices::{DeviceKind, DeviceList};
 use dn_sync::identity::DeviceKeys;
-use dn_sync::signed::Ctx;
+use dn_sync_engine::signed::Ctx;
 
 const NOW: i64 = 1_000_000_000;
 const ADDED: i64 = 1_000;
@@ -220,7 +220,7 @@ fn unknown_or_unsorted_fields_are_malformed() {
     ] {
         let mut j = w.body(SHIPPED, "linear").to_json();
         edit(&mut j);
-        let (m, s) = dn_sync::signed::sign::<server::ConnectServer>(&w.laptop, &j).unwrap();
+        let (m, s) = dn_sync_engine::signed::sign::<server::ConnectServer>(&w.laptop, &j).unwrap();
         assert_eq!(code(server::verify(&m, &s, &w.vctx(0))), "malformed");
     }
 }
@@ -359,7 +359,7 @@ fn a_sealed_callback_opens_only_for_its_node_and_sign_in() {
         Refusal::SealedMismatch
     );
     // A sealed callback of the wrong shape is refused before it is hashed or opened.
-    let big = dn_sync::seal::Sealed {
+    let big = dn_sync_engine::seal::Sealed {
         enc: sealed.enc.clone(),
         ciphertext: vec![0; signin::MAX_CALLBACK + 17],
     };

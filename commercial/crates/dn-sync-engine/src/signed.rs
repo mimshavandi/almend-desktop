@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The signed messages a paired device sends a Node (ADR-0014 §6a): the envelope every
 //! message kind shares, its nonce table, and the transaction that applies one.
 //!
@@ -15,9 +16,9 @@
 //! together. [`apply`] only records nonces and runs the caller's writes in the same
 //! transaction; it doesn't check the message itself.
 
-use crate::devices::{DeviceKind, DeviceList};
-use crate::identity::{DeviceId, DeviceKeys};
 use dn_plugin_api::canonical_json;
+use dn_sync::devices::{DeviceKind, DeviceList};
+use dn_sync::identity::{DeviceId, DeviceKeys};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Deserializer};
 
@@ -302,20 +303,6 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
     Option::deserialize(d)
 }
 
-pub(crate) const MIGRATION: &str = "
--- The nonces of signed messages applied in the last 20 minutes (ADR-0014 §6a), every
--- message kind in one table: a pair (signer, nonce) is used once, whatever the label.
-CREATE TABLE sync_signed_nonces (
-    signer      TEXT    NOT NULL,
-    nonce       BLOB    NOT NULL,
-    recorded_at INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL,
-    PRIMARY KEY (signer, nonce)
-);
-CREATE INDEX sync_signed_nonces_signer_expiry ON sync_signed_nonces (signer, expires_at);
-CREATE INDEX sync_signed_nonces_expiry ON sync_signed_nonces (expires_at);
-";
-
 /// How long a nonce is kept after it's recorded: two 10-minute windows.
 pub const NONCE_KEPT_MS: i64 = 20 * 60 * 1000;
 /// Live nonces one signer may hold, all message kinds together.
@@ -506,7 +493,7 @@ mod tests {
     use super::*;
 
     fn db() -> Connection {
-        dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", crate::migrations())])
+        dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", dn_sync::migrations())])
             .unwrap()
     }
 
@@ -794,7 +781,7 @@ mod kind_tests {
         fn new() -> Self {
             let conn = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
                 "sync",
-                crate::migrations(),
+                dn_sync::migrations(),
             )])
             .unwrap();
             let node = DeviceKeys::generate().unwrap();

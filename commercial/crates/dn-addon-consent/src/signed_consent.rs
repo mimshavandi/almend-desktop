@@ -5,7 +5,7 @@
 //! with its refusal code) and a stored one again at every load ([`verify_stored`]). Steps 7
 //! and 8 are [`crate::consent::apply_consent`]'s.
 //!
-//! The consent is a kind of signed message on the envelope in [`dn_sync::signed`]: steps 1
+//! The consent is a kind of signed message on the envelope in [`dn_sync_engine::signed`]: steps 1
 //! to 4 are the envelope's, and this module adds its own fields and steps 5 and 6.
 
 use crate::consent::{SignedConsent, StoredConsent};
@@ -18,7 +18,7 @@ use dn_plugin_api::{
 };
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use dn_sync::signed::{self, lower_hex};
+use dn_sync_engine::signed::{self, lower_hex};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;

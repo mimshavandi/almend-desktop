@@ -7,8 +7,8 @@
 use crate::{MAX_MESSAGE, Refusal, check_server_id, envelope, hex};
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::seal::{self, Sealed};
-use dn_sync::signed::{self, Ctx, Envelope, Kind, lower_hex};
+use dn_sync_engine::seal::{self, Sealed};
+use dn_sync_engine::signed::{self, Ctx, Envelope, Kind, lower_hex};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -408,7 +408,7 @@ pub fn url_is_on_host(url: &str, host: &str) -> bool {
 
 /// A new sign-in id: 16 random bytes (made as a group id is).
 pub fn new_signin_id() -> Result<[u8; 16], String> {
-    dn_sync::change::GroupId::random()
+    dn_sync_engine::change::GroupId::random()
         .map(|g| g.0)
         .map_err(|e| e.to_string())
 }

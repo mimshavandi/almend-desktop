@@ -755,7 +755,7 @@ pub async fn set_paused(state: &Arc<AppState>, paused: bool, answer_secs: u64) -
     use dn_sync_engine::node_wire;
     let (keys, link, mut ch) = crate::node::member_channel(state).await?;
     let result = async {
-        let nonce = dn_sync::change::GroupId::random()
+        let nonce = dn_sync_engine::change::GroupId::random()
             .map_err(|e| IpcError::new("node", e.to_string()))?
             .0;
         let (message, signature) =
@@ -825,7 +825,7 @@ pub async fn consent(
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        let nonce = dn_sync::change::GroupId::random()
+        let nonce = dn_sync_engine::change::GroupId::random()
             .map_err(|e| IpcError::new("node", e.to_string()))?
             .0;
         let signed_at = dn_store::now_ms();

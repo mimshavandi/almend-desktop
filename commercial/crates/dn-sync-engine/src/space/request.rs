@@ -24,11 +24,11 @@
 
 use super::chain::{Answer, SignedMessage};
 use super::{Chain, Mailbox, MemberId, Role, SpaceId};
+use crate::signed::lower_hex;
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_plugin_api::canonical_json;
 use dn_sync::b64;
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::signed::lower_hex;
 use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -210,7 +210,7 @@ pub fn read(bytes: &[u8]) -> std::result::Result<Request, String> {
     let w: EnvelopeWire = serde_json::from_value(Value::Object(own)).map_err(|e| e.to_string())?;
     let ask: Ask = serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?;
     Ok(Request {
-        space: dn_sync::change::GroupId(
+        space: crate::change::GroupId(
             b64::decode_array::<16>(&w.space).ok_or("`space` isn't a space id")?,
         ),
         signer: DeviceId(lower_hex(&w.signer, "signer")?),
@@ -676,7 +676,7 @@ pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result
     {
         return Err(SyncError::Protocol("a refusal with a bad reason"));
     }
-    let space = dn_sync::change::GroupId(
+    let space = crate::change::GroupId(
         b64::decode_array::<16>(&w.space).ok_or(SyncError::Protocol("bad space"))?,
     );
     if space != chain.space() {

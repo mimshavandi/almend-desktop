@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
+use crate::change::{Change, GroupId, Op, Vector};
+use crate::envelope::GroupKey;
+use crate::hlc::Hlc;
 use crate::space::change::{Opened, SpaceChange, open, seal};
 use crate::space::request::{Refused, Seen, check};
 use crate::space::verdict::{Refused as Judged, Verdict, judge};
 use crate::space::{Role, request};
-use dn_sync::change::{Change, GroupId, Op, Vector};
 use dn_sync::devices::DeviceKind;
-use dn_sync::envelope::GroupKey;
-use dn_sync::hlc::Hlc;
 use std::collections::BTreeMap;
 
 const NOW: i64 = 1_800_000_000_000;

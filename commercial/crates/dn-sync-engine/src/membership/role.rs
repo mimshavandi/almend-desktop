@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The entries that move the Node's role, and the recovery code's key (ADR-0025 §3, §4).
 //!
 //! - [`Handover`]: the old Node hands the role to a desktop that agreed. Signed by the old
@@ -21,15 +22,15 @@ use super::{
     AddBody, Chain, Entry, Event, HistoryKeys, NodeChain, RemoveBody, RotateBody, Wrapped, device,
     parse_identity, parse_kind, wrap,
 };
-use crate::b64;
-use crate::devices::DeviceKind;
 use crate::envelope::GroupKey;
-use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
 use crate::node_kinds::{Approve, Claim, Reason, Recover, RecoverFinish, WAIT_MS};
 use crate::signed::{self, Kind};
-use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_plugin_api::canonical_json;
+use dn_sync::b64;
+use dn_sync::devices::DeviceKind;
+use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
+use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
 
 /// A signed message carried inside an entry, in base64url: its signed bytes and its

@@ -6,15 +6,15 @@
 //!
 //! The Node checks a message itself (`dn_connect::server::verify`: its own catalogue key, the
 //! entry taken from the catalogue the message carries) and applies it with
-//! `dn_sync::signed::apply` in one transaction (`dn_connect::store`).
+//! `dn_sync_engine::signed::apply` in one transaction (`dn_connect::store`).
 
 use super::{Shared, lock};
 use dn_connect::store::{self, ApplyError};
 use dn_connect::{Refusal, hex, remove, server};
 use dn_sync::b64;
-use dn_sync::signed::Ctx;
 use dn_sync::transport::{Message, NodeConnectServer};
 use dn_sync_engine::node_wire;
+use dn_sync_engine::signed::Ctx;
 
 /// What an applied message returns: the server, its new revision (none after a removal), the
 /// signer, and something the person must do themselves.

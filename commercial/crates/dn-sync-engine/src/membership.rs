@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Elastic-2.0
 //! The device group's membership chain (docs/design/dn-sync.md §8).
 //!
 //! **The chain:**
@@ -22,13 +23,13 @@
 //! [`Chain::accepts`] is the rule the inbox applies to every change: its author was added,
 //! and if removed, the change isn't after the last accepted one.
 
-use crate::b64;
 use crate::change::{Change, GroupId};
-use crate::devices::DeviceKind;
 use crate::envelope::GroupKey;
-use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
+use dn_sync::b64;
+use dn_sync::devices::DeviceKind;
+use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
+use dn_sync::{Result, SyncError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -827,7 +828,7 @@ impl NodeChain {
             Event::Add(AddBody {
                 keys: b64::encode(&keys.to_bytes()),
                 name: name.to_owned(),
-                kind: crate::transport::kind_name(kind).to_owned(),
+                kind: dn_sync::transport::kind_name(kind).to_owned(),
                 approved_by: approved_by.map(|d| d.to_hex()),
                 epoch: self.key.epoch,
                 key,
@@ -881,15 +882,6 @@ impl NodeChain {
         Ok(rotated)
     }
 }
-
-pub(crate) const MIGRATION: &str = "
--- The membership chain as the Node signed it, in order (docs/design/dn-sync.md §8.2).
-CREATE TABLE sync_membership (
-    n         INTEGER PRIMARY KEY NOT NULL,
-    bytes     BLOB    NOT NULL,
-    signature BLOB    NOT NULL CHECK (length(signature) = 64)
-);
-";
 
 /// Stores the entries of `chain` not stored yet. Entries are append-only.
 ///
@@ -1233,7 +1225,7 @@ mod tests {
         ));
         // And a stored chain that differs from the one being saved isn't overwritten.
         let conn =
-            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", crate::migrations())])
+            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", dn_sync::migrations())])
                 .unwrap();
         save(&conn, g.nc.chain()).unwrap();
         assert!(matches!(
@@ -1313,7 +1305,7 @@ mod tests {
     fn the_chain_and_keys_are_kept_and_checked_again_on_load() {
         let mut g = group();
         let conn =
-            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", crate::migrations())])
+            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", dn_sync::migrations())])
                 .unwrap();
         assert!(load(&conn, &g.node.public()).unwrap().is_none());
         save(&conn, g.nc.chain()).unwrap();
