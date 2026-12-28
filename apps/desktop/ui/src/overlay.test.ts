@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { intersects, overlayBoxes, overlayOver, OVERLAY_SELECTOR } from "./overlay";
+import { intersects, overlayBoxes, overlayOver, OVERLAY_SELECTOR, watchLayout } from "./overlay";
 import { cssColorToHex } from "./artifactWebview";
 import { FRAME_SHORTCUT_GAP_MS, frameKeyAction, frameKeyGate } from "./components/ArtifactPane";
 
@@ -67,6 +67,9 @@ describe("keys from the artifact frame", () => {
     expect(frameKeyAction(k("n", { ctrl: true }), false)).toBe("shortcut");
     expect(frameKeyAction(k("n", { meta: true }), true)).toBe("shortcut");
     expect(frameKeyAction(k("n", { meta: true }), false)).toBeNull();
+    expect(frameKeyAction(k("k", { meta: true }), true)).toBe("shortcut");
+    expect(frameKeyAction(k("k", { ctrl: true }), false)).toBe("shortcut");
+    expect(frameKeyAction(k("k", { ctrl: true, shift: true }), false)).toBeNull();
     expect(frameKeyAction(k("w", { ctrl: true }), false)).toBeNull();
     expect(frameKeyAction(k("n", { ctrl: true, alt: true }), false)).toBeNull();
     expect(frameKeyAction(k("a"), false)).toBeNull();
@@ -99,4 +102,29 @@ it("host page background comes from the pane's computed colour", () => {
   expect(cssColorToHex("rgb(255, 255, 255)")).toBe("#ffffff");
   expect(cssColorToHex("rgba(17, 24, 39, 1)")).toBe("#111827");
   expect(cssColorToHex("transparent")).toBeNull();
+});
+
+describe("watchLayout", () => {
+  it("tells of a text change, which moves what is below it without any node coming or going", async () => {
+    document.body.innerHTML = '<div id="row">v1</div><div id="slot"></div>';
+    let n = 0;
+    const stop = watchLayout(() => n++);
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const before = n;
+    document.getElementById("row")!.firstChild!.textContent = "v1 · model · a much longer label";
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    expect(n).toBeGreaterThan(before);
+    stop();
+  });
+  it("tells of an attribute change of any kind", async () => {
+    document.body.innerHTML = '<div id="row"></div>';
+    let n = 0;
+    const stop = watchLayout(() => n++);
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const before = n;
+    document.getElementById("row")!.setAttribute("aria-expanded", "true");
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    expect(n).toBeGreaterThan(before);
+    stop();
+  });
 });

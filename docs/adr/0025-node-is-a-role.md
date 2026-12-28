@@ -1,6 +1,8 @@
 # ADR-0025: The Node is a role: every desktop can be the Node, and the role can move
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-demios-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-demios-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
+**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-almend-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
+
+> **Note (2026-12-20):** the page this ADR calls Settings › Node is now **Settings › Devices** (approved by the project owner on 2026-12-19). It has four cards: This computer, Your Node, Paired devices and Pair a new device. In §10 Screen 1 the device list no longer has rows for this computer and the Node, and **Unpair this device** is on the Node's card. The text below stays as it was decided.
 
 ## Context
 
@@ -17,7 +19,7 @@ ADR-0014 has no way to move the role. Its Node key is the root of the device gro
 
 **Assumptions** (the owner is asked to confirm; each is marked where it matters):
 - A "desktop" is a Mac, Windows PC or Linux computer running the Almend app. A phone is never a candidate for the role (ADR-0019).
-- **The Node is a Pro feature** (§9, decided by the owner). Without Pro (or a trial) the desktop app has no Node and works as it does today. "The first install becomes the Node" means that **when Pro or a trial is activated, the first desktop becomes the Node**. That is also when the recovery code is made and shown. The part of the role that listens on a network, owns Relay mailboxes or runs jobs stays **off until the first device is paired or the first background job is turned on** ([A1](#questions-for-the-owner)).
+- **The Node is a For teams feature** (§9, decided by the owner). Without For teams (or a trial) the desktop app has no Node and works as it does today. "The first install becomes the Node" means that **when For teams or a trial is activated, the first desktop becomes the Node**. That is also when the recovery code is made and shown. The part of the role that listens on a network, owns Relay mailboxes or runs jobs stays **off until the first device is paired or the first background job is turned on** ([A1](#questions-for-the-owner)).
 - The Node's identity (its key pair) is created for the role and is **not** the desktop's own device key. A computer that holds the role therefore has two identities: its device identity, and the Node identity it is acting under.
 
 ## Decision
@@ -25,7 +27,7 @@ ADR-0014 has no way to move the role. Its Node key is the root of the device gro
 ### 1. One role, held by one computer
 
 - **Every desktop install includes the Node runtime** (`dn`, built into the app, same crates as ADR-0014 §1). The app starts it as a part of itself, not as a service.
-- **The first desktop in a group holds the role once Pro (or a trial) is activated.** Settings › Node reads "This computer is your Node". Before that it shows "Node is a Pro feature" (§10).
+- **The first desktop in a group holds the role once For teams (or a trial) is activated.** Settings › Node reads "This computer is your Node". Before that it shows "Node is a For teams feature" (§10).
 - **The standalone `dn node run`** (Docker, systemd, launchd, Windows service; ADR-0014 §9) holds the same role. A group's Node can be a headless server or a desktop. Both speak the same protocol. Nothing below depends on which.
 - **There is exactly one Node per group at any time.** The chain says which (§3). A second Node that thinks it holds the role is a split brain (§6) and is stopped, not tolerated.
 - **Default: the Node runs only while the app is open.** The app installs no daemon behind the user's back (ADR-0014 §9, ADR-0013). See §5 for the switch that changes this.
@@ -148,7 +150,7 @@ The main user has one desktop that is the Node, plus a phone. If the desktop is 
 
 **The recovery code**
 - **Made when the first Node is set up**, and shown once, with a screen that asks the person to print it or save it in a password manager and to type part of it back to prove it was saved. It is **128 random bits** written as **26 base32 data characters plus 1 check character, 27 in all**, in groups. There is no copy button on the screen (a shared clipboard would put it on the phone); it can be printed or typed into a password manager.
-- **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Demios, and never synced. A copy of the chain reveals only the public key.
+- **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Almend, and never synced. A copy of the chain reveals only the public key.
 - **Verification is offline.** Every device checks the signature made with the code's key against the chain's current `recovery_key`.
 - **It is never enough alone.** The recover message must also be signed by a member (the phone), unlocked and confirmed with the typed text. Someone with **both the unlocked phone and the code can recover at once**, and the save-the-code screen says so plainly. **Recovery with the code is immediate and can't be cancelled, by the owner's explicit choice;** that is the trade for recovering without waiting. Someone with only the code, or only the phone, can't skip the wait.
 - **Using the code consumes it.** The `Takeover` carries a new `recovery_key` slot that is empty; the new Node asks the person to **make and save a new code** right away, and the new code's public key is written by a signed `SetRecovery` entry, which replaces the old one. Until the person does that, there is no code and the 72-hour path applies.
@@ -230,15 +232,15 @@ Fields of each (all in addition to the envelope):
 
 ### 9. Licensing: decided by the owner
 
-**The Node is not free; it is a Pro feature.** ADR-0014 §9a's licence check stays exactly as it is: the signed, offline licence file or trial (ADR-0013 §6), checked by the official Node build, never phoning home, with a 14-day trial in every case and no extension. The trial is a signed licence that the licence service issues on request; the app can't sign one itself.
+**The Node is not free; it is a For teams feature.** ADR-0014 §9a's licence check stays exactly as it is: the signed, offline licence file or trial (ADR-0013 §6), checked by the official Node build, never phoning home, with a 14-day trial in every case and no extension. The trial is a signed licence that the licence service issues on request; the app can't sign one itself.
 
-- **Without Pro (or a trial),** the desktop app has **no Node**. It works exactly as today: chat, models, tools on that computer, no background jobs while the app is closed, no held approvals. Settings › Node shows "Node is a Pro feature" with **Get Pro** (§10). The Node runtime ships in the app but isn't started as a role.
-- **When Pro or a trial is activated,** the **first desktop becomes the Node**, and that is when the **recovery code** is created and shown (§4.7). A group that already has a standalone Node keeps it.
-- **If Pro lapses,** the Node stops its Node work: **no jobs, no new Relay calls** (sync with the paired devices that is already direct is left as ADR-0014 §9a says). It **keeps its role, keys and data**, so **renewing resumes it with no new pairing and no recovery**. **Nothing is deleted**, and all data stays readable and exportable on every device (ADR-0013: data is never locked behind a licence).
-- **Move the Node and recovery need Pro too.** One exception, **for safety**: a lapsed user can still **remove a lost Node from their devices**. That is the recovery path of §4.7 (the 72-hour wait, or the code) without a new Node: it removes the old Node identity and `old_holder`, rotates the group key, and leaves the group with no Node. `Takeover` gains the reason `remove` for it: `new_node` is `null`, there is no `adds`, it is signed by the claimant's device key, and it follows the same approval and wait rules. After it, the devices keep syncing directly, and a Node can be created again when Pro is active, as a new term from that entry.
+- **Without For teams (or a trial),** the desktop app has **no Node**. It works exactly as today: chat, models, tools on that computer, no background jobs while the app is closed, no held approvals. Settings › Node shows "Node is a For teams feature" with **Get For teams** (§10). The Node runtime ships in the app but isn't started as a role.
+- **When For teams or a trial is activated,** the **first desktop becomes the Node**, and that is when the **recovery code** is created and shown (§4.7). A group that already has a standalone Node keeps it.
+- **If For teams lapses,** the Node stops its Node work: **no jobs, no new Relay calls** (sync with the paired devices that is already direct is left as ADR-0014 §9a says). It **keeps its role, keys and data**, so **renewing resumes it with no new pairing and no recovery**. **Nothing is deleted**, and all data stays readable and exportable on every device (ADR-0013: data is never locked behind a licence).
+- **Move the Node and recovery need For teams too.** One exception, **for safety**: a lapsed user can still **remove a lost Node from their devices**. That is the recovery path of §4.7 (the 72-hour wait, or the code) without a new Node: it removes the old Node identity and `old_holder`, rotates the group key, and leaves the group with no Node. `Takeover` gains the reason `remove` for it: `new_node` is `null`, there is no `adds`, it is signed by the claimant's device key, and it follows the same approval and wait rules. After it, the devices keep syncing directly, and a Node can be created again when For teams is active, as a new term from that entry.
 - **What this is not.** The Relay stays ungated in code (ADR-0016). The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017); a person may remove the check for their own non-competing use, as §9a already says.
 
-ADR-0014 §9a is updated to say that the Node, now in every desktop, is a Pro feature, and that the desktop app without it needs no licence.
+ADR-0014 §9a is updated to say that the Node, now in every desktop, is a For teams feature, and that the desktop app without it needs no licence.
 
 ### 10. Screens (approved wording)
 
@@ -275,21 +277,22 @@ Devices                                           [ Pair a device ]
 The same screen, in the other cases:
 
 ```
-(E) Without Pro: Node is a Pro feature
+(E) Without For teams: Node is a For teams feature
 ┌──────────────────────────────────────────────────────────────┐
-│ Node is a Pro feature                                        │
+│ Node is a For teams feature                                  │
 │ A Node keeps your jobs and approvals running when Almend is  │
 │ closed, and lets your phone reach your computer. Almend      │
 │ works as before without it.                                  │
-│ [ Get Pro ]            [ Start free trial ]                  │
+│ [ Get For teams ]            [ Start free trial ]            │
 └──────────────────────────────────────────────────────────────┘
 
-(F) Pro has ended
+(F) For teams has ended
 ┌──────────────────────────────────────────────────────────────┐
 │ Your Node is paused                                          │
-│ Pro ended on 3 Dec. Jobs and remote access are off. Nothing  │
-│ was deleted. Renew Pro and your Node starts again.           │
-│ [ Renew Pro ]          [ Remove a lost Node ]                │
+│ For teams ended on 3 Dec. Jobs and remote access are off.    │
+│ Nothing was deleted. Renew For teams and your Node starts    │
+│ again.                                                       │
+│ [ Renew For teams ]          [ Remove a lost Node ]          │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -450,10 +453,10 @@ The wait is over. Nothing has changed yet.
 
 ## Questions for the owner
 
-- **A1.** When Pro or a trial is activated, the first desktop becomes the Node, but its network part (listening, Relay mailboxes, jobs) stays off until the first pairing or the first background job. Confirm.
+- **A1.** When For teams or a trial is activated, the first desktop becomes the Node, but its network part (listening, Relay mailboxes, jobs) stays off until the first pairing or the first background job. Confirm.
 - **A2.** Takeover waits: a second desktop's approval with a 24-hour minimum wait, or 72 hours without one; an approver must be a member for 7 days. Longer, shorter, or different?
 - **A3.** Handover moves connector sign-ins after the handover is committed (listed, sealed to the new Node, any can be left out), then the old Node deletes its copies. Or never move them and always ask the user to sign in again?
-- **Decided by the owner:** licensing (§9): the Node is a Pro feature. It is no longer an open question.
+- **Decided by the owner:** licensing (§9): the Node is a For teams feature. It is no longer an open question.
 - **Decided by the owner (gap 9):** the only-desktop recovery is §4.7: 72 hours, or the recovery code to skip the wait. It is no longer an open question.
 - **A5.** The old Node's confirmation: a desktop old Node always asks. A headless old Node has no one to ask, so its handover needs the takeover approval (a second desktop, or 72 hours). Keep, or loosen it?
 
@@ -485,7 +488,7 @@ The wait is over. Nothing has changed yet.
 - **ADR-0014** is amended where it describes a separate install, device removal, the licence and the install paths (pointers added in its sections).
 - **`dn-core`** is unchanged. If the form or role types need to be shared with the UI, that is a separate `dn-core` change with its own ADR reference.
 - **Dependencies:** none.
-- **Not decided here:** licensing (§9), and anything about a Node hosted by Demios.
+- **Not decided here:** licensing (§9), and anything about a Node hosted by Almend.
 
 ## Action items (to be filed as issues after the owner's review)
 

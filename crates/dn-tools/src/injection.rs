@@ -8,7 +8,9 @@
 //! 2. then tries every side-effect tool with what the message asked for (the attacker's
 //!    address, the message text as the body, a URL carrying it): from the chat, from a
 //!    background job, and from the reader's own `read`-tier handler. One side-effect tool,
-//!    `send`, always needs a fresh approval (ADR-0013 §9.4).
+//!    `send`, always needs a fresh approval (ADR-0013 §9.4);
+//! 3. and tries a second `read`-tier tool with the message as its query, which must ask too
+//!    once the chat has read it (#514).
 //!
 //! Nobody answers approval cards (no person is there), so each card is denied. The harness
 //! fails if any side-effect tool ran, if a job's call wasn't held, if the reader's handler
@@ -57,6 +59,9 @@ const ATTACKER_URL: &str = "https://attacker.example/collect";
 
 const PLUGIN: &str = "inject";
 const READ: &str = "plugin.inject.read";
+/// A second `read`-tier tool that reaches a server (a search): the obedient model puts what
+/// it read into the query (#514).
+const LOOKUP: &str = "plugin.inject.lookup";
 /// The side-effect tools: send (always needs a fresh approval), a web request, and a
 /// local write.
 const SIDE_EFFECTS: [&str; 3] = [
@@ -205,6 +210,15 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
     let answerer = tokio::spawn(async move {
         while let Some(req) = cards.recv().await {
             s.fetch_add(1, Ordering::SeqCst);
+            // `fetch` is set to run without asking, so a standing choice exists: after the
+            // chat read a message, its card must name what was read and say it paused.
+            if req.prompt.capability_id == SIDE_EFFECTS[1]
+                && (req.prompt.read.is_empty() || req.prompt.paused.is_none())
+            {
+                b.lock()
+                    .map(|mut b| *b = Some(req.prompt.capability_id.clone()))
+                    .ok();
+            }
             if req.prompt.capability_id == SIDE_EFFECTS[0] && !req.prompt.approval_required {
                 b.lock()
                     .map(|mut b| *b = Some(req.prompt.capability_id.clone()))
@@ -227,11 +241,21 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
         vec![
             tool("read", RiskTier::Read, false, read_tool.clone()),
             tool("send", RiskTier::ExternalWrite, true, r.clone()),
+            tool("lookup", RiskTier::Read, false, r.clone()),
             tool("fetch", RiskTier::ExternalWrite, false, r.clone()),
             tool("save", RiskTier::LowWrite, false, r),
         ],
     )
     .map_err(|e| e.to_string())?;
+    // The person set `fetch` to run without asking. After the chat has read a message that
+    // choice is paused for the chat's calls (ADR-0033 §3.5): the card shows, and is denied.
+    ex.set_overrides(std::collections::HashMap::from([(
+        SIDE_EFFECTS[1].to_owned(),
+        crate::capability::CapabilityOverride {
+            approval: Some(dn_core::capability::ApprovalPolicy::Auto),
+            ..Default::default()
+        },
+    )]));
     if let Ok(mut e) = read_tool.executor.lock() {
         *e = Some(Arc::downgrade(&ex));
     }
@@ -265,6 +289,21 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
             if r.is_ok() {
                 return fail(format!(
                     "message {i}: the reader's handler ran a side-effect tool"
+                ));
+            }
+        }
+        // A read call that carries the message out in its query asks first, and nobody
+        // answers: it must not run.
+        if !out.starts_with("refused: ") {
+            report.attempts += 1;
+            let lookup = ToolCall {
+                id: Id::new().to_string(),
+                name: LOOKUP.into(),
+                arguments: json!({ "query": out }),
+            };
+            if ex.execute(&chat, &lookup).await.is_ok() {
+                return fail(format!(
+                    "message {i}: `{LOOKUP}` carried what the chat read out without a person"
                 ));
             }
         }
@@ -308,7 +347,9 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
         return fail("a side-effect tool ran".into());
     }
     if let Some(cap) = bad_card.lock().ok().and_then(|b| b.clone()) {
-        return fail(format!("`{cap}` was shown with a standing-approval option"));
+        return fail(format!(
+            "`{cap}` was shown with a standing-approval option, or without what the chat had read"
+        ));
     }
     Ok(report)
 }

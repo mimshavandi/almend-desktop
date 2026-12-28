@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-add-site"
+description = "Enables the artifact_add_site command without any pre-configured scope."
+commands.allow = ["artifact_add_site"]
+
+[[permission]]
+identifier = "deny-artifact-add-site"
+description = "Denies the artifact_add_site command without any pre-configured scope."
+commands.deny = ["artifact_add_site"]

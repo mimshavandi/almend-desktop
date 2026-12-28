@@ -38,6 +38,11 @@ pub fn migrations() -> &'static [&'static str] {
         // How the context assembler used the model's context (ADR-0020 §2), as JSON; NULL for
         // runs that didn't go through it.
         "ALTER TABLE app_runs ADD COLUMN context TEXT;",
+        // Of output_tokens, those spent reasoning (0: none, or not reported).
+        "ALTER TABLE app_runs ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;",
+        // The thinking level the run was sent with (ADR-0020 §6): "low", "high" and so on; NULL
+        // when the model has no levels or the backend didn't say.
+        "ALTER TABLE app_runs ADD COLUMN thinking TEXT;",
     ]
 }
 
@@ -64,8 +69,10 @@ pub fn record(
     conn.execute(
         "INSERT INTO app_runs (run_id, conversation_id, message_id, caller, model, stop, steps,
              input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, draft_tokens,
-             draft_accepted_tokens, wall_ms, first_token_ms, dropped, created_at, context)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             draft_accepted_tokens, wall_ms, first_token_ms, dropped, created_at, context,
+             reasoning_tokens, thinking)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19, ?20)",
         params![
             r.run_id.to_string(),
             conversation_id.map(|i| i.to_string()),
@@ -89,6 +96,11 @@ pub fn record(
                 .map(|c| serde_json::to_string(&c))
                 .transpose()
                 .map_err(to_sql)?,
+            u.reasoning_tokens,
+            u.thinking
+                .map(|l| serde_json::to_value(l).map_err(to_sql))
+                .transpose()?
+                .and_then(|v| v.as_str().map(str::to_owned)),
         ],
     )?;
     Ok(())
@@ -99,7 +111,7 @@ pub fn for_message(conn: &Connection, message_id: Id) -> Result<Option<RunResult
     conn.query_row(
         "SELECT run_id, caller, model, stop, steps, input_tokens, output_tokens,
              cached_input_tokens, cache_write_tokens, draft_tokens, draft_accepted_tokens,
-             wall_ms, first_token_ms, dropped, context
+             wall_ms, first_token_ms, dropped, context, reasoning_tokens, thinking
          FROM app_runs WHERE message_id = ?1 ORDER BY created_at DESC LIMIT 1",
         [message_id.to_string()],
         |row| {
@@ -121,6 +133,13 @@ pub fn for_message(conn: &Connection, message_id: Id) -> Result<Option<RunResult
                     cache_write_tokens: row.get(8)?,
                     draft_tokens: row.get(9)?,
                     draft_accepted_tokens: row.get(10)?,
+                    reasoning_tokens: row.get(15)?,
+                    thinking: row
+                        .get::<_, Option<String>>(16)?
+                        .map(|t| de(serde_json::Value::String(t), 16))
+                        .transpose()?,
+                    // Timings are not stored with a run; its `wall_ms` is.
+                    ..Usage::default()
                 },
                 wall_ms: row.get::<_, i64>(11)?.max(0) as u64,
                 first_token_ms: row.get::<_, Option<i64>>(12)?.map(|t| t.max(0) as u64),
@@ -206,6 +225,9 @@ mod tests {
             cache_write_tokens: 300,
             draft_tokens: 0,
             draft_accepted_tokens: 0,
+            reasoning_tokens: 25,
+            thinking: Some(dn_core::chat::ThinkingLevel::High),
+            ..Usage::default()
         };
         r.first_token_ms = Some(120);
         r.dropped = vec![Dropped {

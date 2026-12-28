@@ -827,7 +827,7 @@ fn pairwise_summary(items: &[Judged]) -> serde_json::Value {
             count(Outcome::NoAnswer),
         );
         let n = w + l + t + na;
-        let win_rate = (n > 0).then(|| (w as f64 + 0.5 * t as f64) / n as f64);
+        let win_rate = (n > 0).then_some((w as f64 + 0.5 * t as f64) / n as f64);
         let points: Vec<(f64, f64)> = ps
             .iter()
             .filter_map(|p| {

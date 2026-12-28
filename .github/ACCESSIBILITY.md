@@ -20,7 +20,7 @@ If something is hard or impossible to use, tell us in whichever way suits you:
 
 - **Email:** hello@almend.ai.
 - **A GitHub issue:** [open an accessibility issue](https://github.com/mimshavandi/almend-desktop/issues/new?template=accessibility.yml). It gets the `accessibility` label.
-- **In the app:** **Settings → General → About → Report a problem.**
+- **In the app:** **Settings → About → Help and legal → Report a problem.**
 
 It helps if you tell us what you were trying to do, your operating system and any assistive technology you use, but **you don't have to**. We never ask you to say whether you have a disability, and we don't need screenshots or recordings. A plain description is enough.
 

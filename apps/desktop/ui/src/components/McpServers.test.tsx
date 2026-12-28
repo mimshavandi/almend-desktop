@@ -42,7 +42,7 @@ function fake(initial: McpServersView, activity: McpSandboxActivity[] = []) {
         ...view,
         servers: [
           ...view.servers.filter((s) => s.id !== input.id),
-          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } } },
+          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 } },
         ],
       };
       return view;
@@ -102,7 +102,9 @@ describe("McpServersCard", () => {
     ui(api);
     expect(await screen.findByText("No tool servers yet")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
-    expect(document.activeElement?.textContent).toBe("Add a tool server");
+    // It opens in a dialog, on Name.
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Name")));
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Work Files" } });
     fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/mcp-files" } });
@@ -128,6 +130,8 @@ describe("McpServersCard", () => {
           env: [{ name: "API_TOKEN", secret: true, value: "s3cret" }],
           // A new server starts in the sandbox: no hosts, no folders.
           sandbox: { mode: "sandboxed", allow: [], read: [], executables: [] },
+          // The limits start at 1 GB and 2 minutes.
+          limits: { memory_mb: 1024, call_seconds: 120 },
         },
       },
     });
@@ -164,7 +168,56 @@ describe("McpServersCard", () => {
     fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/x" } });
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
     expect(await screen.findByText(/already exists/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Add a tool server" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+  });
+
+  it("opens in a dialog over the list; the list stays, and Esc closes it after asking about typed text", async () => {
+    const { api } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    ui(api);
+    expect(await screen.findByTestId("mcp-server-row")).toBeTruthy();
+    const add = screen.getByRole("button", { name: "Add tool server" });
+    fireEvent.click(add);
+    const dialog = await screen.findByRole("dialog", { name: "Add a tool server" });
+    // The card did not turn into the form: its row and heading are still there.
+    expect(screen.getByRole("heading", { name: "Tool servers", hidden: true })).toBeTruthy();
+    expect(screen.getByTestId("mcp-server-row")).toBeTruthy();
+
+    // Nothing typed: Esc closes it, and focus goes back to the button.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(add));
+
+    // Typed text: Esc asks first; Keep editing keeps the text, Discard closes.
+    fireEvent.click(add);
+    const again = await screen.findByRole("dialog", { name: "Add a tool server" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Half done" } });
+    fireEvent.keyDown(again, { key: "Escape" });
+    expect(await screen.findByText("You have unsaved changes.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Half done");
+    fireEvent.keyDown(again, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("the dialog stays open while a save is running, so a server can't be added twice", async () => {
+    let finish: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      finish = r;
+    });
+    const { api } = fake({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    const slow: Api = { ...api, saveMcpServer: async (...a) => (await gate, api.saveMcpServer(...a)) };
+    ui(slow);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a tool server" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Files" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/mcp-files" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+    expect(screen.queryByText("You have unsaved changes.")).toBeNull();
+    finish();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("signs in and out, follows live status, and removes at once with Undo", async () => {
@@ -227,7 +280,7 @@ describe("McpServersCard", () => {
       id: "pkg",
       name: "Package",
       status: null,
-      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     };
     const { api } = fake({ servers: [local], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
@@ -298,7 +351,7 @@ describe("McpServersCard", () => {
     id,
     name,
     status: { server_id: id, name, state: "connected", message: null, tools: 3, review: 0, revision: 0 },
-    transport: { type: "stdio", command: "/usr/local/bin/mcp-" + id, args: [], env: [], sandbox: how },
+    transport: { type: "stdio", command: "/usr/local/bin/mcp-" + id, args: [], env: [], sandbox: how, memory_mb: 1024, call_seconds: 120 },
   });
   const sbx = { available: true, problem: null, state_root: "/data/mcp" };
 
@@ -359,6 +412,9 @@ describe("McpServersCard", () => {
     expect(screen.getByText("Needs a choice")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit server" }));
     const sandboxedRadio = (await screen.findByRole("radio", { name: "Sandboxed" })) as HTMLInputElement;
+    expect(screen.getByRole("dialog", { name: "Edit Notes folder" })).toBeTruthy();
+    expect(screen.getByText("Choose how it runs before it can start.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(sandboxedRadio));
     expect(sandboxedRadio.checked).toBe(false);
     expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText("Choose how it runs", { selector: "span" })).toBeTruthy();
@@ -382,8 +438,41 @@ describe("McpServersCard", () => {
     expect(calls.some(([k]) => k === "save")).toBe(false);
     expect(screen.queryByRole("button", { name: /Add invalid request/ })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /Run without sandbox/ }));
-    expect(screen.getByText(/can read your files and reach the internet/)).toBeTruthy();
+    expect(screen.getByText(/can read and change your files and reach the internet/)).toBeTruthy();
     expect(screen.queryByLabelText("Allowed hosts")).toBeNull();
+  });
+
+  it("full access shows the command and needs 'I trust this program' to save; the limits are sent", async () => {
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Raw" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/raw" } });
+    fireEvent.change(screen.getByLabelText("Memory limit (MB)"), { target: { value: "2048" } });
+    fireEvent.change(screen.getByLabelText("Longest a call may take (seconds)"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Run without sandbox/ }));
+    expect(screen.getByTestId("full-access-confirm").textContent).toContain("/usr/bin/raw");
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/tick “I trust this program”/)).toBeTruthy();
+    expect(calls.some(([k]) => k === "save")).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: "I trust this program" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    await waitFor(() => expect(calls.some(([k]) => k === "save")).toBe(true));
+    const sent = calls.find(([k]) => k === "save")?.[1] as { input: { transport: Record<string, unknown> } };
+    expect(sent.input.transport["sandbox"]).toEqual({ mode: "unsandboxed", trusted: true });
+    expect(sent.input.transport["limits"]).toEqual({ memory_mb: 2048, call_seconds: 30 });
+  });
+
+  it("refuses a memory or time limit that is not a whole number in range", async () => {
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Notes" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/notes" } });
+    fireEvent.change(screen.getByLabelText("Memory limit (MB)"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/memory limit is a whole number of MB/)).toBeTruthy();
+    expect(calls.some(([k]) => k === "save")).toBe(false);
   });
 
   it("picks folders, removes them by name, and refuses a relative command or an IP address on Save", async () => {
@@ -414,7 +503,7 @@ describe("McpServersCard", () => {
       name: "Gmail",
       status: null,
       cloud_consent: { allowed: false, asked: true },
-      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     };
     const plain: McpServersView["servers"][number] = { ...gmail, id: "plain", name: "Plain", cloud_consent: null };
     const { api, calls } = fake({ servers: [gmail, plain], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });

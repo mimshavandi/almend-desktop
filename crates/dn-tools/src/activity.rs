@@ -10,8 +10,12 @@
 //!   before they reach [`record`], and [`record`] removes anything shaped like a known key
 //!   or token and the value of an argument named like a secret ([`crate::redact`]), for every
 //!   tool. If that can't be done, the row keeps no arguments.
-//! - A result's text. Only whether it worked, and a fixed one-line reason (never a server's
-//!   words, which can quote content or a secret).
+//! - A result's text, unless [`set_keep_full_text`] is on: then a call's result is kept, with
+//!   secrets removed and cut at
+//!   [`MAX_RESULT_BYTES`], for a chat that isn't incognito and a service with no data rule.
+//!   With it off the row keeps only whether it worked and a fixed one-line reason (never a
+//!   server's words, which can quote content or a secret), and a sensitive tool's row a
+//!   fingerprint of the result.
 //! - The arguments of a [`dn_core::capability::RiskTier::Sensitive`] tool, unless
 //!   [`set_keep_full_text`] is on: the row keeps only a fingerprint, an HMAC-SHA256 under a
 //!   per-install key the caller keeps in the OS keychain (never in this database). Other
@@ -35,6 +39,13 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The longest arguments text kept, in characters. A longer one is cut and says so.
 pub const MAX_ARGUMENT_CHARS: usize = 4000;
+
+/// The longest result text kept, in bytes. A longer one is cut and says so.
+pub const MAX_RESULT_BYTES: usize = 64 * 1024;
+
+/// The most result text kept in all, in bytes. Past it the oldest results are dropped first
+/// (their rows stay, saying "not kept").
+pub const MAX_RESULTS_TOTAL_BYTES: i64 = 200 * 1024 * 1024;
 
 /// The statements that create the table; the ledger's migrations include them.
 pub(crate) const MIGRATION: &str = r#"
@@ -118,6 +129,9 @@ pub enum Approval {
     ChatGrant,
     /// The person answered a held call.
     Held,
+    /// The person answered a card because the chat had read content from outside, which
+    /// pauses "allow for this chat" (ADR-0033 §3.5).
+    AfterRead,
 }
 
 impl Approval {
@@ -128,6 +142,7 @@ impl Approval {
             Self::ThisCall => "this_call",
             Self::ChatGrant => "chat_grant",
             Self::Held => "held",
+            Self::AfterRead => "after_read",
         }
     }
 
@@ -138,6 +153,7 @@ impl Approval {
             "this_call" => Self::ThisCall,
             "chat_grant" => Self::ChatGrant,
             "held" => Self::Held,
+            "after_read" => Self::AfterRead,
             _ => return None,
         })
     }
@@ -149,6 +165,11 @@ pub enum Outcome {
     Done,
     Refused,
     Failed,
+    /// Shown only: the call may have gone through and the person hasn't said whether it did.
+    /// Never stored; read from the ledger row the activity row belongs to.
+    Waiting,
+    /// Shown only: the person said the call did not happen.
+    NotDone,
 }
 
 impl Outcome {
@@ -157,6 +178,8 @@ impl Outcome {
             Self::Done => "done",
             Self::Refused => "refused",
             Self::Failed => "failed",
+            Self::Waiting => "waiting",
+            Self::NotDone => "not_done",
         }
     }
 
@@ -165,6 +188,8 @@ impl Outcome {
             "done" => Self::Done,
             "refused" => Self::Refused,
             "failed" => Self::Failed,
+            "waiting" => Self::Waiting,
+            "not_done" => Self::NotDone,
             _ => return None,
         })
     }
@@ -190,6 +215,11 @@ pub struct NewEntry {
     pub origins: Origins,
     /// The device that answered a held call, by the name it had then.
     pub via_device: Option<String>,
+    /// The ledger row of the call, when it has one (a write).
+    pub ledger_key: Option<String>,
+    /// What the tool returned, already scrubbed of the server's secrets; `None` when the
+    /// caller won't have it kept (an incognito chat, a failed call, or secrets not known).
+    pub output: Option<serde_json::Value>,
 }
 
 /// A stored row, as the list shows it.
@@ -211,7 +241,23 @@ pub struct Entry {
     /// the fingerprint is kept) or after a data-rule removal.
     pub arguments: Option<String>,
     pub fingerprint: Option<String>,
+    /// What the tool returned, cut to [`MAX_RESULT_BYTES`]. `None` when full text was off, in
+    /// an incognito chat, for a service with a data rule, or for a call that returned nothing.
+    pub output: Option<String>,
+    /// For a sensitive tool whose result wasn't kept: a fingerprint of it.
+    pub output_fingerprint: Option<String>,
     pub via_device: Option<String>,
+    /// For a call whose outcome was unknown: the key to answer with, while the answer can be
+    /// given or taken back.
+    pub settle_key: Option<String>,
+    /// The person's answer settled this row (its `outcome` is then Done or NotDone).
+    pub confirmed: bool,
+    /// When they answered.
+    pub answered_at_ms: Option<i64>,
+    /// Where the row's content came from (a service with a data rule). Not sent to the
+    /// screen; an export marks the row with it, as the memory export marks its items.
+    #[serde(skip)]
+    pub origins: Origins,
 }
 
 /// A new per-install fingerprint key: 32 random bytes, hex.
@@ -255,6 +301,8 @@ pub fn set_keep_full_text(conn: &Connection, on: bool) -> Result<(), ActivityErr
             "UPDATE tool_activity SET arguments = NULL WHERE risk = 'Sensitive'",
             [],
         )?;
+        // Results are kept only while it is on: every one goes, a fingerprint stays.
+        conn.execute("UPDATE tool_activity SET result_text = NULL", [])?;
     }
     Ok(())
 }
@@ -264,7 +312,7 @@ pub fn blank_arguments(conn: &Connection, capability_id: &str) -> Result<usize, 
     // Even with full text on: the rows were kept under the earlier tier, and turning full
     // text off later only blanks rows marked Sensitive.
     Ok(conn.execute(
-        "UPDATE tool_activity SET arguments = NULL WHERE capability_id = ?1",
+        "UPDATE tool_activity SET arguments = NULL, result_text = NULL WHERE capability_id = ?1",
         [capability_id],
     )?)
 }
@@ -380,6 +428,19 @@ pub fn record_if(
     if !keep() {
         return Ok(false);
     }
+    record_in(&tx, e, redacted, now_ms, key)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// The write of [`record_if`], inside the caller's transaction (which commits it).
+pub(crate) fn record_in(
+    tx: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
     let args_text = e.arguments.to_string();
     let sensitive = e.risk == Some(RiskTier::Sensitive);
     let print = key
@@ -387,11 +448,30 @@ pub fn record_if(
         .map(|k| fingerprint(k, &args_text));
     let keep_text = match e.risk {
         None => false,
-        Some(RiskTier::Sensitive) => keep_full_text(&tx)?,
+        Some(RiskTier::Sensitive) => keep_full_text(tx)?,
         Some(_) => true,
     } && !e.arguments.is_null();
     let arguments = if keep_text {
         redacted.map(|v| truncate(&v.to_string()))
+    } else {
+        None
+    };
+    // A result is the person's own content: kept only with full text on, never for a service
+    // with a data rule (its rows are that service's content) or when the caller gave none.
+    // With it off a sensitive tool's result leaves a fingerprint, as its arguments do.
+    let output_text = e
+        .output
+        .as_ref()
+        .filter(|_| e.origins.is_empty() && e.risk.is_some())
+        .map(|v| v.to_string());
+    let keep_result = keep_full_text(tx)?;
+    let result_fingerprint = key
+        .filter(|_| sensitive && !keep_result)
+        .zip(output_text.as_deref())
+        // A different message from the arguments', so equal text in both gives different prints.
+        .map(|(k, text)| fingerprint(k, &format!("result\0{text}")));
+    let result_text = if keep_result {
+        output_text.as_deref().map(truncate_result)
     } else {
         None
     };
@@ -400,8 +480,8 @@ pub fn record_if(
     tx.execute(
         "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
              who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins,
-             via_device)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             via_device, ledger_key, result_text, result_fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             now_ms,
             e.capability_id,
@@ -420,11 +500,29 @@ pub fn record_if(
             print,
             origins,
             e.via_device,
+            e.ledger_key,
+            result_text,
+            result_fingerprint,
         ],
     )?;
-    sweep(&tx, now_ms)?;
-    tx.commit()?;
-    Ok(true)
+    sweep(tx, now_ms)?;
+    if result_text.is_some() {
+        trim_results(tx, MAX_RESULTS_TOTAL_BYTES)?;
+    }
+    Ok(())
+}
+
+/// Keeps the newest results whose text adds up to at most `cap` bytes and clears the text of
+/// the older ones.
+fn trim_results(conn: &Connection, cap: i64) -> Result<usize, ActivityError> {
+    Ok(conn.execute(
+        "UPDATE tool_activity SET result_text = NULL WHERE id IN (
+             SELECT id FROM (
+                 SELECT id, SUM(length(CAST(result_text AS BLOB))) OVER (ORDER BY id DESC) AS run
+                 FROM tool_activity WHERE result_text IS NOT NULL)
+             WHERE run > ?1)",
+        [cap],
+    )?)
 }
 
 /// Where `truncate` says it cut.
@@ -437,6 +535,28 @@ fn truncate(text: &str) -> String {
     let mut cut: String = text.chars().take(MAX_ARGUMENT_CHARS).collect();
     cut.push_str(CUT_MARKER);
     cut
+}
+
+/// A result too big to be worth keeping whole is cut before it is queued, so a huge reply
+/// isn't held (and copied on each retry) until the writer gets to it.
+pub(crate) fn bound_output(v: serde_json::Value) -> serde_json::Value {
+    let text = v.to_string();
+    if text.len() <= 4 * MAX_RESULT_BYTES {
+        return v;
+    }
+    serde_json::Value::String(truncate_result(&text))
+}
+
+/// `text` cut at [`MAX_RESULT_BYTES`] on a character boundary, with the cut said.
+fn truncate_result(text: &str) -> String {
+    if text.len() <= MAX_RESULT_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_RESULT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT_MARKER}", &text[..end])
 }
 
 /// What the list can be narrowed by.
@@ -468,18 +588,34 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
     });
     let chat_ids = serde_json::to_string(&f.chat_ids).unwrap_or_else(|_| "[]".into());
     let mut stmt = conn.prepare(
-        "SELECT id, at_ms, source, capability_id, title, server_id, risk, who_kind, who_id,
-                who_name, job_name, approval, result, reason, arguments, fingerprint, via_device
-         FROM tool_activity
-         WHERE (?1 IS NULL OR (?1 = 'node' AND source <> 'local')
-                OR (?1 <> 'node' AND source = 'local' AND who_kind = ?1))
-           AND (?2 IS NULL OR result = ?2)
-           AND (?3 IS NULL OR title LIKE ?3 ESCAPE '\\' OR capability_id LIKE ?3 ESCAPE '\\'
-                OR server_id LIKE ?3 ESCAPE '\\'
-                OR who_name LIKE ?3 ESCAPE '\\' OR job_name LIKE ?3 ESCAPE '\\'
-                OR (who_kind = 'chat' AND who_id IN (SELECT value FROM json_each(?6))))
-           AND (?4 IS NULL OR id < ?4)
-         ORDER BY id DESC LIMIT ?5",
+        "SELECT a.id, a.at_ms, a.source, a.capability_id, a.title, a.server_id, a.risk,
+                a.who_kind, a.who_id, a.who_name, a.job_name, a.approval,
+                CASE
+                  WHEN l.status = 'unknown' THEN 'waiting'
+                  WHEN l.status = 'failed' AND l.resolved_at_ms IS NOT NULL THEN 'not_done'
+                  WHEN l.status = 'succeeded' AND l.resolved_at_ms IS NOT NULL THEN 'done'
+                  ELSE a.result END AS shown,
+                CASE
+                  WHEN l.status = 'unknown' THEN a.reason
+                  WHEN l.resolved_at_ms IS NOT NULL THEN NULL
+                  ELSE a.reason END,
+                a.arguments, a.fingerprint, a.via_device,
+                CASE WHEN l.status = 'unknown' OR l.resolved_at_ms IS NOT NULL
+                     THEN a.ledger_key END,
+                (l.resolved_at_ms IS NOT NULL) AS confirmed,
+                l.resolved_at_ms,
+                a.origins, a.result_text, a.result_fingerprint
+         FROM tool_activity a
+         LEFT JOIN tool_ledger_runs l ON l.idempotency_key = a.ledger_key
+         WHERE (?1 IS NULL OR (?1 = 'node' AND a.source <> 'local')
+                OR (?1 <> 'node' AND a.source = 'local' AND a.who_kind = ?1))
+           AND (?2 IS NULL OR shown = ?2)
+           AND (?3 IS NULL OR a.title LIKE ?3 ESCAPE '\\' OR a.capability_id LIKE ?3 ESCAPE '\\'
+                OR a.server_id LIKE ?3 ESCAPE '\\'
+                OR a.who_name LIKE ?3 ESCAPE '\\' OR a.job_name LIKE ?3 ESCAPE '\\'
+                OR (a.who_kind = 'chat' AND a.who_id IN (SELECT value FROM json_each(?6))))
+           AND (?4 IS NULL OR a.id < ?4)
+         ORDER BY a.id DESC LIMIT ?5",
     )?;
     let rows = stmt.query_map(
         params![
@@ -518,6 +654,20 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 arguments: r.get(14)?,
                 fingerprint: r.get(15)?,
                 via_device: r.get(16)?,
+                settle_key: r.get(17)?,
+                confirmed: r.get::<_, Option<bool>>(18)?.unwrap_or(false),
+                answered_at_ms: r.get(19)?,
+                origins: Origins::from_json(r.get::<_, Option<String>>(20)?.as_deref()).map_err(
+                    |e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            20,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    },
+                )?,
+                output: r.get(21)?,
+                output_fingerprint: r.get(22)?,
             })
         },
     )?;
@@ -837,8 +987,8 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
             continue;
         }
         changed += conn.execute(
-            "UPDATE tool_activity SET arguments = NULL, fingerprint = NULL, origins = NULL \
-             WHERE id = ?1",
+            "UPDATE tool_activity SET arguments = NULL, fingerprint = NULL, result_text = NULL, \
+             result_fingerprint = NULL, origins = NULL WHERE id = ?1",
             [id],
         )?;
     }
@@ -1308,6 +1458,164 @@ mod tests {
         assert_eq!((one.len(), more), (1, true));
     }
 
+    fn with_output(risk: RiskTier, out: serde_json::Value) -> NewEntry {
+        let mut e = entry(risk, serde_json::json!({"a": 1}));
+        e.output = Some(out);
+        e
+    }
+
+    #[test]
+    fn a_result_is_kept_only_while_full_text_is_on_and_turning_it_off_takes_them_back() {
+        let c = db();
+        record(
+            &c,
+            &with_output(RiskTier::Read, serde_json::json!({"rows": 3})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(list(&c, &Filter::default(), 1).unwrap()[0].output, None);
+        set_keep_full_text(&c, true).unwrap();
+        record(
+            &c,
+            &with_output(RiskTier::Read, serde_json::json!({"rows": 3})),
+            2,
+        )
+        .unwrap();
+        record(
+            &c,
+            &with_output(RiskTier::Sensitive, serde_json::json!({"body": "hi"})),
+            3,
+        )
+        .unwrap();
+        let rows = list(&c, &Filter::default(), 10).unwrap();
+        assert_eq!(rows[0].output.as_deref(), Some("{\"body\":\"hi\"}"));
+        assert_eq!(rows[0].output_fingerprint, None, "kept, so no fingerprint");
+        assert_eq!(rows[1].output.as_deref(), Some("{\"rows\":3}"));
+        set_keep_full_text(&c, false).unwrap();
+        assert!(
+            list(&c, &Filter::default(), 10)
+                .unwrap()
+                .iter()
+                .all(|r| r.output.is_none())
+        );
+    }
+
+    #[test]
+    fn with_full_text_off_a_sensitive_result_leaves_a_fingerprint_and_others_nothing() {
+        let c = db();
+        record(
+            &c,
+            &with_output(RiskTier::Sensitive, serde_json::json!({"body": "hi"})),
+            1,
+        )
+        .unwrap();
+        record(
+            &c,
+            &with_output(RiskTier::Read, serde_json::json!({"body": "hi"})),
+            2,
+        )
+        .unwrap();
+        let rows = list(&c, &Filter::default(), 10).unwrap();
+        assert!(rows[0].output.is_none() && rows[0].output_fingerprint.is_none());
+        assert!(rows[1].output.is_none() && rows[1].output_fingerprint.is_some());
+        assert_ne!(
+            rows[1].output_fingerprint, rows[1].fingerprint,
+            "of the result"
+        );
+    }
+
+    #[test]
+    fn a_result_is_cut_at_the_cap_and_says_so() {
+        let c = db();
+        set_keep_full_text(&c, true).unwrap();
+        // Multi-byte text, so the cut must land on a character boundary.
+        let big = "é".repeat(MAX_RESULT_BYTES);
+        record(
+            &c,
+            &with_output(RiskTier::Read, serde_json::json!({ "t": big })),
+            1,
+        )
+        .unwrap();
+        let kept = list(&c, &Filter::default(), 1).unwrap()[0]
+            .output
+            .clone()
+            .unwrap();
+        assert!(kept.ends_with(CUT_MARKER));
+        assert!(kept.len() <= MAX_RESULT_BYTES + CUT_MARKER.len());
+    }
+
+    #[test]
+    fn a_huge_result_is_cut_before_it_is_queued_and_a_small_one_is_left_alone() {
+        let small = serde_json::json!({"a": 1});
+        assert_eq!(bound_output(small.clone()), small);
+        let huge = serde_json::json!({"t": "x".repeat(10 * MAX_RESULT_BYTES)});
+        let cut = bound_output(huge);
+        let text = cut.as_str().expect("a string once cut");
+        assert!(text.len() <= MAX_RESULT_BYTES + CUT_MARKER.len());
+        assert!(text.ends_with(CUT_MARKER));
+    }
+
+    #[test]
+    fn a_service_with_a_data_rule_keeps_no_result_and_a_removal_clears_any() {
+        let c = db();
+        set_keep_full_text(&c, true).unwrap();
+        let origin = OriginId::new("mcp:mail").unwrap();
+        let mut e = with_output(RiskTier::Read, serde_json::json!({"mail": "x"}));
+        e.origins = Origins::one(
+            origin.clone(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        record(&c, &e, 1).unwrap();
+        assert_eq!(list(&c, &Filter::default(), 1).unwrap()[0].output, None);
+        // A row written before the rule existed: the removal takes its result.
+        c.execute(
+            "UPDATE tool_activity SET result_text = 'old', result_fingerprint = 'ab'",
+            [],
+        )
+        .unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin,
+                up_to_generation: 1,
+            },
+        )
+        .unwrap();
+        let row = &list(&c, &Filter::default(), 1).unwrap()[0];
+        assert_eq!(
+            (row.output.as_ref(), row.output_fingerprint.as_ref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn the_result_columns_are_added_to_a_database_that_already_has_rows() {
+        let c = Connection::open_in_memory().unwrap();
+        let all = crate::migrations();
+        let before = &all[..all.len() - 2];
+        for m in before {
+            c.execute_batch(m).unwrap();
+        }
+        c.execute(
+            "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
+                 result) VALUES (5, 'mcp.s.t', 'T', 's', 'Read', 'chat', 'done')",
+            [],
+        )
+        .unwrap();
+        for m in &all[all.len() - 2..] {
+            c.execute_batch(m).unwrap();
+        }
+        let rows = list(&c, &Filter::default(), 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].output.as_ref(), rows[0].output_fingerprint.as_ref()),
+            (None, None)
+        );
+    }
+
     fn record(c: &Connection, e: &NewEntry, now: i64) -> Result<(), ActivityError> {
         super::record(c, e, now, Some("test-key"))
     }
@@ -1327,6 +1635,8 @@ mod tests {
             arguments: args,
             origins: Origins::new(),
             via_device: None,
+            ledger_key: None,
+            output: None,
         }
     }
 
@@ -1421,6 +1731,32 @@ mod tests {
                 .arguments
                 .is_some()
         );
+    }
+
+    #[test]
+    fn results_past_the_total_cap_lose_their_oldest_text_first() {
+        let c = db();
+        for (i, text) in ["aaaa", "bbbb", "cccc"].iter().enumerate() {
+            c.execute(
+                "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
+                     result, result_text)
+                 VALUES (?1, 'x', 'x', 's', 'Read', 'chat', 'done', ?2)",
+                params![i as i64, text],
+            )
+            .unwrap();
+        }
+        // 12 bytes held; a cap of 8 keeps the newest two.
+        assert_eq!(trim_results(&c, 8).unwrap(), 1);
+        let kept: Vec<Option<String>> = c
+            .prepare("SELECT result_text FROM tool_activity ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, [None, Some("bbbb".into()), Some("cccc".into())]);
+        assert_eq!(trim_results(&c, 8).unwrap(), 0, "nothing more to trim");
+        assert_eq!(trim_results(&c, 0).unwrap(), 2);
     }
 
     #[test]

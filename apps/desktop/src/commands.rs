@@ -26,13 +26,45 @@ pub(crate) async fn blocking<T: Send + 'static>(
     state: &AppStateRef<'_>,
     f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
 ) -> IpcResult<T> {
-    let st = Arc::clone(state.inner());
+    blocking_on(state.inner(), f).await
+}
+
+/// [`blocking`] for work that holds the state itself (a task that outlives the command).
+pub(crate) async fn blocking_on<T: Send + 'static>(
+    st: &Arc<AppState>,
+    f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
+) -> IpcResult<T> {
+    let st = Arc::clone(st);
     tauri::async_runtime::spawn_blocking(move || f(&st))
         .await
         .map_err(|e| {
             tracing::warn!("blocking task failed: {e}");
             IpcError::new("internal", "Something went wrong. Try again.")
         })?
+}
+
+/// What the chat learns about an inline block (ADR-0034): the one component that passed, or
+/// why it did not. The UI draws only a component that came back here.
+#[derive(Debug, Serialize)]
+pub struct BlockCheck {
+    pub component: Option<serde_json::Value>,
+    pub problems: Vec<String>,
+}
+
+/// Checks the argument of one `show_block` call against the catalog. The same check ran when
+/// the model made the call; it runs again so the window never trusts what it was handed.
+#[tauri::command]
+pub fn block_check(arguments: serde_json::Value) -> BlockCheck {
+    match dn_blocks::check_value(&arguments) {
+        Ok(b) => BlockCheck {
+            component: Some(b.component),
+            problems: vec![],
+        },
+        Err(problems) => BlockCheck {
+            component: None,
+            problems,
+        },
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -121,6 +153,8 @@ pub struct LocalDataSummary {
     /// Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …), and
     /// why the list may be incomplete when the keychain failed.
     pub keychain: crate::state::KeychainEntries,
+    /// The database is encrypted: deleting ends with a restart, and the key goes too.
+    pub encrypted: bool,
 }
 
 #[tauri::command]
@@ -148,9 +182,103 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
             models_dir: local.map(|l| l.dir().display().to_string()),
             models_bytes: local.map(|l| l.disk_usage()).unwrap_or(0),
             keychain: s.keychain_entries(),
+            encrypted: s.encrypted_db_path().is_some(),
         })
     })
     .await
+}
+
+/// Settings › Performance: what this computer is (asked once when the tab opens).
+#[tauri::command]
+pub async fn performance_machine(state: AppStateRef<'_>) -> IpcResult<crate::performance::Machine> {
+    blocking(&state, |_| {
+        Ok(crate::performance::machine(crate::data_dir().as_deref()))
+    })
+    .await
+}
+
+/// One reading of Almend's use of the computer (the tab asks every two seconds while open).
+#[tauri::command]
+pub async fn performance_sample(state: AppStateRef<'_>) -> IpcResult<crate::performance::Sample> {
+    blocking(&state, |_| {
+        crate::performance::sample()
+            .ok_or_else(|| IpcError::new("internal", "Almend's own use couldn't be read."))
+    })
+    .await
+}
+
+/// Where Almend's disk use goes. Reused for a minute; closing the tab stops it.
+#[tauri::command]
+pub async fn performance_disk(state: AppStateRef<'_>) -> IpcResult<crate::performance::DiskUse> {
+    blocking(&state, |s| {
+        let dir = crate::data_dir()
+            .ok_or_else(|| IpcError::new("storage", "Almend's folder couldn't be found."))?;
+        let local = s.models.local.as_ref();
+        crate::performance::disk_use(&dir, local.map(|l| l.dir()))
+            .map_err(|_| IpcError::new("cancelled", "Stopped: the tab was closed."))
+    })
+    .await
+}
+
+/// The chat models held in memory now (an estimate of what each takes; see `LoadedChatModel`).
+#[tauri::command]
+pub async fn performance_loaded_models(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::local::LoadedChatModel>> {
+    Ok(match state.models.local.as_ref() {
+        Some(local) => local.loaded_chat_models().await,
+        None => vec![],
+    })
+}
+
+/// The computer's graphics devices with their total and free memory.
+#[tauri::command]
+pub async fn performance_gpus(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<dn_inference::llamacpp::DeviceInfo>> {
+    blocking(&state, |_| {
+        crate::local::gpu_devices().map_err(|e| match e {
+            dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+                IpcError::new("gpus_unavailable", user_message)
+            }
+            _ => IpcError::new(
+                "gpus_unavailable",
+                "The computer's graphics devices couldn't be listed.",
+            ),
+        })
+    })
+    .await
+}
+
+/// Takes a chat model out of memory. It is loaded again by the next message to it.
+#[tauri::command]
+pub async fn performance_unload(state: AppStateRef<'_>, id: String) -> IpcResult<()> {
+    use crate::local::UnloadError;
+    let Some(local) = state.models.local.as_ref() else {
+        return Err(IpcError::new(
+            "not_loaded",
+            UnloadError::NotLoaded.to_string(),
+        ));
+    };
+    local.unload_chat(&id).await.map_err(unload_error)
+}
+
+/// What the window is told when a model can't be unloaded: a code to act on and the message
+/// as plain text.
+fn unload_error(e: crate::local::UnloadError) -> IpcError {
+    use crate::local::UnloadError;
+    let code = match e {
+        UnloadError::NotLoaded => "not_loaded",
+        UnloadError::Busy { .. } => "busy",
+        UnloadError::Loading => "loading",
+    };
+    IpcError::new(code, e.to_string())
+}
+
+/// The Performance tab closed: stop measuring the disk.
+#[tauri::command]
+pub fn performance_stop() {
+    crate::performance::stop();
 }
 
 /// "Delete all local data" (T-STORE-11): stops replies and downloads, then deletes chats,
@@ -158,6 +286,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.
 #[tauri::command]
 pub async fn delete_all_local_data(
+    app: tauri::AppHandle,
     state: AppStateRef<'_>,
     webview: tauri::Webview,
 ) -> IpcResult<()> {
@@ -167,6 +296,39 @@ pub async fn delete_all_local_data(
         failed.push("window storage");
     }
     if failed.is_empty() {
+        // The encrypted database and its keys file are open here: with the key removed,
+        // they are deleted by the next start, which is a new install. Only when nothing
+        // else failed: otherwise the person tries again and the app goes on as it is.
+        if let Some(db) = state.encrypted_db_path() {
+            let st = Arc::clone(state.inner());
+            let more = tauri::async_runtime::spawn_blocking(move || {
+                crate::data_key::delete_live(&db, st.keys.store.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("delete task failed: {e}");
+                vec!["your data file and its key file"]
+            });
+            if more.contains(&crate::data_key::DELETE_PENDING) {
+                return Err(IpcError::new(
+                    "partial",
+                    "Almend couldn't undo the deletion it started. Close Almend now; the next time it opens, it finishes deleting your data.",
+                ));
+            }
+            if !more.is_empty() {
+                return Err(IpcError::new(
+                    "partial",
+                    format!(
+                        "Some data could not be deleted: {}. Try again.",
+                        more.join(", ")
+                    ),
+                ));
+            }
+            // It has no result to check: the app exits at once, and if the runtime can't be
+            // asked to, Tauri restarts the process itself. The page stays on its busy dialog
+            // until then (the summary's `encrypted`), so nothing is written meanwhile.
+            app.request_restart();
+        }
         Ok(())
     } else {
         Err(IpcError::new(
@@ -181,7 +343,23 @@ pub async fn delete_all_local_data(
 
 #[tauri::command]
 pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Conversation>> {
-    blocking(&state, |s| Ok(store::list_conversations(&*s.db()?)?)).await
+    after_first_scan(&state).await;
+    blocking(&state, |s| {
+        // A chat kept under an id that has changed is on its current id before it is listed (#1664).
+        follow_renamed_models(s, s.settings()?)?;
+        Ok(store::list_conversations(&*s.db()?)?)
+    })
+    .await
+}
+
+/// How long the lists wait for the scan for found files that starts with the app (see
+/// [`follow_renamed_models`]); a scan that is slower is picked up by the next listing.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn after_first_scan(s: &AppState) {
+    if let Some(local) = &s.models.local {
+        local.first_scan(SCAN_WAIT).await;
+    }
 }
 
 #[tauri::command]
@@ -242,6 +420,197 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
     .map_err(|_| IpcError::new("internal", "Couldn't reload the skills."))
 }
 
+/// What checking a picked skill gave: what to read, or why it can't be imported.
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PickOutcome {
+    Review {
+        review: crate::skill_import::Review,
+    },
+    Refused {
+        refusal: crate::skill_import::Refusal,
+    },
+}
+
+/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick: the review the person reads before anything is saved, or why the skill can't be imported. The
+/// app keeps the chosen path; the page never sends one, so it can't make the app copy a
+/// folder the person didn't choose. `None` when the picker is closed.
+#[tauri::command]
+pub async fn pick_skill_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+) -> IpcResult<Option<PickOutcome>> {
+    use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
+    let user = state
+        .skills
+        .user_dir()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IpcError::new("unavailable", "There is no skills folder in this build."))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a skill folder to import")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    let Some(picked) = picked else {
+        state.skills.set_pending_import(None);
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
+    let st = Arc::clone(&*state);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::skill_import::stage_folder(&path, &user)?;
+        let r = crate::skill_import::review(&root, &user, |n| st.skills.is_builtin_name(n));
+        if r.is_ok() {
+            st.skills.set_pending_import(Some(root));
+        } else {
+            crate::skill_import::discard_extracted(&root, &user);
+        }
+        r
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
+    Ok(Some(match checked {
+        Ok(review) => PickOutcome::Review { review },
+        Err(refusal) => PickOutcome::Refused { refusal },
+    }))
+}
+
+/// Settings › Skills › Add skill › Import a .zip: the same as `pick_skill_folder` for a zip
+/// file. The zip is unpacked into a hidden folder next to the skills folder, with its entries
+/// checked as they are read, and the unpacked folder is what the review shows and Add skill
+/// copies. The app keeps it until the person adds the skill or cancels.
+#[tauri::command]
+pub async fn pick_skill_zip(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+) -> IpcResult<Option<PickOutcome>> {
+    use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
+    let user = state
+        .skills
+        .user_dir()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IpcError::new("unavailable", "There is no skills folder in this build."))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a skill .zip file to import")
+        .add_filter("Zip file", &["zip"])
+        .set_parent(&window)
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The file picker closed unexpectedly. Try again.",
+        )
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| IpcError::invalid("That isn't a file on this computer."))?;
+    let st = Arc::clone(&*state);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::skill_import::extract_zip(&path, &user)?;
+        let r = crate::skill_import::review(&root, &user, |n| st.skills.is_builtin_name(n));
+        if r.is_ok() {
+            st.skills.set_pending_import(Some(root));
+        } else {
+            crate::skill_import::discard_extracted(&root, &user);
+        }
+        r
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't check the zip."))?;
+    Ok(Some(match checked {
+        Ok(review) => PickOutcome::Review { review },
+        Err(refusal) => PickOutcome::Refused { refusal },
+    }))
+}
+
+/// The person cancelled the replace question: forget the pick.
+#[tauri::command]
+pub async fn cancel_skill_import(state: AppStateRef<'_>) -> IpcResult<()> {
+    state.skills.set_pending_import(None);
+    Ok(())
+}
+
+/// What an import gave: the skill's name and the list as it is now.
+#[derive(serde::Serialize)]
+pub struct ImportedSkill {
+    pub name: String,
+    pub overview: crate::skills::SkillsOverview,
+}
+
+/// Copies the folder the person just picked into the skills folder and reads the folders
+/// again, so it loads (or is reported) exactly as a hand-placed skill is. A skill of the same
+/// name is replaced only with `replace: true`, which the page sends after asking.
+#[tauri::command]
+pub async fn import_picked_skill(
+    state: AppStateRef<'_>,
+    replace: bool,
+) -> IpcResult<ImportedSkill> {
+    let st = Arc::clone(&*state);
+    let user =
+        st.skills.user_dir().map(Path::to_path_buf).ok_or_else(|| {
+            IpcError::new("unavailable", "There is no skills folder in this build.")
+        })?;
+    let Some(src) = st.skills.take_pending_import() else {
+        return Err(IpcError::invalid("Choose a skill folder first."));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::skill_import::import(&src, &user, replace, |p| {
+            crate::skills::check_staged(&st.skills, p)
+        }) {
+            Ok(name) => {
+                crate::skill_import::discard_extracted(&src, &user);
+                st.skills.reload();
+                Ok(ImportedSkill {
+                    name,
+                    overview: st.skills.overview(),
+                })
+            }
+            Err(crate::skill_import::Refused::Exists(name)) => {
+                // Asking again needs the pick; keep it.
+                st.skills.set_pending_import(Some(src));
+                Err(IpcError::new(
+                    "exists",
+                    format!("You already have a skill called \"{name}\"."),
+                ))
+            }
+            Err(crate::skill_import::Refused::Blocked(m)) => {
+                crate::skill_import::discard_extracted(&src, &user);
+                Err(IpcError::invalid(format!(
+                    "{m} Nothing in your skills folder changed."
+                )))
+            }
+            Err(crate::skill_import::Refused::Other(m)) => {
+                crate::skill_import::discard_extracted(&src, &user);
+                Err(IpcError::invalid(m))
+            }
+        }
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't import the skill."))?
+}
+
 /// Opens the user's skills folder in the file manager, creating it first. The path is the
 /// app's own; the webview can't pass one.
 #[tauri::command]
@@ -285,6 +654,31 @@ pub async fn get_chat_skill(
 ) -> IpcResult<Option<String>> {
     blocking(&state, move |s| {
         Ok(crate::skills::chat_skill(&*s.db()?, conversation_id)?)
+    })
+    .await
+}
+
+/// The thinking level chosen for a chat, or `null` (Auto, or the default for new chats).
+#[tauri::command]
+pub async fn get_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::read(&*s.db()?, conversation_id)
+    })
+    .await
+}
+
+/// Picks the thinking level for a chat (`null` = none chosen). It applies from the next answer.
+#[tauri::command]
+pub async fn set_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    level: Option<dn_core::chat::ThinkingLevel>,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::choose(s, conversation_id, level)
     })
     .await
 }
@@ -351,6 +745,28 @@ pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -
     .await
 }
 
+/// Deletes an incognito chat for good, with everything it kept: no Undo, nothing left to
+/// restore. Any other chat is refused. Run when the person leaves the chat or deletes it.
+#[tauri::command]
+pub async fn discard_incognito_chat(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
+    state.inner().discard_incognito(conversation_id).await?;
+    crate::knowledge::chat_changed(conversation_id);
+    Ok(())
+}
+
+/// The blocks of a chat that were already used, so a reloaded chat still shows them as sent.
+#[tauri::command]
+pub async fn list_block_sends(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Vec<crate::blocks::SentBlock>> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::blocks::sent_blocks(&db, conversation_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_messages(
     state: AppStateRef<'_>,
@@ -398,19 +814,169 @@ pub async fn send_message(
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
 }
 
+/// The app's repair of lines of a page: a marked user message and an answer like
+/// `send_message`, but this one turn has no tools and none of the chat (`ArtifactMode::Repair`),
+/// and the request is built from the stored page. The chat is the artifact's own.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_repair_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    error: String,
+    last: Option<String>,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if error.len() > 20_000 || last.as_ref().is_some_and(|l| l.len() > 20_000) {
+        return Err(IpcError::invalid("The error text is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &error,
+            last.as_deref(),
+            sink,
+        )
+    })
+    .await
+}
+
+/// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
+/// the typed values. What is sent is built from the stored block, never from the window.
+#[tauri::command]
+pub async fn send_block_action(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    call_id: String,
+    action: crate::blocks::BlockAction,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_block(s, conversation_id, message_id, &call_id, &action, sink)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn regenerate(
     state: AppStateRef<'_>,
     conversation_id: Id,
+    model: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> IpcResult<TurnStarted> {
     let sink = channel_sink(on_event);
-    blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
+    blocking(&state, move |s| {
+        chat::regenerate(s, conversation_id, model.as_deref(), sink)
+    })
+    .await
+}
+
+/// Edits a sent message and answers it again (ADR-0007 Amendment A).
+#[tauri::command]
+pub async fn edit_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    text: String,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if text.len() > 200_000 {
+        return Err(IpcError::invalid("Message is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::edit(s, conversation_id, message_id, text, sink)
+    })
+    .await
+}
+
+/// Shows another version of a message, with its answers.
+#[tauri::command]
+pub async fn choose_version(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        chat::choose_version(s, conversation_id, message_id)
+    })
+    .await
+}
+
+/// What a chat shows about message versions: on or off, the devices to update first, and
+/// the forks made on two devices at the same time.
+#[tauri::command]
+pub async fn chat_versions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<crate::node_sync::ChatVersions> {
+    blocking(&state, move |s| {
+        crate::node_sync::chat_versions(&*s.db()?, conversation_id)
+            .map_err(|e| IpcError::new("storage", e))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<bool> {
     Ok(chat::stop(&state, conversation_id))
+}
+
+/// Stop everything (#1252): ends every answer and background job and pauses the jobs. The
+/// summary says what was stopped and what wasn't.
+#[tauri::command]
+pub async fn stop_everything(state: AppStateRef<'_>) -> IpcResult<crate::stop_everything::Summary> {
+    crate::stop_everything::run(state.inner()).await
+}
+
+/// The page's subscription to the menu's **Stop everything** (macOS): each message is a
+/// request to run it. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn stop_everything_watch(
+    requests: State<'_, crate::menu::StopRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// The page's subscription to the menu's **Close Window** (macOS, ⌘W): each message asks what
+/// ⌘W does now. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn close_window_watch(
+    requests: State<'_, crate::menu::CloseRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// Closes the window the page is in: what ⌘W does when no artifact tab has the focus.
+#[tauri::command]
+pub async fn close_window(window: tauri::WebviewWindow) -> IpcResult<()> {
+    window.close().map_err(|e| {
+        tracing::warn!("closing the window failed: {e}");
+        IpcError::new("window", "Couldn't close the window.")
+    })
+}
+
+/// What Stop everything would stop now, for its button.
+#[tauri::command]
+pub async fn stop_everything_running(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::stop_everything::Running> {
+    Ok(crate::stop_everything::running(&state))
 }
 
 #[tauri::command]
@@ -440,15 +1006,15 @@ pub(crate) fn catalog(s: &AppState) -> IpcResult<ModelCatalog> {
     catalog_with(s, &settings, &check)
 }
 
-/// The first suitable model fills an empty slot, once (#219): Chat gets the only usable chat
-/// model, Project search the only local embedding model (or the one the user accepted in the
-/// offer). With several, the slot stays empty and its task asks for a choice. Saves and
-/// returns the settings when they changed.
+/// The first suitable model fills an empty Chat slot, once (#219): the only usable chat model.
+/// With several, the slot stays empty and the chat asks for a choice. Saves and returns the
+/// settings when they changed.
 pub(crate) fn fill_empty_slots(
     s: &AppState,
-    mut settings: Settings,
+    settings: Settings,
     check: &KeyCheck,
 ) -> IpcResult<Settings> {
+    let mut settings = follow_renamed_models(s, settings)?;
     let models = models::catalog(&s.models, s.keys.description, check, &settings).models;
     let chat = crate::settings::only_one(
         models
@@ -457,22 +1023,83 @@ pub(crate) fn fill_empty_slots(
             .map(|m| m.model_ref.clone())
             .collect(),
     );
-    let mut changed = settings.fill_slot("chat", chat);
-    changed |= crate::knowledge::fill_embed_slot(s, &mut settings)?;
-    if changed {
+    if settings.fill_slot("chat", chat) {
         s.save_settings(&settings)?;
     }
     Ok(settings)
 }
 
+/// A found file that is now the catalogue model it matches (#1641) has that model's id. A model chosen under the
+/// id an earlier version listed it by (the Chat slot's, or a chat's) is that model now: the slots and the chats
+/// move to the new id, so nothing is left pointing at a model that isn't in the list. Saves the settings when a
+/// slot changed.
+pub(crate) fn follow_renamed_models(s: &AppState, mut settings: Settings) -> IpcResult<Settings> {
+    let renamed = s
+        .models
+        .local
+        .as_ref()
+        .map(|l| l.renamed_ids())
+        .unwrap_or_default();
+    if renamed.is_empty() {
+        return Ok(settings);
+    }
+    // The saved settings are read again, so a change made since `settings` was read isn't saved over.
+    let mut saved = s.settings()?;
+    if apply_renamed_models(&*s.db()?, &mut saved, &renamed)? {
+        s.save_settings(&saved)?;
+    }
+    apply_renamed_models(&*s.db()?, &mut settings, &renamed)?;
+    Ok(settings)
+}
+
+/// `model` under its current id: a local model an earlier version listed under another id (see
+/// [`follow_renamed_models`]) is the model that id became.
+pub(crate) fn follow_renamed_ref(
+    s: &AppState,
+    model: dn_core::model::ModelRef,
+) -> dn_core::model::ModelRef {
+    use dn_core::model::ModelRef;
+    let ModelRef::Local { model_id } = &model else {
+        return model;
+    };
+    let current = s.models.local.as_ref().and_then(|l| {
+        l.renamed_ids()
+            .into_iter()
+            .find_map(|(old, new)| (old == *model_id).then_some(new))
+    });
+    match current {
+        Some(model_id) => ModelRef::Local { model_id },
+        None => model,
+    }
+}
+
+/// Moves the slots in `settings` and the chats from each old model id to its new one (ids without `local:`).
+/// Returns whether a slot changed (the settings then need saving).
+fn apply_renamed_models(
+    conn: &rusqlite::Connection,
+    settings: &mut Settings,
+    renamed: &[(String, String)],
+) -> IpcResult<bool> {
+    let mut changed = false;
+    for (old, new) in renamed {
+        let (old, new) = (format!("local:{old}"), format!("local:{new}"));
+        for slot in settings.slots.values_mut().filter(|m| **m == old) {
+            *slot = new.clone();
+            changed = true;
+        }
+        store::rename_conversation_model(conn, &old, &new)?;
+    }
+    Ok(changed)
+}
+
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
     let settings = fill_empty_slots(s, settings.clone(), check)?;
     let mut c = models::catalog(&s.models, s.keys.description, check, &settings);
-    let resolved = s.agent.resolve_model(&settings, &s.models, check).ok();
-    c.chat_model_tools = resolved
-        .as_ref()
-        .is_some_and(|m| s.models.supports_tools(m));
-    c.chat_model = resolved.map(|m| m.to_string());
+    c.chat_model = s
+        .agent
+        .resolve_model(&settings, &s.models, check)
+        .ok()
+        .map(|m| m.to_string());
     Ok(c)
 }
 
@@ -496,6 +1123,8 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Ok(c) => c,
         Err(_) => Arc::new(KeyCheck::checking()),
     };
+    first_listings(state.inner(), &check).await;
+    after_first_scan(state.inner()).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
@@ -510,7 +1139,37 @@ pub async fn check_keys(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
     })
     .await?;
     let check = crate::secrets::answer(pending).await;
+    first_listings(state.inner(), &check).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
+}
+
+/// Starts the first listing of each provider whose key is saved but that has no list yet (a
+/// key saved before lists came from the provider, or whose listing failed), at most once per
+/// launch, all providers at once. The catalog waits for them no longer than [`LIST_WAIT`]:
+/// a listing still running then finishes in the background, and the catalog says it's
+/// still listing until the next load.
+async fn first_listings(st: &Arc<AppState>, check: &KeyCheck) {
+    let running: Vec<_> = models::PROVIDERS
+        .iter()
+        .filter(|p| check.saved(p.id) && st.models.start_first_listing(p.id))
+        .map(|p| {
+            let st = Arc::clone(st);
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = list_provider_models(&st, p.id, false).await {
+                    tracing::warn!("listing {}'s models: {}", p.id, e.message);
+                }
+            })
+        })
+        .collect();
+    if running.is_empty() {
+        return;
+    }
+    let all = async {
+        for r in running {
+            let _ = r.await;
+        }
+    };
+    let _ = tokio::time::timeout(LIST_WAIT, all).await;
 }
 
 fn known_provider(provider_id: &str) -> IpcResult<()> {
@@ -532,13 +1191,17 @@ pub async fn set_provider_key(
             "Paste the key as one line without spaces.",
         ));
     }
+    let id = provider_id.clone();
     blocking(&state, move |s| {
-        region_given(&provider_id, &s.settings()?)?;
-        s.keys.set(&provider_id, &Secret::new(key))?;
-        s.models.invalidate(&provider_id);
-        catalog(s)
+        region_given(&id, &s.settings()?)?;
+        s.keys.set(&id, &Secret::new(key))?;
+        s.models.invalidate(&id);
+        s.models.listing_started(&id);
+        Ok(())
     })
-    .await
+    .await?;
+    list_provider_models(state.inner(), &provider_id, true).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
@@ -591,6 +1254,123 @@ pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> 
         e => IpcError::new("provider_failed", e.to_string()),
     })?;
     Ok(list.len())
+}
+
+/// How long listing a provider's models may take before it counts as failed.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest listing error shown in a provider's row, in characters.
+const MAX_LISTING_ERROR: usize = 300;
+
+/// Lists `provider_id`'s chat models with the saved key and keeps them in settings. A
+/// failure is recorded for the Models screen (shown with a retry). After a refresh with the
+/// same key the last list stays; after a new key (`key_changed`) the old key's list is
+/// removed, since it belongs to the other key.
+async fn list_provider_models(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+) -> IpcResult<()> {
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    list_with(
+        st,
+        provider_id,
+        key_changed,
+        LISTING_WAIT,
+        move |key| async move {
+            dn_providers::build(dn_providers::ProviderConfig::new(&id, def.kind).with_key(key))?
+                .list_models()
+                .await
+        },
+    )
+    .await
+}
+
+/// [`list_provider_models`] with the listing call passed in (tests give it failures).
+async fn list_with<F, Fut>(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+    wait: std::time::Duration,
+    fetch: F,
+) -> IpcResult<()>
+where
+    F: FnOnce(Secret) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<dn_providers::ModelInfo>, dn_core::CoreError>>,
+{
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    let key = blocking_on(st, move |s| Ok(s.keys.get(&id)?)).await?;
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let listed = match tokio::time::timeout(wait, fetch(key)).await {
+        Err(_) => Err(format!("{} didn't answer in time.", def.name)),
+        // The user message only: the developer one can name hosts. Neither holds the key
+        // or a request body (`dn_providers::http`).
+        Ok(Err(dn_core::CoreError::ModelUnavailable { user_message, .. })) => Err(user_message),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(list)) => Ok(dn_providers::listing::chat_models(def.kind, list)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()),
+    };
+    let id = provider_id.to_string();
+    let name = def.name;
+    blocking_on(st, move |s| {
+        match listed {
+            Ok(ids) => {
+                let mut settings = s.settings()?;
+                settings.provider_models.insert(id.clone(), ids);
+                s.save_settings(&settings)?;
+                s.models.set_listing_error(&id, None);
+            }
+            Err(e) => {
+                if key_changed {
+                    let mut settings = s.settings()?;
+                    if settings.provider_models.remove(&id).is_some() {
+                        s.save_settings(&settings)?;
+                    }
+                }
+                s.models.set_listing_error(
+                    &id,
+                    Some(shown_error(&format!("Couldn't list {name}'s models: {e}"))),
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `e` fit for a row: control characters become spaces and it's cut to
+/// [`MAX_LISTING_ERROR`] characters.
+fn shown_error(e: &str) -> String {
+    let clean: String = e
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= MAX_LISTING_ERROR {
+        return clean;
+    }
+    let mut cut: String = clean.chars().take(MAX_LISTING_ERROR - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Lists a provider's models again (Settings › Models "Refresh", and the retry after a
+/// failure).
+#[tauri::command]
+pub async fn refresh_provider_models(
+    state: AppStateRef<'_>,
+    provider_id: String,
+) -> IpcResult<ModelCatalog> {
+    known_provider(&provider_id)?;
+    list_provider_models(state.inner(), &provider_id, false).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Removes the key from the key store at once. It is held in memory for
@@ -690,6 +1470,10 @@ pub struct ActivityView {
     pub keep_full_text: bool,
     /// Calls since Almend started that couldn't be listed.
     pub unrecorded: u64,
+    /// Calls whose outcome is unknown, waiting for the person's answer.
+    pub waiting: u32,
+    /// Counts of everything the filter matches, not only the rows shown.
+    pub summary: crate::activity_export::Summary,
 }
 
 #[derive(Serialize)]
@@ -698,59 +1482,206 @@ pub struct ActivityRow {
     pub entry: dn_tools::activity::Entry,
     /// The chat's title when the caller was a chat that still exists.
     pub chat_title: Option<String>,
+    /// The caller was an incognito chat: its rows go when the chat is left, and an export
+    /// never carries them.
+    pub incognito: bool,
 }
 
 fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
     crate::agent::model_error(dn_core::CoreError::from(e))
 }
 
-const ACTIVITY_PAGE: usize = 50;
+/// The latest calls shown on screen; the rest is in the exported file.
+const ACTIVITY_PAGE: usize = 10;
+
+/// `filter` with the chats whose title matches its search: the search also matches the
+/// title, which only the app knows.
+fn with_chat_ids(
+    s: &AppState,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<dn_tools::activity::Filter> {
+    filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+        Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+            .into_iter()
+            .filter(|c| !c.incognito && c.title.to_lowercase().contains(&t))
+            .map(|c| c.id.to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(filter)
+}
+
+/// What the store says about the chat a call came from.
+#[derive(Debug, PartialEq, Eq)]
+enum Caller {
+    /// Not a chat, or a chat that isn't incognito.
+    Open,
+    /// An incognito chat, also one in the trash waiting for its purge.
+    Incognito,
+    /// A chat with no row at all.
+    Gone,
+    /// The lookup failed.
+    Unreadable,
+}
+
+fn caller_of(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Caller {
+    // A chat turn always has a chat id (incognito ones too): a row with none came from a run
+    // with no chat, so it can't be an incognito chat's.
+    let dn_tools::activity::Who::Chat { id: Some(id) } = who else {
+        return Caller::Open;
+    };
+    let Ok(id) = serde_json::from_value::<Id>(serde_json::Value::String(id.clone())) else {
+        return Caller::Unreadable;
+    };
+    match store::is_incognito_chat(db, id) {
+        Ok(true) => Caller::Incognito,
+        Ok(false) => Caller::Open,
+        Err(dn_store::StoreError::NotFound(_)) => Caller::Gone,
+        Err(_) => Caller::Unreadable,
+    }
+}
+
+/// For the list's label.
+fn chat_is_incognito(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    caller_of(db, who) == Caller::Incognito
+}
+
+/// An export carries a chat's call only when the chat is known not to be incognito. A chat
+/// with no row is an ordinary one that was purged (a tombstone says so) or an incognito chat
+/// whose purge didn't finish (it leaves no tombstone): only the first is exported. A lookup
+/// that fails keeps the row out.
+fn exportable(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> bool {
+    match caller_of(db, who) {
+        Caller::Open => true,
+        Caller::Gone => match who {
+            dn_tools::activity::Who::Chat { id: Some(id) } => {
+                store::is_purged(db, id).unwrap_or(false)
+            }
+            _ => false,
+        },
+        Caller::Incognito | Caller::Unreadable => false,
+    }
+}
+
+/// The rows as the window gets them: an incognito chat's title never leaves the backend.
+fn activity_rows(
+    db: &rusqlite::Connection,
+    entries: Vec<dn_tools::activity::Entry>,
+) -> Vec<ActivityRow> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let incognito = chat_is_incognito(db, &entry.who);
+            let chat_title = if incognito {
+                None
+            } else {
+                chat_title_of(db, &entry.who)
+            };
+            ActivityRow {
+                entry,
+                chat_title,
+                incognito,
+            }
+        })
+        .collect()
+}
+
+/// The exported file's text: one line per call, without an incognito chat's.
+fn export_text(db: &rusqlite::Connection, rows: &[dn_tools::activity::Entry]) -> String {
+    let mut text = String::new();
+    for e in rows.iter().filter(|e| exportable(db, &e.who)) {
+        text.push_str(&crate::activity_export::line(
+            e,
+            chat_title_of(db, &e.who).as_deref(),
+        ));
+        text.push('\n');
+    }
+    text
+}
+
+/// The chat's title when the caller was a chat that still exists.
+fn chat_title_of(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Option<String> {
+    match who {
+        dn_tools::activity::Who::Chat { id: Some(id) } => {
+            serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                .ok()
+                .and_then(|id| store::get_conversation(db, id).ok())
+                .map(|c| c.title)
+        }
+        _ => None,
+    }
+}
 
 #[tauri::command]
 pub async fn list_activity(
     state: AppStateRef<'_>,
-    mut filter: dn_tools::activity::Filter,
+    filter: dn_tools::activity::Filter,
 ) -> IpcResult<ActivityView> {
     blocking(&state, move |s| {
         let exec = tools_executor(s)?;
-        // The search also matches the chat's title, which only the app knows.
-        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
-            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
-                .into_iter()
-                .filter(|c| c.title.to_lowercase().contains(&t))
-                .map(|c| c.id.to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
+        let filter = with_chat_ids(s, filter)?;
+        let mut summary = crate::activity_export::Summary::default();
+        exec.activity_for_each(&filter, |e| summary.add(e))
+            .map_err(activity_error)?;
         let mut entries = exec
             .activity_list(&filter, ACTIVITY_PAGE + 1)
             .map_err(activity_error)?;
         let more = entries.len() > ACTIVITY_PAGE;
         entries.truncate(ACTIVITY_PAGE);
         let db = s.db()?;
-        let entries = entries
-            .into_iter()
-            .map(|entry| {
-                let chat_title = match &entry.who {
-                    dn_tools::activity::Who::Chat { id: Some(id) } => {
-                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
-                            .ok()
-                            .and_then(|id| store::get_conversation(&db, id).ok())
-                            .map(|c| c.title)
-                    }
-                    _ => None,
-                };
-                ActivityRow { entry, chat_title }
-            })
-            .collect();
+        let entries = activity_rows(&db, entries);
         Ok(ActivityView {
             entries,
             more,
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
+            waiting: exec.waiting_count().map_err(activity_error)?,
+            summary: summary.finish(),
         })
     })
     .await
+}
+
+/// "Export activity log": every call the filter matches, as a file the person places
+/// (JSON Lines). `None` when they cancelled.
+#[tauri::command]
+pub async fn export_activity(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+    filter: dn_tools::activity::Filter,
+) -> IpcResult<Option<String>> {
+    let text = blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        let filter = with_chat_ids(s, filter)?;
+        let mut rows = Vec::new();
+        exec.activity_for_each(&filter, |e| rows.push(e.clone()))
+            .map_err(activity_error)?;
+        let db = s.db()?;
+        let text = export_text(&db, &rows);
+        Ok(text)
+    })
+    .await?;
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export activity log",
+        "almend-activity.jsonl",
+        "JSON Lines",
+        &["jsonl"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
+        tracing::warn!("activity export: {e}");
+        IpcError::new(
+            "io",
+            "Couldn't save the file. Choose another place and try again.",
+        )
+    })?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
@@ -865,6 +1796,21 @@ pub async fn resolve_unknown_outcome(
     .await
 }
 
+/// "Change answer": the person takes back what they said about a call whose outcome was
+/// unknown, so it waits for an answer again. Nothing runs.
+#[tauri::command]
+pub async fn reopen_unknown_outcome(state: AppStateRef<'_>, key: String) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        let exec = s
+            .executor
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "Tools are not available."))?;
+        exec.reopen_unknown(&key).map_err(activity_error)?;
+        Ok(())
+    })
+    .await
+}
+
 // ---- artifacts (T-ART-06)
 
 #[tauri::command]
@@ -901,6 +1847,94 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// Saves the app's repair of a page as a new version, if the latest version is still
+/// `base_version` (see [`crate::artifacts::save_repair`]).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn save_artifact_repair(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    base_version: u32,
+    from: usize,
+    to: usize,
+    old_text: String,
+    new_text: String,
+    message_id: Option<Id>,
+) -> IpcResult<crate::artifacts::ArtifactView> {
+    if old_text.len() > 200_000 || new_text.len() > 200_000 {
+        return Err(IpcError::invalid("That text is too long to repair."));
+    }
+    blocking(&state, move |s| {
+        crate::artifacts::save_repair(
+            s,
+            conversation_id,
+            artifact_id,
+            base_version,
+            from,
+            to,
+            &old_text,
+            &new_text,
+            message_id,
+        )
+    })
+    .await
+}
+
+/// The Artifacts library page: every artifact of every chat, one filtered and sorted page at a
+/// time. The rows carry no contents and no markup.
+#[tauri::command]
+pub async fn list_all_artifacts(
+    state: AppStateRef<'_>,
+    query: Option<crate::artifact_library::LibraryQuery>,
+) -> IpcResult<crate::artifact_library::LibraryPage> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::artifact_library::page(&db, &query.unwrap_or_default())
+    })
+    .await
+}
+
+/// The person's own name for an artifact.
+#[tauri::command]
+pub async fn rename_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: String,
+) -> IpcResult<dn_artifacts::ArtifactSummary> {
+    blocking(&state, move |s| {
+        crate::artifacts::rename(s, conversation_id, artifact_id, &title)
+    })
+    .await
+}
+
+/// Deletes an artifact with Undo: hidden at once, gone for good at the next start.
+#[tauri::command]
+pub async fn delete_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::delete(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Undo for [`delete_artifact`].
+#[tauri::command]
+pub async fn restore_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::restore(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// An artifact's permissions, for the pane (ADR-0024 §4).
 #[tauri::command]
 pub async fn artifact_permissions(
@@ -925,6 +1959,48 @@ pub async fn artifact_set_grant(
 ) -> IpcResult<dn_artifacts::Grant> {
     blocking(&state, move |s| {
         crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// An artifact's allowed sites (ADR-0024 Amendment E).
+#[tauri::command]
+pub async fn artifact_sites(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<Vec<dn_artifacts::sites::AllowedSite>> {
+    blocking(&state, move |s| {
+        crate::artifacts::sites(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Adds a site, after the pane's second step (`understood`). Main webview only.
+#[tauri::command]
+pub async fn artifact_add_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    site: String,
+    understood: bool,
+) -> IpcResult<dn_artifacts::sites::AllowedSite> {
+    blocking(&state, move |s| {
+        crate::artifacts::add_site(s, conversation_id, artifact_id, &site, understood)
+    })
+    .await
+}
+
+/// Removes a site; it stops at once.
+#[tauri::command]
+pub async fn artifact_remove_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    host: String,
+) -> IpcResult<bool> {
+    blocking(&state, move |s| {
+        crate::artifacts::remove_site(s, conversation_id, artifact_id, &host)
     })
     .await
 }
@@ -985,6 +2061,58 @@ pub async fn watch_local_models(
     Ok(local(&state)?.watch_and_refresh(Arc::new(move |ev| {
         let _ = on_event.send(ev);
     })))
+}
+
+/// What this build knows about Almend's list of blocked models (#1248).
+#[tauri::command]
+pub async fn denylist_status(state: AppStateRef<'_>) -> IpcResult<crate::denylist::StatusView> {
+    Ok(local(&state)?
+        .denylist_status()
+        .view(&dn_models::denylist::today()))
+}
+
+/// The saved "Try this model" result for the model's current file (#1249), if any.
+#[tauri::command]
+pub async fn model_check_result(
+    state: AppStateRef<'_>,
+    model_id: String,
+) -> IpcResult<Option<crate::model_check::CheckResult>> {
+    let local = local(&state)?;
+    crate::model_check::result(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
+}
+
+/// Runs "Try this model" on a local model. Only when the person chose it; the events say how far
+/// it is and how it ended, and a stopped or failed run saves nothing.
+#[tauri::command]
+pub async fn model_check_start(
+    state: AppStateRef<'_>,
+    model_id: String,
+    on_event: Channel<crate::model_check::CheckEvent>,
+) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::start(&state, &local, &model_id, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await;
+    Ok(())
+}
+
+/// Stops the running check; nothing is saved.
+#[tauri::command]
+pub async fn model_check_stop() -> IpcResult<()> {
+    crate::model_check::stop();
+    Ok(())
+}
+
+/// Deletes the saved result of the model's current file.
+#[tauri::command]
+pub async fn model_check_delete(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::delete(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
 }
 
 /// Starts or resumes a catalogue download (resumable, SHA-256 verified).
@@ -1057,6 +2185,14 @@ pub(crate) fn begin_local_removal(s: &AppState, model_id: &str) -> IpcResult<u64
     })();
     match cleared {
         Ok(cleared) => {
+            // Someone who removes the search model has chosen not to have it: the Getting ready
+            // screen doesn't download it again on the next start (#1667).
+            if model_id == crate::knowledge::DEFAULT_EMBED_MODEL
+                && let Err(e) = crate::knowledge::skip_setup(s)
+            {
+                local.undo_remove(model_id);
+                return Err(IpcError::new("knowledge", e));
+            }
             s.remember_local_removal(model_id, cleared);
             Ok(token)
         }
@@ -1729,6 +2865,194 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    fn entry_of(who: dn_tools::activity::Who, title: &str) -> dn_tools::activity::Entry {
+        dn_tools::activity::Entry {
+            id: 1,
+            at_ms: 1_767_225_600_000,
+            source: "local".into(),
+            capability_id: "mcp.s.t".into(),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: "Read".into(),
+            who,
+            approval: None,
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: Some("{}".into()),
+            fingerprint: None,
+            output: None,
+            output_fingerprint: None,
+            via_device: None,
+            settle_key: None,
+            confirmed: false,
+            answered_at_ms: None,
+            origins: Default::default(),
+        }
+    }
+
+    fn chat_who(id: impl ToString) -> dn_tools::activity::Who {
+        dn_tools::activity::Who::Chat {
+            id: Some(id.to_string()),
+        }
+    }
+
+    #[test]
+    fn an_export_keeps_out_incognito_chats_trashed_ones_and_unfinished_purges() {
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        let open = store::create_conversation_with(c, "open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "hidden", None, true).unwrap();
+        let trashed = store::create_conversation_with(c, "trashed", None, true).unwrap();
+        store::delete_conversation(c, trashed.id).unwrap();
+        assert!(exportable(c, &chat_who(open.id)));
+        assert!(!exportable(c, &chat_who(hidden.id)));
+        assert!(chat_is_incognito(c, &chat_who(hidden.id)));
+        // In the trash and waiting for its purge: still incognito.
+        assert!(!exportable(c, &chat_who(trashed.id)));
+        assert!(chat_is_incognito(c, &chat_who(trashed.id)));
+        // No row and no tombstone: an incognito purge that didn't finish. Kept out, not labelled.
+        let unfinished = Id::new();
+        assert!(!exportable(c, &chat_who(unfinished)));
+        assert!(!chat_is_incognito(c, &chat_who(unfinished)));
+        // An ordinary chat that was purged leaves a tombstone: its rows may be exported.
+        let purged = store::create_conversation_with(c, "purged", None, false).unwrap();
+        store::delete_conversation(c, purged.id).unwrap();
+        store::purge_deleted(c, i64::MAX).unwrap();
+        assert!(exportable(c, &chat_who(purged.id)));
+        // A run with no chat has nothing to hide.
+        assert!(exportable(c, &dn_tools::activity::Who::Chat { id: None }));
+        // A lookup that fails keeps the row out (and isn't labelled).
+        c.execute_batch("ALTER TABLE store_conversations RENAME TO store_conversations_x")
+            .unwrap();
+        assert_eq!(caller_of(c, &chat_who(open.id)), Caller::Unreadable);
+        assert!(!exportable(c, &chat_who(open.id)));
+        assert!(!chat_is_incognito(c, &chat_who(open.id)));
+    }
+
+    #[test]
+    fn the_exported_text_has_no_incognito_call_and_the_list_never_gets_its_chat_title() {
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        let open = store::create_conversation_with(c, "Tax return", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "Secret plan", None, true).unwrap();
+        let rows = vec![
+            entry_of(chat_who(open.id), "open-call"),
+            entry_of(chat_who(hidden.id), "hidden-call"),
+        ];
+        let text = export_text(c, &rows);
+        assert!(text.contains("open-call") && text.contains("Tax return"));
+        assert!(!text.contains("hidden-call") && !text.contains("Secret plan"));
+        assert_eq!(text.lines().count(), 1);
+        let shown = activity_rows(c, rows);
+        assert_eq!(shown[0].chat_title.as_deref(), Some("Tax return"));
+        assert!(!shown[0].incognito);
+        assert!(shown[1].incognito);
+        assert_eq!(shown[1].chat_title, None);
+    }
+
+    #[test]
+    fn the_export_has_no_result_for_a_service_with_a_data_rule_and_no_incognito_row_at_all() {
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        use dn_tools::activity::{self, Filter, NewEntry, Outcome};
+        let st = AppState::in_memory().unwrap();
+        let c = &*st.db().unwrap();
+        activity::set_keep_full_text(c, true).unwrap();
+        let open = store::create_conversation_with(c, "Open", None, false).unwrap();
+        let hidden = store::create_conversation_with(c, "Hidden", None, true).unwrap();
+        let new = |who, title: &str, origins| NewEntry {
+            capability_id: "mcp.s.t".into(),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: Some(dn_core::capability::RiskTier::Read),
+            who,
+            approval: None,
+            outcome: Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({}),
+            origins,
+            via_device: None,
+            ledger_key: None,
+            output: Some(serde_json::json!("the result text")),
+        };
+        let ruled = Origins::one(
+            OriginId::new("mcp:gmail").unwrap(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 5,
+            },
+        );
+        activity::record(
+            c,
+            &new(chat_who(open.id), "plain", Origins::new()),
+            10,
+            None,
+        )
+        .unwrap();
+        activity::record(c, &new(chat_who(open.id), "ruled", ruled), 11, None).unwrap();
+        activity::record(
+            c,
+            &new(chat_who(hidden.id), "hidden", Origins::new()),
+            12,
+            None,
+        )
+        .unwrap();
+        let rows = activity::list(c, &Filter::default(), 10).unwrap();
+        let text = export_text(c, &rows);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "the incognito call is not in the file");
+        for l in &lines {
+            match l["tool"].as_str().unwrap() {
+                "plain" => assert_eq!(l["output"], "\"the result text\""),
+                "ruled" => assert!(l["output"].is_null(), "a data rule keeps its content out"),
+                other => panic!("unexpected {other}"),
+            }
+        }
+        assert!(!text.contains("hidden"));
+    }
+
+    #[test]
+    fn each_way_an_unload_can_fail_has_a_code_and_a_plain_message() {
+        use crate::local::UnloadError;
+        let e = unload_error(UnloadError::Busy {
+            name: "Qwen".into(),
+        });
+        assert_eq!(e.code, "busy");
+        assert!(e.message.contains("Qwen") && e.message.contains("Stop the answer"));
+        let e = unload_error(UnloadError::Loading);
+        assert_eq!(e.code, "loading");
+        assert_eq!(
+            e.message,
+            "A model is loading or unloading. Try again in a moment."
+        );
+        let e = unload_error(UnloadError::NotLoaded);
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            ("not_loaded", "That model isn't loaded.")
+        );
+    }
+
+    #[test]
+    fn the_title_search_matches_ordinary_chats_and_never_an_incognito_ones() {
+        let st = AppState::in_memory().unwrap();
+        let (open, hidden) = {
+            let c = &*st.db().unwrap();
+            (
+                store::create_conversation_with(c, "Budget plan", None, false).unwrap(),
+                store::create_conversation_with(c, "Budget secret", None, true).unwrap(),
+            )
+        };
+        let filter = dn_tools::activity::Filter {
+            text: Some("budget".into()),
+            ..Default::default()
+        };
+        let out = with_chat_ids(&st, filter).unwrap();
+        assert_eq!(out.chat_ids, vec![open.id.to_string()]);
+        assert!(!out.chat_ids.contains(&hidden.id.to_string()));
+    }
+
     #[test]
     fn a_gemini_key_needs_a_region_first() {
         use crate::settings::Settings;
@@ -1746,10 +3070,139 @@ mod tests {
     use super::*;
     use dn_core::Id;
 
+    fn listed_state(list: &[&str]) -> Arc<AppState> {
+        let st = Arc::new(AppState::in_memory().unwrap());
+        st.keys.set("openai", &Secret::new("x")).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings.provider_models.insert(
+            "openai".into(),
+            list.iter().map(|m| m.to_string()).collect(),
+        );
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    fn info(id: &str) -> dn_providers::ModelInfo {
+        dn_providers::ModelInfo {
+            id: id.into(),
+            display_name: None,
+            context_window: None,
+            methods: vec![],
+            tool_calls: None,
+            embedding: None,
+            runs_remotely: None,
+            thinking_levels: vec![],
+        }
+    }
+
+    fn rejected(user: &str) -> dn_core::CoreError {
+        dn_core::CoreError::ModelUnavailable {
+            user_message: user.into(),
+            developer_message: "openai: HTTP 401, request req_1".into(),
+            recovery: vec![],
+        }
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+    fn row_error(st: &AppState) -> Option<String> {
+        let c = catalog(st).unwrap();
+        c.providers
+            .into_iter()
+            .find(|p| p.id == "openai")
+            .unwrap()
+            .models_error
+    }
+
+    /// A refresh that fails (401, network, timeout) shows why in the row and keeps the
+    /// list, which belongs to the same key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_refresh_shows_why_and_keeps_the_same_keys_list() {
+        let cases: Vec<(dn_core::CoreError, &str)> = vec![
+            (
+                rejected("The API key for openai was rejected. Add a valid key."),
+                "Couldn't list OpenAI's models: The API key for openai was rejected. Add a valid key.",
+            ),
+            (
+                rejected("Couldn't reach openai. Check your connection or the endpoint URL."),
+                "Couldn't list OpenAI's models: Couldn't reach openai. Check your connection or the endpoint URL.",
+            ),
+        ];
+        for (err, shown) in cases {
+            let st = listed_state(&["gpt-5.2"]);
+            list_with(&st, "openai", false, WAIT, |_| async { Err(err) })
+                .await
+                .unwrap();
+            assert_eq!(row_error(&st).as_deref(), Some(shown));
+            assert_eq!(
+                st.settings().unwrap().provider_models["openai"],
+                ["gpt-5.2"]
+            );
+        }
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", false, WAIT, |_| std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(
+            row_error(&st).as_deref(),
+            Some("Couldn't list OpenAI's models: OpenAI didn't answer in time.")
+        );
+        // A later success clears the error and replaces the list.
+        list_with(&st, "openai", false, WAIT, |_| async {
+            Ok(vec![info("gpt-6"), info("whisper-1")])
+        })
+        .await
+        .unwrap();
+        assert_eq!(row_error(&st), None);
+        assert_eq!(st.settings().unwrap().provider_models["openai"], ["gpt-6"]);
+    }
+
+    /// A new key that fails to list doesn't leave the old key's models selectable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_key_that_fails_to_list_removes_the_old_keys_list() {
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", true, WAIT, |_| async {
+            Err(rejected(
+                "The API key for openai was rejected. Add a valid key.",
+            ))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !st.settings()
+                .unwrap()
+                .provider_models
+                .contains_key("openai")
+        );
+        let c = catalog(&st).unwrap();
+        assert!(
+            !c.models
+                .iter()
+                .any(|m| m.model_ref == "byok:openai:gpt-5.2")
+        );
+        assert!(row_error(&st).is_some());
+    }
+
+    /// A long or multi-line error from a provider is cut to fit its row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listing_error_is_bounded() {
+        let st = listed_state(&[]);
+        let long = format!("bad\nline {}", "x".repeat(1000));
+        list_with(&st, "openai", false, WAIT, |_| async move {
+            Err(rejected(&long))
+        })
+        .await
+        .unwrap();
+        let e = row_error(&st).unwrap();
+        assert_eq!(e.chars().count(), MAX_LISTING_ERROR);
+        assert!(e.ends_with('…') && !e.contains('\n'));
+    }
+
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {
             recommended: None,
             effective_context: None,
+            sampling: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "o/r".into(),
@@ -1820,9 +3273,70 @@ mod tests {
         assert_eq!(chat(&st), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Removing the search model is a choice: the Getting ready screen doesn't bring it back.
+    #[test]
+    fn removing_the_search_model_counts_as_skipping_its_download() {
+        let dir = std::env::temp_dir().join(format!("dn-cmd-remove-embed-{}", Id::new()));
+        let catalog = dn_models::Catalog::builtin();
+        let e = catalog.get(crate::knowledge::DEFAULT_EMBED_MODEL).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join(&e.file)).unwrap();
+        f.set_len(e.size).unwrap();
+        std::fs::write(dir.join(format!("{}.sha256", e.file)), &e.sha256).unwrap();
+        let mut local = crate::local::LocalModels::new(
+            dir.clone(),
+            catalog,
+            dn_models::Machine::cpu_only(16 << 30),
+        );
+        local.set_owns_dir(true);
+        let mut s = AppState::in_memory().unwrap();
+        s.models.local = Some(Arc::new(local));
+        assert!(!crate::knowledge::status(&s).unwrap().setup, "it is there");
+        begin_local_removal(&s, crate::knowledge::DEFAULT_EMBED_MODEL).unwrap();
+        let status = crate::knowledge::status(&s).unwrap();
+        assert!(!status.setup, "no screen, no download on the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1664: a file in the Hugging Face cache that is one of Almend's models got that model's id, so what an
+    /// earlier version saved under the old id (the Chat slot, a chat's model) was left pointing at nothing.
+    #[test]
+    fn a_model_chosen_under_its_old_id_follows_it_to_the_new_one() {
+        let st = AppState::in_memory().unwrap();
+        let old = "hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M";
+        let new = "qwen3-30b-a3b-q4_k_m";
+        let conn = st.db().unwrap();
+        let mine = store::create_conversation(&conn, "mine").unwrap();
+        let other = store::create_conversation(&conn, "other").unwrap();
+        store::set_conversation_model(&conn, mine.id, &format!("local:{old}")).unwrap();
+        store::set_conversation_model(&conn, other.id, "byok:anthropic:claude-haiku-5-5").unwrap();
+        let mut settings = Settings::default();
+        settings.slots.insert("chat".into(), format!("local:{old}"));
+        settings
+            .slots
+            .insert("fast".into(), "local:something-else".into());
+
+        let renamed = [(old.to_string(), new.to_string())];
+        assert!(apply_renamed_models(&conn, &mut settings, &renamed).unwrap());
+
+        assert_eq!(settings.slots["chat"], format!("local:{new}"));
+        assert_eq!(settings.slots["fast"], "local:something-else");
+        let model = |id| store::get_conversation(&conn, id).unwrap().model;
+        assert_eq!(
+            model(mine.id).as_deref(),
+            Some(format!("local:{new}").as_str())
+        );
+        assert_eq!(
+            model(other.id).as_deref(),
+            Some("byok:anthropic:claude-haiku-5-5")
+        );
+        // Nothing left to move: the settings aren't saved again.
+        assert!(!apply_renamed_models(&conn, &mut settings, &renamed).unwrap());
+    }
 }
 
-// Settings › Node (ADR-0014): see crate::node.
+// Settings › Devices (ADR-0014): see crate::node.
 
 /// The paired Node's status and devices, asked now; `paired: null` when none.
 #[tauri::command]
@@ -1867,6 +3381,39 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
     crate::node::unpair(state.inner()).await
 }
 
+/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
+/// minutes (ADR-0014 §2).
+#[tauri::command]
+pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
+    crate::node_pair::start(state.inner()).await
+}
+
+/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
+#[tauri::command]
+pub async fn node_pair_progress(
+    state: AppStateRef<'_>,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::progress(state.inner()).await
+}
+
+/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
+/// `numbers` are the ones the dialog was showing.
+#[tauri::command]
+pub async fn node_pair_answer(
+    state: AppStateRef<'_>,
+    accepted: bool,
+    attempt: String,
+    numbers: String,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
+}
+
+/// Closing the dialog: the code stops working.
+#[tauri::command]
+pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
+    crate::node_pair::cancel(state.inner()).await
+}
+
 /// "Sync now": a sync round at once (and sync starts again after it stopped).
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -1897,7 +3444,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// Makes this computer the Node, if the licence file's text is an Almend Pro or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(

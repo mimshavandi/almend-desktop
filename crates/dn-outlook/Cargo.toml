@@ -11,7 +11,7 @@ description = "Outlook mail and calendar through Microsoft Graph, read only, as 
 [dependencies]
 dn-core.workspace = true
 dn-agent.workspace = true
-dn-tools = { path = "../dn-tools", version = "0.1.0" }
+dn-tools = { path = "../dn-tools", version = "0.2.0" }
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

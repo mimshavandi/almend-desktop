@@ -21,6 +21,15 @@ fn rows(ex: &dn_tools::Executor, db: &Db) -> Vec<activity::Entry> {
     activity::list(&db.lock().unwrap(), &Filter::default(), 100).unwrap()
 }
 
+/// How many rows the activity table holds (read without the ledger, which these tests break).
+fn stored(ex: &dn_tools::Executor, db: &Db) -> i64 {
+    assert!(ex.flush_activity(std::time::Duration::from_secs(10)));
+    db.lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+        .unwrap()
+}
+
 async fn fixture() -> (
     Arc<dn_tools::Executor>,
     tokio::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
@@ -300,7 +309,7 @@ async fn delete_all_removes_the_ledger_key_even_when_the_ledger_delete_fails() {
         .execute("DROP TABLE tool_ledger_runs", [])
         .unwrap();
     assert!(ex.forget_all().is_err());
-    assert!(rows(&ex, &db).is_empty());
+    assert_eq!(stored(&ex, &db), 0);
     assert!(
         dn_tools::SecretStore::get(&*keys, "ledger.arguments_key")
             .unwrap()
@@ -346,7 +355,7 @@ async fn a_chat_loses_its_activity_rows_even_when_the_ledger_delete_fails() {
         .unwrap();
     let err = ex.forget_conversation("conv-1").unwrap_err();
     assert!(err.to_string().to_lowercase().contains("ledger"), "{err}");
-    assert!(rows(&ex, &db).is_empty());
+    assert_eq!(stored(&ex, &db), 0);
 }
 
 #[tokio::test]
@@ -469,4 +478,57 @@ async fn after_delete_activity_the_next_call_uses_a_new_key_not_the_one_kept_in_
     assert_ne!(new_key, old_key);
     // Same arguments, new key: the earlier fingerprint can't be matched.
     assert_ne!(rows(&ex, &db)[0].fingerprint.clone().unwrap(), old_fp);
+}
+
+fn echo(text: &str) -> dn_core::chat::ToolCall {
+    call("e", "mcp.fixture.echo", serde_json::json!({ "text": text }))
+}
+
+#[tokio::test]
+async fn a_calls_result_is_listed_only_with_full_text_on_and_never_for_an_incognito_chat() {
+    let (ex, _rx, db) = fixture().await;
+    let run = dn_core::Id::new();
+    // Off: nothing kept.
+    ex.execute(&ctx_in("c", run), &echo("one")).await.unwrap();
+    assert_eq!(rows(&ex, &db)[0].output, None);
+    // On: the result is kept.
+    activity::set_keep_full_text(&db.lock().unwrap(), true).unwrap();
+    ex.execute(&ctx_in("c", run), &echo("two")).await.unwrap();
+    assert!(rows(&ex, &db)[0].output.as_deref().unwrap().contains("two"));
+    // On, but an incognito chat: the row is listed, its result is not.
+    let mut incognito = ctx_in("c", run);
+    incognito.incognito = true;
+    ex.execute(&incognito, &echo("three")).await.unwrap();
+    let r = rows(&ex, &db);
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[0].output, None);
+    // Off again: every kept result goes.
+    activity::set_keep_full_text(&db.lock().unwrap(), false).unwrap();
+    assert!(rows(&ex, &db).iter().all(|e| e.output.is_none()));
+}
+
+#[tokio::test]
+async fn a_deleted_chat_and_delete_activity_take_the_kept_results_too() {
+    let (ex, _rx, db) = fixture().await;
+    activity::set_keep_full_text(&db.lock().unwrap(), true).unwrap();
+    let run = dn_core::Id::new();
+    for conv in ["conv-1", "conv-2"] {
+        ex.execute(&ctx_in(conv, run), &echo(conv)).await.unwrap();
+    }
+    assert!(rows(&ex, &db).iter().all(|e| e.output.is_some()));
+    ex.forget_conversation("conv-1").unwrap();
+    let r = rows(&ex, &db);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].output.as_deref().unwrap().contains("conv-2"));
+    activity::delete_everything(&db.lock().unwrap()).unwrap();
+    let left: i64 = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM tool_activity WHERE result_text IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }

@@ -21,6 +21,7 @@ use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
 use dn_core::chat::{ChatRequest, FinishReason, StreamEvent, Usage};
+use dn_providers::Effort;
 use llama_cpp_2::LlamaStateSeqFlags;
 use llama_cpp_2::SeqState;
 use llama_cpp_2::context::LlamaContext;
@@ -34,7 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 pub(super) enum Job {
     Chat {
         req: Box<ChatRequest>,
-        thinking: bool,
+        effort: Effort,
         tx: mpsc::Sender<Item>,
         permit: OwnedSemaphorePermit,
     },
@@ -108,13 +109,13 @@ impl<'m> Worker<'m> {
         match job {
             Job::Chat {
                 req,
-                thinking,
+                effort,
                 tx,
                 permit,
             } => {
                 let _active = super::ActiveGuard::new();
                 let _permit = permit;
-                let r = self.guarded(|w| w.chat(&req, thinking, &tx));
+                let r = self.guarded(|w| w.chat(&req, effort, &tx));
                 if let Err(e) = r {
                     let _ = tx.blocking_send(Err(e.into()));
                 }
@@ -311,9 +312,9 @@ impl<'m> Worker<'m> {
         Ok(keep)
     }
 
-    fn chat(&mut self, req: &ChatRequest, thinking: bool, tx: &mpsc::Sender<Item>) -> Result<()> {
+    fn chat(&mut self, req: &ChatRequest, effort: Effort, tx: &mpsc::Sender<Item>) -> Result<()> {
         let l = self.l;
-        let (tokens, in_think) = request_tokens(l, req, thinking)?;
+        let (tokens, in_think) = request_tokens(l, req, effort)?;
         let vocab = l.model.vocab();
         let n_prompt = tokens.len();
         if n_prompt as u32 >= l.n_ctx {
@@ -328,13 +329,18 @@ impl<'m> Worker<'m> {
         let live = self.live()?;
         let n_batch = l.opts.n_batch.max(1) as usize;
         let mut batch = LlamaBatch::new(n_batch, 1);
+        let read_start = Instant::now();
         if !decode_from(live, &tokens, cached, n_batch, &mut batch, &|| {
             tx.is_closed()
         })? {
             return Ok(());
         }
+        // decode() may return before the GPU finishes; wait so the timing is real.
+        live.ctx.synchronize();
+        let prompt_ms = read_start.elapsed().as_millis() as u32;
+        let write_start = Instant::now();
 
-        let mut sampler = sampler(l, req)?;
+        let mut sampler = sampler(l, req, effort)?;
         let mut out = Emitter {
             tx,
             vocab: &vocab,
@@ -350,11 +356,13 @@ impl<'m> Worker<'m> {
             },
             utf8: Utf8Buf::default(),
             generated: 0,
+            reasoning: 0,
             max_new,
         };
         let mut usage = Usage {
             input_tokens: n_prompt as u32,
             cached_input_tokens: cached as u32,
+            prompt_ms,
             ..Usage::default()
         };
         let finish = match l.draft.as_ref() {
@@ -390,10 +398,16 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
+        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        if let Some(why) = out.parser.refused() {
+            return Err(InferenceError::Runtime(why.into()));
+        }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
         }
         usage.output_tokens = out.generated as u32;
+        usage.reasoning_tokens = out.reasoning as u32;
+        usage.gen_ms = write_start.elapsed().as_millis() as u32;
         send(
             tx,
             StreamEvent::Done {
@@ -520,6 +534,14 @@ enum Reader {
 impl Reader {
     /// Ordinary text. (Tags are read from it for the tag format; harmony never reads structure
     /// from text.)
+    /// Whether the reader is inside the model's reasoning, by its own state.
+    fn reasoning(&self) -> bool {
+        match self {
+            Self::Tags(t) => t.reasoning(),
+            Self::Harmony(h) => h.reasoning(),
+        }
+    }
+
     fn text(&mut self, s: &str) -> Vec<StreamEvent> {
         match self {
             Self::Tags(t) => t.push(s),
@@ -531,6 +553,14 @@ impl Reader {
         match self {
             Self::Tags(t) => t.finish(),
             Self::Harmony(h) => h.finish(),
+        }
+    }
+
+    /// A tool call that did not run (see [`TagParser::refused`]); harmony reads none from text.
+    fn refused(&self) -> Option<&'static str> {
+        match self {
+            Self::Tags(t) => t.refused(),
+            Self::Harmony(_) => None,
         }
     }
 
@@ -551,6 +581,8 @@ struct Emitter<'a, 'v> {
     parser: Reader,
     utf8: Utf8Buf,
     generated: usize,
+    /// Of `generated`, the tokens written while the model was reasoning.
+    reasoning: usize,
     max_new: usize,
 }
 
@@ -621,6 +653,7 @@ impl Emitter<'_, '_> {
                 return Flow::Stop(FinishReason::Stop);
             }
             self.generated += 1;
+            self.reasoning += usize::from(self.parser.reasoning());
             return if self.generated >= self.max_new {
                 Flow::Stop(FinishReason::Length)
             } else {
@@ -641,7 +674,12 @@ impl Emitter<'_, '_> {
             if matches!(&self.parser, Reader::Harmony(h) if h.stopped()) {
                 return Flow::Stop(FinishReason::Stop);
             }
+            // A call that can't run: stop writing; the turn fails with the reason.
+            if self.parser.refused().is_some() {
+                return Flow::Stop(FinishReason::Stop);
+            }
         }
+        self.reasoning += usize::from(self.parser.reasoning());
         if self.generated >= self.max_new {
             Flow::Stop(FinishReason::Length)
         } else {

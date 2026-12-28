@@ -3,7 +3,7 @@
 **Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
 
 ## Context
-Users bring their own model: local or BYOK. Goal: run **bigger models on small laptops**. Demios Edge already proved llama.cpp on Apple Silicon, but only on macOS and without streaming or tool calls. FreeToken was evaluated: strong MoE-offload technique, but Linux+NVIDIA+CUDA 13 only, Python runtime, 4 months old.
+Users bring their own model: local or BYOK. Goal: run **bigger models on small laptops**. Almend Edge already proved llama.cpp on Apple Silicon, but only on macOS and without streaming or tool calls. FreeToken was evaluated: strong MoE-offload technique, but Linux+NVIDIA+CUDA 13 only, Python runtime, 4 months old.
 
 ## Decision
 A single `InferenceBackend` trait in `dn-inference`:
@@ -22,7 +22,7 @@ Backends, in order:
 3. **`openai_compat`** — any external server: Ollama, LM Studio, vLLM, **FreeToken** (for users with NVIDIA GPUs and huge MoE models), a team inference box.
 4. Remote BYOK providers live in `dn-providers` behind the same `ChatRequest`/`TokenStream` types.
 
-**"Bigger models on small laptops"** is delivered by: GGUF K/IQ quants; mmap loading; **MoE expert offload to CPU RAM** (keep attention + shared layers on GPU — the FreeToken idea, available in llama.cpp); KV-cache quantisation (q8/q4); context sizing from the fit estimator; speculative decoding with a small draft model (Demios Edge already pairs drafts); idle unload. The fit estimator (ported from `ModelFootprintEstimator.swift`) recommends quant + context + offload per machine.
+**"Bigger models on small laptops"** is delivered by: GGUF K/IQ quants; mmap loading; **MoE expert offload to CPU RAM** (keep attention + shared layers on GPU — the FreeToken idea, available in llama.cpp); KV-cache quantisation (q8/q4); context sizing from the fit estimator; speculative decoding with a small draft model (Almend Edge already pairs drafts); idle unload. The fit estimator (ported from `ModelFootprintEstimator.swift`) recommends quant + context + offload per machine.
 
 ## Options considered
 
@@ -69,3 +69,12 @@ Accepted by the lead under the owner's delegation (the owner asked for it after 
 - It carries on as `AgentEvent::ToolCallProgress` (`dn-agent`) and `ChatEvent::ToolCallProgress` (the app's event to the UI). The run meter ignores it, so it doesn't count as a first token. It is not stored, logged or sent to a provider.
 - Not changed: model loading and prompt processing still send nothing; token usage still arrives only with `Done`.
 - Other readers (the tag reader for other local models, and the providers' adapters) don't send it yet; each can, under this amendment, when it has the same silence.
+
+## Amendment C (2026-12-27): how long a local model read and wrote
+
+Accepted by the project's maintainers for the Performance tab (#1694).
+
+- `Usage` (`dn-core`) gains `prompt_ms` and `gen_ms`: milliseconds the model spent reading the part of the prompt it did not already have cached, and writing the answer (reasoning included). Both are `#[serde(default)]`, so older stored values still read, and a run's `Usage::add` sums them.
+- Only the llama.cpp backend fills them, with a monotonic clock around its own prompt decode and generation loop. A provider's adapter leaves them 0, and 0 means "not reported", not "instant".
+- Speeds are derived by the reader: written tokens per second is `output_tokens / (gen_ms / 1000)`; read tokens per second is `(input_tokens - cached_input_tokens) / (prompt_ms / 1000)`. With speculative decoding the written speed counts accepted tokens, as `output_tokens` does.
+- Numbers only: no text, no model name, nothing that identifies a person. Runs do not store them yet; a run's `wall_ms` still is the stored time.

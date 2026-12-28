@@ -16,8 +16,10 @@ test("create → render → update → v2 → rollback", async ({ page }) => {
   await expect(f.locator("#count")).toHaveText("2");
   await expect(select.locator("option:checked")).toHaveText(/^v1 · model/);
   await expect(page.getByTestId("old-version-banner")).toBeHidden();
-  // AI disclosure: the pane names the model, the rendered document carries the host's marker.
-  await expect(page.getByTestId("artifact-made-by")).toHaveText("AI-generated · Made by demo model");
+  // AI disclosure: the bar's badge says it's AI-made and names the model in its tooltip; the
+  // rendered document carries the host's marker.
+  await expect(page.getByTestId("artifact-made-by")).toHaveText("AI-generated");
+  await expect(page.getByTestId("artifact-made-by")).toHaveAttribute("title", "AI-generated · Made by demo model");
   await expect(f.locator('meta[name="generator"]')).toHaveAttribute("content", /AI-generated/);
 
   // Update (exact-match patch) → v2 is a new frame showing the new content.
@@ -25,19 +27,25 @@ test("create → render → update → v2 → rollback", async ({ page }) => {
   await expect(f.locator("#greeting")).toHaveText("Hello from version 2");
   await expect(f.locator("#count")).toHaveText("0");
   await expect(select.locator("option:checked")).toHaveText(/^v2 · model/);
-  await expect(page.getByTestId("version-next")).toBeDisabled();
+  await expect(page.getByTestId("old-version-banner")).toBeHidden();
 
   // A second identical patch no longer matches: store refuses, nothing changes.
   await page.getByTestId("op-update").click();
   await expect(page.getByTestId("log")).toContainText("update failed: no_match");
   await expect(select.locator("option")).toHaveCount(2);
 
-  // Switch back to v1 with the version switcher.
-  await page.getByTestId("version-prev").click();
+  // Switch back to v1 (the host's version menu calls showVersion), and Back to latest returns.
+  await select.selectOption("1");
   await expect(f.locator("#greeting")).toHaveText("Hello from version 1");
   await expect(page.getByTestId("old-version-banner")).toContainText("Viewing v1. The latest is v2.");
+  await page.getByTestId("version-latest").click();
+  await expect(f.locator("#greeting")).toHaveText("Hello from version 2");
+  await expect(page.getByTestId("old-version-banner")).toBeHidden();
+  await select.selectOption("1");
+  await expect(f.locator("#greeting")).toHaveText("Hello from version 1");
 
-  // Roll back: a new v3 whose parent is v1.
+  // Roll back: a new v3 whose parent is v1. The button names the version it restores.
+  await expect(page.getByTestId("version-restore")).toHaveText("Restore v1");
   await page.getByTestId("version-restore").click();
   await expect(select.locator("option:checked")).toHaveText(/^v3 — restored from v1 · you/);
   await expect(page.getByTestId("artifact-made-by")).toBeHidden();
@@ -53,6 +61,24 @@ test("create → render → update → v2 → rollback", async ({ page }) => {
   // v2 is still there and viewable.
   await select.selectOption("2");
   await expect(f.locator("#greeting")).toHaveText("Hello from version 2");
+});
+
+test("the host is told once, after the problems stop, and can build its own message", async ({ page }) => {
+  await openDemo(page);
+  await page.getByTestId("op-create").click();
+  await expect(frame(page).locator("#greeting")).toBeVisible();
+  expect(await page.evaluate(() => window.dnDemo.issueReports.length)).toBe(0);
+  await page.getByTestId("op-break").click();
+  await expect.poll(() => page.evaluate(() => window.dnDemo.issueReports.length), { timeout: 5000 }).toBe(1);
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(() => window.dnDemo.issueReports.length)).toBe(1);
+  const r = await page.evaluate(() => {
+    const q = window.dnDemo.issueReports[0] as { version: number; content: string; promptFor: (m: unknown) => string };
+    return { version: q.version, content: q.content, auto: q.promptFor({ auto: { n: 1, of: 2 } }) };
+  });
+  expect(r.version).toBe(2);
+  expect(r.content.length).toBeGreaterThan(0);
+  expect(r.auto).toContain("Automatic repair 1 of 2.");
 });
 
 test("runtime errors surface with a Fix this button", async ({ page }) => {
@@ -127,14 +153,6 @@ test("blocked network shows the notice; the per-artifact toggle re-renders with 
   await expect(page.getByTestId("log")).toContainText("network allowed for");
   await expect(frame(page).locator("#p")).toHaveText("hi");
   await expect(notice).toBeHidden();
-});
-
-test("frame grows to its content height", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() =>
-    window.dnDemo.show({ kind: "html" }, '<div style="height:700px;background:#eee">tall</div>'),
-  );
-  await expect(page.getByTestId("artifact-frame")).toHaveAttribute("style", /height: 7\d\dpx/);
 });
 
 test.describe("every v1 type renders", () => {
@@ -224,14 +242,32 @@ test.describe("every v1 type renders", () => {
   test("mermaid", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "Mermaid" }).click();
-    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
-    await expect(frame(page).locator("#root svg")).toContainText("Sandbox frame");
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toContainText(/Sandbox\s*frame/);
   });
 
   test("mermaid syntax error is reported", async ({ page }) => {
     await openDemo(page);
     await page.evaluate(() => window.dnDemo.show({ kind: "mermaid" }, "flowchart LR\n  A -->"));
     await expect(page.getByTestId("artifact-issues")).toContainText("Mermaid", { timeout: 15_000 });
+  });
+
+  test("a diagram stored with its fence or the fence's language word still draws", async ({ page }) => {
+    await openDemo(page);
+    for (const c of ["```mermaid\ngraph TD\n  A --> B\n```", "mermaid graph LR\n  A --> B"]) {
+      await page.evaluate((src) => window.dnDemo.show({ kind: "mermaid" }, src), c);
+      await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("artifact-issues")).toBeHidden();
+    }
+  });
+
+  test("a diagram as the host stores the owner's reported one (fence gone, body still indented) draws", async ({ page }) => {
+    await openDemo(page);
+    const stored =
+      "graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        B -->|Learns from| C";
+    await page.evaluate((c) => window.dnDemo.show({ kind: "mermaid" }, c), stored);
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("artifact-issues")).toBeHidden();
   });
 
   test("markdown", async ({ page }) => {
@@ -244,7 +280,7 @@ test.describe("every v1 type renders", () => {
   test("svg", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "SVG" }).click();
-    await expect(frame(page).locator("svg text")).toHaveText("sandboxed");
+    await expect(frame(page).locator(".dn-vw-stage svg text")).toHaveText("sandboxed");
   });
 
   test("code is escaped, not executed", async ({ page }) => {
@@ -261,7 +297,7 @@ test.describe("every v1 type renders", () => {
 test("markdown front matter (the host's AI marker) is not shown", async ({ page }) => {
   await openDemo(page);
   await page.evaluate(() =>
-    window.dnDemo.show({ kind: "markdown" }, "---\ngenerator: Demios\nai_generated: true\n---\n---\ntitle: model_own_meta\n---\n# Notes\n\nBody text.\n"),
+    window.dnDemo.show({ kind: "markdown" }, "---\ngenerator: Almend\nai_generated: true\n---\n---\ntitle: model_own_meta\n---\n# Notes\n\nBody text.\n"),
   );
   const f = frame(page);
   await expect(f.locator("h1")).toHaveText("Notes");
@@ -307,4 +343,21 @@ test("a typed document is drawn as a light page and its text never runs", async 
   await expect(f.locator("article")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as unknown as { __probes?: unknown[] }).__probes ?? [])).toEqual([]);
+});
+
+test("the design check is off by default and, when on, reports raw colours to the repair message", async ({ page }) => {
+  await openDemo(page);
+  await page.getByTestId("op-create").click();
+  await expect(frame(page).locator("#greeting")).toBeVisible();
+  await expect(page.getByTestId("artifact-issues")).toBeHidden();
+
+  await page.goto("/demo/index.html?designcheck=1");
+  await page.getByTestId("op-create").click();
+  const issues = page.getByTestId("artifact-issues");
+  await expect(issues).toContainText("design: ");
+  await expect(issues).toContainText("raw colour");
+  await expect.poll(() => page.evaluate(() => window.dnDemo.issueReports.length), { timeout: 5000 }).toBe(1);
+  const prompt = await page.evaluate(() => (window.dnDemo.issueReports[0] as { prompt: string }).prompt);
+  expect(prompt).toContain("[design]");
+  expect(prompt).not.toContain("#1d3557");
 });

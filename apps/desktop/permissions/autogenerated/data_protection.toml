@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-data-protection"
+description = "Enables the data_protection command without any pre-configured scope."
+commands.allow = ["data_protection"]
+
+[[permission]]
+identifier = "deny-data-protection"
+description = "Denies the data_protection command without any pre-configured scope."
+commands.deny = ["data_protection"]

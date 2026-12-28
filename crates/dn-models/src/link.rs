@@ -206,9 +206,11 @@ impl AddModelLink {
         // Fit: one header (the selected variant, else the smallest model), the rest scaled.
         let base = selected.or_else(|| variants.iter().position(|v| v.kind == VariantKind::Model));
         let mut fits = vec![None; variants.len()];
+        let mut n_params = None;
         match base {
             Some(b) => match hub.footprint(&info, &variants[b]).await {
                 Ok(fp) => {
+                    n_params = Some(fp.n_params).filter(|n| *n > 0);
                     for (i, v) in variants.iter().enumerate() {
                         if v.kind == VariantKind::Model {
                             fits[i] = Some(estimate_variant(&fp, &variants[b], v).fit(machine));
@@ -225,6 +227,7 @@ impl AddModelLink {
             variants,
             selected,
             fits,
+            n_params,
             warnings,
         })
     }
@@ -255,6 +258,8 @@ pub struct AddModelPlan {
     /// Fit on this machine per variant (same order; `None` for projectors or when the header
     /// couldn't be read). Exact for the variant whose header was read, else estimated.
     pub fits: Vec<Option<Estimated<FitReport>>>,
+    /// Parameters of the model, from the header that was read; `None` when none was.
+    pub n_params: Option<u64>,
     pub warnings: Vec<PlanWarning>,
 }
 

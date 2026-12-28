@@ -1,5 +1,5 @@
 //! Typed errors shared across crates. User-facing text and developer detail are kept apart
-//! (Demios `CapabilityError` / `ModelUnavailableError` envelopes).
+//! (the earlier codebase's `CapabilityError` / `ModelUnavailableError` envelopes).
 
 use crate::model::Capability;
 use serde::{Deserialize, Serialize};

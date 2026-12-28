@@ -9,7 +9,7 @@
 //   half-configured account never ships unsigned by accident.
 // - updater: all three required. A release without the updater key isn't built.
 // - Extra checks: APPLE_TEAM_ID (optional) must match the team in APPLE_SIGNING_IDENTITY;
-//   AZURE_SIGNING_ENDPOINT must be an https Azure code-signing endpoint.
+//   ES_USERNAME can't contain "|" (jsign joins the SSL.com user name and password with it).
 //
 // In GitHub Actions the result goes to $GITHUB_OUTPUT (`mode`, `suffix`); it is also printed.
 
@@ -25,14 +25,8 @@ export const REQUIRED = {
     "APPLE_API_KEY",
     "APPLE_API_ISSUER",
   ],
-  windows: [
-    "AZURE_CLIENT_ID",
-    "AZURE_TENANT_ID",
-    "AZURE_CLIENT_SECRET",
-    "AZURE_SIGNING_ENDPOINT",
-    "AZURE_SIGNING_ACCOUNT",
-    "AZURE_SIGNING_PROFILE",
-  ],
+  // SSL.com eSigner cloud signing, through jsign (scripts/release/sign-windows.mjs).
+  windows: ["ES_USERNAME", "ES_PASSWORD", "ES_CREDENTIAL_ID", "ES_TOTP_SECRET"],
   updater: ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "ALMEND_UPDATER_PUBKEY"],
 };
 
@@ -60,16 +54,8 @@ export function signingMode(platform, env) {
   if (platform === "macos" && !env.APPLE_SIGNING_IDENTITY.startsWith("Developer ID Application:")) {
     throw new Error("APPLE_SIGNING_IDENTITY must be a \"Developer ID Application: …\" identity for direct downloads");
   }
-  if (platform === "windows") {
-    let u;
-    try {
-      u = new URL(env.AZURE_SIGNING_ENDPOINT.trim());
-    } catch {
-      throw new Error("AZURE_SIGNING_ENDPOINT is not a URL");
-    }
-    if (u.protocol !== "https:" || !u.hostname.endsWith(".codesigning.azure.net")) {
-      throw new Error("AZURE_SIGNING_ENDPOINT must be https://<region>.codesigning.azure.net");
-    }
+  if (platform === "windows" && env.ES_USERNAME.includes("|")) {
+    throw new Error("ES_USERNAME can't contain \"|\" (jsign joins the user name and password with it)");
   }
   return { mode: "signed", suffix: "" };
 }

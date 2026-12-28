@@ -701,6 +701,7 @@ fn sources_of(conn: &Connection, row_id: &str) -> Result<Vec<Source>> {
                 conversation_id: r.get(2)?,
                 title: r.get(3)?,
                 at: r.get(4)?,
+                quote: None,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -831,6 +832,7 @@ fn settings_source(entity_id: &str) -> Source {
         conversation_id: None,
         title: "Settings".into(),
         at: now_ms(),
+        quote: None,
     }
 }
 
@@ -2538,6 +2540,7 @@ pub(crate) fn seed_sentinel(
         conversation_id: None,
         title: text.to_owned(),
         at,
+        quote: None,
     };
     person.origins = origins.clone();
     insert_entity(conn, &person)?;

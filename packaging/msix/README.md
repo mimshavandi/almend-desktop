@@ -1,6 +1,6 @@
 # Microsoft Store package (MSIX)
 
-How Demios Desktop is packaged for the Microsoft Store. There is no Partner Center account yet, so the identity values in [`identity.json`](identity.json) are **placeholders**. A package built with them installs for testing, but you can't upload it.
+How Almend Desktop is packaged for the Microsoft Store. There is no Partner Center account yet, so the identity values in [`identity.json`](identity.json) are **placeholders**. A package built with them installs for testing, but you can't upload it.
 
 | File | What it is |
 |---|---|
@@ -20,7 +20,7 @@ Tauri 2 builds MSI and NSIS installers, not MSIX. So the script uses the Windows
    - the `bundle.resources` from `tauri.conf.json` (the `skills/` folder), next to the exe, where Tauri looks for resources on Windows;
    - tile and logo images, drawn from `apps/desktop/icons/icon.png` at every size the Store asks for;
    - `AppxManifest.xml`.
-3. `makepri` indexes the image sizes, and `makeappx pack` makes `DemiosDesktop_<version>_x64.msix`.
+3. `makepri` indexes the image sizes, and `makeappx pack` makes `AlmendDesktop_<version>_x64.msix`.
 
 The package is **unsigned**. The Store signs the packages it publishes, so the Store path needs no code-signing certificate of our own.
 
@@ -113,14 +113,14 @@ In an elevated PowerShell:
 # The certificate's subject must equal the manifest's Publisher.
 $publisher = ([xml](Get-Content target\msix\layout\AppxManifest.xml)).Package.Identity.Publisher
 $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
-  -FriendlyName 'Demios MSIX dev' -CertStoreLocation Cert:\CurrentUser\My `
+  -FriendlyName 'Almend MSIX dev' -CertStoreLocation Cert:\CurrentUser\My `
   -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-Export-Certificate -Cert $cert -FilePath $env:TEMP\demios-msix-dev.cer
-Import-Certificate -FilePath $env:TEMP\demios-msix-dev.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Export-Certificate -Cert $cert -FilePath $env:TEMP\almend-msix-dev.cer
+Import-Certificate -FilePath $env:TEMP\almend-msix-dev.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 
-Copy-Item target\msix\DemiosDesktop_*_x64.msix $env:TEMP\demios-dev.msix
-& "${env:ProgramFiles(x86)}\Windows Kits\10\bin\<version>\x64\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint /s My $env:TEMP\demios-dev.msix
-Add-AppxPackage $env:TEMP\demios-dev.msix
+Copy-Item target\msix\AlmendDesktop_*_x64.msix $env:TEMP\almend-dev.msix
+& "${env:ProgramFiles(x86)}\Windows Kits\10\bin\<version>\x64\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint /s My $env:TEMP\almend-dev.msix
+Add-AppxPackage $env:TEMP\almend-dev.msix
 ```
 
 Then check, ideally on a clean Windows VM:
@@ -155,16 +155,18 @@ The app never runs `bash`, `reg` or `cdb` itself. Optional tests don't block cer
 
 ## What the owner has to do
 
-1. **Partner Center account.** Open a Microsoft Store developer account for DigiNote, Inc. (company account), and declare the DSA trader status (audit S-25).
-2. **Reserve the name.** Apps and games › New product › MSIX or PWA app › reserve "Demios Desktop", or the name you want listed.
+The Store work is on hold and no Partner Center identity is in use: every identity value in this folder is a placeholder, and they must be set from Partner Center when the Store work resumes.
+
+1. **Partner Center account.** Open a Microsoft Store developer account for the publisher, and declare the DSA trader status (audit S-25).
+2. **Reserve the name.** Apps and games › New product › MSIX or PWA app › reserve "Almend Desktop", or the name you want listed.
 3. **Copy the identity values** from the product's *Product management › Product identity* page:
 
    | Partner Center field | Manifest | Set it as |
    |---|---|---|
    | Package/Identity/Name | `Identity/@Name` | `MSIX_IDENTITY_NAME` |
    | Package/Identity/Publisher (`CN=…`) | `Identity/@Publisher` | `MSIX_PUBLISHER` |
-   | Package/Properties/PublisherDisplayName | `Properties/PublisherDisplayName` | `MSIX_PUBLISHER_DISPLAY_NAME` (default `DigiNote, Inc.`) |
-   | The reserved app name | `DisplayName` (package and tile) | `MSIX_DISPLAY_NAME` (default `Demios Desktop`) |
+   | Package/Properties/PublisherDisplayName | `Properties/PublisherDisplayName` | `MSIX_PUBLISHER_DISPLAY_NAME` (default `Mahdi Shavandi`) |
+   | The reserved app name | `DisplayName` (package and tile) | `MSIX_DISPLAY_NAME` (default `Almend Desktop`) |
 
    - These values identify the product but aren't secret.
    - Keep them out of the repo anyway, so a fork can't build a package that claims our identity. Set them as CI variables, or in the shell when building locally.

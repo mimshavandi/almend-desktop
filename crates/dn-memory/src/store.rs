@@ -178,6 +178,20 @@ pub struct Source {
     /// Shown in Why: the chat title, file name or sender.
     pub title: String,
     pub at: i64,
+    /// The checked words this source supports the memory with (ADR-0046 §4.1). Only on
+    /// the message the quote was found in; `None` on other sources and on rows made before
+    /// quotes were kept.
+    #[serde(default)]
+    pub quote: Option<Quote>,
+}
+
+/// A quote and where it was found: character offsets (Unicode scalar values) into the
+/// message's text as it was extracted, end exclusive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub text: String,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// One memory item.
@@ -205,6 +219,10 @@ pub struct Item {
     /// data. An edit keeps them; only deleting the item clears them.
     #[serde(default)]
     pub origins: Origins,
+    /// When the person last edited it. `None` if never, or if edited before this was kept
+    /// (then the `edit:` settings source's date is the first edit).
+    #[serde(default)]
+    pub edited_at: Option<i64>,
 }
 
 /// An earlier version of an item (Why › Earlier versions).
@@ -284,7 +302,7 @@ pub struct Deleted {
 
 const COLS: &str = "id, scope, kind, subject, text, status, trust, third_party, created_by, \
                     valid_from, valid_to, superseded_by, last_used_at, last_used_in, created_at, \
-                    updated_at, origins";
+                    updated_at, origins, edited_at";
 
 pub(crate) fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
     r.map_err(|e| {
@@ -314,6 +332,7 @@ fn item_from(row: &Row<'_>) -> rusqlite::Result<Item> {
             Origins::from_json(row.get::<_, Option<String>>(16)?.as_deref())
                 .map_err(|e| MemoryError::Invalid(e.to_string())),
         )?,
+        edited_at: row.get(17)?,
     })
 }
 
@@ -327,7 +346,7 @@ pub(crate) fn clean(field: &str, s: &str) -> Result<String> {
 
 fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
     conn.execute(
-        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
+        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
         params![
             it.id,
             it.scope.to_string(),
@@ -345,14 +364,26 @@ fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
             it.last_used_in,
             it.created_at,
             it.updated_at,
-            it.origins.to_json()
+            it.origins.to_json(),
+            it.edited_at
         ],
     )?;
     for s in sources {
         conn.execute(
-            "INSERT OR IGNORE INTO memory_sources (item_id, kind, ref_id, conversation_id, title, at) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![it.id, s.kind.as_str(), s.ref_id, s.conversation_id, s.title, s.at],
+            "INSERT OR IGNORE INTO memory_sources \
+             (item_id, kind, ref_id, conversation_id, title, at, quote, quote_start, quote_end) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                it.id,
+                s.kind.as_str(),
+                s.ref_id,
+                s.conversation_id,
+                s.title,
+                s.at,
+                s.quote.as_ref().map(|q| &q.text),
+                s.quote.as_ref().map(|q| q.start),
+                s.quote.as_ref().map(|q| q.end)
+            ],
         )?;
     }
     index(conn, it)?;
@@ -389,6 +420,7 @@ fn new_item(scope: Scope, kind: Kind, subject: String, text: String) -> Item {
         created_at: now,
         updated_at: now,
         origins: Origins::new(),
+        edited_at: None,
     }
 }
 
@@ -565,17 +597,23 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
         return Ok(None);
     };
     let mut st = conn.prepare(
-        "SELECT kind, ref_id, conversation_id, title, at FROM memory_sources WHERE item_id = ?1 \
-         ORDER BY at, ref_id",
+        "SELECT kind, ref_id, conversation_id, title, at, quote, quote_start, quote_end \
+         FROM memory_sources WHERE item_id = ?1 ORDER BY at, ref_id",
     )?;
     let sources = st
         .query_map([id], |r| {
+            // A quote missing its text or an offset is treated as none kept.
+            let quote = match (r.get(5)?, r.get(6)?, r.get(7)?) {
+                (Some(text), Some(start), Some(end)) => Some(Quote { text, start, end }),
+                _ => None,
+            };
             Ok(Source {
                 kind: conv(SourceKind::parse(&r.get::<_, String>(0)?))?,
                 ref_id: r.get(1)?,
                 conversation_id: r.get(2)?,
                 title: r.get(3)?,
                 at: r.get(4)?,
+                quote,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -803,7 +841,7 @@ pub fn edit(conn: &Connection, id: &str, e: Edit) -> Result<Item> {
     )?;
         conn.execute(
         "UPDATE memory_items SET text = ?2, kind = ?3, subject = ?4, scope = ?5, status = 'active', \
-         trust = 3, third_party = 0, valid_from = ?6, updated_at = ?6 WHERE id = ?1",
+         trust = 3, third_party = 0, valid_from = ?6, updated_at = ?6, edited_at = ?6 WHERE id = ?1",
         params![id, text, e.kind.as_str(), subject, e.scope.to_string(), now],
     )?;
         // Now the person's: kept when the chat it came from is deleted.
@@ -1138,7 +1176,7 @@ pub fn forget(conn: &Connection, what: Forget<'_>) -> Result<Vec<String>> {
     })
 }
 
-/// Every memory with its sources and earlier versions, for Export (`demios-memories.json`).
+/// Every memory with its sources and earlier versions, for Export (`almend-memories.json`).
 pub fn export(conn: &Connection) -> Result<serde_json::Value> {
     let ids: Vec<String> = conn
         .prepare("SELECT id FROM memory_items ORDER BY created_at, id")?
@@ -1149,7 +1187,7 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
         .map(|id| detail(conn, id)?.ok_or_else(|| MemoryError::NotFound(id.clone())))
         .collect::<Result<Vec<_>>>()?;
     let entities = crate::map::export_entities(conn)?;
-    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items, "entities": entities }))
+    Ok(serde_json::json!({ "format": "almend.memories.v1", "items": items, "entities": entities }))
 }
 
 // ---- an add-on's own memory (ADR-0013 §5, ADR-0020 R6)
@@ -1247,6 +1285,7 @@ pub fn addon_add(
                 conversation_id: Some(c.clone()),
                 title: String::new(),
                 at: it.created_at,
+                quote: None,
             })
             .collect();
         insert(conn, &it, &sources)?;
@@ -1409,6 +1448,7 @@ pub fn seed_sentinel_for_tests(
         conversation_id: None,
         title: text.to_owned(),
         at: it.created_at,
+        quote: None,
     };
     atomic(conn, || {
         insert(conn, &it, std::slice::from_ref(&source))?;
