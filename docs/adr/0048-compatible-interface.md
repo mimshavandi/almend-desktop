@@ -2,7 +2,7 @@
 
 **Status:** Proposed · **Date:** 2026-12-28 · **Extends:** [ADR-0030](0030-open-model-link-host.md) (a second way in, for programs that can't pair over OML), [ADR-0032](0032-inference-queue.md) (one more source of queued work) · **Related:** [ADR-0009](0009-security-baseline.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md) §4a, [ADR-0016](0016-almend-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0039](0039-curated-local-model-catalogue.md), [ADR-0042](0042-two-licences-one-repository.md), [ADR-0045](0045-shared-load.md) · **Issue:** #1799
 
-This is a design for the owner's review. Nothing is built, and no code changes with it. The screens in §8 go to the Design System before any code.
+This is a design for review. Nothing is built, and no code changes with it. The screens in §8 go to the Design System before any code.
 
 ## Context
 
@@ -10,7 +10,7 @@ Many programs already speak an OpenAI-compatible HTTP API, and some speak Ollama
 
 Almend already hosts Open Model Link (OML) for apps that pair over its transport (ADR-0030). Existing programs can't do that: they can't run iroh, and most can't be changed. The OML specification now has an optional **compatibility profile** for them ([spec/09-compatibility-profile.md](https://github.com/mimshavandi/open-model-link/blob/main/spec/09-compatibility-profile.md), proposed in open-model-link #55): a plain HTTP listener with per-program **client keys** that the user issues on the host, lists and revokes, and the same consent rules as an app's grant. This ADR decides how Almend implements it.
 
-What the owner already decided in #1799:
+What is already decided in #1799:
 
 - **Two kinds of things connect.** Devices running Almend itself (sync, data, the personal assistant) are the counted devices of the device group. **Connected things** (other apps, a TV, a smart-home box, a speaker, a car) only ask for inference, through OML, and never count toward the device limit.
 - **On the same computer,** any app can connect, without limits, so developers can build and test.
@@ -37,7 +37,7 @@ As for paired apps (ADR-0030 §2):
 - **Their own store.** Client grants live in `dn-oml`'s tables (prefix `oml_client_`), with only a hash of each key. They are not part of the device group: no group key, no sync, no Relay mailbox, nothing in the membership chain.
 - **Nothing from the person's data.** A connected thing's requests reach only `dn-inference` through the queue (and the voice engines later). They never reach `dn-agent`, `dn-memory`, `dn-knowledge`, `dn-tools`, `dn-connect`, `dn-sync`, chats or connected-service data. `dn-oml`'s boundary test already enforces this for the crate.
 - **Content is not kept** beyond OML §6.5. The activity view keeps metadata only: when, which model, how much, the outcome.
-- **Not counted as devices.** Connected things never count toward the device limit (owner, #1799).
+- **Not counted as devices.** Connected things never count toward the device limit (#1799).
 
 ### 3. One engine, one queue
 
@@ -48,7 +48,7 @@ As for paired apps (ADR-0030 §2):
 ### 4. Where it runs
 
 - **On the Node,** for both scopes, so connected things keep working while the desktop app is closed. A Node's keys work only while its licence is valid (§7).
-- **On this computer (loopback):** whether a desktop that isn't the Node also offers the loopback scope is open (**Q2**). The owner's "any app on the same computer can connect" reads naturally as every computer that runs Almend.
+- **On this computer (loopback):** whether a desktop that isn't the Node also offers the loopback scope is open (**Q2**). #1799's "any app on the same computer can connect" reads naturally as every computer that runs Almend.
 - **One listener per computer.** A desktop that holds the Node role runs the Node's.
 - **Moving the Node** (ADR-0025 §4): client keys are not part of the device group (§2), so they don't move. Connected things must pair again with the new Node, and the move screen lists them.
 - **"Delete all"** (ADR-0014 §8) deletes every client key and grant on that runtime.
@@ -77,7 +77,7 @@ Following OML §9.4.2:
 
 - **Where the code lives** (ADR-0042 §2–3). The profile's protocol code (the listener, client grants, key store, pairing with a code, the OpenAI and Ollama mapping) goes in `dn-oml`, the free crate of the OML host itself (ADR-0030), under the repository's free licence. It checks no licence. What a licence unlocks is decided in `commercial/`, behind the licence key, which tells `dn-oml` which scopes to serve.
 - **Which scopes need a licence is open (Q1).** The design works either way: the set of scopes the listener serves is one value, set from the licence check. If the home-network scope needs a licence and the loopback scope doesn't, the free build serves loopback and `commercial/` adds the home-network scope. If both need one, the free build serves neither. Nothing else changes.
-- **When the licence lapses** (owner, #1799), the licensed scopes **pause**: requests get `model_unavailable` with the reason `host_paused` and a `Retry-After`, and nothing is deleted. When the licence is valid again, they resume on their own, with the same keys.
+- **When the licence lapses** (#1799), the licensed scopes **pause**: requests get `model_unavailable` with the reason `host_paused` and a `Retry-After`, and nothing is deleted. When the licence is valid again, they resume on their own, with the same keys.
 - Plan names and prices are not part of this ADR, and never go into the OML specification.
 
 ### 8. How it shows
@@ -91,7 +91,7 @@ In **Settings › Devices**, a **Connected things** section, apart from the coun
 
 ### 9. Keyless access on this computer
 
-The owner wants any app on the same computer to connect for development. OML §9.5 allows **keyless loopback**: requests without a key, served under one shared client grant the person configures.
+#1799 asks that any app on the same computer can connect, for development. OML §9.5 allows **keyless loopback**: requests without a key, served under one shared client grant the person configures.
 
 - **Off until the person turns it on,** as its own switch, separate from turning on the listener: OML §9.5 requires this. The switch is one step on the Connected things screen, so a developer can turn it on at once.
 - **Recommended limits:** chat and embeddings with local models only (no cloud models, no audio or images), with the shared grant's limits low enough that one program can't crowd out the person's own chats (ADR-0032 tiers). The switch says that every program on this computer, including other users' programs, can then use it (**Q3**).
@@ -158,7 +158,7 @@ OML §9.8 holds the protocol's threat table; this adds what is specific to Almen
 - Settings › Devices gains Connected things. The device limit doesn't change.
 - The OML specification's compatibility profile must be merged (open-model-link #55) before this ADR is accepted, so that the code follows a written contract.
 
-## Questions for the owner
+## Open questions
 
 - **Q1. Licence by scope.** Which scopes need a licence: home network only, or both? The design works either way (§7). *No recommendation: this is a product decision that is already open.*
 - **Q2. Loopback on every computer?** Does every computer running Almend offer the loopback scope, or only the Node? *Recommended: every computer*, which matches "any app on the same computer can connect".
@@ -173,7 +173,7 @@ OML §9.8 holds the protocol's threat table; this adds what is specific to Almen
 
 ## Action items
 
-1. Owner: Q1 to Q5.
+1. Decide Q1 to Q5.
 2. Merge the OML compatibility profile (open-model-link #55).
 3. Design System: the Connected things section, Add a connected thing, Add a program, and the paused state (§8).
 4. Phase 1 (§12), then phases 2 to 4, each with its own security review before release.
