@@ -58,8 +58,8 @@ As for paired apps (ADR-0030 §2):
 Following OML §9.4.2:
 
 1. The person opens **Settings › Devices › Connected things › Add a connected thing**. Only while that screen is open does Almend accept pairing requests (OML §9.4.2).
-2. The thing shows an 8-letter code (and, over HTTPS, a 6-digit check number).
-3. The person types the code in Almend. Almend shows the thing's declared name (unverified), its address on the network, the check number, and what it asked for; the person picks capabilities, models and limits, and approves.
+2. The thing shows an 8-letter code and a 6-digit check phrase. The phrase comes from Almend's certificate and a nonce each side commits to before seeing the other's, so no one in the middle can make the two match (OML §9.4.2).
+3. The person types the code in Almend. Almend shows the thing's declared name (unverified), its address on the network, its own check phrase, and what it asked for, and tells the person to refuse if the thing shows a different phrase or none; the person picks capabilities, models and limits, and approves.
 4. The thing collects its key once.
 
 **Add a program** (OML §9.4.1) is on the same screen, for programs that only take a key in their settings. Almend shows the key once with the base URL and a Copy button. Both kinds appear in one list (§8).
@@ -93,7 +93,9 @@ In **Settings › Devices**, a **Connected things** section, apart from the coun
 
 The owner wants any app on the same computer to connect for development. OML §9.5 allows **keyless loopback**: requests without a key, served under one shared client grant the person configures.
 
-- **Recommended:** on by default on the computer that runs it, limited to chat and embeddings with local models only (no cloud models, no audio or images), with the shared grant's limits low enough that one program can't crowd out the person's own chats (ADR-0032 tiers). The switch says that every program on this computer, including other users' programs, can use it, and lets the person turn it off (**Q3**).
+- **Off until the person turns it on,** as its own switch, separate from turning on the listener: OML §9.5 requires this. The switch is one step on the Connected things screen, so a developer can turn it on at once.
+- **Recommended limits:** chat and embeddings with local models only (no cloud models, no audio or images), with the shared grant's limits low enough that one program can't crowd out the person's own chats (ADR-0032 tiers). The switch says that every program on this computer, including other users' programs, can then use it (**Q3**).
+- Programs that need a placeholder key (for example `ollama`) work as keyless while the switch is on; a real client key is always checked as that key (OML §9.5).
 - Keyless requests share no caches, can't end the shared grant, and never apply on the home network (OML §9.5).
 - A request with a key is always checked as that key.
 
@@ -160,7 +162,7 @@ OML §9.8 holds the protocol's threat table; this adds what is specific to Almen
 
 - **Q1. Licence by scope.** Which scopes need a licence: home network only, or both? The design works either way (§7). *No recommendation: this is a product decision that is already open.*
 - **Q2. Loopback on every computer?** Does every computer running Almend offer the loopback scope, or only the Node? *Recommended: every computer*, which matches "any app on the same computer can connect".
-- **Q3. Keyless access on this computer by default?** *Recommended: on*, chat and embeddings with local models only and low limits, shown in Settings with a switch (§9).
+- **Q3. Offer keyless access on this computer at all?** OML requires it to stay off until the person turns it on. *Recommended: offer it*, as one switch, with chat and embeddings on local models only and low limits (§9). Without it, every program on the computer uses Add a program.
 - **Q4. Plain HTTP on the home network?** Offer it as a separate switch with a warning, or HTTPS only? *Recommended: offer it, off by default*, since many smart-home devices can't use a self-signed certificate.
 - **Q5. Ollama files: in place or copy?** *Recommended: copy with consent*, so that Ollama removing its file can't break an Almend model.
 
