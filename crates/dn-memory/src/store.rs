@@ -786,10 +786,15 @@ pub enum SourceCheck {
 }
 
 /// Checks a memory's sources against the messages as they are now. `message` gives a
-/// message's current text (empty when redacted), or `None` when it isn't stored any more; it
-/// reads another crate's tables, so the app passes it. A memory with a `settings` source
-/// (added, edited or kept by the person) is never flagged. The quoted source decides; a
-/// memory made before quotes were kept is gone only when every message it came from is.
+/// message's current text (empty when redacted), or `None` when it isn't shown any more
+/// (removed, or a version no longer shown); it reads another crate's tables, so the app passes
+/// it. A memory with a `settings` source (added, edited or kept by the person) is never
+/// flagged.
+///
+/// - **Quoted sources decide:** Found if any of them still has its words; else Changed if any
+///   message is still shown (edited, redacted); else Gone.
+/// - **Without a quote** (made before quotes were kept): Found if any message is still shown
+///   with text; Changed if the only ones left were redacted; Gone if none is shown.
 pub fn check_sources<E>(
     sources: &[Source],
     mut message: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
@@ -801,23 +806,35 @@ pub fn check_sources<E>(
         .iter()
         .filter(|s| s.kind == SourceKind::Message)
         .collect();
-    if let Some((s, q)) = messages
-        .iter()
-        .find_map(|s| s.quote.as_ref().map(|q| (s, q)))
-    {
-        return Ok(match message(&s.ref_id)? {
-            None => SourceCheck::Gone,
-            Some(text) if crate::extract::quote_found(&q.text, &text) => SourceCheck::Found,
-            Some(_) => SourceCheck::Changed,
-        });
+    if messages.is_empty() {
+        return Ok(SourceCheck::Found);
     }
-    for s in &messages {
-        if message(&s.ref_id)?.is_some() {
-            return Ok(SourceCheck::Found);
+    let quoted: Vec<(&Source, &Quote)> = messages
+        .iter()
+        .filter_map(|s| s.quote.as_ref().map(|q| (*s, q)))
+        .collect();
+    let mut shown = false;
+    if quoted.is_empty() {
+        for s in &messages {
+            match message(&s.ref_id)? {
+                Some(text) if !text.trim().is_empty() => return Ok(SourceCheck::Found),
+                Some(_) => shown = true,
+                None => {}
+            }
+        }
+    } else {
+        for (s, q) in quoted {
+            match message(&s.ref_id)? {
+                Some(text) if crate::extract::quote_found(&q.text, &text) => {
+                    return Ok(SourceCheck::Found);
+                }
+                Some(_) => shown = true,
+                None => {}
+            }
         }
     }
-    Ok(if messages.is_empty() {
-        SourceCheck::Found
+    Ok(if shown {
+        SourceCheck::Changed
     } else {
         SourceCheck::Gone
     })
@@ -825,8 +842,14 @@ pub fn check_sources<E>(
 
 /// Keep an active memory whose source changed or went (ADR-0046 §4.2): its quotes are
 /// cleared, since they no longer match a message, and it gets a `settings` source, so it is
-/// the person's from now on: never flagged again, and kept when its chat is deleted.
-pub fn keep_source(conn: &Connection, id: &str) -> Result<Item> {
+/// the person's from now on: never flagged again, and kept when its chat is deleted. Refused
+/// unless [`check_sources`] with `message` says Changed or Gone: a memory whose words are
+/// still there keeps its quotes.
+pub fn keep_source<E: std::fmt::Display>(
+    conn: &Connection,
+    id: &str,
+    message: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
+) -> Result<Item> {
     atomic(conn, || {
         let it = must(conn, id)?;
         if it.status != Status::Active {
@@ -834,6 +857,14 @@ pub fn keep_source(conn: &Connection, id: &str) -> Result<Item> {
                 "memory {id} is {}; only a kept memory's source can be kept",
                 it.status.as_str()
             )));
+        }
+        let sources = detail(conn, id)?.map(|d| d.sources).unwrap_or_default();
+        let check = check_sources(&sources, message)
+            .map_err(|e| MemoryError::Invalid(format!("couldn't check its source: {e}")))?;
+        if check == SourceCheck::Found {
+            return Err(MemoryError::Invalid(
+                "the words this memory came from are still there; there's nothing to keep".into(),
+            ));
         }
         let now = now_ms();
         conn.execute(

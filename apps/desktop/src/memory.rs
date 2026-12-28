@@ -114,35 +114,60 @@ fn kept_source(s: &Source) -> bool {
     s.kind == SourceKind::Settings && s.ref_id.starts_with("kept:")
 }
 
-/// A message's text as the source check reads it: `None` when it isn't stored any more (or
-/// the id isn't a stored message's), empty when it was redacted (ADR-0022).
-pub(crate) fn message_now(
-    conn: &rusqlite::Connection,
-    ref_id: &str,
-) -> Result<Option<String>, dn_store::StoreError> {
-    let Ok(id) = serde_json::from_value::<dn_core::Id>(serde_json::Value::String(ref_id.into()))
-    else {
-        return Ok(None);
-    };
-    match dn_store::chat::get_message(conn, id) {
-        Ok(m) if m.redacted => Ok(Some(String::new())),
-        Ok(m) => Ok(Some(m.text())),
-        Err(dn_store::StoreError::NotFound(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
+/// The messages the source check reads (ADR-0046 §4.2), as the chat shows them now. Each chat's
+/// shown branch is read once and kept, so checking many memories in one go (a profile build)
+/// reads each chat once.
+pub(crate) struct Messages<'a> {
+    conn: &'a rusqlite::Connection,
+    shown: HashMap<Id, std::collections::HashSet<Id>>,
 }
 
-/// The source check of one memory (ADR-0046 §4.2), against the chat as it is now.
-pub(crate) fn source_check(
-    conn: &rusqlite::Connection,
-    sources: &[Source],
-) -> Result<mem::SourceCheck, dn_store::StoreError> {
-    mem::check_sources(sources, |r| message_now(conn, r))
+impl<'a> Messages<'a> {
+    pub(crate) fn new(conn: &'a rusqlite::Connection) -> Self {
+        Self {
+            conn,
+            shown: HashMap::new(),
+        }
+    }
+
+    /// A message's text: `None` when it isn't shown any more (removed, a version an edit or
+    /// Retry hid, or the id isn't a stored message's), empty when it was redacted (ADR-0022).
+    pub(crate) fn now(&mut self, ref_id: &str) -> Result<Option<String>, dn_store::StoreError> {
+        let Ok(id) = serde_json::from_value::<Id>(serde_json::Value::String(ref_id.into())) else {
+            return Ok(None);
+        };
+        let m = match dn_store::chat::get_message(self.conn, id) {
+            Ok(m) => m,
+            Err(dn_store::StoreError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let shown = match self.shown.entry(m.conversation_id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                dn_store::chat::list_messages(self.conn, m.conversation_id)?
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect(),
+            ),
+        };
+        if !shown.contains(&id) {
+            return Ok(None);
+        }
+        Ok(Some(if m.redacted { String::new() } else { m.text() }))
+    }
+
+    /// The source check of one memory, by its sources.
+    pub(crate) fn check(
+        &mut self,
+        sources: &[Source],
+    ) -> Result<mem::SourceCheck, dn_store::StoreError> {
+        mem::check_sources(sources, |r| self.now(r))
+    }
 }
 
 fn source_view(conn: &rusqlite::Connection, s: &Source) -> IpcResult<SourceView> {
     let message = s.kind == SourceKind::Message;
-    let gone = message && message_now(conn, &s.ref_id)?.is_none();
+    let gone = message && Messages::new(conn).now(&s.ref_id)?.is_none();
     Ok(SourceView {
         kind: s.kind,
         title: s.title.clone(),
@@ -301,7 +326,7 @@ fn view(
         .edited_at
         .or_else(|| sources.iter().find(|s| edit_source(s)).map(|s| s.at));
     let kept_at = sources.iter().find(|s| kept_source(s)).map(|s| s.at);
-    let source_check = source_check(conn, &sources)?;
+    let source_check = Messages::new(conn).check(&sources)?;
     Ok(MemoryView {
         id: it.id.clone(),
         text: it.text.clone(),
@@ -508,7 +533,8 @@ pub fn keep(state: &AppState, id: &str) -> IpcResult<MemoryView> {
 pub fn keep_source(state: &AppState, id: &str) -> IpcResult<MemoryView> {
     let db = state.db()?;
     own(&db, id)?;
-    let it = mem::keep_source(&db, id)?;
+    let mut messages = Messages::new(&db);
+    let it = mem::keep_source(&db, id, |r| messages.now(r))?;
     view(&db, &page_scopes(&db)?, &it)
 }
 

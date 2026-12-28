@@ -21,7 +21,7 @@ Where Almend kept them, **Why** shows the words a memory came from, as you or so
 - **Edited** and a date: you changed it. The words it first came from are still shown.
 - **No quote kept**: the memory is older than quotes in Almend, so only the chat is known.
 - **Source changed**: the message is still there but no longer has those words, for example after you edited it.
-- **Source gone**: the message isn't in the chat any more, for example after Regenerate or an edit.
+- **Source gone**: the message isn't in the chat any more, for example after Regenerate or an edit. With versions, a hidden version counts as gone; switching back to it brings the memory back.
 - **Kept** and a date: its source changed or went, and you chose to keep it.
 - **From someone else**: it describes what someone else wrote.
 

@@ -168,6 +168,7 @@ fn frozen(
         return Ok(None);
     }
     let items: Vec<(String, String)> = serde_json::from_str(&items)?;
+    let mut messages = crate::memory::Messages::new(db);
     for (id, fp) in &items {
         match dn_memory::get(db, id)? {
             Some(i)
@@ -177,7 +178,7 @@ fn frozen(
                     && crate::origins::missing_consent(settings, &i.origins, locality)
                         .is_none()
                     && fingerprint(&i) == *fp
-                    && source_found(db, id)? => {}
+                    && source_found(db, &mut messages, id)? => {}
             _ => return Ok(None),
         }
     }
@@ -189,11 +190,15 @@ fn frozen(
 }
 
 /// Whether a memory's source check passes (ADR-0046 §4.2).
-fn source_found(db: &Connection, id: &str) -> Result<bool, Error> {
+fn source_found(
+    db: &Connection,
+    messages: &mut crate::memory::Messages<'_>,
+    id: &str,
+) -> Result<bool, Error> {
     let sources = dn_memory::detail(db, id)?
         .map(|d| d.sources)
         .unwrap_or_default();
-    Ok(crate::memory::source_check(db, &sources)? == dn_memory::SourceCheck::Found)
+    Ok(messages.check(&sources)? == dn_memory::SourceCheck::Found)
 }
 
 /// The profile's candidates in `scopes` whose source changed or went.
@@ -202,6 +207,7 @@ fn flagged(
     scopes: &[dn_memory::Scope],
 ) -> Result<std::collections::HashSet<String>, Error> {
     let mut out = std::collections::HashSet::new();
+    let mut messages = crate::memory::Messages::new(db);
     for scope in scopes {
         let items = dn_memory::list(
             db,
@@ -214,7 +220,7 @@ fn flagged(
         for i in items {
             if i.trust >= dn_memory::Trust::UserConfirmed
                 && !i.third_party
-                && !source_found(db, &i.id)?
+                && !source_found(db, &mut messages, &i.id)?
             {
                 out.insert(i.id);
             }
@@ -561,6 +567,18 @@ mod tests {
     ) -> (dn_memory::Item, dn_store::chat::StoredMessage) {
         let m = dn_store::chat::add_message(db, c.id, dn_store::chat::NewMessage::user_text(said))
             .unwrap();
+        (kept_from(db, c, &m, quote, text), m)
+    }
+
+    /// A kept memory whose quoted source is message `m` of chat `c`.
+    fn kept_from(
+        db: &Connection,
+        c: &dn_store::chat::Conversation,
+        m: &dn_store::chat::StoredMessage,
+        quote: &str,
+        text: &str,
+    ) -> dn_memory::Item {
+        let said = m.text();
         let start = said.find(quote).unwrap();
         let it = dn_memory::suggest(
             db,
@@ -588,7 +606,193 @@ mod tests {
         )
         .unwrap();
         dn_memory::keep(db, &it.id).unwrap();
-        (it, m)
+        it
+    }
+
+    fn has(db: &Connection, c: &dn_store::chat::Conversation, words: &str) -> bool {
+        turn(db, c, Locality::OnDevice).is_some_and(|p| p.text.contains(words))
+    }
+
+    fn answer(
+        db: &Connection,
+        c: &dn_store::chat::Conversation,
+        text: &str,
+    ) -> dn_store::chat::StoredMessage {
+        let a = dn_store::chat::add_message(
+            db,
+            c.id,
+            dn_store::chat::NewMessage::assistant_placeholder(None),
+        )
+        .unwrap();
+        dn_store::chat::finish_message(
+            db,
+            a.id,
+            dn_store::chat::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text { text: text.into() }],
+                tool_calls: vec![],
+                status: dn_store::chat::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        dn_store::chat::get_message(db, a.id).unwrap()
+    }
+
+    #[test]
+    fn with_versions_on_an_edit_hides_the_source_and_switching_back_shows_it() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        dn_store::chat::set_versions_on(&db, true).unwrap();
+        let (_, m) = from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        remember(&db, "Prefers short answers.");
+        assert!(has(&db, &c, "Lisbon"));
+        // Edit: the old message is kept as a version behind the arrows, but not shown.
+        let new = dn_store::chat::edit_message(
+            &db,
+            c.id,
+            m.id,
+            dn_store::chat::NewMessage::user_text("I live in Porto."),
+        )
+        .unwrap();
+        assert!(
+            !has(&db, &c, "Lisbon"),
+            "the frozen copy is built again without it"
+        );
+        // Switching back to the version that says it: found again.
+        dn_store::chat::choose_version(&db, c.id, m.id).unwrap();
+        forget_chat(&db, c.id).unwrap();
+        assert!(has(&db, &c, "Lisbon"));
+        // And away again: the frozen copy that held it goes.
+        dn_store::chat::choose_version(&db, c.id, new.id).unwrap();
+        assert!(!has(&db, &c, "Lisbon"));
+    }
+
+    #[test]
+    fn with_versions_on_retry_hides_the_answer_a_memory_came_from() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        dn_store::chat::set_versions_on(&db, true).unwrap();
+        dn_store::chat::add_message(
+            &db,
+            c.id,
+            dn_store::chat::NewMessage::user_text("Where do I live?"),
+        )
+        .unwrap();
+        let a = answer(&db, &c, "You live in Lisbon.");
+        kept_from(&db, &c, &a, "You live in Lisbon", "Lives in Lisbon.");
+        remember(&db, "Prefers short answers.");
+        assert!(has(&db, &c, "Lisbon"));
+        dn_store::chat::edit_message(
+            &db,
+            c.id,
+            a.id,
+            dn_store::chat::NewMessage::assistant_placeholder(None),
+        )
+        .unwrap();
+        assert!(!has(&db, &c, "Lisbon"));
+    }
+
+    #[test]
+    fn a_synced_delete_or_a_redacted_block_send_flags_the_memory() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        let (_, m) = from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        remember(&db, "Prefers short answers.");
+        assert!(has(&db, &c, "Lisbon"));
+        dn_store::sync_rows::delete_message(&db, &m.id.to_string()).unwrap();
+        assert!(!has(&db, &c, "Lisbon"));
+        // A message sent from an inline block, redacted later (the block_send trigger clears
+        // what was typed): Source changed.
+        let holder = answer(&db, &c, "Pick one.");
+        let sent = dn_store::block_send::add_message(
+            &db,
+            c.id,
+            dn_store::chat::NewMessage::user_text("I work in Porto."),
+            &dn_store::block_send::BlockSend {
+                holder_id: holder.id,
+                call_id: "call-1".into(),
+                handler: "send_message".into(),
+                written_by_model: vec![],
+                typed: vec![],
+                names: vec![],
+            },
+        )
+        .unwrap();
+        kept_from(&db, &c, &sent, "I work in Porto", "Works in Porto.");
+        forget_chat(&db, c.id).unwrap();
+        assert!(has(&db, &c, "Porto"));
+        db.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [sent.id.to_string()],
+        )
+        .unwrap();
+        assert!(!has(&db, &c, "Porto"));
+    }
+
+    #[test]
+    fn deleting_one_chat_keeps_a_memory_another_chat_still_supports() {
+        let (st, y) = setup();
+        let x = st.create_conversation().unwrap();
+        let db = st.db().unwrap();
+        let (it, _) = from_chat(
+            &db,
+            &x,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        let other = dn_store::chat::add_message(
+            &db,
+            y.id,
+            dn_store::chat::NewMessage::user_text("Lisbon is home."),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO memory_sources (item_id, kind, ref_id, conversation_id, title, at) VALUES (?1, 'message', ?2, ?3, 'y', 1)",
+            rusqlite::params![it.id, other.id.to_string(), y.id.to_string()],
+        )
+        .unwrap();
+        remember(&db, "Prefers short answers.");
+        let gone = forget_memory(&db, dn_memory::Forget::Conversation(&x.id.to_string())).unwrap();
+        assert!(gone.is_empty(), "it has another source");
+        // The quoted source went with its chat; the other message still holds it up.
+        assert!(has(&db, &y, "Lisbon"));
+    }
+
+    #[test]
+    fn keep_is_refused_while_the_words_are_still_there() {
+        let (st, c) = setup();
+        let (it, m) = {
+            let db = st.db().unwrap();
+            from_chat(
+                &db,
+                &c,
+                "I live in Lisbon.",
+                "I live in Lisbon",
+                "Lives in Lisbon.",
+            )
+        };
+        assert!(crate::memory::keep_source(&st, &it.id).is_err());
+        {
+            let db = st.db().unwrap();
+            dn_store::chat::truncate_from(&db, c.id, m.id).unwrap();
+        }
+        assert!(crate::memory::keep_source(&st, &it.id).is_ok());
     }
 
     #[test]
@@ -621,7 +825,8 @@ mod tests {
             dn_memory::Status::Active
         );
         // Kept: used again.
-        dn_memory::keep_source(&db, &it.id).unwrap();
+        let mut messages = crate::memory::Messages::new(&db);
+        dn_memory::keep_source(&db, &it.id, |r| messages.now(r)).unwrap();
         forget_chat(&db, c.id).unwrap();
         assert!(
             turn(&db, &c, Locality::OnDevice)
