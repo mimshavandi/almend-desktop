@@ -1,6 +1,6 @@
 # ADR-0041: The licence service: trials, purchases and renewals, with a short-lived issuing key
 
-**Status:** Accepted (2026-12-24; tidied for this repository 2026-12-28) · **Date:** 2026-12-24 · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (a paid plan activates the Node on the first desktop), `crates/dn-licence`
+**Status:** Accepted (2026-12-24) · **Date:** 2026-12-24 · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (a paid plan activates the Node on the first desktop), `crates/dn-licence`
 
 This ADR describes the part of licensing that runs in the app and the protocol between the app and the licence service. How the service is hosted and operated, and its business rules, are not described here.
 
@@ -27,7 +27,7 @@ A trial and a purchase have to be signed somewhere online, because anything that
 |---|---|---|
 | **Root key** | Offline, held by the maintainers. Its public half is the only kind of key in `dn-licence`'s `TRUSTED` list. The existing `2026-1` becomes the first root. | Signs issuing-key certificates, key revocations and special licences (`founding`, `alpha`, replacements). Never on a server. |
 | **Issuing key** | Made on the service's server and never leaves it. | Signs `trial` and `pro` licences, and licence withdrawals (§2.4). Lives at most 90 days. |
-| **Licence service** | `licence.almend.ai`, a separate process from the hosted Relay. | Email codes, trials, the purchase claim, the payment provider's webhook, refresh, restore, the subscription page link, the withdrawal list. |
+| **Licence service** | `licence.almend.ai`. | Email codes, trials, the purchase claim, the payment provider's webhook, refresh, restore, the subscription page link, the withdrawal list. |
 | **Payment provider** | A merchant of record, named in the privacy policy. | Checkout in the browser, receipts, tax, renewals, refunds, the customer's subscription page. Card details never reach Almend. |
 | **`dn-licence`** | This repository. | Verifies both formats, the certificate chain, the caps and the withdrawal list. No network code. |
 | **The app** | This repository. | The Plan screen, a small client for the service, storing the licence where the Node keeps it, and the end-of-trial reminder. |
@@ -57,14 +57,12 @@ The service's code is not in this repository. It carries the payment provider's 
 - Signed by the root over the label `almend-licence-cert/1\n` and the canonical `body` (the same canonical JSON as licences), so a licence signature can never pass as a certificate or the other way round.
 - `not_after − not_before` is at most 90 days; `dn-licence` refuses longer.
 - `kinds` maps each kind the key may sign to the longest licence it may sign, in seconds: a trial at most 14 days, `pro` at most 380 days (a year, the 14-day grace of §5 and one day's slack). A certificate can't list `founding` or `alpha`, and licences without an end can't come from an issuing key.
-- **One issuing key signs both kinds** (the certificate lists both). Separate keys per kind would sit in the same process on the same server, so they would be stolen together; the certificate's caps and short life do the limiting instead.
+- **One issuing key signs both kinds** (the certificate lists both). Separate keys per kind would be stolen together; the certificate's caps and short life do the limiting instead.
 
-#### 2.2 Rotation
+#### 2.2 Certificate rules
 
-- The service makes a new key pair on its server and prints only the public key.
-- The maintainers certify it offline with the signing tool and copy the certificate back. The private key never moves.
-- A new key is certified **every 60 days**, so two certificates overlap for 30 days and issuing never stops. During an overlap the service signs with the newest certificate in force.
-- **The service refuses to start** with a certificate that ends in under 7 days, and refuses to sign with a certificate before its `not_before` or after its `not_after`. An expired certificate stops new issuing only: licences already issued keep working until their own end (§3).
+- An issuing key's certificate is signed by a root key, offline, and lasts at most 90 days. A new certificate is made before the old one ends, so two overlap and issuing doesn't stop.
+- A licence is checked against the certificate at its own `issued_at`. An expired certificate stops new licences only: licences already issued keep working until their own end (§3).
 
 #### 2.3 If the server is lost or broken into
 
@@ -128,10 +126,8 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 
 #### 4.1 Email codes (trial and restore)
 
-- `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends an 8-digit code from a send-only address used for nothing else, through the mail provider's authenticated submission. The email holds the code and one sentence, nothing else. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
-- A code works for 15 minutes and for 5 tries, and is stored only as a keyed hash. At most 3 codes per address per hour, 10 per network (IPv4 /24, IPv6 /56) per hour, and 200 code emails per hour in all, counted in memory only.
-- While a code is pending, asking again sends the same code instead of a new one, and wrong tries are counted per address and network, so nobody can lock another person out of their trial or restore. That leaves at most 15 guesses an hour at one address's code (3 codes of 5 tries). With 8 digits, sustained guessing at that rate has about a 1 in 280,000 chance a day, and every new code reaches that address's inbox. Restore hands over a paid licence, which is why the code is 8 digits rather than 6.
-- **Every other endpoint is rate-limited too,** per network and in all, with counters kept only in memory.
+- `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends a code by email. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
+- Codes are short-lived, attempt-limited and rate-limited, and are stored only as a keyed hash. Every other endpoint is rate-limited too.
 - The email is compared after trimming and lower-casing. `name+tag@` counts as its own address.
 
 #### 4.2 Trial
@@ -196,10 +192,9 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 | Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
 | Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
 
-- **Not kept:** addresses in plain text (only for as long as it takes to send a code or a licence email or sign a licence, and inside a paid claim's licence until it is collected), names, card details, IP addresses (the rate counters are in memory and reset on restart), request logs, any app usage. Tax and payment records are the provider's, as merchant of record.
-- The hashes are keyed with a secret held by the service, so the table can't be checked against a list of addresses without it.
+- **Not kept:** addresses in plain text (only for as long as it takes to send a code or a licence email or sign a licence, and inside a paid claim's licence until it is collected), names, card details, IP addresses, request logs, any app usage. Tax and payment records are the provider's, as merchant of record.
+- The address hashes are keyed.
 - Keeping trial hashes for 3 years means the same address can have a trial again after that. That is intended.
-- Backups keep deleted rows for up to 30 more days.
 - The user privacy page gets a section on the trial, the purchase, the refresh, the payment provider and the mail provider that sends the codes, before any of it ships.
 
 ### 8. Hosting and operation
@@ -247,7 +242,6 @@ Each step is its own pull request, with a security review.
 - The service's code lives outside this repository, with `dn-licence` pinned by revision.
 - The licence names no device (§5).
 - The Node refreshes a paid licence once a day in its last 30 days, sending only the refresh token (§4.4).
-- A send-only address sends the codes, so a break-in can't read a main inbox.
 - Email matching trims and lower-cases only; `name+tag@` counts as another address.
 - A paid licence has 14 days of grace after the paid period; a trial has none.
 - Refunds and chargebacks withdraw the licence at once (§2.4).
