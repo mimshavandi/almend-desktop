@@ -570,6 +570,7 @@ mod tests {
                 conversation_id: Some(conv),
             }),
             chats: None,
+            recall: None,
             activity: None,
         };
         let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {

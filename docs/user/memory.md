@@ -25,6 +25,8 @@ Where Almend kept them, **Why** shows the words a memory came from, as you or so
 - **Kept** and a date: its source changed or went, and you chose to keep it.
 - **From someone else**: it describes what someone else wrote.
 
+In a chat, what you said or confirmed about yourself is given to the model at the start; it can look up your other memories when it needs them.
+
 A memory whose source changed or went isn't used in chats until you decide. **Why** says so and offers **Keep** (it's used again, as yours, and no longer shows the old quote) or **Delete**. Regenerate and edits never delete a memory on their own.
 
 ## People, organisations and projects
