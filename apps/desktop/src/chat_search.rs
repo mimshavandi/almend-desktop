@@ -359,14 +359,21 @@ mod offer_tests {
     }
 
     #[test]
-    fn the_shipped_assistant_doesnt_offer_it_yet() {
+    fn the_shipped_assistant_offers_it_but_not_in_an_incognito_chat() {
         let st = state(false);
+        assert!(st.agent.manifest.allows_tool(CAPABILITY_ID));
         let conv = chat(&st, "a", false, "x");
-        let t = ChatSearch {
-            state: st,
-            conversation_id: conv,
+        let secret = chat(&st, "b", true, "y");
+        let offered = |conversation_id| {
+            ChatSearch {
+                state: Arc::clone(&st),
+                conversation_id,
+            }
+            .specs()
+            .len()
         };
-        assert!(t.specs().is_empty(), "turned on with the Memory page");
+        assert_eq!(offered(conv), 1);
+        assert_eq!(offered(secret), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
