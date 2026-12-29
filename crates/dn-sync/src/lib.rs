@@ -1,22 +1,19 @@
 //! dn-sync: device identity, pairing and the shared formats of sync between a user's devices
 //! and their Almend Node (ADR-0014, design note `docs/design/dn-sync.md`). These are the parts
-//! the free code uses too: the Relay's pairing, the phone app's link to its Node, add-on
-//! consents and the chat screen's message versions. The sync engine that runs on them (sync
-//! rounds, records, snapshots, shared spaces) is in `commercial/crates/dn-sync-engine`.
+//! the free code uses too: the Relay's pairing, the phone app's link to its Node and the
+//! tables every build migrates. The sync engine and the Node's side of pairing (sync rounds,
+//! records, membership, snapshots, shared spaces) are in `commercial/crates/dn-sync-engine`.
 //!
 //! - [`identity`]: this device's long-term key pairs, kept in the secret store.
 //! - [`pairing`]: the pairing link (QR code payload), the one-time secret, the proof that a
 //!   joining device knows it, and the check numbers both sides show.
 //! - [`devices`]: the device list of a group, stored in `sync_devices`.
-//! - [`hlc`], [`change`], [`envelope`]: the clock, change numbers and vectors, and signed and
-//!   sealed envelopes.
+//! - [`link`]: on a client, the Node this device is paired with.
 //! - [`transport`]: the paired channel (TLS 1.3, each side pinning the other's key), its
-//!   version handshake, and pairing over it.
-//! - [`membership`]: the Node-signed membership chain.
-//! - [`signed`]: the envelope every signed message to a Node shares (ADR-0014 §6a), signed
-//!   on the sending device and verified on the Node, its nonce table, and the transaction
-//!   that applies one.
-//! - [`chat_versions`]: what a chat shows about message versions.
+//!   version handshake, and the joining device's side of pairing.
+//! - [`relay_pair`]: the mailbox operations a pairing over the Relay needs.
+//! - [`versions`]: the message-version rows free code keeps tidy.
+//! - [`b64`]: the base64 the formats use.
 //! - [`schema`]: the SQL of every sync table, run as one migration set.
 
 pub mod b64;

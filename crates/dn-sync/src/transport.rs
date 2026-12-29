@@ -93,18 +93,23 @@ pub fn ed25519_spki(key: &[u8; 32]) -> Vec<u8> {
     der
 }
 
+/// The Ed25519 key in a raw public key certificate, or `None` for any other certificate. It
+/// only reads the key: it proves nothing about who holds it (see [`verify_ed25519`]).
 pub fn ed25519_from_spki(der: &[u8]) -> Option<[u8; 32]> {
     der.strip_prefix(&ED25519_SPKI_PREFIX)?.try_into().ok()
 }
 
+/// The crypto provider every sync TLS config uses.
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
 }
 
+/// A rustls error as a [`SyncError`].
 pub fn tls_error(e: rustls::Error) -> SyncError {
     SyncError::Tls(e.to_string())
 }
 
+/// This device's signing key as a raw public key certificate, for its side of the handshake.
 pub fn certified_key(keys: &DeviceKeys, provider: &CryptoProvider) -> Result<Arc<CertifiedKey>> {
     let pkcs8 = keys.signing_pkcs8()?;
     let der = PrivatePkcs8KeyDer::from(pkcs8.to_vec());
@@ -119,6 +124,8 @@ pub fn certified_key(keys: &DeviceKeys, provider: &CryptoProvider) -> Result<Arc
     )))
 }
 
+/// Checks the peer's handshake signature against the Ed25519 key in its certificate. A TLS
+/// verifier must call this; without it the peer hasn't shown it holds the key.
 pub fn verify_ed25519(
     message: &[u8],
     cert: &CertificateDer<'_>,
@@ -194,6 +201,8 @@ impl ServerCertVerifier for PinnedServer {
     }
 }
 
+/// The joining device's TLS config: it accepts only the server key `pinned` and offers this
+/// device's key. A [`Channel`] opened on it can trust its peer key.
 pub fn client_config(
     keys: &DeviceKeys,
     pinned: &[u8; 32],
@@ -201,6 +210,7 @@ pub fn client_config(
     client_config_offering(keys, pinned, &[PROTOCOL, PROTOCOL_LEGACY])
 }
 
+/// [`client_config`], offering only the protocol names in `protocols`.
 pub fn client_config_offering(
     keys: &DeviceKeys,
     pinned: &[u8; 32],
@@ -400,7 +410,7 @@ pub enum Message {
     /// Where the pairing stands.
     PairProgress(PairProgress),
     /// The pairing wasn't opened. `reason` is a code (`busy`, `licence`, `kind`,
-    /// [`UNAVAILABLE`]); `detail` is one plain sentence, absent for `unavailable`.
+    /// `unavailable`); `detail` is one plain sentence, absent for `unavailable`.
     PairRefused {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -774,6 +784,13 @@ impl<S> std::fmt::Debug for Channel<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    /// Wraps a finished TLS connection, taking the peer's key from its certificate and the
+    /// channel binding from the session.
+    ///
+    /// **The peer key is only as good as the TLS config that made `tls`.** Open a channel
+    /// only on a connection whose config checked the peer's key: [`client_config`] pinning
+    /// the expected key, or the Node's acceptor, which checks the client's signature. A
+    /// config that accepts any certificate makes the key here unauthenticated.
     pub fn open(tls: TlsStream<S>) -> Result<Self> {
         let peer = tls
             .get_ref()
@@ -860,7 +877,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
 
     /// The next message. A whole frame that isn't a message this side knows is
     /// `SyncError::Protocol(UNREADABLE)`, and the channel stays in step: the caller may
-    /// answer [`unreadable_refusal`] and go on.
+    /// answer the commercial sync engine's `unreadable_refusal` and go on.
     pub async fn recv(&mut self) -> Result<Message> {
         let mut len = [0u8; 4];
         self.tls.read_exact(&mut len).await?;
@@ -873,6 +890,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         serde_json::from_slice(&body).map_err(|_| SyncError::Protocol(UNREADABLE))
     }
 
+    /// This side's version handshake message.
     pub fn hello(&self) -> Message {
         Message::Hello {
             protocol: self.protocol.to_owned(),
@@ -881,6 +899,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         }
     }
 
+    /// Checks the peer's version handshake and records its minor version.
     pub fn check_hello(&mut self, message: Message) -> Result<()> {
         let Message::Hello {
             protocol,

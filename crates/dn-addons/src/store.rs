@@ -253,7 +253,8 @@ pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::
         .unwrap_or(1))
 }
 
-/// Keeps "Local models only" on for `plugin`.
+/// Keeps "Local models only" on for `plugin`. Turning it off needs the person's consent
+/// ("Let ‹add-on› use a cloud model?"): see [`allow_cloud_models`].
 pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
     write_models_local_only(conn, plugin, true)
 }

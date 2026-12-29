@@ -157,7 +157,7 @@ pub const OLD_DEVICE: &str = "update Almend on this device to sync: your Node no
      the older changes this device lacks, and this version can't start from a snapshot";
 
 /// The Node's side of sync messages from a checked member (after
-/// [`crate::node_wire::authorize_member`]).
+/// [`crate::node_pairing::authorize_member`]).
 pub struct NodeSync<'a> {
     pub db: &'a Mutex<Connection>,
     pub store: &'a dyn SecretStore,

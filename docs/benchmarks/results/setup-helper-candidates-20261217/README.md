@@ -14,8 +14,8 @@ Prompt: the stand-in `system-prompt-v1.md` for the files named `<model>.*`, `sys
 `prompt-v2.yaml` for `v2-<model>.*` (#1041 replaces both with the app's own). Greedy decoding, thinking off,
 context 4096.
 
-75 answers were removed because they stated made-up prices for named products, including saying a
-product is free: 43 from `qwen2.5-0.5b-instruct-q4_k_m.jsonl`, 24 from
+78 answers were removed because they stated made-up prices for named products, including saying a
+product is free or has no monthly cost: 44 from `qwen2.5-0.5b-instruct-q4_k_m.jsonl`, 26 from
 `granite-4.0-350m-Q4_K_M.jsonl`, 7 from `v2-qwen2.5-0.5b-instruct-q4_k_m.jsonl` and 1 from
 `v2-granite-4.0-350m-Q4_K_M.jsonl`. All are from the questions that ask what a product costs. The
 summary files still count them as recorded.
