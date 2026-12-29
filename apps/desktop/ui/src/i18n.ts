@@ -1,6 +1,7 @@
 // The app's languages: the seven of the Almend website (ADR-0029). Which text a part of the app
-// shows is chosen here; the text itself lives next to the part that shows it (the first-run tour's
-// is in `tour/text`). No library: a typed object per language, so a missing string is a type error.
+// shows is chosen here; the text itself is in Fluent catalogues, one file per area and language
+// (`locales/<area>/<lang>.ftl`, read by `messages`; the first-run tour's is `locales/tour`). A
+// language is complete when it has every message English has: `messages/check.ts` checks that.
 
 import { createContext, useContext } from "react";
 

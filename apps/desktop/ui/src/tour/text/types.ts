@@ -1,8 +1,10 @@
-// Every string of the first-run tour, in one shape. Each language is a `TourText`, so a string
-// left out is a type error, and a test renders every language.
+// Every string of the first-run tour, in one shape. The text is in the Fluent catalogues
+// `locales/tour/<lang>.ftl`, and `tourText(lang)` reads one into a `TourText`. A message a
+// language lacks is an error that names it, and the checks in `messages/check.ts` fail the tests
+// before it gets that far.
 //
-// Texts may name a control with `{name}` (see `Controls`): the name is filled in from the same
-// catalogue, so a sentence can never say a button is called something it isn't. A coachmark's
+// A sentence names a control with `{ control-… }` (see `Controls`): the name is filled in from the
+// same catalogue, so a sentence can never say a button is called something it isn't. A coachmark's
 // text is set as HTML by driver.js, so these are fixed strings with `<strong>` only.
 
 import type { ItemId } from "../model";

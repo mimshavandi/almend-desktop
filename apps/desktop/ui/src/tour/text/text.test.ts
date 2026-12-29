@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { LANGS, type Lang } from "../../i18n";
 import { ITEMS } from "../model";
+import { ACTION } from "../steps";
 import { AI_FIRST_RUN_NOTICE } from "../../ai";
-import { fill, tourText } from "./index";
-import { en } from "./en";
+import { tourText } from "./index";
 
+const en = tourText("en");
 const OTHERS = LANGS.filter((l) => l !== "en");
 
 /** Every string of a text, with the functions called on sample words (as the app calls them). */
@@ -29,7 +30,7 @@ describe("the tour's text in every language", () => {
       expect(s.title, `${lang} ${id} title`).not.toBe("");
       expect(s.text, `${lang} ${id} text`).not.toBe("");
       expect(s.where, `${lang} ${id} where`).not.toBe("");
-      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(en.steps[id].waiting !== undefined);
+      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(ACTION.has(id));
     }
   });
 
@@ -116,11 +117,6 @@ describe("the tour's text in every language", () => {
     expect(t.card.later("x")).toBe("Plus tard : x");
     expect(t.card.downloadingPercent("42")).toBe("Téléchargement · 42 %");
     expect(strings(t).join(" ")).not.toMatch(/\S [:;?!»]/);
-  });
-
-  it("fills a {name} from the controls, and refuses a name that isn't one", () => {
-    expect(fill("Select {open}.", en.controls, "en")).toBe("Select Open.");
-    expect(() => fill("Select {nothing}.", en.controls, "en")).toThrow(/unknown control: \{nothing\}/);
   });
 
   it("says the 14-day trial in every language, in its digits", () => {
