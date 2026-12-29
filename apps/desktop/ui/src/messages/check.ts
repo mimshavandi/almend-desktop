@@ -6,11 +6,13 @@
 //   English has, and none it hasn't.
 // - Placeholders: the same variables and the same references to other messages as English, so
 //   a translation can't drop a number, a name or a control's name, or invent one.
-// - Plurals: where English picks a plural form, so does the translation, with the categories that
-//   language needs (CLDR, from `Intl.PluralRules`): Arabic's six, Russian's four, and no more.
+// - Plurals: where English picks a plural form, so does the translation, with the forms the
+//   language uses for whole numbers (CLDR, from `Intl.PluralRules`: Arabic's six, English's two)
+//   and none it doesn't have.
 // - Links: the same addresses as English.
-// - Markup: only the tags the area allows (the tour's coachmarks are HTML: `<strong>`), the same
-//   tags as English, each opened and closed, and no stray `<` or `>`.
+// - Markup: only the tags the area allows (the tour's coachmarks are HTML: `<strong>`, with no
+//   attributes), the same tags and references as English in each sentence, each opened and closed,
+//   and no stray `<` or `>`, in a literal `{ "…" }` too.
 //
 // `checkCatalogues()` runs them over the files in `locales`; `checkArea()` runs them over any text,
 // which is how the tests show each check catching its mistake. A language is listed in `LANGS`
@@ -33,7 +35,8 @@ const TAGS: Record<Area, ReadonlySet<string>> = { tour: new Set(["strong"]) };
 
 const CATEGORIES: ReadonlySet<string> = new Set(["zero", "one", "two", "few", "many", "other"]);
 const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"'{}]+/g;
-const TAG = /<\/?([A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*)?>/g;
+/** A tag with no attributes: the coachmarks are set as HTML, so an attribute (an event handler) is never allowed. */
+const TAG = /<\/?([A-Za-z][A-Za-z0-9-]*)>/g;
 
 /** What one message's text (its value or one attribute) uses. */
 interface Unit {
@@ -43,6 +46,8 @@ interface Unit {
   pluralOn: Set<string>;
   links: Set<string>;
   tags: Set<string>;
+  /** What each sentence (the value, an attribute, a variant) holds: its tags and references, counted. */
+  bodies: Set<string>;
   hasText: boolean;
 }
 
@@ -62,7 +67,7 @@ function parseCatalogue(source: string, area: Area): Parsed {
   const seen = new Set<string>();
 
   const unit = (key: string): Unit => {
-    const u: Unit = { vars: new Set(), refs: new Set(), pluralOn: new Set(), links: new Set(), tags: new Set(), hasText: false };
+    const u: Unit = { vars: new Set(), refs: new Set(), pluralOn: new Set(), links: new Set(), tags: new Set(), bodies: new Set(), hasText: false };
     if (seen.has(key)) out.problems.push({ where: key, problem: "is defined twice" });
     seen.add(key);
     out.units.set(key, u);
@@ -71,7 +76,7 @@ function parseCatalogue(source: string, area: Area): Parsed {
 
   const scanText = (u: Unit, where: string, text: string) => {
     if (text.trim() !== "") u.hasText = true;
-    for (const m of text.matchAll(LINK)) u.links.add(m[0].replace(/[.,;:!?)»”]+$/, ""));
+    for (const m of text.matchAll(LINK)) u.links.add(m[0].replace(/[.,;:!?)»”،؛؟。、]+$/, ""));
     for (const m of text.matchAll(TAG)) {
       const name = m[1]!.toLowerCase();
       if (!allowed.has(name) && !u.tags.has(name)) {
@@ -85,6 +90,7 @@ function parseCatalogue(source: string, area: Area): Parsed {
   const scanPattern = (u: Unit, where: string, pattern: Pattern) => {
     // Tags are balanced within one body: the text between placeables, outside any variant.
     let flat = "";
+    const refs: string[] = [];
     for (const el of pattern.elements) {
       if (el.type === "TextElement") {
         scanText(u, where, el.value);
@@ -92,8 +98,13 @@ function parseCatalogue(source: string, area: Area): Parsed {
       } else {
         flat += "\u0000";
         scanExpression(u, where, el.expression);
+        let inner: Expression = el.expression;
+        while (inner.type === "Placeable") inner = inner.expression;
+        if (inner.type === "MessageReference") refs.push(inner.id.name);
+        else if (inner.type === "TermReference") refs.push(`-${inner.id.name}`);
       }
     }
+    u.bodies.add([...[...flat.matchAll(TAG)].map((m) => m[0].toLowerCase()), ...refs].sort().join(" "));
     const open: string[] = [];
     for (const m of flat.matchAll(TAG)) {
       const name = m[1]!.toLowerCase();
@@ -134,8 +145,12 @@ function parseCatalogue(source: string, area: Area): Parsed {
         for (const v of e.variants) scanPattern(u, where, v.value);
         return;
       }
+      case "StringLiteral":
+        // `{ "…" }` writes text as it is; it is checked like any other text.
+        scanText(u, where, e.parse().value);
+        return;
       default:
-        return; // a literal
+        return; // a number
     }
   }
 
@@ -166,9 +181,19 @@ function parseCatalogue(source: string, area: Area): Parsed {
 const same = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 const list = (s: Iterable<string>) => [...s].sort().join(", ") || "none";
 
-/** The plural categories a language needs, in CLDR. */
+/** The plural categories a language has in CLDR (what `Intl.PluralRules` of this Node reports). */
 export function pluralCategories(lang: Lang): string[] {
   return new Intl.PluralRules(lang).resolvedOptions().pluralCategories.slice().sort();
+}
+
+/**
+ * The ones a whole number can pick (0 to 1000): a message must have them. French, Spanish and
+ * Italian have `many` too, but only for millions written compactly, so a translator may leave it
+ * out; which languages have it also depends on the ICU data of the Node that runs the tests.
+ */
+export function requiredPluralCategories(lang: Lang): string[] {
+  const rules = new Intl.PluralRules(lang);
+  return [...new Set(Array.from({ length: 1001 }, (_, n) => rules.select(n)))].sort();
 }
 
 /**
@@ -204,16 +229,21 @@ export function checkArea(area: Area, sources: Partial<Record<Lang, string>>, la
       if (!same(theirs.pluralOn, u.pluralOn)) add(lang, key, `picks its plural form on ${list(u.pluralOn)} where English picks on ${list(theirs.pluralOn)}`);
       if (!same(theirs.links, u.links)) add(lang, key, `has the links ${list(u.links)} where English has ${list(theirs.links)}`);
       if (!same(theirs.tags, u.tags)) add(lang, key, `has the tags ${list(u.tags)} where English has ${list(theirs.tags)}`);
+      else if (same(theirs.refs, u.refs) && !same(theirs.bodies, u.bodies)) add(lang, key, "has other tags or references in a sentence than English has: each tag and each reference is used as often");
     }
     for (const key of mine.units.keys()) if (!source.units.has(key)) add(lang, key, "is not in English");
     for (const [key, u] of mine.units) {
       for (const ref of u.refs) if (!mine.defined.has(ref.split(".")[0]!)) add(lang, key, `refers to ${ref.split(".")[0]}, which isn't defined`);
     }
 
-    const needed = pluralCategories(lang);
+    const has = pluralCategories(lang);
+    const needed = requiredPluralCategories(lang);
     for (const p of mine.plurals) {
-      const named = [...new Set(p.keys)].sort();
-      if (named.join() !== needed.join()) add(lang, p.where, `names the plural forms ${named.join(", ")}; ${lang} needs ${needed.join(", ")}`);
+      const named = new Set(p.keys);
+      const missing = needed.filter((c) => !named.has(c));
+      const unused = [...named].filter((c) => !has.includes(c)).sort();
+      if (missing.length > 0) add(lang, p.where, `lacks the plural forms ${missing.join(", ")}, which ${lang} uses`);
+      if (unused.length > 0) add(lang, p.where, `names the plural forms ${unused.join(", ")}, which ${lang} doesn't have`);
     }
   }
   return problems;

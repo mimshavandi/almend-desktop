@@ -32,8 +32,6 @@ export interface Messages {
   text(id: string, args?: Args): string;
   /** One of the message's attributes (`.title` of `step-tools`). */
   attr(id: string, name: string, args?: Args): string;
-  /** Whether the message has that attribute. */
-  hasAttr(id: string, name: string): boolean;
 }
 
 const cache = new Map<string, Messages>();
@@ -82,6 +80,5 @@ export function fromSource(lang: Lang, source: string, where: string): Messages 
       if (pattern === undefined) throw new Error(`${where}: ${id} has no .${name}`);
       return run(`${id}.${name}`, pattern, args);
     },
-    hasAttr: (id, name) => message(id).attributes[name] !== undefined,
   };
 }

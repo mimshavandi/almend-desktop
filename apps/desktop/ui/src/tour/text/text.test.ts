@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LANGS, type Lang } from "../../i18n";
 import { ITEMS } from "../model";
+import { ACTION } from "../steps";
 import { AI_FIRST_RUN_NOTICE } from "../../ai";
 import { tourText } from "./index";
 
@@ -29,7 +30,7 @@ describe("the tour's text in every language", () => {
       expect(s.title, `${lang} ${id} title`).not.toBe("");
       expect(s.text, `${lang} ${id} text`).not.toBe("");
       expect(s.where, `${lang} ${id} where`).not.toBe("");
-      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(en.steps[id].waiting !== undefined);
+      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(ACTION.has(id));
     }
   });
 

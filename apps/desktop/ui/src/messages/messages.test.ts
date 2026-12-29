@@ -17,8 +17,6 @@ describe("reading a Fluent catalogue", () => {
     const m = fromSource("en", SOURCE, "test.ftl");
     expect(m.text("hello", { name: "Maya" })).toBe("Hello, Maya.");
     expect(m.attr("box", "title")).toBe("The box");
-    expect(m.hasAttr("box", "title")).toBe(true);
-    expect(m.hasAttr("box", "nothing")).toBe(false);
   });
 
   it("puts no invisible isolation marks around a name, so the text is exactly what the catalogue says", () => {

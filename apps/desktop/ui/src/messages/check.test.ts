@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkArea, checkCatalogues, pluralCategories, show } from "./check";
+import { checkArea, checkCatalogues, pluralCategories, requiredPluralCategories, show } from "./check";
 
 const EN = `
 hello = Hello, { $name }.
@@ -62,6 +62,9 @@ describe("the checks on a catalogue", () => {
     expect(pluralCategories("ar")).toEqual(["few", "many", "one", "other", "two", "zero"].sort());
     expect(pluralCategories("en")).toEqual(["one", "other"]);
     expect(pluralCategories("fa")).toEqual(["one", "other"]);
+    // Whole numbers: French, Spanish and Italian may leave `many` out (it is for millions); Arabic may not.
+    expect(requiredPluralCategories("fr")).toEqual(["one", "other"]);
+    expect(requiredPluralCategories("ar")).toEqual(["few", "many", "one", "other", "two", "zero"]);
   });
 
   it("flag a line Fluent can't read, with its line number", () => {
@@ -95,9 +98,14 @@ describe("the checks on a catalogue", () => {
     const plain = checkArea("tour", { en: EN, de: DE.replace(/files = [\s\S]*?\n}\n/, "files = { $name }: { $count }\n") }, ["en", "de"]).map(show);
     expect(plain).toEqual(["tour/de.ftl: files picks its plural form on none where English picks on count"]);
     const few = withDe("   *[other] { $count } Dateien", "    [few] { $count } Dateien\n   *[other] { $count } Dateien");
-    expect(few).toEqual(["tour/de.ftl: files names the plural forms few, one, other; de needs one, other"]);
+    expect(few).toEqual(["tour/de.ftl: files names the plural forms few, which de doesn't have"]);
     const ar = checkArea("tour", { en: EN, ar: AR.replace("    [many] { $count } ملفًا في { $name }.\n", "") }, ["en", "ar"]).map(show);
-    expect(ar).toEqual(["tour/ar.ftl: files names the plural forms few, one, other, two, zero; ar needs few, many, one, other, two, zero"]);
+    expect(ar).toEqual(["tour/ar.ftl: files lacks the plural forms many, which ar uses"]);
+  });
+
+  it("don't ask French for the plural form only millions use, and read a link followed by Arabic punctuation", () => {
+    expect(checkArea("tour", { en: EN, fr: DE }, ["en", "fr"]).map(show)).toEqual([]);
+    expect(withDe("https://example.org/guide.", "https://example.org/guide،")).toEqual([]);
   });
 
   it("flag a link that changed", () => {
@@ -113,11 +121,30 @@ describe("the checks on a catalogue", () => {
     expect(withDe("<strong>{ open }</strong>", "<b>{ open }</b>")).toEqual(
       expect.arrayContaining([expect.stringContaining("use uses <b>, which this text may not"), expect.stringContaining("use has the tags b where English has strong")]),
     );
-    expect(withDe("<strong>{ open }</strong>", "<strong>{ open }")).toEqual(["tour/de.ftl: use opens <strong> and never closes it"]);
+    expect(withDe("<strong>{ open }</strong>", "<strong>{ open }")).toContain("tour/de.ftl: use opens <strong> and never closes it");
     expect(withDe("<strong>{ open }</strong>", "{ open }</strong>")).toEqual(
       expect.arrayContaining(["tour/de.ftl: use has a </strong> with no <strong> before it"]),
     );
     expect(withDe("Hallo, { $name }.", "Hallo > { $name }.")).toEqual(["tour/de.ftl: hello has a stray < or >"]);
+  });
+
+  it("read the text of a { \"…\" } literal like any other, which is how a value starts with a space", () => {
+    expect(withDe("Öffnen", '{ "→ " }Öffnen')).toEqual([]);
+    expect(withDe("Hallo, { $name }.", 'Hallo { "<img src=x>" } { $name }.')).toEqual(["tour/de.ftl: hello has a stray < or >"]);
+  });
+
+  it("flag a tag with an attribute, which would be live in a coachmark", () => {
+    expect(withDe("<strong>{ open }</strong>", '<strong onmouseover="x()">{ open }</strong>')).toEqual(
+      expect.arrayContaining(["tour/de.ftl: use has a stray < or >"]),
+    );
+  });
+
+  it("flag a tag or reference used less often in a sentence than in English", () => {
+    const en = "m = Open <strong>{ a }</strong> and <strong>{ b }</strong>.\na = A\nb = B\n";
+    const de = "m = Öffnen <strong>{ a }</strong> und { b }.\na = A\nb = B\n";
+    expect(checkArea("tour", { en, de }, ["en", "de"]).map(show)).toEqual([
+      "tour/de.ftl: m has other tags or references in a sentence than English has: each tag and each reference is used as often",
+    ]);
   });
 
   it("flag a language with no catalogue, and a missing English", () => {

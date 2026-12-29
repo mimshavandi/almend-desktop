@@ -6,6 +6,7 @@ import { dirOf, num, useLang, type Lang } from "../../i18n";
 import { messages } from "../../messages";
 import { PLAN_NAME } from "../../plan";
 import { ITEMS, type ItemId } from "../model";
+import { ACTION } from "../steps";
 import type { Controls, StepText, TourText } from "./types";
 
 export type { Controls, StepText, TourText } from "./types";
@@ -32,7 +33,8 @@ function read(lang: Lang): TourText {
       label: a("label"),
       title: a("title"),
       text: a("text"),
-      ...(m.hasAttr(`step-${id}`, "waiting") ? { waiting: a("waiting") } : {}),
+      // Only the steps the person does for real wait; a language that lacks it fails here, by name.
+      ...(ACTION.has(id) ? { waiting: a("waiting") } : {}),
       where: a("where"),
     };
   };
