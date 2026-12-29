@@ -1,6 +1,6 @@
 # ADR-0039: Local models come from a curated, tested catalogue; every other model comes by connection
 
-**Status:** Accepted (owner approved, 2026-12-24) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
+**Status:** Accepted (owner approved, 2026-12-24) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **Amended by:** Amendment 1 below (Proposed, 2026-12-30; reverses §3's "no signed catalogue file" and §4's "never mirror") · **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
 
 The owner approved this note on 2026-12-24, with the thresholds of §1, the grace release of §7, no signed catalogue file for v1 (§3) and Huge starting at 96 GB (§6) as written below. Screens are not drawn here; they go to the Design System for the owner's review before any interface is built (§8).
 
@@ -47,11 +47,11 @@ Keep `crates/dn-models/catalog.json`: `id`, `name`, `repo` (the original publish
 - `provider` and `size`: its cell in the grid (§6), and whether it is the cell's default.
 - `origin`: `publisher` or `almend` (§4), with, for `almend`, the source revision and the recipe.
 
-**Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Decided:** no signed catalogue file between releases for v1. A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
+**Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Decided:** no signed catalogue file between releases for v1. *(Amendment 1 proposes to reverse this.)* A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
 
 ### 4. Our own Hugging Face repo
 
-It holds only files we make: fixed chat templates, our own quantisations, merged models, and adapters (§9). Each is pinned in the catalogue by revision and SHA-256 like any other, and carries the upstream licence text and a note of what we changed. We never mirror a publisher's unchanged file; those stay at the publisher.
+It holds only files we make: fixed chat templates, our own quantisations, merged models, and adapters (§9). Each is pinned in the catalogue by revision and SHA-256 like any other, and carries the upstream licence text and a note of what we changed. We never mirror a publisher's unchanged file; those stay at the publisher. *(Amendment 1 proposes to reverse this for models that pass the gate.)*
 
 ### 5. Licence check per model
 
@@ -145,3 +145,67 @@ Models on the Mac outside phase 1 (gpt-oss 20B and 120B, Gemma 4 12B and 26B-A4B
 ## Action items (none start before approval)
 
 Write the documents, diagrams and Mermaid suites; settle the thresholds and Huge's lower edge; add `tested`, `settings`, `licence_check`, `provider`, `size` and `origin` to the catalogue schema and its test; the Models page and migration screens (Design System first); remove the Hugging Face search, deep link, file and cache paths with the migration; run the gate in §10's order (phase 1), then phase 2; the licence checks.
+
+## Amendment 1 (Proposed, 2026-12-30): a signed model list on Hugging Face, so new models need no release
+
+**Issue:** #1896 · **Reverses:** §3 "no signed catalogue file between releases for v1" and §4 "we never mirror a publisher's unchanged file" · **Keeps:** §1 (the gate), §5 (the licence check), §6 (the grid), §7 (everything else by connection)
+
+### A1.1 Why
+
+§3 chose a release for every new model because a second signed file adds a key to guard and an update path to attack. Two things have changed. The gate (§1) now produces a tested model in days, and waiting for a release adds days to every one. And the models we want to list are best fetched from one place we control: the files are pinned by SHA-256 anyway, so where they live matters less than who decides what is on the list. The cost named in §3 is real, so this amendment spends it deliberately: one more key, one more fetch, both limited as below.
+
+### A1.2 Decision
+
+1. **The list is a signed file.** The catalogue (§3's entries, same fields) is also published as `models.json` with `models.json.sig` in a public Hugging Face repo of ours (§A1.7). The signature is Ed25519 over the exact bytes, checked in the app with a public key compiled in, like the Connect catalogue and the denylist (`dn_tools::catalogue::verify`; `build.rs` refuses anything but an empty key or 64 hex digits). It has its **own key**, separate from the Connect and denylist keys, kept on the maintainer's own hardware: never in the repository, in CI, in repo secrets or in the Hugging Face account. Anyone who edits the list signs it with the test key, as for the denylist, so tests and debug builds can read it.
+2. **List format.** `format` (1), `serial` (higher with every list), `issued` (`YYYY-MM-DD`), `entries`. An entry is §3's entry plus `min_app_version` (the first app version whose llama.cpp runs it) and `mirror`: the repo, revision (a commit hash, never a branch) and file at our repo. The app accepts a list only if `format` is one it knows, `serial` is at least the last accepted one (a replayed older list is refused), and every entry parses. An entry whose `min_app_version` is above the running app is shown as "needs a newer Almend", not hidden. A list with a `format` the app doesn't know is not read; the Models page says to update Almend.
+3. **Mirrored files.** A model that passes the gate and whose licence allows redistribution (§A1.6) is copied into our repo at the publisher's exact file or, for a file we make, as §4 says. The repo carries, next to each file, the upstream licence text, the NOTICE if there is one, and a model card with a line such as "4-bit version of *name*", the upstream link and revision, and a note of anything we changed. §4's rule that a publisher's unchanged file stays at the publisher no longer applies to mirrored models; nothing else in §4 changes.
+4. **Pinning.** Each entry pins the file's `sha256` and `size`. The app downloads only from the entry's `mirror` at the pinned revision, from the host that serves our repo (or the person's `HF_ENDPOINT` mirror of it), checks size and SHA-256 before the file is used, and deletes a file that doesn't match. A list can't send the app to another host: the download URL is built from `mirror`, not read from the list.
+5. **The built-in list stays, as a starting point only.** The app ships with the catalogue compiled in (§3). Before any signed list has been accepted, for example on a first run without a connection, the built-in list is what the Models page shows. Once a signed list is accepted it is stored and replaces the built-in entries. **It is never a substitute for a bad download:** a list that is missing, can't be fetched, has a bad signature, is older than the last accepted serial, or doesn't parse is rejected as a whole; the app keeps the last good signed list and says so on the Models page ("The model list could not be updated: *reason*. Showing the list from *date*."). There is no unsigned path and no partial acceptance. If the last good list is more than 30 days old, the page warns that it is old (as for the denylist).
+6. **The denylist stays and wins.** An entry on the signed denylist is refused whatever the list says. An urgent removal still uses the denylist; the list handles ordinary additions and removals. A model delisted by a newer list, and already installed, follows §7's migration rules (stays, labelled, can be removed).
+7. **The test gate stays mandatory** before any entry is listed: an entry without `tested` numbers that meet §1's thresholds, `settings` (§2) and `licence_check` (§5) is not signed into the list. A check in CI (`scripts/models/`, no secret needed) rejects a list file whose entry lacks them, whose `sha256` doesn't match the mirrored file, or whose licence copy is missing from the mirror. The gate runs again when the tool grammar, a tool description or a system prompt changes (§1), and then the entries it fails are removed from the next list, not the next release.
+
+### A1.3 Privacy
+
+The fetch is a plain GET of two public files. It sends no account, device or install identifier, no cookie, no Hugging Face token (even if the person has stored one for gated downloads), no query and no app version; the client identifies itself with one fixed generic string. Hugging Face sees the IP address of the request, as it does for any download; the Models page and the privacy documentation say so. The fetch is listed with the other outbound connections the app makes and follows the same rules as they do (no telemetry by default, ADR-0009; a setting that turns the check off, in which case the app uses the last accepted list or the built-in one). It runs at most once a day, when the Models page opens or the app starts, and never blocks the app.
+
+### A1.4 What the signed list can and can't do
+
+A signed list can add, change and remove catalogue entries. It can't change the grid's sizes, a threshold of §1, the app's behaviour or its allowed hosts, and it can't make the app run a program. Everything an entry causes is a download of a pinned file into the models folder, with the person's click (nothing downloads before one, as today), then loading it with the settings the entry records. A stolen list key therefore lets an attacker offer a model the app would load. It gives no way to run a program of their choice (model files are data; a flaw in the model loader is a separate risk, as for any downloaded model); the pin and the person's click limit that further. That is why the key lives off the network and the repository. The key can be replaced only by a release (a new `models.pub`); a lost or leaked key is handled like the denylist's: the denylist (signed with its own key) blocks the bad entries, and a release carries the new key.
+
+### A1.5 Storage
+
+Hugging Face's published storage terms (read before the repo is created; Hugging Face may change them) describe free public repositories as best-effort storage with no fixed limit, and private storage as limited to 100 GB. A catalogue's worth of Q4 models is several hundred GB, so the repo is **public**. The mirror is not the only copy: the publisher's file and our gate's copy stay where they are, and the pinned SHA-256 lets any other host serve the same file. If Hugging Face's terms change so the repo can't be kept, `HF_ENDPOINT` and a new `mirror` in the next list move it without a release.
+
+### A1.6 Licences
+
+Mirroring makes us a distributor, so §5's check applies before a file is copied, not only before it is listed, and §5's line "the person downloads the file from the publisher, so the person is the licensee" no longer holds for mirrored files. Only licences that allow redistribution are mirrored. **Apache-2.0 and MIT first** (Qwen, Mistral 3, gpt-oss): the licence text and any NOTICE travel with the file. **Llama and Gemma are mirrored only after their own check** at the pinned revision: Llama's naming, "Built with Llama" and acceptable-use-policy rules (§5), and its other conditions; the Gemma terms and prohibited use policy passed on to the person and into any derived file. **Mistral 5's licence** (§5) is not mirrored until the check settles how its terms apply to us as distributor. A model whose licence forbids or doesn't clearly allow redistribution stays at the publisher and, if listed at all, is downloaded from there, with `mirror` absent. The licence copy we read, its SHA-256 and the date stay in `licence_check` as §5 says.
+
+### A1.7 Setup by the maintainer
+
+The maintainer creates the Hugging Face organisation and a public repository, and a write token limited to that repository. The token stays with the maintainer: it is never given to a worker session, put in the repository, CI or a secret store of the project, and uploads are done from the maintainer's computer (a script in `scripts/models/` that the maintainer runs, which prints what it will upload and asks first). The same person generates the list key (`scripts/models/catalogue.mjs new-key`, writing the private key outside the repository) and signs each list. Workers prepare the list, the model cards and the files to upload, run the checks, and open the pull request; they don't upload and they don't sign.
+
+### A1.8 Rollout
+
+1. **Version 0.2.2** ships the code: parse and verify the list, fetch and store it, the built-in list as the starting point, the Models page's source and error states, the setting, and the mirror download with its checks. Until the maintainer has made the key and published a first list, the app behaves as today and the Models page says "This version of Almend has no signed model list yet", as the denylist's page does without a key.
+2. **After that,** a new tested model is added to the repo and the list, with no release. A change to the list's `format`, a new field the app must act on, or a model that needs a newer llama.cpp still needs a release (`min_app_version`).
+3. **The first list** carries today's catalogue entries unchanged (publisher repos), so nothing changes for a person until models are mirrored.
+
+### A1.9 Options considered
+
+| Option | For | Against |
+|---|---|---|
+| **This amendment**: signed list and mirror in our public repo | New tested models in hours; one place to pin and revoke; survives a publisher deleting a file | One more key and one more fetch; we become a distributor and carry the licence duties; depends on Hugging Face's terms |
+| Signed list only, files stay at the publishers | No distributor duties; no storage | A publisher renaming or removing a file breaks an entry until the list changes; files can't be our own quantisations without a repo of ours (§4) |
+| Keep §3: a release per model | One fewer key | A release's delay on every model; the gate's result sits unused for days |
+| Our own file host | Full control | Cost, an operator, and an attack surface Hugging Face already carries |
+
+### A1.10 Consequences
+
+- **Easier:** a tested model reaches people the day it is signed; a removed model leaves the next day; our own quantised files and adapters (§4, §9) and the publishers' files sit under one pin.
+- **Harder:** one more key to guard and rotate by release; licence duties of a distributor; a public repo that has to stay in step with the list (the CI check); the privacy text and the Models page gain a network connection to explain.
+- **Not changed:** the gate, the grid, the signed denylist, connection-only for everything else, and "nothing downloads without a click".
+- **Revisit:** whether the check defaults to on or off for new installs; whether a second signer is needed once more than one maintainer can sign; the 30-day age warning; the storage terms yearly.
+
+### A1.11 Build plan
+
+Issues, filed with this amendment, each one pull request: the list format, parser and verification with the key, `build.rs` check and test key; the fetch, the stored last good list, the setting and the privacy text; the Models page's source, age and error states; the CI check of a list against its mirror and the signing and upload scripts with the release-document steps; and the maintainer's one-time setup (organisation, repository, token, key), which is not a code task. They are not started before this amendment is accepted.
