@@ -2566,6 +2566,18 @@ mod tests {
             assert!(!st.is_generating(chat.id));
             let (st2, id) = (Arc::clone(&st), chat.id);
             let deleting = tokio::spawn(async move { st2.discard_incognito(id).await });
+            // Wait until the deletion has marked the chat (from then no answer can start): the
+            // spawned task may not have run yet when the clock says it has had time to.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !lock(&st.discarding).contains_key(&chat.id) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the deletion never began"
+                );
+                tokio::task::yield_now().await;
+            }
+            // It must not finish while the run holds the chat; waiting longer only gives a
+            // wrong deletion more time to show itself, it can't fail a right one.
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(
                 !deleting.is_finished(),
