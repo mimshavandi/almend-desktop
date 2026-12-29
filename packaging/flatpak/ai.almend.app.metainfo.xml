@@ -96,7 +96,7 @@
 
   <!-- One entry per release, newest first, from CHANGELOG.md (docs/releasing.md). -->
   <releases>
-    <release version="0.2.0" type="stable" date="2026-12-27">
+    <release version="0.2.0" type="stable" date="2026-12-29">
       <description>
         <p>The first release under the name Almend. It adds:</p>
         <ul>

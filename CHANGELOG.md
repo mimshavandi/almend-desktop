@@ -6,19 +6,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
-### Added
-
-- **Performance, models and graphics:** **Settings › Performance** now shows the graphics memory in use, how fast the last answer from a model on this computer came out (tokens per second), and the models held in memory with an **Unload** button. Sizes are estimates. A model that is answering, or one that is loading, can't be unloaded, and the page says why. An unloaded model loads again when you next message it.
-
-### Changed
-
-- **Licence:** the Node (`dn node` and the desktop's Node role) and Connect on the Node moved into `commercial/` and are now under the Elastic License 2.0, like the other paid features. Earlier versions stay available under PolyForm Shield. A build without the `commercial` feature contains none of this code ([docs/licensing.md](docs/licensing.md)).
-
-### Fixed
-
-- **Artifacts:** a page that is a light card with its buttons outside it (a slide deck, say) no longer leaves white buttons with an invisible icon and bullets you can't read in the dark app ([#1746](https://github.com/mimshavandi/almend-desktop/issues/1746)).
-
-## [0.2.0] - 2026-12-27
+## [0.2.0] - 2026-12-29
 
 Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search through your chats and files, diagrams and slides, Appearance and Performance settings, model files described in plain words, encrypted data with a recovery key, an incognito chat, and a first-run tour, and it changes how models are chosen for tasks. Your chats, settings and models from the earlier preview are copied over the first time it starts; the earlier app's data is never changed.
 
@@ -87,6 +75,8 @@ Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search 
 - **Sync with your Node (early preview):** once this computer is paired, your projects, chats and messages sync through your Node with your other paired devices, in the background, every minute. Everything is signed and encrypted on the device. **Settings → Node** says when this computer last synced; when a sync fails it says why and tries again a few times, then stops until you choose **Sync now**. Unpairing, forgetting the Node or **Delete all local data** stops sync on this computer ([#295](https://github.com/mimshavandi/almend-desktop/pull/295)).
 - **`dn node` (early preview):** `dn node init` and `dn node run` start an Almend Node, the engine running as a service on a machine you own. It keeps keys in the secret store you choose (a systemd credential, a container secret, a key file on another disk, or the system keychain), refuses to start with API keys in environment variables, and accepts only devices paired with it. `dn node pair` pairs a device: it shows a one-time link and adds the device only after you confirm that the check numbers match ([#260](https://github.com/mimshavandi/almend-desktop/pull/260), [#266](https://github.com/mimshavandi/almend-desktop/pull/266)).
 - **Settings → Models → On this device:** **Remove** on a downloaded model frees its space. It takes effect at once, with Undo for 10 seconds; a task that used the model then asks you to choose one. Models in your Hugging Face cache or a folder you chose are never deleted. **Cancel download** stops a running or paused download and deletes the part already downloaded ([#231](https://github.com/mimshavandi/almend-desktop/pull/231)).
+- **Performance, models and graphics:** **Settings › Performance** now shows the graphics memory in use, how fast the last answer from a model on this computer came out (tokens per second), and the models held in memory with an **Unload** button. Sizes are estimates. A model that is answering, or one that is loading, can't be unloaded, and the page says why. An unloaded model loads again when you next message it.
+- **Chats look up your memories and earlier chats:** with memory on, and never in an incognito chat, the assistant can look up more of what you've told Almend to remember, cited like the profile, and search your earlier chats; a memory it looked up isn't suggested to you again ([#1830](https://github.com/mimshavandi/almend-desktop/pull/1830), [#1844](https://github.com/mimshavandi/almend-desktop/pull/1844), [#1845](https://github.com/mimshavandi/almend-desktop/pull/1845)).
 
 ### Changed
 
@@ -141,6 +131,8 @@ Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search 
 - **Recommended chat model:** the chat model we suggest for your computer's memory now has a **Recommended** chip too: Llama 3.2 3B Instruct with 8 GB, Qwen3 8B with 16 GB or more, none below 8 GB. Only one chat model is ever marked ([#223](https://github.com/mimshavandi/almend-desktop/pull/223)).
 - **Artifact tabs:** each tab has a **×** (also a middle click, or ⌘W / Ctrl+W on the tab) that closes it; closing the last one closes the pane. Opening an artifact again from its card or the **N more** menu adds it as a tab, or shows it if it is open, instead of replacing the others, and each chat keeps its own tabs in the order you opened them ([#1466](https://github.com/mimshavandi/almend-desktop/pull/1466)).
 - **Artifact tabs on a Mac:** ⌘W closes the artifact tab you are in, as a browser does, and closes the window when the focus is anywhere else ([#1476](https://github.com/mimshavandi/almend-desktop/pull/1476)).
+- **Licence:** the Node (`dn node` and the desktop's Node role) and Connect on the Node moved into `commercial/` and are now under the Elastic License 2.0, like the other paid features. Earlier versions stay available under PolyForm Shield. A build without the `commercial` feature contains none of this code ([docs/licensing.md](docs/licensing.md)).
+- **Almend Node licence clock:** the Node counts the time it has run, so setting the computer's date back doesn't extend a licence; a licence without its time record pauses the Node, deleting nothing, until it refreshes or you add the file again ([#1848](https://github.com/mimshavandi/almend-desktop/pull/1848)).
 
 ### Fixed
 
@@ -160,6 +152,10 @@ Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search 
 - **A Node and the desktop on the same Mac user no longer share keychain entries.** A Node set to keep its secrets in the system keychain used the desktop's service, so the two read and overwrote each other's device keys. The Node now uses its own service, `ai.almend.node`. An existing Node keeps working. At its next start it copies its identity from the old service, but only when its database lists that identity as this Node; the old entry stays, since a desktop on the same user may use it. Then its records and group keys are copied as it uses them. Deleting a records key (a key rotation, `dn node delete-all`) deletes the old copy too; old group keys stay, since a paired desktop on the same user keeps the same ones. Nothing else is taken from the desktop's service. A new Node, or one whose database was copied or restored, takes nothing. If you ran a Node and the desktop on the same Mac user, they had one device identity, so pairing them couldn't work: on the desktop, remove the keychain item `device/identity` (service `ai.almend.app`), then pair ([#683](https://github.com/mimshavandi/almend-desktop/pull/683)).
 - Tool servers you add are offered to the assistant whatever you name them. Only a server named `filesystem` used to be; the others connected but the assistant couldn't use their tools. Each tool still asks per its risk level and your choice for it. All tools of a server you add are now marked **New** and ask before every use until you mark them reviewed, and a server's own claim that a tool only reads no longer lets it run without asking. A tool's description reaches the model marked as the server's text, never as instructions, and cut to 1,024 characters. Its inputs reach the model with only their structure and short, cleaned text; **Settings → Tools** now shows that text under each tool, and reviews made before this update count as **New** once ([#567](https://github.com/mimshavandi/almend-desktop/pull/567)).
 - A model file in the models folder that doesn't match its published checksum is now shown as such on its row, with **Retry**, instead of as not downloaded. The **Chat** menu no longer wraps a long "Not set (uses … automatically)" onto two lines and past its box: that text is gone ([#219](https://github.com/mimshavandi/almend-desktop/pull/219)).
+- **Artifacts:** a page that is a light card with its buttons outside it (a slide deck, say) no longer leaves white buttons with an invisible icon and bullets you can't read in the dark app ([#1746](https://github.com/mimshavandi/almend-desktop/issues/1746)).
+- **Memory export:** the words of a removed message are cleared in the same step as **Export**, **Delete**, **Delete all** and **Undo**, so they can't be exported or brought back, and Export no longer holds up other saves ([#1822](https://github.com/mimshavandi/almend-desktop/pull/1822), [#1843](https://github.com/mimshavandi/almend-desktop/pull/1843)).
+- **Open in chat from Memory:** a quote written with markdown is found and highlighted, and the keyboard focus moves to the found message ([#1805](https://github.com/mimshavandi/almend-desktop/pull/1805)).
+- **Search after an edit or Regenerate:** search finds the new text right away, and every search field turns off autocorrect, like **Search** ([#1816](https://github.com/mimshavandi/almend-desktop/pull/1816)).
 
 ## [0.1.0-preview.8cd482c] - 2026-11-26
 
