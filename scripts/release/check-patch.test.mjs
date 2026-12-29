@@ -52,6 +52,38 @@ test("any other file, a rename or an empty diff is refused", () => {
   assert.match(checkPatch("", opts).join("\n"), /empty/);
 });
 
+test("binary, mode-only, header-only and odd diffs are refused", () => {
+  const head = (name, rest) => `diff --git a/${name} b/${name}\n${rest}`;
+  const binary = head("Cargo.lock", "index 1111111..2222222 100644\nBinary files a/Cargo.lock and b/Cargo.lock differ\n");
+  assert.match(checkPatch(binary, opts).join("\n"), /Cargo\.lock: not a plain text edit of a regular file: "Binary files/);
+  const gitBinary = head("Cargo.lock", "index 1111111..2222222 100644\nGIT binary patch\nliteral 3\nKcmZ?d00001\n\n");
+  assert.match(checkPatch(gitBinary, opts).join("\n"), /not a plain text edit of a regular file: "GIT binary patch"/);
+  for (const name of ["Cargo.toml", "Cargo.lock", "CHANGELOG.md"]) {
+    const mode = head(name, "old mode 100644\nnew mode 100755\n");
+    assert.ok(checkPatch(mode, opts).includes(`${name}: not a plain text edit of a regular file: "old mode 100644"`), name);
+  }
+  const modeAndEdit = file("Cargo.toml", '@@ -5,2 +5,2 @@\n [workspace.package]\n-version = "0.2.0"\n+version = "0.3.0"\n').replace("index 1111111..2222222 100644\n", "old mode 100644\nnew mode 100755\nindex 1111111..2222222\n");
+  assert.match(checkPatch(modeAndEdit, opts).join("\n"), /not a plain text edit/);
+  const noHunks = head("Cargo.lock", "index 1111111..2222222 100644\n--- a/Cargo.lock\n+++ b/Cargo.lock\n");
+  assert.match(checkPatch(noHunks, opts).join("\n"), /Cargo\.lock: no changed lines to check/);
+  assert.match(checkPatch(head("apps/desktop/package.json", ""), opts).join("\n"), /no changed lines to check/);
+  const created = file("crates/dn-core/Cargo.toml", '@@ -0,0 +1,1 @@\n+version = "0.3.0"\n').replace("index 1111111..2222222 100644\n--- a/crates/dn-core/Cargo.toml", "new file mode 100644\nindex 0000000..2222222\n--- /dev/null");
+  assert.match(checkPatch(created, opts).join("\n"), /"new file mode 100644"/);
+  const spaced = "diff --git a/a b/Cargo.toml b/a b/Cargo.toml\n@@ -1,1 +1,1 @@\n-x\n+y\n";
+  assert.match(checkPatch(spaced, opts).join("\n"), /not a plain text edit/);
+  assert.match(checkPatch("junk\n" + GOOD, opts).join("\n"), /before the first file/);
+});
+
+test("tauri.conf.json and package.json: only the top-level version", () => {
+  const nested = file("apps/desktop/package.json", '@@ -9,3 +9,3 @@\n   "engines": {\n-    "version": "0.2.0",\n+    "version": "0.3.0",\n');
+  assert.match(checkPatch(nested, opts).join("\n"), /not the top-level version line/);
+  const tauri = file("apps/desktop/tauri.conf.json", '@@ -4,3 +4,3 @@\n   "mainBinaryName": "almend-desktop",\n-  "version": "0.2.0",\n+  "version": "0.3.0",\n');
+  assert.deepEqual(checkPatch(tauri, { ...opts, jsonVersions: { "apps/desktop/tauri.conf.json": "0.3.0" } }), []);
+  assert.match(checkPatch(tauri, { ...opts, jsonVersions: { "apps/desktop/tauri.conf.json": "0.2.0" } }).join("\n"), /top-level version is "0\.2\.0", not 0\.3\.0/);
+  const deepLock = file("apps/desktop/package-lock.json", '@@ -2,3 +2,3 @@\n   "name": "almend-desktop-ui",\n-  "version": "0.2.0",\n+  "version": "0.3.0",\n@@ -30,3 +30,3 @@\n         "name": "almend-desktop-ui",\n-        "version": "0.2.0",\n+        "version": "0.3.0",\n');
+  assert.match(checkPatch(deepLock, opts).join("\n"), /not a version line/);
+});
+
 test("member paths and crate names", () => {
   for (const f of ["Cargo.toml", "crates/dn-core/Cargo.toml", "apps/cli/Cargo.toml", "apps/desktop/Cargo.toml"]) assert.ok(MEMBER_TOML.test(f), f);
   for (const f of ["crates/a/b/Cargo.toml", "apps/other/Cargo.toml", "x/Cargo.toml", "crates/../Cargo.toml"]) assert.ok(!MEMBER_TOML.test(f), f);

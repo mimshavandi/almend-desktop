@@ -230,7 +230,7 @@ jobs:
           # In the machine-edited files every changed line may only swap the version
           # (scripts/release/check-patch.mjs, from this commit: the patch can't have touched it).
           old="$(g show HEAD:apps/desktop/tauri.conf.json | jq -r .version)"
-          diff="$(g diff --cached -U1)"
+          diff="$(g diff --cached --no-ext-diff --no-textconv -U1)"
           mapfile -t members < <(g ls-files 'crates/*/Cargo.toml' apps/cli/Cargo.toml apps/desktop/Cargo.toml)
           node scripts/release/check-patch.mjs --old "$old" --new "$VERSION" --members "${members[@]}" <<< "$diff"
           g commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
