@@ -5738,6 +5738,13 @@ describe("Search opens a message (#1718)", () => {
     await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
     expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
     expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+    // Settings has gone, so focus is on the message (#1789).
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[data-found="memory"]')).toBeNull());
+    // Clearing the highlight leaves focus where it was, not on the page.
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
   });
 
   it("keys that belong to an open menu or dialog don't clear it", async () => {
