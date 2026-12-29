@@ -1,4 +1,4 @@
-# The macOS builds (arm64 and x64), shared by release-preview.yml and release.yml.
+# The macOS builds (arm64 and x64), shared by release-preview.yml and release-macos.yml.
 #
 # Two jobs share one definition through YAML anchors: `macos` (ad-hoc signature; never
 # touches the `release` environment) and `macos-signed` (in the Environment `release`, whose

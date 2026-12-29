@@ -1,4 +1,4 @@
-# The Windows build (NSIS installer, Vulkan), shared by release-preview.yml and release.yml.
+# The Windows build (NSIS installer, Vulkan), shared by release-preview.yml and release-windows.yml.
 #
 # Two jobs share one definition through YAML anchors: `windows` (never touches the `release`
 # environment, so its builds are unsigned) and `windows-signed` (in the Environment `release`).

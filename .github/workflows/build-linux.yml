@@ -1,4 +1,4 @@
-# The Linux build (AppImage, deb, rpm; Vulkan), shared by release-preview.yml and release.yml.
+# The Linux build (AppImage, deb, rpm; Vulkan), shared by release-preview.yml and release-linux.yml.
 #
 # Two jobs share one definition through YAML anchors: `linux` (never touches the `release`
 # environment) and `linux-release` (in the Environment `release`, because a release's update
