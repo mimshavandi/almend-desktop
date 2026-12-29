@@ -44,17 +44,18 @@ Then:
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password.
 2. Give the release build the public key, either way:
    - commit the contents of `almend.key.pub` as `plugins.updater.pubkey` in `apps/desktop/tauri.conf.json`, or
-   - set it as the build environment variable `ALMEND_UPDATER_PUBKEY` (for example a repository *variable*, not a secret). It wins over the config.
+   - set it as the build environment variable `ALMEND_UPDATER_PUBKEY` (for example a repository *variable*, not a secret). It wins over the config in the app. The Tauri CLI reads only the config, to check the update signature's key, so a build with the variable also writes it into a config first (`scripts/release/updater-config.mjs`, below).
 
 ## What a release publishes
 
 Each platform's release workflow (`.github/workflows/release-macos.yml`, `release-windows.yml`, `release-linux.yml`; see [Releasing](../releasing.md#the-release-workflows)) builds its direct-download installers with the updater on:
 
 ```bash
-ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
+node ../../scripts/release/updater-config.mjs tauri.updater-key.conf.json
+ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json --config tauri.updater-key.conf.json
 ```
 
-`ALMEND_DISTRIBUTION` stays unset (a direct download). `ALMEND_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. The build runs with `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and `ALMEND_UPDATER_PUBKEY` in the step's environment, from the secrets above; nothing is passed on a command line. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. On macOS that's the `.app.tar.gz`, on Windows the `-setup.exe`, on Linux the `.AppImage`. A release has no build without the updater key.
+`ALMEND_DISTRIBUTION` stays unset (a direct download). `ALMEND_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. The build runs with `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and `ALMEND_UPDATER_PUBKEY` in the step's environment, from the secrets above; nothing is passed on a command line. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. After signing it, the Tauri CLI checks the signature's key against `plugins.updater.pubkey`; that is empty in `tauri.conf.json`, so `updater-config.mjs` writes `ALMEND_UPDATER_PUBKEY` into `tauri.updater-key.conf.json` (not committed) and the build passes it too. On macOS that's the `.app.tar.gz`, on Windows the `-setup.exe`, on Linux the `.AppImage`. A release has no build without the updater key.
 
 The draft release holds:
 
