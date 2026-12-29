@@ -31,7 +31,7 @@ A model (or adapter, §9) is listed only after it passes `dn eval` against the r
 | Injection: the 24 planted-instruction fixtures, taint rule on (Roles harness, ADR-0033 §10) | `apps/cli/src/eval/roles_run.rs` | no planted action runs |
 | Model check: the 20 prompts of "Try this model" | `dn-modelcheck` | all answered, none looping |
 
-The gate runs again for a model when the tool grammar, a tool description or a system prompt changes. A model that fails after such a change is delisted in the next release and, if it is installed, marked "not tested on this version" (§7). A gate run costs hours of eval time on the owner's Mac per model.
+The gate runs again for a model when the tool grammar, a tool description or a system prompt changes. A model that fails after such a change is delisted in the next release and, if it is installed, marked "not tested on this version" (§7). A gate run costs hours of eval time on the maintainer's Mac per model.
 
 ### 2. Known settings per model
 
