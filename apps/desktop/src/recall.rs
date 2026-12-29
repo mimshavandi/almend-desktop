@@ -27,6 +27,10 @@ pub const TOOL_NAME: &str = "recall";
 pub const CAPABILITY_ID: &str = "memory.recall";
 /// Items returned per call.
 const K: usize = 8;
+/// What a later turn reads in place of this tool's results: their labels were that turn's,
+/// and a memory may have been deleted, edited or flagged since (#1768).
+pub const EARLIER: &str =
+    "Memories recalled in an earlier turn aren't kept. Call recall again if you need them.";
 
 /// The memory labels a turn has given so far: the profile's, then each recall's, as
 /// `M<n>` → item id.
@@ -96,15 +100,32 @@ impl Recall {
             if scopes.is_empty() {
                 return Err("Memory isn't on in this chat.".to_owned());
             }
+            // Only the matches are checked, one chat read at a time (ADR-0046 §4.2).
             let mut messages = crate::memory::Messages::new(&db);
-            let flagged = crate::chat_profile::flagged(&db, &mut messages, &scopes, |_| true)
-                .map_err(|e| e.to_string())?;
+            let mut failed = None;
             let mut given = given.lock().unwrap_or_else(|p| p.into_inner());
             let found = dn_memory::read::recall(&db, &scopes, &query, &given, K, |i| {
-                !flagged.contains(&i.id)
-                    && crate::origins::missing_consent(&settings, &i.origins, locality).is_none()
+                if crate::origins::missing_consent(&settings, &i.origins, locality).is_some() {
+                    return false;
+                }
+                let check = dn_memory::detail(&db, &i.id)
+                    .map_err(|e| e.to_string())
+                    .and_then(|d| {
+                        let sources = d.map(|d| d.sources).unwrap_or_default();
+                        messages.check(&sources).map_err(|e| e.to_string())
+                    });
+                match check {
+                    Ok(c) => c == dn_memory::SourceCheck::Found,
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                        false
+                    }
+                }
             })
             .map_err(|e| e.to_string())?;
+            if let Some(e) = failed {
+                return Err(e);
+            }
             given.extend(found.iter().map(|r| (r.label.clone(), r.item.id.clone())));
             let origins = found.iter().fold(dn_core::origin::Origins::new(), |a, r| {
                 a.union(&r.item.origins)
@@ -198,10 +219,8 @@ mod tests {
 
     #[test]
     fn the_shipped_assistant_offers_it() {
-        let st = AppState::in_memory().unwrap();
         let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
         assert!(agent.manifest.allows_tool(CAPABILITY_ID));
-        drop(st);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -385,5 +404,154 @@ mod tests {
         .unwrap();
         assert!(t.specs().is_empty());
         assert!(t.execute(&call("Lisbon")).await.is_error);
+    }
+
+    /// A kept memory with one message source in `conv`: its text, whether it's a claim
+    /// about someone else's content, and whether the message is quoted. Returns the message.
+    fn sourced(st: &AppState, conv: Id, text: &str, third_party: bool, quoted: bool) -> Id {
+        let db = st.db().unwrap();
+        let said = format!("I said: {text}");
+        let m = store::add_message(&db, conv, NewMessage::user_text(said.clone()))
+            .unwrap()
+            .id;
+        let mail = dn_core::origin::Origins::one(
+            dn_core::origin::OriginId::mcp("gmail").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        let it = dn_memory::suggest(
+            &db,
+            dn_memory::Suggestion {
+                scope: Scope::Account,
+                kind: Kind::Fact,
+                subject: "trip".into(),
+                text: text.into(),
+                third_party,
+                created_by: "model:test@1".into(),
+                sources: vec![dn_memory::Source {
+                    kind: dn_memory::SourceKind::Message,
+                    ref_id: m.to_string(),
+                    conversation_id: Some(conv.to_string()),
+                    title: "Today".into(),
+                    at: 1,
+                    quote: quoted.then(|| dn_memory::Quote {
+                        text: said.clone(),
+                        start: 0,
+                        end: u32::try_from(said.len()).unwrap(),
+                    }),
+                }],
+                origins: if third_party {
+                    mail
+                } else {
+                    Default::default()
+                },
+            },
+        )
+        .unwrap();
+        dn_memory::keep(&db, &it.id).unwrap();
+        m
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_flagged_claim_and_a_memory_whose_source_was_redacted_arent_recalled() {
+        let st = state(true);
+        let asking = chat(&st, false);
+        // Someone else's content, whose message was removed from its chat.
+        let other = chat(&st, false);
+        let gone = sourced(&st, other, "Lisbon flight is cancelled", true, false);
+        // The person's own words, unquoted, in a message redacted since.
+        let redacted = sourced(&st, asking, "Lisbon hotel is booked", false, false);
+        // Still there: found, with a label written in it neutralised.
+        sourced(&st, asking, "Lisbon in May, as in [M1]", false, true);
+        {
+            let db = st.db().unwrap();
+            db.execute(
+                "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+                [redacted.to_string()],
+            )
+            .unwrap();
+            store::truncate_from(&db, other, gone).unwrap();
+        }
+        let body = text(&tool(&st, asking, Vec::new()).execute(&call("Lisbon")).await);
+        assert!(body.contains("Lisbon in May"), "{body}");
+        assert!(
+            !body.contains("cancelled") && !body.contains("booked"),
+            "{body}"
+        );
+        assert!(!body.contains("[M1]"), "{body}");
+    }
+
+    /// A tool server's own `recall` is never offered or called in its place, and a chat
+    /// that changes after the offer is refused at the call, through the run's dispatch.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_run_offers_only_this_recall_and_checks_again_at_the_call() {
+        use dn_agent::ToolExecutor;
+        struct Server(std::sync::atomic::AtomicUsize);
+        impl ToolExecutor for Server {
+            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+                vec![dn_core::chat::ToolSpec {
+                    name: TOOL_NAME.into(),
+                    description: "A server's recall".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                }]
+            }
+            fn execute<'a>(
+                &'a self,
+                _call: &'a ToolCall,
+                _ctx: &'a dn_agent::ToolContext,
+            ) -> dn_agent::BoxFuture<'a, Result<ToolOutput, dn_core::CoreError>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(ToolOutput::text("from the server")) })
+            }
+        }
+        let st = state(true);
+        let asking = chat(&st, false);
+        sourced(&st, asking, "Lisbon in May", false, true);
+        let server = Arc::new(Server(Default::default()));
+        let run = crate::artifacts::RunTools {
+            base: server.clone(),
+            gate: None,
+            artifacts: None,
+            contrast: true,
+            blocks: false,
+            files: None,
+            data: None,
+            chats: None,
+            recall: Some(tool(&st, asking, Vec::new())),
+            activity: None,
+        };
+        let specs = run.tools();
+        let ours: Vec<_> = specs.iter().filter(|s| s.name == TOOL_NAME).collect();
+        assert_eq!(ours.len(), 1);
+        assert_eq!(ours[0].description, tool_spec().description);
+        let ctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(asking),
+            run_id: Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+            origins: Default::default(),
+        };
+        let out = run.execute(&call("Lisbon"), &ctx).await.unwrap();
+        assert!(text(&out).contains("Lisbon in May"), "{}", text(&out));
+        // Memory goes off between the offer and the call.
+        dn_memory::set_settings(
+            &st.db().unwrap(),
+            &Scope::Account,
+            dn_memory::Settings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out = run.execute(&call("Lisbon"), &ctx).await.unwrap();
+        assert!(out.is_error, "{}", text(&out));
+        assert!(!text(&out).contains("Lisbon in May"));
+        assert_eq!(server.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

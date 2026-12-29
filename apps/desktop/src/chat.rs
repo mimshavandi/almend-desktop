@@ -1086,11 +1086,31 @@ fn turn_parts(
     // A message sent from a block: the block's own words are quoted as untrusted text, and only
     // what the person typed counts as theirs (ADR-0034 §5 rule 4).
     let from_blocks = dn_store::block_send::for_conversation(db, conversation_id)?;
+    // An earlier turn's `recall` results aren't sent again (#1768): their labels were that
+    // turn's, and a memory deleted, edited or flagged since must not reach the model.
+    let recalls: std::collections::HashSet<String> = kept
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .filter(|c| c.name == crate::recall::TOOL_NAME)
+        .map(|c| c.id.clone())
+        .collect();
     let history: Vec<ChatMessage> = kept
         .into_iter()
         .map(|m| match from_blocks.get(&m.id) {
             Some(send) if !m.redacted => {
                 ChatMessage::text(Role::User, crate::blocks::render_for_model(send))
+            }
+            _ if m.role == Role::Tool
+                && m.tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| recalls.contains(id)) =>
+            {
+                ChatMessage {
+                    content: vec![ContentPart::Text {
+                        text: crate::recall::EARLIER.into(),
+                    }],
+                    ..m.to_chat_message()
+                }
             }
             _ => m.to_chat_message(),
         })
@@ -3165,6 +3185,62 @@ mod tests {
             shown[1].versions.as_ref().map(|v| (v.index, v.count)),
             Some((2, 2))
         );
+    }
+
+    /// An earlier turn's recall results aren't sent again, so its labels can't meet this
+    /// turn's and a memory deleted since doesn't reach the model; other tools' results are.
+    #[test]
+    fn an_earlier_turns_recall_results_arent_sent_again() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let search = crate::knowledge::prepare_search(&st, conv.id, None).unwrap();
+        let db = st.db().unwrap();
+        store::add_message(&db, conv.id, NewMessage::user_text("Where do I fly?")).unwrap();
+        let step =
+            store::add_message(&db, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+        let call = |id: &str, name: &str| dn_core::chat::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({}),
+        };
+        store::finish_message(
+            &db,
+            step.id,
+            store::MessageOutcome {
+                content: vec![],
+                tool_calls: vec![call("r1", crate::recall::TOOL_NAME), call("c1", "calc")],
+                status: MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        store::add_message(
+            &db,
+            conv.id,
+            NewMessage::tool_result("r1", "SOURCE M2: Flies to Lisbon in May"),
+        )
+        .unwrap();
+        store::add_message(&db, conv.id, NewMessage::tool_result("c1", "42")).unwrap();
+        store::add_message(&db, conv.id, NewMessage::user_text("And back?")).unwrap();
+        let m: ModelRef = "local:dev-fake".parse().unwrap();
+        let history = turn_parts(&st, &db, conv.id, Id::new(), &m, None, &search)
+            .unwrap()
+            .history;
+        let result = |id: &str| {
+            history
+                .iter()
+                .find(|h| h.tool_call_id.as_deref() == Some(id))
+                .map(|h| match &h.content[..] {
+                    [ContentPart::Text { text }] => text.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .unwrap()
+        };
+        assert_eq!(result("r1"), crate::recall::EARLIER);
+        assert_eq!(result("c1"), "42");
     }
 
     /// A model chosen for one retry reads the memory its own locality allows: a chat on this

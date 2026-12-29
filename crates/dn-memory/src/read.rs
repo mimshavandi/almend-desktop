@@ -54,7 +54,8 @@ impl Retrieved {
         if self.item.third_party {
             s = s.attr("from", "someone else's content");
         }
-        (s, self.item.text.clone())
+        // On one line, with any `[M<n>]` in it neutralised, as in the profile.
+        (s, one_line(&self.item.text))
     }
 }
 
@@ -145,31 +146,33 @@ pub fn profile_with(
 /// Up to `k` active items in `scopes` matching `query`, best first, for the `recall` tool
 /// (ADR-0046 §3.4). `given` holds the labels the turn already gave (the profile's, then
 /// earlier recalls'): those items are left out, and new ones are labelled after them
-/// (`M<n+1>`…). Only items `keep` accepts are returned (the source check, ADR-0046 §4.2).
+/// (`M<n+1>`…). Only hits `keep` accepts are returned (the source check and consent): it's
+/// asked about matches only, best first, until `k` are kept, so a match it refuses never
+/// hides one further down.
 pub fn recall(
     conn: &Connection,
     scopes: &[Scope],
     query: &str,
     given: &[(String, String)],
     k: usize,
-    keep: impl Fn(&Item) -> bool,
+    mut keep: impl FnMut(&Item) -> bool,
 ) -> Result<Vec<Retrieved>> {
     if scopes.is_empty() || k == 0 {
         return Ok(Vec::new());
     }
     let seen: Vec<&str> = given.iter().map(|(_, id)| id.as_str()).collect();
-    let allowed: Vec<Item> = in_scope(conn, scopes)?
-        .into_iter()
-        .filter(|i| keep(i))
-        .collect();
-    let hits = store::search_ranked_in(conn, query, scopes, k + seen.len())?;
+    let allowed: Vec<Item> = in_scope(conn, scopes)?;
+    // Every match in scope, so the filters below can't run the list short.
+    let hits = store::search_ranked_in(conn, query, scopes, allowed.len())?;
     let first = given.len();
     let mut out = Vec::new();
     for id in hits {
         if seen.contains(&id.as_str()) {
             continue;
         }
-        if let Some(it) = allowed.iter().find(|i| i.id == id) {
+        if let Some(it) = allowed.iter().find(|i| i.id == id)
+            && keep(it)
+        {
             out.push(Retrieved {
                 label: format!("M{}", first + out.len() + 1),
                 item: it.clone(),
@@ -535,5 +538,53 @@ mod tests {
         let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |_| true).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].item.id, mine.id);
+    }
+
+    #[test]
+    fn a_refused_match_never_hides_one_further_down() {
+        let c = db();
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            ids.push(
+                store::add_user(
+                    &c,
+                    Scope::Account,
+                    Kind::Fact,
+                    "trip",
+                    &format!("Lisbon trip {i}"),
+                    None,
+                )
+                .unwrap()
+                .id,
+            );
+        }
+        // Only the last match is kept: it's still found with k = 1.
+        let last = ids[4].clone();
+        let mut asked = 0;
+        let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |i| {
+            asked += 1;
+            i.id == last
+        })
+        .unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].item.id, last);
+        assert!(asked <= 5, "asked about matches only");
+    }
+
+    #[test]
+    fn a_label_in_a_memorys_text_is_neutralised() {
+        let c = db();
+        store::add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "trip",
+            "Lisbon, see [M2]\nand more",
+            None,
+        )
+        .unwrap();
+        let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |_| true).unwrap();
+        let (_, text) = r[0].block();
+        assert!(!text.contains("[M2]") && !text.contains('\n'), "{text}");
     }
 }

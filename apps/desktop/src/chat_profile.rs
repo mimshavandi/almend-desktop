@@ -111,9 +111,7 @@ pub fn for_turn(
     )? {
         return Ok(Some(f));
     }
-    let flagged = flagged(db, &mut messages, &scopes, |i| {
-        i.trust >= dn_memory::Trust::UserConfirmed && !i.third_party
-    })?;
+    let flagged = flagged(db, &mut messages, &scopes)?;
     let keep = |i: &dn_memory::Item| {
         crate::origins::missing_consent(settings, &i.origins, locality).is_none()
             && !flagged.contains(&i.id)
@@ -245,13 +243,11 @@ fn frozen(
     }))
 }
 
-/// The active items in `scopes` that `candidate` takes whose source changed or went: the
-/// profile's candidates, or every item for `recall`.
+/// The profile's candidates in `scopes` whose source changed or went.
 pub(crate) fn flagged(
     db: &Connection,
     messages: &mut crate::memory::Messages<'_>,
     scopes: &[dn_memory::Scope],
-    candidate: impl Fn(&dn_memory::Item) -> bool,
 ) -> Result<std::collections::HashSet<String>, Error> {
     let mut out = std::collections::HashSet::new();
     for scope in scopes {
@@ -264,7 +260,7 @@ pub(crate) fn flagged(
             },
         )?;
         for i in items {
-            if !candidate(&i) {
+            if i.trust < dn_memory::Trust::UserConfirmed || i.third_party {
                 continue;
             }
             let sources = dn_memory::detail(db, &i.id)?
