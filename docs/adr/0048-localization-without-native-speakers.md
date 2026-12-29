@@ -1,6 +1,6 @@
 # ADR-0048: Localization without in-house native speakers
 
-**Status:** Proposed · **Date:** 2026-12-29 · **Extends:** [ADR-0036](0036-app-language.md) (app language; this record amends its decision 2 on the message format and its §4 on review), [ADR-0029](0029-setup-helper.md) (the seven languages)
+**Status:** Proposed · **Date:** 2026-12-29 · **Extends:** [ADR-0036](0036-app-language.md) (app language; this record amends its decision 2 on the message format, its decision 5 and §4 on native review), [ADR-0029](0029-setup-helper.md) (the seven languages)
 
 The maintainers have few native speakers of the seven languages. This record sets how the app and the website get translations that people can trust anyway. It is a plan; no code changes with it. Each step is an issue (see Action items).
 
@@ -32,10 +32,12 @@ This replaces ADR-0036's "typed objects, no library" for the file format only. I
 
 A model drafts; four inputs keep it on the rails. All are files in the repository, reviewed like code.
 
-1. [#1852](https://github.com/mimshavandi/almend-desktop/issues/1852) **Glossary per locale.** For each product term (Node, Space, artifact, approval, tool server, and so on) the agreed word, or "keep in English". Drawn first from the website's wording.
-2. [#1853](https://github.com/mimshavandi/almend-desktop/issues/1853) **Style guide per locale.** Formality (for example du or Sie), digits (Arabic-Indic for Arabic, Persian digits for Persian), quotation marks, and Persian ZWNJ (the zero-width non-joiner) rules.
-3. [#1854](https://github.com/mimshavandi/almend-desktop/issues/1854) **Platform terminology.** Where the vendors of the operating systems we ship on publish UI terminology, use it for system words (Settings, Cancel, Keychain). The step checks each source's licence and uses only terms we may reuse. Terms from sources that do not allow it are left out, not paraphrased.
-4. [#1855](https://github.com/mimshavandi/almend-desktop/issues/1855) **Context per string.** Each message carries a comment: kind (button, title, error), maximum length, and the screen. It goes to the model with the string.
+1. **Glossary per locale.** For each product term (Node, Space, artifact, approval, tool server, and so on) the agreed word, or "keep in English". Drawn first from the website's wording.
+2. **Style guide per locale.** Formality (for example du or Sie), digits (Arabic-Indic for Arabic, Persian digits for Persian), quotation marks, and Persian ZWNJ (the zero-width non-joiner) rules.
+3. **Platform terminology.** Where the vendors of the operating systems we ship on publish UI terminology, use it for system words (Settings, Cancel, Keychain). The step checks each source's licence and uses only terms we may reuse. Terms from sources that do not allow it are left out, not paraphrased.
+4. **Context per string.** Each message carries a comment: kind (button, title, error), maximum length, and the screen. It goes to the model with the string.
+
+The glossaries, style guides, terminology list and string context are issue [#1853](https://github.com/mimshavandi/almend-desktop/issues/1853).
 
 ### c. Automatic QA in CI
 
@@ -65,6 +67,8 @@ A locale is listed in `LANGS` and offered in the Language setting only when all 
 | Machine translation only, ship everything | Errors nobody can see; consent and approval text most at risk |
 | Typed objects, no library (ADR-0036 as written) | Grammar stays in code; no tool a volunteer can use without a developer |
 | ICU MessageFormat in JSON | Sound; kept as the fallback (a) |
+
+Native review (ADR-0036 decision 5 and §4) becomes community review and paid review for the listed pages: the maintainers do not review each language themselves.
 
 ## Trade-offs
 
