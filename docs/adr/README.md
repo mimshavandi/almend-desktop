@@ -39,7 +39,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Accepted |
 | [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Accepted |
 | [0035](0035-shared-spaces.md) | Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device | Accepted |
-| [0036](0036-app-language.md) | App language: a Language setting, the whole app translated in phases, right to left throughout | Accepted |
+| [0036](0036-app-language.md) | App language: a Language setting, the whole app translated in phases, right to left throughout | Accepted (decisions 2 and 5 amended by [0048](0048-localization-without-native-speakers.md): native review becomes community and paid review for the listed pages) |
 | [0037](0037-more-connectors-brokers-and-registry.md) | More connectors: a larger signed catalogue | Accepted |
 | [0038](0038-local-data-encryption.md) | Encrypting Almend's own local data: what it would protect against, and what we would build | Accepted |
 | [0039](0039-curated-local-model-catalogue.md) | Local models come from a curated, tested catalogue; every other model comes by connection | Accepted |
@@ -50,3 +50,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0045](0045-shared-load.md) | Shared load: a person's own computers share model work | Accepted |
 | [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Accepted |
 | [0047](0047-files-in-chat.md) | Files in the chat: a request for a file gives a file card with Download, made from typed data | Accepted |
+| [0048](0048-localization-without-native-speakers.md) | Localization without in-house native speakers: Fluent, machine translation with guardrails, automatic QA, community corrections | Proposed |
