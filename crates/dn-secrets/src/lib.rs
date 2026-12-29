@@ -431,14 +431,14 @@ mod tests {
     #[test]
     fn an_add_on_secret_has_two_parts() {
         let store = MemoryStore::default();
-        let id = SecretId::addon("twin.more", "token");
+        let id = SecretId::addon("diary.more", "token");
         store.set(&id, &"s".into()).unwrap();
         assert_eq!(store.get(&id).unwrap().unwrap().expose(), "s");
         for bad in [
-            SecretId::addon("twin", "a/b"),
+            SecretId::addon("diary", "a/b"),
             SecretId::addon("", "token"),
-            SecretId::addon("twin", ""),
-            SecretId::addon("twin", ".. /x"),
+            SecretId::addon("diary", ""),
+            SecretId::addon("diary", ".. /x"),
         ] {
             assert!(store.get(&bad).is_err(), "{bad}");
         }

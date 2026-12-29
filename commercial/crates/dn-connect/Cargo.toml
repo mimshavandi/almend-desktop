@@ -1,0 +1,24 @@
+[package]
+name = "dn-connect"
+version.workspace = true
+edition.workspace = true
+license = "Elastic-2.0"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Connect on the Node: the signed messages a paired desktop sends, and how the Node checks them (ADR-0014 §6a, ADR-0018 §5)"
+
+[dependencies]
+dn-sync-engine.workspace = true
+dn-sync.workspace = true
+rusqlite.workspace = true
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+dn-store.workspace = true
+
+[lints]
+workspace = true

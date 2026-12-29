@@ -1375,7 +1375,7 @@ fn effective_template(g: &Gguf, first: &Path) -> std::io::Result<Option<String>>
     }
 }
 
-/// The checks that need a reference (#421, the lead's decisions):
+/// The checks that need a reference (#421):
 ///
 /// - **Chat template.** A template identical to a known original (any catalogue model's)
 ///   needs no scan. One that differs from the original of the catalogue model this file is a

@@ -1777,6 +1777,7 @@ export function createMockApi(): Api {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tour,
     setTour: async (t) => {
       tour = t;

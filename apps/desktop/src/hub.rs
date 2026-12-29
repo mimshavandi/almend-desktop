@@ -1,6 +1,6 @@
 //! Add a model from Hugging Face (T-INF-10, issue #48): search GGUF repos, see each
 //! quantisation with its fit, the licence and the model card, then download (verified,
-//! resumable) into the models folder. Built on `dn_models::hub` (W-inference).
+//! resumable) into the models folder. Built on `dn_models::hub`.
 //!
 //! Nothing here sends chat content anywhere: search and file requests go to Hugging Face
 //! (or `HF_ENDPOINT`), with the user's token only for gated repos and only to huggingface.co

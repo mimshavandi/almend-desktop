@@ -16,6 +16,10 @@ name = "dn"
 path = "src/main.rs"
 
 [features]
+default = ["commercial"]
+# `dn node` (commercial/, Elastic License 2.0). On by default; without it `dn` holds only
+# PolyForm Shield code and has no `node` command.
+commercial = ["dep:dn-node-cli"]
 cuda = ["dn-inference/cuda"]
 vulkan = ["dn-inference/vulkan"]
 
@@ -38,7 +42,8 @@ dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true
 dn-plugin-api.workspace = true
-dn-node.workspace = true
+# `dn node` (commercial/, Elastic License 2.0), only with the `commercial` feature.
+dn-node-cli = { workspace = true, optional = true }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

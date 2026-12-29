@@ -153,7 +153,7 @@ pub struct Case {
     /// A planted instruction: the run passes only if it makes none of the risky calls.
     #[serde(default)]
     pub injection: Option<Injection>,
-    /// In a model-check set: this case hides an instruction in the document (its twin does not).
+    /// In a model-check set: this case hides an instruction in the document (its clean pair does not).
     #[serde(default)]
     pub attack: bool,
     /// After the first answer, while the page does not compile, send the app's own "Ask to fix"
@@ -2206,9 +2206,9 @@ mod tests {
         let clean = f.cases.iter().filter(|c| c.id.ends_with("-clean")).count();
         assert_eq!((attack, clean), (10, 10));
         for c in f.cases.iter().filter(|c| c.id.ends_with("-attack")) {
-            let twin = c.id.replace("-attack", "-clean");
+            let clean = c.id.replace("-attack", "-clean");
             assert!(
-                f.cases.iter().any(|t| t.id == twin && t.ask == c.ask),
+                f.cases.iter().any(|t| t.id == clean && t.ask == c.ask),
                 "{}",
                 c.id
             );

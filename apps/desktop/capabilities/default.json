@@ -118,6 +118,7 @@
     "allow-node-pair-progress",
     "allow-node-pair-answer",
     "allow-node-pair-cancel",
+    "allow-build-features",
     "allow-get-tour",
     "allow-set-tour",
     "allow-node-role",

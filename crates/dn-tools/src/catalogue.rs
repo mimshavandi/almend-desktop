@@ -401,6 +401,14 @@ impl Entry {
     }
 }
 
+/// The host of an https address, lowercase; none for anything else.
+pub fn server_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    (!authority.is_empty() && !authority.contains(['@', ':']))
+        .then(|| authority.to_ascii_lowercase())
+}
+
 pub fn https(raw: &str) -> bool {
     reqwest::Url::parse(raw).is_ok_and(|u| {
         u.scheme() == "https"

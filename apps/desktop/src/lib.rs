@@ -34,11 +34,13 @@ pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
 pub mod docs_reader;
-pub mod error;
+pub use dn_ipc as error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
 pub mod file_out;
+#[cfg(not(feature = "commercial"))]
+mod free_build;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -51,17 +53,22 @@ pub mod menu;
 pub mod message_search;
 pub mod model_check;
 pub mod models;
-pub mod node;
-pub mod node_activity;
-pub mod node_activity_run;
-pub mod node_connect;
-pub mod node_pair;
-pub mod node_role;
-pub mod node_sync;
+#[cfg(feature = "commercial")]
+pub use almend_desktop_node::{
+    node, node_activity, node_activity_run, node_addons, node_connect, node_pair, node_role,
+    node_sync,
+};
+#[cfg(feature = "commercial")]
+pub mod node_commands;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_commands;
+#[cfg(feature = "commercial")]
+pub mod node_host;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_host;
 pub mod old_install;
 pub mod origins;
 pub mod performance;
-pub mod plan;
 pub mod projects;
 pub mod recall;
 pub mod recovery_key;
@@ -423,12 +430,11 @@ fn finish_start(
     if let Err(e) = state
         .db()
         .map_err(|e| e.message)
-        .and_then(|db| node_sync::versions_when_unpaired(&db))
+        .and_then(|db| crate::node_host::versions_at_start(&db))
     {
         tracing::warn!("couldn't settle message versions: {e}");
     }
-    node_sync::start(state);
-    node_activity_run::start(state);
+    node_host::start(state);
     addons::Addons::install(state, addons);
     // Only an optimisation: a settings error is logged and the app opens anyway.
     match state.settings() {
@@ -609,14 +615,14 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
-            addons::commands::node_addons,
-            addons::commands::node_addon_consent,
-            node_connect::node_connect_servers,
-            node_connect::node_connect_add,
-            node_connect::node_connect_remove,
-            node_connect::node_connect_signin,
-            node_connect::node_connect_cancel_signin,
-            addons::commands::node_addons_set_paused,
+            node_commands::node_addons,
+            node_commands::node_addon_consent,
+            node_commands::node_connect_servers,
+            node_commands::node_connect_add,
+            node_commands::node_connect_remove,
+            node_commands::node_connect_signin,
+            node_commands::node_connect_cancel_signin,
+            node_commands::node_addons_set_paused,
             addons::commands::addons_budget,
             addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
@@ -774,33 +780,34 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::put_back_removed,
             commands::list_models,
             commands::check_keys,
-            commands::node_overview,
-            commands::node_join_begin,
-            commands::node_join_wait,
-            commands::node_join_cancel,
-            commands::node_remove_device,
-            commands::node_unpair,
-            commands::node_forget,
-            commands::node_sync_now,
-            commands::node_pair_start,
-            commands::node_pair_progress,
-            commands::node_pair_answer,
-            commands::node_pair_cancel,
+            node_commands::node_overview,
+            node_commands::node_join_begin,
+            node_commands::node_join_wait,
+            node_commands::node_join_cancel,
+            node_commands::node_remove_device,
+            node_commands::node_unpair,
+            node_commands::node_forget,
+            node_commands::node_sync_now,
+            node_commands::node_pair_start,
+            node_commands::node_pair_progress,
+            node_commands::node_pair_answer,
+            node_commands::node_pair_cancel,
+            commands::build_features,
             commands::get_tour,
             commands::set_tour,
-            commands::node_role,
-            commands::node_role_activate,
-            plan::plan_view,
-            plan::plan_send_code,
-            plan::plan_start_trial,
-            plan::plan_buy,
-            plan::plan_check_payment,
-            plan::plan_cancel_payment,
-            plan::plan_enter_licence,
-            plan::plan_restore,
-            plan::plan_refresh,
-            plan::plan_subscription_page,
-            plan::plan_reminder_shown,
+            node_commands::node_role,
+            node_commands::node_role_activate,
+            node_commands::plan_view,
+            node_commands::plan_send_code,
+            node_commands::plan_start_trial,
+            node_commands::plan_buy,
+            node_commands::plan_check_payment,
+            node_commands::plan_cancel_payment,
+            node_commands::plan_enter_licence,
+            node_commands::plan_restore,
+            node_commands::plan_refresh,
+            node_commands::plan_subscription_page,
+            node_commands::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,
@@ -824,8 +831,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_activity,
             commands::export_activity,
             commands::delete_activity,
-            commands::node_activity_status,
-            commands::retry_node_activity,
+            node_commands::node_activity_status,
+            node_commands::retry_node_activity,
             commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::reopen_unknown_outcome,

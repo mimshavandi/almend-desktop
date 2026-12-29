@@ -583,6 +583,12 @@ export interface FreePlanPreset {
   checked: string;
 }
 
+/** What this build includes (`build_features`). */
+export interface BuildFeatures {
+  /** The paid features: the Node and this computer's link to it, the Node role and Settings › Plan. */
+  paid: boolean;
+}
+
 /** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
 export interface TourState {
   status: "new" | "started" | "finished" | "stopped";

@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/cli", "apps/desktop"]
+# `commercial/crates/*` holds the paid features, under the Elastic License 2.0
+# (commercial/LICENSE). Free crates never depend on them; only the desktop app and `dn` do,
+# through their `commercial` feature.
+members = ["crates/*", "commercial/crates/*", "apps/cli", "apps/desktop"]
 
 [workspace.package]
 version = "0.2.0"
@@ -49,10 +52,13 @@ dn-core = { path = "crates/dn-core", version = "0.2.0" }
 dn-store = { path = "crates/dn-store", version = "0.2.0" }
 dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.2.0" }
 dn-sync = { path = "crates/dn-sync", version = "0.2.0" }
+dn-node-cli = { path = "commercial/crates/dn-node-cli", version = "0.2.0" }
+dn-addon-consent = { path = "commercial/crates/dn-addon-consent", version = "0.2.0" }
+dn-sync-engine = { path = "commercial/crates/dn-sync-engine", version = "0.2.0" }
 dn-jobs = { path = "crates/dn-jobs", version = "0.2.0" }
-dn-node = { path = "crates/dn-node", version = "0.2.0" }
+dn-node = { path = "commercial/crates/dn-node", version = "0.2.0" }
 dn-addons = { path = "crates/dn-addons", version = "0.2.0" }
-dn-connect = { path = "crates/dn-connect", version = "0.2.0" }
+dn-connect = { path = "commercial/crates/dn-connect", version = "0.2.0" }
 dn-runtime = { path = "crates/dn-runtime", version = "0.2.0" }
 dn-agent = { path = "crates/dn-agent", version = "0.2.0" }
 dn-blocks = { path = "crates/dn-blocks", version = "0.2.0" }
@@ -61,6 +67,8 @@ dn-data = { path = "crates/dn-data", version = "0.2.0" }
 dn-docs = { path = "crates/dn-docs", version = "0.2.0" }
 dn-secrets = { path = "crates/dn-secrets", version = "0.2.0" }
 dn-licence = { path = "crates/dn-licence", version = "0.2.0" }
+dn-ipc = { path = "crates/dn-ipc", version = "0.2.0" }
+almend-desktop-node = { path = "commercial/crates/desktop-node", version = "0.2.0" }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "job-object"] }
 dn-providers = { path = "crates/dn-providers", version = "0.2.0" }
 dn-inference = { path = "crates/dn-inference", version = "0.2.0", default-features = false }

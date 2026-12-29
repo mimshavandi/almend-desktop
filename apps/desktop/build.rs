@@ -171,6 +171,7 @@ const COMMANDS: &[&str] = &[
     "node_pair_progress",
     "node_pair_answer",
     "node_pair_cancel",
+    "build_features",
     "get_tour",
     "set_tour",
     "node_role",
@@ -220,7 +221,7 @@ const COMMANDS: &[&str] = &[
     "rollback_artifact",
     "save_artifact_repair",
     "send_repair_message",
-    // The Artifacts library page (D-335): main webview only.
+    // The Artifacts library page: main webview only.
     "list_all_artifacts",
     "rename_artifact",
     "delete_artifact",
