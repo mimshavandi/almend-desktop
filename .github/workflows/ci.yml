@@ -165,11 +165,13 @@ jobs:
           echo "$MOE_MODEL_SHA256  $HOME/dn-test-models/stories15M_MOE-Q8_0.gguf" | shasum -a 256 -c -
           DN_TEST_MOE_GGUF=$HOME/dn-test-models/stories15M_MOE-Q8_0.gguf \
             cargo test -p dn-inference --test moe_offload -- --ignored --test-threads=1
-      # The shell without the dev fake model (what release builds ship) and with it.
+      # The app as release builds ship it: default features, so with commercial/ and without the
+      # dev fake model.
       - run: cargo test -p almend-desktop
       # The free build, with no code from commercial/ (docs/licensing.md).
       - run: cargo clippy -p almend-desktop -p dn --all-targets --no-default-features -- -D warnings
       - run: cargo test -p almend-desktop -p dn --no-default-features
+      # With the dev fake model.
       - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
       - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
