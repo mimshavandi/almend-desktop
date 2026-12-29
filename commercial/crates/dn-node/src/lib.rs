@@ -733,7 +733,7 @@ async fn refresh_licence(
     }
 }
 
-/// Runs jobs only while the licence allows it: checks the licence at least once a day, at
+/// Runs jobs only while the licence allows it: checks the licence at least once an hour, at
 /// the moment it ends and when asked, and starts or stops the scheduler to match. Devices'
 /// sync and pairing read the same [`licence::Gate`].
 async fn licence_loop(
@@ -756,6 +756,7 @@ async fn licence_loop(
     }
     let mut jobs: Option<Jobs> = None;
     let mut first = true;
+    let running = licence::RunningClock::start(&*secrets);
     loop {
         let refreshed = refresh_licence(&gate, &*secrets, &db).await;
         let status = if first && !refreshed {
@@ -765,7 +766,7 @@ async fn licence_loop(
                 &*secrets,
                 licence::trusted(),
                 now_secs(),
-                licence::newest_recorded(&lock(&db)),
+                running.floor(licence::newest_recorded(&lock(&db))),
             )
         };
         if !first && status != gate.get() {
@@ -1622,13 +1623,20 @@ mod tests {
         .unwrap();
     }
 
-    /// Puts a licence file in the Node's secret store, as `dn node licence add` does.
+    /// Puts a licence file in the Node's secret store, with the time seen, as
+    /// `dn node licence add` does (without its checks, so ended licences can be put there).
     fn add_licence(dir: &Path, secrets: &SecretsConfig, text: &str) {
         let store = server::open(&secrets.choice(), dir, &no_env).unwrap();
         store
             .set(
                 &licence::licence_id(),
                 &dn_secrets::Secret::new(text.to_owned()),
+            )
+            .unwrap();
+        store
+            .set(
+                &licence::seen_id(),
+                &dn_secrets::Secret::new(now_secs().to_string()),
             )
             .unwrap();
     }

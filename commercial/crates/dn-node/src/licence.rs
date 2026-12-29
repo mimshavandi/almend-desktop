@@ -3,7 +3,10 @@
 //!
 //! - The licence file is kept in the Node's secret store (ADR-0013 §6), with the latest time
 //!   the Node has seen, so moving the clock back never buys time ([`dn_licence::checked_now`]).
-//! - It's checked when the Node starts and again at least once a day, and at the moment it
+//!   The licence's own `issued_at` (signed) and the Node's running time are floors under the
+//!   clock too ([`RunningClock`]). A licence kept without that record waits for one online
+//!   refresh, because the clock can't be trusted until then.
+//! - It's checked when the Node starts and again at least once an hour, and at the moment it
 //!   ends. Nothing is ever sent anywhere.
 //! - Without a licence, or with one that can't be used, the Node doesn't start and pairing
 //!   refuses. A licence that ended keeps the Node answering devices' status requests so
@@ -61,8 +64,15 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
-/// How often the licence is checked while the Node runs.
-pub const CHECK_SECS: i64 = 86_400;
+/// How often the licence is checked while the Node runs: hourly, so the latest time seen is
+/// written at least that often and a restart loses at most an hour of it.
+pub const CHECK_SECS: i64 = 3_600;
+
+/// Why a licence kept without a record of the latest time seen waits.
+pub const UNTRUSTED_CLOCK: &str = "this Node has lost its record of the latest time it has seen \
+     (a reset secret store does this), so it can't trust its clock yet. Go online and refresh \
+     the licence once (Check now on the Plan screen, or `dn node licence refresh`), and it \
+     carries on. Nothing was deleted";
 
 /// Where to get a licence, in every message that asks for one.
 pub const GET_ONE: &str = "Get one at almend.ai";
@@ -82,8 +92,9 @@ pub fn trusted() -> &'static [PublicKey] {
 /// Reads and checks the licence at `now` (Unix seconds), and records the time seen.
 ///
 /// `recorded` is the newest time the Node already records elsewhere (a device's last sync,
-/// see [`newest_recorded`]); the clock can't go back past it even if `licence.seen` is
-/// deleted.
+/// see [`newest_recorded`], and its running time, see [`RunningClock`]); the clock can't go
+/// back past it, nor past the licence's `issued_at`. A licence with no record of the latest
+/// time seen is held until a refresh ([`UNTRUSTED_CLOCK`]).
 pub fn check(
     store: &dyn SecretStore,
     keys: &[PublicKey],
@@ -108,22 +119,29 @@ pub fn check(
         Err(e) => return Status::unusable(&e),
     };
     let stored = match read_seen(store) {
-        Ok(s) => s,
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return Status::Unusable {
+                reason: UNTRUSTED_CLOCK.into(),
+            };
+        }
         Err(reason) => return Status::Unusable { reason },
     };
-    let seen = later(stored, recorded);
-    let at = match dn_licence::checked_now(now, seen) {
-        Ok(t) => t,
-        Err(e) => return Status::unusable(&e),
-    };
-    if stored != Some(at)
-        && let Err(e) = store.set(&seen_id(), &Secret::new(at.to_string()))
+    let seen = stored
+        .max(recorded.unwrap_or(i64::MIN))
+        .max(licence.payload.issued_at);
+    let at = dn_licence::checked_now(now, Some(seen));
+    // The floors are recorded even when the clock is refused, so a restart doesn't lose them.
+    let latest = *at.as_ref().unwrap_or(&seen);
+    if stored != latest
+        && let Err(reason) = record_seen(store, latest)
     {
-        return Status::Unusable {
-            reason: format!("the secret store couldn't be written ({e})"),
-        };
+        return Status::Unusable { reason };
     }
-    licence.status(dn_licence::NODE, at)
+    match at {
+        Ok(at) => licence.status(dn_licence::NODE, at),
+        Err(e) => Status::unusable(&e),
+    }
 }
 
 /// The latest time seen, as the secret store keeps it. Absent is fine (a first start); a
@@ -138,6 +156,37 @@ fn read_seen(store: &dyn SecretStore) -> Result<Option<i64>, String> {
                 .to_owned()
         }),
         Err(e) => Err(format!("the secret store couldn't be read ({e})")),
+    }
+}
+
+fn record_seen(store: &dyn SecretStore, at: i64) -> Result<(), String> {
+    store
+        .set(&seen_id(), &Secret::new(at.to_string()))
+        .map_err(|e| format!("the secret store couldn't be written ({e})"))
+}
+
+/// The Node's running time as a floor under the clock: the latest time seen when the Node
+/// started, plus the time it has run since, by a clock that setting the date doesn't move.
+/// So setting the clock back while the Node runs buys nothing, and across restarts the time
+/// it checks against moves on by at least the time it ran.
+pub struct RunningClock {
+    base: Option<i64>,
+    since: std::time::Instant,
+}
+
+impl RunningClock {
+    /// Starts from the latest time seen, as the start check recorded it.
+    pub fn start(store: &dyn SecretStore) -> Self {
+        Self {
+            base: read_seen(store).ok().flatten(),
+            since: std::time::Instant::now(),
+        }
+    }
+
+    /// `recorded`, raised to the running time when that is later.
+    pub fn floor(&self, recorded: Option<i64>) -> Option<i64> {
+        let ran = i64::try_from(self.since.elapsed().as_secs()).unwrap_or(i64::MAX);
+        later(recorded, self.base.map(|b| b.saturating_add(ran)))
     }
 }
 
@@ -216,7 +265,10 @@ fn keep_checked(
         .map_err(|e| format!("That licence can't be checked: {e}. Nothing was changed."))?;
     let licence = dn_licence::verify_with(text.as_bytes(), keys, &withdrawals)
         .map_err(|e| format!("That licence can't be used: {e}. Nothing was changed."))?;
-    let seen = later(read_seen(store)?, recorded);
+    let seen = later(
+        read_seen(store)?,
+        later(recorded, Some(licence.payload.issued_at)),
+    );
     let at = dn_licence::checked_now(now, seen)
         .map_err(|e| format!("That licence can't be used: {e}. Nothing was changed."))?;
     match licence.status(dn_licence::NODE, at) {
@@ -249,6 +301,7 @@ fn keep_checked(
     store
         .set(&licence_id(), &Secret::new(text.to_owned()))
         .map_err(|e| format!("couldn't keep the licence in the secret store: {e}"))?;
+    record_seen(store, at)?;
     Ok(added(&licence, at))
 }
 
@@ -409,6 +462,13 @@ fn keep_refresh(
         .get(&licence_id())
         .map_err(|e| format!("the secret store couldn't be read ({e})"))?;
     if current.as_ref().map(|t| t.expose().trim()) == Some(answer.licence.trim()) {
+        // The licence service answered, so its signed `issued_at` is a floor: this is how a
+        // Node that lost its record of the latest time seen gets one back.
+        let issued = dn_licence::verify(answer.licence.as_bytes(), keys)
+            .map_err(|e| format!("the licence service's licence can't be used ({e})"))?
+            .payload
+            .issued_at;
+        record_seen(store, now.max(issued))?;
         return Ok("The licence is up to date.".into());
     }
     keep_checked(store, keys, &answer.licence, now, recorded).map_err(|e| {
@@ -711,12 +771,31 @@ mod tests {
     const T0: i64 = 1_795_000_000;
     const DAY: i64 = 86_400;
 
+    /// A store with the licence and, as adding one leaves it, the latest time seen: `T0`.
     fn store_with(text: &str) -> MemoryStore {
         let store = MemoryStore::new();
         store
             .set(&licence_id(), &Secret::new(text.to_owned()))
             .unwrap();
+        store.set(&seen_id(), &Secret::new(T0.to_string())).unwrap();
         store
+    }
+
+    fn seen(store: &MemoryStore) -> i64 {
+        store
+            .get(&seen_id())
+            .unwrap()
+            .unwrap()
+            .expose()
+            .parse()
+            .unwrap()
+    }
+
+    fn ran(base: i64, secs: u64) -> RunningClock {
+        RunningClock {
+            base: Some(base),
+            since: std::time::Instant::now() - std::time::Duration::from_secs(secs),
+        }
     }
 
     #[test]
@@ -745,7 +824,7 @@ mod tests {
             store.get(&seen_id()).unwrap().unwrap().expose(),
             (T0 + DAY).to_string()
         );
-        assert_eq!(next_check_in(&status, T0 + 89 * DAY + 3600), DAY - 3600);
+        assert_eq!(next_check_in(&status, T0 + 90 * DAY - 1800), 1800);
         assert_eq!(next_check_in(&status, T0 + DAY), CHECK_SECS);
     }
 
@@ -773,13 +852,12 @@ mod tests {
         );
     }
 
-    /// Deleting `licence.seen` alone doesn't buy time back: the newest time the Node's own
-    /// records show is a floor under the clock.
+    /// The newest time the Node's own records show is a floor under the clock.
     #[test]
     fn the_nodes_own_records_are_a_floor_under_the_clock() {
         let text = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
         let store = store_with(&text);
-        // No `licence.seen`, but a device synced a day after the clock now says.
+        // A device synced a day after the clock now says.
         let synced = T0 + 3 * DAY;
         let status = check(&store, test_key::keys(), T0 + 2 * DAY, Some(synced));
         assert!(
@@ -804,6 +882,108 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("date and time"), "{err}");
+    }
+
+    /// A licence kept without a record of the latest time seen (its secret store was reset,
+    /// or the record deleted) is held until one online refresh, which brings a signed
+    /// `issued_at` as the floor and writes the record again.
+    #[test]
+    fn a_licence_without_the_time_seen_waits_for_one_refresh() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 60 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        keep_refresh_token(&store, TOKEN).unwrap();
+        store.delete(&seen_id()).unwrap();
+        // The Node's own records don't stand in for the record: the clock isn't trusted.
+        let status = check(&store, test_key::keys(), T0 + DAY, Some(T0 + DAY));
+        assert_eq!(
+            status,
+            Status::Unusable {
+                reason: UNTRUSTED_CLOCK.into()
+            }
+        );
+        let msg = refusal_to_start(&status, "the system keychain").unwrap();
+        assert!(msg.contains("Go online and refresh"), "{msg}");
+        assert!(msg.contains("Nothing was deleted"), "{msg}");
+        assert_eq!(store.get(&seen_id()).unwrap(), None, "nothing written");
+        // One refresh brings it back, even when it brings the same licence.
+        let said = apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(&file, &[]),
+            T0 + DAY,
+            None,
+        )
+        .unwrap();
+        assert_eq!(said, "The licence is up to date.");
+        assert_eq!(seen(&store), T0 + DAY);
+        assert!(check(&store, test_key::keys(), T0 + DAY, None).allows_use());
+    }
+
+    /// The signed `issued_at` of a refreshed licence is a floor, even when the clock is
+    /// behind it by less than the allowed slack.
+    #[test]
+    fn the_licences_issue_time_is_a_floor_under_the_clock() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 60 * DAY);
+        add(&store, test_key::keys(), &file, T0 - 3 * 3_600, None).unwrap();
+        assert_eq!(
+            seen(&store),
+            T0,
+            "adding writes the record, at least issued_at"
+        );
+        store.delete(&seen_id()).unwrap();
+        apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(&file, &[]),
+            T0 - 3 * 3_600,
+            None,
+        )
+        .unwrap();
+        assert_eq!(seen(&store), T0);
+    }
+
+    /// Setting the clock back while the Node runs buys nothing: its running time moves the
+    /// time it checks against on.
+    #[test]
+    fn the_running_time_is_a_floor_when_the_clock_is_set_back() {
+        let store = store_with(&test_key::file(
+            Kind::Alpha,
+            &["node"],
+            T0,
+            Some(T0 + 90 * DAY),
+        ));
+        // Five hours after the start the clock reads the start time again.
+        let running = ran(T0, 5 * 3_600);
+        assert!(check(&store, test_key::keys(), T0, running.floor(None)).allows_use());
+        assert!(seen(&store) >= T0 + 5 * 3_600, "{}", seen(&store));
+    }
+
+    /// Restarting every few hours with the clock put back to the same date doesn't keep a
+    /// licence going: each run moves the latest time seen on by the time it ran.
+    #[test]
+    fn restarts_with_the_clock_reset_dont_stop_time() {
+        let store = store_with(&test_key::file(
+            Kind::Alpha,
+            &["node"],
+            T0,
+            Some(T0 + 2 * DAY),
+        ));
+        let mut runs = 0;
+        loop {
+            // A start, then the hourly checks of a run of 20 hours, all with the clock at T0.
+            let start = check(&store, test_key::keys(), T0, None);
+            if !start.allows_use() {
+                break;
+            }
+            let running = RunningClock::start(&store);
+            let running = ran(running.base.unwrap(), 20 * 3_600);
+            check(&store, test_key::keys(), T0, running.floor(None));
+            runs += 1;
+            assert!(runs < 10, "the licence never ended");
+        }
+        assert!(runs <= 3, "{runs} runs");
     }
 
     #[test]

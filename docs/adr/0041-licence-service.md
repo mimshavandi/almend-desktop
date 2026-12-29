@@ -176,6 +176,20 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 - **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
 - **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for Almend Mesh, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
 
+#### 5.1 The clock
+
+A licence is checked against the Node's clock, so the Node keeps the clock from going back:
+
+- **The latest time seen** (`licence.seen` in the secret store) is written at every check, at least hourly, and when a licence is added or refreshed. A clock more than a day behind it is refused; a smaller step back uses the latest time seen.
+- **Floors:** the time it checks against is never before the licence's signed `issued_at`, its devices' last sync times, or its running time: the latest time seen at start plus the time it has run since, by a clock that setting the date doesn't move. So setting the clock back while it runs buys nothing, and restarting with the clock reset moves the time on by at least the time it ran.
+- **A missing record:** a licence kept without `licence.seen` (a reset secret store, a deleted entry) is held, its paid features paused and nothing deleted, until one online refresh. The refresh, or adding a licence, writes the record again, with the licence's signed `issued_at` as its floor. Offline only, it looks like a licence that can't be used.
+
+What it doesn't cover:
+
+- A Node kept offline whose whole secret store is put back from an older copy, or wiped and given the licence again, starts from that copy or from the licence's `issued_at`. No local check can tell that from a new install. A bound licence ends at most 60 days after it was issued, and renewals need the service.
+- The stored record isn't signed. Whoever can delete or replace it can also put back an older signed copy, so a signature would add work and stop nothing.
+- Paired devices' clocks as a further floor are a separate issue.
+
 ### 6. Wiring it into the app
 
 - **`dn-licence`:** format 2, the certificate, the caps, the withdrawal list type and its check, with tests for every refusal in §3 (keys made in the tests, nothing committed). `TRUSTED` is documented as the list of roots.
