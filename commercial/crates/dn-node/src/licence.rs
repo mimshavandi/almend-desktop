@@ -72,7 +72,7 @@ pub const CHECK_SECS: i64 = 3_600;
 pub const UNTRUSTED_CLOCK: &str = "this Node has lost its record of the latest time it has seen \
      (a reset secret store does this), so it can't trust its clock yet. Go online and refresh \
      the licence once (Check now on the Plan screen, or `dn node licence refresh`), and it \
-     carries on. Nothing was deleted";
+     carries on; a licence without a refresh token is added again instead. Nothing was deleted";
 
 /// Where to get a licence, in every message that asks for one.
 pub const GET_ONE: &str = "Get one at almend.ai";
@@ -156,6 +156,32 @@ fn read_seen(store: &dyn SecretStore) -> Result<Option<i64>, String> {
                 .to_owned()
         }),
         Err(e) => Err(format!("the secret store couldn't be read ({e})")),
+    }
+}
+
+/// Writes the record of the latest time seen for a Node that has never run (`db`, its
+/// database, doesn't exist yet) and keeps a licence added before adding one wrote the record.
+/// Its first start, or the app reading its state, would otherwise hold it as if its store had
+/// been reset. A Node that has run keeps its record.
+pub fn record_first_start(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    now: i64,
+    db: &std::path::Path,
+) -> Result<(), String> {
+    if db.exists() || read_seen(store)?.is_some() {
+        return Ok(());
+    }
+    let Some(text) = store
+        .get(&licence_id())
+        .map_err(|e| format!("the secret store couldn't be read ({e})"))?
+    else {
+        return Ok(());
+    };
+    // A file that doesn't verify is left for the check to report.
+    match dn_licence::verify(text.expose().as_bytes(), keys) {
+        Ok(l) => record_seen(store, now.max(l.payload.issued_at)),
+        Err(_) => Ok(()),
     }
 }
 
@@ -298,10 +324,11 @@ fn keep_checked(
             licence.payload.expires_at.map(date).unwrap_or_default()
         ));
     }
+    // The record first: it only moves forward, and a licence is never kept without it.
+    record_seen(store, at)?;
     store
         .set(&licence_id(), &Secret::new(text.to_owned()))
         .map_err(|e| format!("couldn't keep the licence in the secret store: {e}"))?;
-    record_seen(store, at)?;
     Ok(added(&licence, at))
 }
 
@@ -791,10 +818,12 @@ mod tests {
             .unwrap()
     }
 
-    fn ran(base: i64, secs: u64) -> RunningClock {
+    /// A Node that started at `base` and has run `secs` since (as a later base, so the test
+    /// doesn't depend on how long this machine has been up).
+    fn ran(base: i64, secs: i64) -> RunningClock {
         RunningClock {
-            base: Some(base),
-            since: std::time::Instant::now() - std::time::Duration::from_secs(secs),
+            base: Some(base + secs),
+            since: std::time::Instant::now(),
         }
     }
 
@@ -981,9 +1010,27 @@ mod tests {
             let running = ran(running.base.unwrap(), 20 * 3_600);
             check(&store, test_key::keys(), T0, running.floor(None));
             runs += 1;
-            assert!(runs < 10, "the licence never ended");
+            assert!(runs < 10, "the licence kept being used");
         }
         assert!(runs <= 3, "{runs} runs");
+    }
+
+    /// A Node that has never run and keeps a licence added before adding wrote the record
+    /// (an upgrade) isn't held: its first start writes the record. One that has run is.
+    #[test]
+    fn a_node_that_never_ran_gets_its_record_at_the_first_start() {
+        let db =
+            std::env::temp_dir().join(format!("dn-node-first-start-{}.db", std::process::id()));
+        let store = MemoryStore::new();
+        let file = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
+        store.set(&licence_id(), &Secret::new(file)).unwrap();
+        std::fs::write(&db, b"").unwrap();
+        record_first_start(&store, test_key::keys(), T0 + DAY, &db).unwrap();
+        assert_eq!(store.get(&seen_id()).unwrap(), None, "it has run: held");
+        std::fs::remove_file(&db).unwrap();
+        record_first_start(&store, test_key::keys(), T0 + DAY, &db).unwrap();
+        assert_eq!(seen(&store), T0 + DAY);
+        assert!(check(&store, test_key::keys(), T0 + DAY, None).allows_use());
     }
 
     #[test]

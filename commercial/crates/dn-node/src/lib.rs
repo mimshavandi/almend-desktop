@@ -331,7 +331,9 @@ impl Node {
         }
         let store_ref: &dyn SecretStore = &*store;
         // Before anything is created or changed (ADR-0014 §9a).
-        let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+        let db = data_dir.join(config::DATABASE_FILE);
+        licence::record_first_start(store_ref, licence::trusted(), now_secs(), &db)?;
+        let recorded = licence::newest_recorded_in(&db);
         let licence_status = licence::check(store_ref, licence::trusted(), now_secs(), recorded);
         if let Some(why) = licence::refusal_to_start(&licence_status, &report.label) {
             return Err(why);

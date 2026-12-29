@@ -182,7 +182,7 @@ A licence is checked against the Node's clock, so the Node keeps the clock from 
 
 - **The latest time seen** (`licence.seen` in the secret store) is written at every check, at least hourly, and when a licence is added or refreshed. A clock more than a day behind it is refused; a smaller step back uses the latest time seen.
 - **Floors:** the time it checks against is never before the licence's signed `issued_at`, its devices' last sync times, or its running time: the latest time seen at start plus the time it has run since, by a clock that setting the date doesn't move. So setting the clock back while it runs buys nothing, and restarting with the clock reset moves the time on by at least the time it ran.
-- **A missing record:** a licence kept without `licence.seen` (a reset secret store, a deleted entry) is held, its paid features paused and nothing deleted, until one online refresh. The refresh, or adding a licence, writes the record again, with the licence's signed `issued_at` as its floor. Offline only, it looks like a licence that can't be used.
+- **A missing record:** a licence kept without `licence.seen` (a reset secret store, a deleted entry) is held, its paid features paused and nothing deleted, until one online refresh. The refresh, or adding a licence (the way out for a licence without a refresh token), writes the record again, with the licence's signed `issued_at` as its floor. Offline only, it looks like a licence that can't be used. A Node that has never run (no database yet) writes the record at its first start, so one activated before adding wrote it isn't held.
 
 What it doesn't cover:
 

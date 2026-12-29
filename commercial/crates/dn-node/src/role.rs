@@ -45,7 +45,9 @@ pub fn state(data_dir: &Path, env: server::Env<'_>, now: i64) -> Result<RoleStat
     let config = NodeConfig::load(data_dir)?;
     let store = server::open(&config.secrets.choice(), data_dir, env)
         .map_err(|e| format!("couldn't open the secret store: {e}"))?;
-    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let db = data_dir.join(config::DATABASE_FILE);
+    licence::record_first_start(&*store, licence::trusted(), now, &db)?;
+    let recorded = licence::newest_recorded_in(&db);
     Ok(RoleState::Active {
         holder: config.holder_id()?,
         licence: licence::check(&*store, licence::trusted(), now, recorded),
