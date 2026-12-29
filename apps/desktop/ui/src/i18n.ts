@@ -1,4 +1,4 @@
-// The app's languages: the seven of the Almend website (ADR-0029) and Japanese. Which text a part of the app
+// The app's languages: the Almend website's eight (ADR-0029 names the first seven). Which text a part of the app
 // shows is chosen here; the text itself is in Fluent catalogues, one file per area and language
 // (`locales/<area>/<lang>.ftl`, read by `messages`; the first-run tour's is `locales/tour`). A
 // language is complete when it has every message English has: `messages/check.ts` checks that.

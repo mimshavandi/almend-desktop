@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LANGS, dirOf, num, resolveLang } from "./i18n";
 
 describe("the app's languages", () => {
-  it("are the seven of the website and Japanese, and Arabic and Persian read right to left", () => {
+  it("are the website's eight, and Arabic and Persian read right to left", () => {
     expect([...LANGS]).toEqual(["en", "de", "fr", "es", "it", "ar", "fa", "ja"]);
     expect(LANGS.filter((l) => dirOf(l) === "rtl")).toEqual(["ar", "fa"]);
   });
