@@ -45,7 +45,9 @@ pub fn state(data_dir: &Path, env: server::Env<'_>, now: i64) -> Result<RoleStat
     let config = NodeConfig::load(data_dir)?;
     let store = server::open(&config.secrets.choice(), data_dir, env)
         .map_err(|e| format!("couldn't open the secret store: {e}"))?;
-    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let db = data_dir.join(config::DATABASE_FILE);
+    licence::record_first_start(&*store, licence::trusted(), now, &db)?;
+    let recorded = licence::newest_recorded_in(&db);
     Ok(RoleState::Active {
         holder: config.holder_id()?,
         licence: licence::check(&*store, licence::trusted(), now, recorded),
@@ -522,6 +524,55 @@ mod tests {
         let store = MemoryStore::new();
         keep(&store, &licence::test_key::pro(), now()).unwrap();
         assert!(store.get(&licence::licence_id()).unwrap().is_some());
+    }
+
+    /// The app reading the role's state is a first start for a Node that never ran: a licence
+    /// kept without the record (an activation from before adding wrote it) gets one. Once the
+    /// Node has a database, a missing record holds the licence until a refresh.
+    #[tokio::test]
+    async fn the_role_state_gives_a_never_run_node_its_record() {
+        let dir = Dir::new("firststart");
+        let holder = DeviceKeys::generate().unwrap().id();
+        activate(
+            &activation(&dir.node(), holder),
+            &licence::test_key::pro(),
+            &no_env,
+            now(),
+        )
+        .unwrap();
+        // Opened afresh each time: the file store reads its file when it is opened.
+        let store = || {
+            server::open(
+                &SecretsConfig::InsecurePlaintext.choice(),
+                &dir.node(),
+                &no_env,
+            )
+            .unwrap()
+        };
+        store().delete(&licence::seen_id()).unwrap();
+        let RoleState::Active {
+            licence: status, ..
+        } = state(&dir.node(), &no_env, now()).unwrap()
+        else {
+            panic!("not active");
+        };
+        assert!(status.allows_use(), "{status:?}");
+        assert!(store().get(&licence::seen_id()).unwrap().is_some());
+
+        store().delete(&licence::seen_id()).unwrap();
+        std::fs::write(dir.node().join(config::DATABASE_FILE), b"").unwrap();
+        let RoleState::Active {
+            licence: status, ..
+        } = state(&dir.node(), &no_env, now()).unwrap()
+        else {
+            panic!("not active");
+        };
+        assert_eq!(
+            status,
+            Status::Unusable {
+                reason: licence::UNTRUSTED_CLOCK.into()
+            }
+        );
     }
 
     /// Delete all: the role's keys, files and folder go; with no role it does nothing.

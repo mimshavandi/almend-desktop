@@ -331,7 +331,9 @@ impl Node {
         }
         let store_ref: &dyn SecretStore = &*store;
         // Before anything is created or changed (ADR-0014 §9a).
-        let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+        let db = data_dir.join(config::DATABASE_FILE);
+        licence::record_first_start(store_ref, licence::trusted(), now_secs(), &db)?;
+        let recorded = licence::newest_recorded_in(&db);
         let licence_status = licence::check(store_ref, licence::trusted(), now_secs(), recorded);
         if let Some(why) = licence::refusal_to_start(&licence_status, &report.label) {
             return Err(why);
@@ -733,7 +735,7 @@ async fn refresh_licence(
     }
 }
 
-/// Runs jobs only while the licence allows it: checks the licence at least once a day, at
+/// Runs jobs only while the licence allows it: checks the licence every five minutes, at
 /// the moment it ends and when asked, and starts or stops the scheduler to match. Devices'
 /// sync and pairing read the same [`licence::Gate`].
 async fn licence_loop(
@@ -756,6 +758,7 @@ async fn licence_loop(
     }
     let mut jobs: Option<Jobs> = None;
     let mut first = true;
+    let clock = licence::RunningClock::start(&*secrets);
     loop {
         let refreshed = refresh_licence(&gate, &*secrets, &db).await;
         let status = if first && !refreshed {
@@ -765,7 +768,7 @@ async fn licence_loop(
                 &*secrets,
                 licence::trusted(),
                 now_secs(),
-                licence::newest_recorded(&lock(&db)),
+                clock.floor(licence::newest_recorded(&lock(&db))),
             )
         };
         if !first && status != gate.get() {
@@ -794,6 +797,10 @@ async fn licence_loop(
             () = recheck.notified() => {}
             () = tokio::time::sleep(Duration::from_secs(wait.max(1) as u64)) => {}
         }
+    }
+    // The time run since the last check, so a restart starts from it.
+    if let Err(e) = clock.record(&*secrets) {
+        eprintln!("dn node: the latest time seen wasn't recorded at stop: {e}");
     }
     match jobs {
         Some(running) => stop_jobs(running, &scheduler).await,
@@ -1622,13 +1629,20 @@ mod tests {
         .unwrap();
     }
 
-    /// Puts a licence file in the Node's secret store, as `dn node licence add` does.
+    /// Puts a licence file in the Node's secret store, with the time seen, as
+    /// `dn node licence add` does (without its checks, so ended licences can be put there).
     fn add_licence(dir: &Path, secrets: &SecretsConfig, text: &str) {
         let store = server::open(&secrets.choice(), dir, &no_env).unwrap();
         store
             .set(
                 &licence::licence_id(),
                 &dn_secrets::Secret::new(text.to_owned()),
+            )
+            .unwrap();
+        store
+            .set(
+                &licence::seen_id(),
+                &dn_secrets::Secret::new(now_secs().to_string()),
             )
             .unwrap();
     }
