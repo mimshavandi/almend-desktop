@@ -13,7 +13,7 @@ use crate::state::AppState;
 use dn_core::Id;
 use dn_memory::{self as mem, Kind, Scope, Source, SourceKind, Status, Trust};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -825,11 +825,31 @@ pub fn undo_dismiss(state: &AppState, undo: Id) -> IpcResult<usize> {
 /// add-on's.
 pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
     let db = state.db()?;
-    quotes_cleared(&db, || export_from(&db))
+    // The clear is its own short write; the export is read in a read transaction, so a big
+    // one doesn't hold the write lock (#1823). A message redacted between the two is seen
+    // redacted by the read, which leaves its quote out.
+    clear_redacted_quotes(&db).map_err(dn_store::StoreError::from)?;
+    let tx = db
+        .unchecked_transaction()
+        .map_err(dn_store::StoreError::from)?;
+    let v = export_from(&db)?;
+    tx.commit().map_err(dn_store::StoreError::from)?;
+    Ok(v)
+}
+
+/// The quoted messages that are redacted now: their quotes are never handed on.
+fn redacted_quoted(db: &rusqlite::Connection) -> rusqlite::Result<HashSet<String>> {
+    db.prepare(
+        "SELECT ref_id FROM memory_sources WHERE kind = 'message' AND quote IS NOT NULL
+           AND ref_id IN (SELECT id FROM store_messages WHERE redacted_at IS NOT NULL)",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 fn export_from(db: &rusqlite::Connection) -> IpcResult<serde_json::Value> {
     let scopes: Vec<Scope> = page_scopes(db)?.into_iter().map(|(k, _)| k).collect();
+    let redacted = redacted_quoted(db).map_err(dn_store::StoreError::from)?;
     let mut items = Vec::new();
     for status in [Status::Active, Status::Pending, Status::Superseded] {
         for scope in &scopes {
@@ -841,7 +861,14 @@ fn export_from(db: &rusqlite::Connection) -> IpcResult<serde_json::Value> {
                     ..Default::default()
                 },
             )? {
-                items.extend(mem::detail(db, &it.id)?);
+                items.extend(mem::detail(db, &it.id)?.map(|mut d| {
+                    for s in &mut d.sources {
+                        if s.kind == mem::SourceKind::Message && redacted.contains(&s.ref_id) {
+                            s.quote = None;
+                        }
+                    }
+                    d
+                }));
             }
         }
     }
@@ -1418,10 +1445,88 @@ mod tests {
         let (st, dir) = state();
         let (a, m) = quoted_memory(&st);
         let (b, _) = quoted_memory(&st);
+        // A file source that happens to share the message's id isn't a message.
+        let (c, _) = quoted_memory(&st);
+        let db = st.db().unwrap();
+        db.execute(
+            "UPDATE memory_sources SET kind = 'file', ref_id = ?2 WHERE item_id = ?1",
+            rusqlite::params![c.id, m.to_string()],
+        )
+        .unwrap();
+        drop(db);
         redact(&st, m);
         assert_eq!(clear_redacted_quotes(&st.db().unwrap()).unwrap(), 1);
-        assert!(stored_quote(&st, &a.id).is_none());
-        assert!(stored_quote(&st, &b.id).is_some());
+        let row = |id: &str| -> (Option<String>, Option<i64>, Option<i64>) {
+            st.db()
+                .unwrap()
+                .query_row(
+                    "SELECT quote, quote_start, quote_end FROM memory_sources WHERE item_id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(row(&a.id), (None, None, None));
+        assert!(row(&b.id).0.is_some());
+        assert!(row(&c.id).0.is_some() && row(&c.id).1.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_reads_a_message_redacted_after_the_clear_as_redacted() {
+        let (st, dir) = state();
+        let (_, m) = quoted_memory(&st);
+        // Redacted after the clear ran: the read leaves the quote out anyway.
+        redact(&st, m);
+        let json = export_from(&st.db().unwrap()).unwrap().to_string();
+        assert!(!json.contains("I always fly from Hamburg"), "{json}");
+        assert!(json.contains("Flies from Hamburg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quotes_cleared_rolls_back_whole_and_nests_in_an_open_transaction() {
+        let (st, dir) = state();
+        let (a, m) = quoted_memory(&st);
+        redact(&st, m);
+        let db = st.db().unwrap();
+        // A failing step undoes its own writes and the clear, and leaves autocommit.
+        let r: IpcResult<()> = quotes_cleared(&db, || {
+            db.execute(
+                "UPDATE memory_items SET text = 'changed' WHERE id = ?1",
+                [&a.id],
+            )
+            .unwrap();
+            Err(IpcError::new("memory", "failed"))
+        });
+        assert!(r.is_err());
+        assert!(db.is_autocommit());
+        assert_eq!(
+            mem::get(&db, &a.id).unwrap().unwrap().text,
+            "Flies from Hamburg"
+        );
+        assert!(
+            mem::detail(&db, &a.id).unwrap().unwrap().sources[0]
+                .quote
+                .is_some()
+        );
+        // Inside a caller's transaction it's a savepoint: the caller decides.
+        let outer = dn_store::savepoint(&db, "caller").unwrap();
+        quotes_cleared(&db, || Ok(())).unwrap();
+        assert!(!db.is_autocommit());
+        assert!(
+            mem::detail(&db, &a.id).unwrap().unwrap().sources[0]
+                .quote
+                .is_none()
+        );
+        outer.rollback().unwrap();
+        assert!(db.is_autocommit());
+        assert!(
+            mem::detail(&db, &a.id).unwrap().unwrap().sources[0]
+                .quote
+                .is_some()
+        );
+        drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
 
