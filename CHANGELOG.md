@@ -14,6 +14,10 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 - **Licence:** the Node (`dn node` and the desktop's Node role) and Connect on the Node moved into `commercial/` and are now under the Elastic License 2.0, like the other paid features. Earlier versions stay available under PolyForm Shield. A build without the `commercial` feature contains none of this code ([docs/licensing.md](docs/licensing.md)).
 
+### Fixed
+
+- **Artifacts:** a page that is a light card with its buttons outside it (a slide deck, say) no longer leaves white buttons with an invisible icon and bullets you can't read in the dark app ([#1746](https://github.com/mimshavandi/almend-desktop/issues/1746)).
+
 ## [0.2.0] - 2026-12-27
 
 Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search through your chats and files, diagrams and slides, Appearance and Performance settings, model files described in plain words, encrypted data with a recovery key, an incognito chat, and a first-run tour, and it changes how models are chosen for tasks. Your chats, settings and models from the earlier preview are copied over the first time it starts; the earlier app's data is never changed.
