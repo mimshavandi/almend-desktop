@@ -31,7 +31,7 @@ pub mod versions;
 
 pub use devices::{Device, DeviceKind, DeviceList};
 pub use identity::{DeviceId, DeviceKeys, PublicIdentity};
-pub use pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer};
+pub use pairing::{CheckNumbers, LinkText, PairingLink};
 
 /// Schema migrations for this crate (tables prefixed `sync_`). `dn-store` runs them.
 pub fn migrations() -> &'static [&'static str] {

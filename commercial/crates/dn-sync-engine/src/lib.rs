@@ -33,6 +33,7 @@ pub mod inbox;
 pub mod membership;
 pub mod node_call;
 pub mod node_kinds;
+pub mod node_pairing;
 pub mod node_wire;
 pub mod pause;
 pub mod records;

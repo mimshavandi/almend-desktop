@@ -1213,7 +1213,7 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
     let (keys, db, base) = (&*shared.keys, &*shared.db, &*shared.base);
     let mut channel = match tokio::time::timeout(
         Duration::from_secs(HANDSHAKE_SECS),
-        transport::accept(stream, keys),
+        dn_sync_engine::node_pairing::accept(stream, keys),
     )
     .await
     {
@@ -1229,7 +1229,7 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
     };
     let checked = {
         let conn = lock(db);
-        transport::authorize_member(&conn, &channel).inspect(|d| {
+        dn_sync_engine::node_pairing::authorize_member(&conn, &channel).inspect(|d| {
             if let Err(e) = DeviceList::mark_synced(&conn, d.id, dn_store::now_ms()) {
                 eprintln!("dn node: couldn't record when {} last synced: {e}", d.id);
             }
@@ -1297,7 +1297,7 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             };
         // Checked again for every message: a device removed while connected is cut off
         // at its next request.
-        if let Err(e) = transport::authorize_member(&lock(db), &channel) {
+        if let Err(e) = dn_sync_engine::node_pairing::authorize_member(&lock(db), &channel) {
             eprintln!("dn node: disconnected {} ({}): {e}", device.name, device.id);
             break;
         }
@@ -1431,7 +1431,7 @@ async fn pair_device(
     };
     let request = tokio::time::timeout(
         Duration::from_secs(JOIN_SECS),
-        transport::read_join(db, &mut channel, &mut offer, || now_secs() as u64),
+        dn_sync_engine::node_pairing::read_join(db, &mut channel, &mut offer, || now_secs() as u64),
     )
     .await
     .unwrap_or(Err(SyncError::Protocol("no pairing request in time")));
@@ -1467,7 +1467,7 @@ async fn pair_device(
         .is_ok();
     // No time limit: the person is comparing the numbers. Closing `dn node pair` answers no.
     let accepted = asked && answer_rx.await.unwrap_or(false);
-    let finished = transport::finish_join(
+    let finished = dn_sync_engine::node_pairing::finish_join(
         db,
         &mut channel,
         &request,
@@ -5179,7 +5179,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("&");
             let forged = PairingLink::parse(&forged, now_secs() as u64).unwrap();
-            for _ in 0..dn_sync::pairing::MAX_WRONG_PROOFS {
+            for _ in 0..dn_sync_engine::node_pairing::MAX_WRONG_PROOFS {
                 let stranger = DeviceKeys::generate().unwrap();
                 let stream = TcpStream::connect(addr).await.unwrap();
                 // The device can't tell until the Node answers: the proof was wrong.

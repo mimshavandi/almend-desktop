@@ -26,14 +26,12 @@
 //! The Relay is behind [`PairingRelay`]. Its HTTP client comes with the Relay client
 //! (ADR-0016 action item 2); until then nothing outside the tests runs this.
 
+use crate::node_pairing::{JoinRequest, OFFER_TTL_SECS, PairingOffer};
 use aws_lc_rs::digest::{SHA256, digest};
 use dn_sync::devices::{Device, DeviceKind, DeviceList};
 use dn_sync::identity::{DeviceId, DeviceKeys, PublicIdentity};
-use dn_sync::pairing::{
-    CheckNumbers, MailboxId, OFFER_TTL_SECS, PairingLink, PairingOffer, RelayRoute, join_proof,
-};
+use dn_sync::pairing::{CheckNumbers, MailboxId, PairingLink, RelayRoute, join_proof};
 use dn_sync::relay_pair::PairingRelay;
-use dn_sync::transport::JoinRequest;
 use dn_sync::transport::kind_name;
 use dn_sync::{Result, SyncError, b64};
 use hpke::aead::AesGcm256;

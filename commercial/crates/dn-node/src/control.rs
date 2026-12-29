@@ -25,7 +25,8 @@
 //! One pairing at a time. Messages are JSON, one per line, at most [`MAX_LINE`] bytes.
 
 use dn_sync::devices::DeviceKind;
-use dn_sync::pairing::{CheckNumbers, PairingOffer};
+use dn_sync::pairing::CheckNumbers;
+use dn_sync_engine::node_pairing::PairingOffer;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};

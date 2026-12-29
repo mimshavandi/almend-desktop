@@ -18,12 +18,47 @@
 
 use crate::membership::Chain;
 use dn_sync::identity::DeviceId;
-pub use dn_sync::versions::{
-    UPDATE_FOR_VERSIONS, VERSIONS_MINOR, admit, forget_chat_forks, is_on, record_minor,
-};
+pub use dn_sync::versions::forget_chat_forks;
 use dn_sync::{Result, SyncError};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
+
+/// The first protocol minor that keeps message versions.
+pub const VERSIONS_MINOR: u16 = 10;
+
+/// Why the Node refuses a device below minor 10 once versions are on.
+pub const UPDATE_FOR_VERSIONS: &str = "update Almend on this device to sync: the other devices \
+     in this group keep message versions, which this version can't show";
+
+/// On the Node: the minor `device` reported, now.
+pub fn record_minor(conn: &Connection, device: DeviceId, minor: u16, now_ms: u64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_member_minor (device, minor, seen_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (device) DO UPDATE SET minor = excluded.minor, seen_at = excluded.seen_at",
+        params![device.to_hex(), minor, now_ms as i64],
+    )?;
+    Ok(())
+}
+
+/// On the Node: whether versions are on for the group.
+pub fn is_on(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sync_versions_on WHERE id = 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// On the Node: refuses a device below minor 10 once versions are on.
+pub fn admit(conn: &Connection, peer_minor: u16) -> Result<()> {
+    if peer_minor < VERSIONS_MINOR && is_on(conn)? {
+        return Err(SyncError::Refused(UPDATE_FOR_VERSIONS.into()));
+    }
+    Ok(())
+}
 
 /// On devices: keeps the members' minors from the Node's answer, replacing the last ones.
 /// A Node below minor 10 sends none: it is kept as the one member below 10.

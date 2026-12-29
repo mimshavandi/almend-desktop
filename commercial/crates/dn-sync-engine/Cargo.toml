@@ -18,15 +18,18 @@ dn-plugin-api.workspace = true
 dn-secrets.workspace = true
 dn-store.workspace = true
 rusqlite.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio-rustls.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The free iPhone core, for its tests that pair against a Node.
+dn-mobile = { path = "../../../crates/dn-mobile" }
 dn-relay = { path = "../../../crates/dn-relay", features = ["client", "server"] }
 dn-store.workspace = true
-dn-sync = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "net", "time"] }
 
 [lints]

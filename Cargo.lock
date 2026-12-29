@@ -2136,6 +2136,7 @@ version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
+ "dn-mobile",
  "dn-plugin-api",
  "dn-relay",
  "dn-secrets",
@@ -2143,9 +2144,11 @@ dependencies = [
  "dn-sync",
  "hpke",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "zeroize",
 ]

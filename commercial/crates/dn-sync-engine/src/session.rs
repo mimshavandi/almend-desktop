@@ -723,13 +723,14 @@ pub fn clear(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_pairing::accept;
     use crate::records::store_collections;
     use dn_secrets::MemoryStore;
     use dn_store::MigrationSet;
     use dn_store::chat::{self, NewMessage};
     use dn_store::project;
     use dn_sync::devices::DeviceKind;
-    use dn_sync::transport::{accept, connect};
+    use dn_sync::transport::connect;
 
     const NOW: u64 = 1_800_000_000_000;
 

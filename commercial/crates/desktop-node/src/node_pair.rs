@@ -149,7 +149,12 @@ mod tests {
     #[test]
     fn a_real_pairing_links_qr_code_is_drawn_and_its_offer_hides_the_link() {
         let node = dn_sync::DeviceKeys::generate().unwrap().public();
-        let offer = dn_sync::PairingOffer::new("192.168.1.20:7443", node, 1_790_000_000).unwrap();
+        let offer = dn_sync_engine::node_pairing::PairingOffer::new(
+            "192.168.1.20:7443",
+            node,
+            1_790_000_000,
+        )
+        .unwrap();
         let link = offer.link().to_url().to_string();
         assert!(link.starts_with("almend://pair?"), "{link}");
         let rows = qr_rows(&link).unwrap();

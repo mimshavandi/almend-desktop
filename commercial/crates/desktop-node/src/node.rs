@@ -23,8 +23,9 @@ use dn_sync::SyncError;
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::DeviceKeys;
 use dn_sync::link::{self, NodeLink};
-use dn_sync::pairing::{OFFER_TTL_SECS, PairingLink};
+use dn_sync::pairing::PairingLink;
 use dn_sync::transport::{self, Channel, DeviceInfo, JoinPending, Message, NodeStatus};
+use dn_sync_engine::node_pairing::OFFER_TTL_SECS;
 use dn_sync_engine::relay_pair::{RelayJoinPending, join_through_relay};
 use serde::Serialize;
 use std::time::Duration;
@@ -850,7 +851,7 @@ fn link_recorded_at(conn: &rusqlite::Connection) -> dn_sync::Result<Option<i64>>
 mod tests {
     use super::*;
     use dn_store::MigrationSet;
-    use dn_sync::pairing::PairingOffer;
+    use dn_sync_engine::node_pairing::PairingOffer;
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
 
@@ -887,21 +888,24 @@ mod tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             tokio::time::sleep(greet).await;
-            let Ok(mut ch) = transport::accept(stream, &keys).await else {
+            let Ok(mut ch) = dn_sync_engine::node_pairing::accept(stream, &keys).await else {
                 return;
             };
             let now = || (dn_store::now_ms() / 1000) as u64;
-            let Ok(req) = transport::read_join(&db, &mut ch, &mut offer, now).await else {
+            let Ok(req) =
+                dn_sync_engine::node_pairing::read_join(&db, &mut ch, &mut offer, now).await
+            else {
                 return;
             };
             tokio::time::sleep(wait).await;
             // After a cancel the device has gone, so this may fail; that's the point.
-            let _ = transport::finish_join(&db, &mut ch, &req, None, confirm, 2).await;
+            let _ = dn_sync_engine::node_pairing::finish_join(&db, &mut ch, &req, None, confirm, 2)
+                .await;
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let Ok(mut ch) = transport::accept(stream, &keys).await else {
+                let Ok(mut ch) = dn_sync_engine::node_pairing::accept(stream, &keys).await else {
                     continue;
                 };
                 while let Ok(m) = ch.recv().await {

@@ -241,6 +241,7 @@ pub fn models_local_only(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
 
 /// The version of the wording the add-on's cloud consent was given under (1: the Chat
 /// model's provider only). Meaningful only while "Local models only" is off.
+#[cfg(test)]
 pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<i64> {
     Ok(conn
         .query_row(
@@ -252,14 +253,12 @@ pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::
         .unwrap_or(1))
 }
 
-/// Keeps "Local models only" on for `plugin`. Nothing outside tests can turn it off: that
-/// needs the person's consent ("Let ‹add-on› use a cloud model?"), which isn't built yet.
+/// Keeps "Local models only" on for `plugin`.
 pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
     write_models_local_only(conn, plugin, true)
 }
 
-/// The version of the cloud consent that names both providers (see
-/// [`cloud_consent_version`]).
+/// The version of the cloud consent that names both providers (see [`cloud_consent`]).
 pub const CLOUD_CONSENT_BOTH: i64 = 2;
 
 /// The providers a cloud consent covers, one per slot: a provider's id (its kind and
@@ -296,7 +295,7 @@ pub fn cloud_consent(
 }
 
 /// Turns "Local models only" off for `plugin`, recording the providers the person was shown.
-/// Only [`super::Addons::set_models_local_only`] calls it, after the person confirmed the
+/// Only the app's `Addons::set_models_local_only` calls it, after the person confirmed the
 /// one-time consent dialog; `providers` are the ones bound to that consent when it began.
 pub fn allow_cloud_models(
     conn: &Connection,
@@ -722,7 +721,9 @@ pub fn receipt(
 }
 
 /// Removes everything stored for one add-on: ownership, state, consent and settings. A
-/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a).
+/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a). For tests
+/// (also the consent crate's, through `test-util`): nothing in the app calls it yet.
+#[cfg(any(test, feature = "test-util"))]
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
         "app_addon_signed_consent",

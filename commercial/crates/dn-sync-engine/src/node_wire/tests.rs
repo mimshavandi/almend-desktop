@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 use super::*;
+use crate::node_pairing::accept_speaking;
 use dn_sync::DeviceKeys;
 use dn_sync::pairing::LinkText;
 use tokio::io::{DuplexStream, duplex};
