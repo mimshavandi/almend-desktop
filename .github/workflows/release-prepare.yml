@@ -14,9 +14,11 @@
 #
 # Two jobs, so no write token is ever near code that builds: `prepare` makes the edits and
 # runs the checks (cargo runs third-party build scripts) with a read-only token, and hands on
-# only a patch and the pull request's text, as an artifact. `open` runs no code from the
-# repository or its dependencies: it applies the patch to the same commit, refuses any file
-# outside the list a version bump may touch, and commits, pushes and opens the pull request
+# only a patch and the pull request's text, as an artifact. `open` builds nothing and runs no
+# dependency: it applies the patch to the same commit, refuses any file outside the list a
+# version bump may touch, checks with scripts/release/check-patch.mjs (from that commit, no
+# dependencies) that the machine-edited files change only version lines, and commits, pushes
+# and opens the pull request
 # with GITHUB_TOKEN (`contents: write`, `pull-requests: write`; the repository setting "Allow
 # GitHub Actions to create and approve pull requests" must be on). It needs no secret.
 #
@@ -175,9 +177,9 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Applies the patch to the same commit and opens the pull request. It runs no code from the
-  # repository or its dependencies, only git and gh, and accepts only the files a version
-  # bump touches.
+  # Applies the patch to the same commit and opens the pull request. It builds nothing and
+  # runs no dependency: git, gh and check-patch.mjs only. It accepts only the files a version
+  # bump touches, and in the machine-edited ones only version lines.
   open:
     needs: prepare
     runs-on: ubuntu-latest
@@ -191,6 +193,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-prepare
@@ -208,16 +213,26 @@ jobs:
           g config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           g switch -c "$branch"
           g apply --index "$IN/release.patch"
-          # Only the files a version bump touches, each one only modified.
+          # Only the files a version bump touches, each one only modified. The list is read
+          # first, so a failing `git diff` stops the job instead of passing an empty list.
+          changed="$(g diff --cached --name-status)"
+          [ -n "$changed" ] || { echo "::error::the patch changes nothing"; exit 1; }
+          member='^(Cargo\.toml|crates/[A-Za-z0-9_-]+/Cargo\.toml|apps/(cli|desktop)/Cargo\.toml)$'
           bad=0
           while IFS=$'\t' read -r status file; do
             case "$status:$file" in
-              M:CHANGELOG.md|M:Cargo.toml|M:Cargo.lock|M:*/Cargo.toml|M:apps/desktop/tauri.conf.json|M:apps/desktop/package.json|M:apps/desktop/package-lock.json|M:packaging/flatpak/ai.almend.app.metainfo.xml) ;;
-              *) echo "::error::the patch may not touch $file ($status)"; bad=1 ;;
+              M:CHANGELOG.md|M:Cargo.lock|M:apps/desktop/tauri.conf.json|M:apps/desktop/package.json|M:apps/desktop/package-lock.json|M:packaging/flatpak/ai.almend.app.metainfo.xml) ;;
+              *) if [ "$status" = M ] && [[ "$file" =~ $member ]]; then :; else echo "::error::the patch may not touch $file ($status)"; bad=1; fi ;;
             esac
-          done < <(g diff --cached --name-status)
+          done <<< "$changed"
           [ "$bad" = 0 ]
           g diff --cached --stat
+          # In the machine-edited files every changed line may only swap the version
+          # (scripts/release/check-patch.mjs, from this commit: the patch can't have touched it).
+          old="$(g show HEAD:apps/desktop/tauri.conf.json | jq -r .version)"
+          diff="$(g diff --cached --no-ext-diff --no-textconv -U1)"
+          mapfile -t members < <(g ls-files 'crates/*/Cargo.toml' apps/cli/Cargo.toml apps/desktop/Cargo.toml)
+          node scripts/release/check-patch.mjs --old "$old" --new "$VERSION" --members "${members[@]}" <<< "$diff"
           g commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
