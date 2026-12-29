@@ -6,7 +6,7 @@
 //!   The licence's own `issued_at` (signed) and the Node's running time are floors under the
 //!   clock too ([`RunningClock`]). A licence kept without that record waits for one online
 //!   refresh, because the clock can't be trusted until then.
-//! - It's checked when the Node starts and again at least once an hour, and at the moment it
+//! - It's checked when the Node starts and again every five minutes, and at the moment it
 //!   ends. Nothing is ever sent anywhere.
 //! - Without a licence, or with one that can't be used, the Node doesn't start and pairing
 //!   refuses. A licence that ended keeps the Node answering devices' status requests so
@@ -64,9 +64,10 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
-/// How often the licence is checked while the Node runs: hourly, so the latest time seen is
-/// written at least that often and a restart loses at most an hour of it.
-pub const CHECK_SECS: i64 = 3_600;
+/// How often the licence is checked while the Node runs: every five minutes, so the latest
+/// time seen is written that often. A clean stop writes it too ([`RunningClock::record`]), so
+/// only an abrupt stop loses up to five minutes of it.
+pub const CHECK_SECS: i64 = 300;
 
 /// Why a licence kept without a record of the latest time seen waits.
 pub const UNTRUSTED_CLOCK: &str = "this Node has lost its record of the latest time it has seen \
@@ -213,6 +214,17 @@ impl RunningClock {
     pub fn floor(&self, recorded: Option<i64>) -> Option<i64> {
         let ran = i64::try_from(self.since.elapsed().as_secs()).unwrap_or(i64::MAX);
         later(recorded, self.base.map(|b| b.saturating_add(ran)))
+    }
+
+    /// Writes the running time as the latest time seen when it is later, as the Node stops.
+    pub fn record(&self, store: &dyn SecretStore) -> Result<(), String> {
+        let Some(floor) = self.floor(None) else {
+            return Ok(());
+        };
+        if read_seen(store)?.is_some_and(|seen| seen >= floor) {
+            return Ok(());
+        }
+        record_seen(store, floor)
     }
 }
 
@@ -853,7 +865,7 @@ mod tests {
             store.get(&seen_id()).unwrap().unwrap().expose(),
             (T0 + DAY).to_string()
         );
-        assert_eq!(next_check_in(&status, T0 + 90 * DAY - 1800), 1800);
+        assert_eq!(next_check_in(&status, T0 + 90 * DAY - 120), 120);
         assert_eq!(next_check_in(&status, T0 + DAY), CHECK_SECS);
     }
 
@@ -1001,7 +1013,7 @@ mod tests {
         ));
         let mut runs = 0;
         loop {
-            // A start, then the hourly checks of a run of 20 hours, all with the clock at T0.
+            // A start, then the checks of a run of 20 hours, all with the clock at T0.
             let start = check(&store, test_key::keys(), T0, None);
             if !start.allows_use() {
                 break;
@@ -1013,6 +1025,73 @@ mod tests {
             assert!(runs < 10, "the licence kept being used");
         }
         assert!(runs <= 3, "{runs} runs");
+    }
+
+    /// Short runs, each stopped cleanly and restarted with the clock put back to the same
+    /// date, still move the latest time seen on by the time they ran (the real monotonic
+    /// clock, a second a run).
+    #[test]
+    fn short_runs_record_the_time_they_ran_at_a_clean_stop() {
+        let store = store_with(&test_key::file(
+            Kind::Alpha,
+            &["node"],
+            T0,
+            Some(T0 + 90 * DAY),
+        ));
+        for _ in 0..3 {
+            assert!(check(&store, test_key::keys(), T0, None).allows_use());
+            let clock = RunningClock::start(&store);
+            std::thread::sleep(std::time::Duration::from_millis(1_100));
+            clock.record(&store).unwrap();
+        }
+        assert!(seen(&store) >= T0 + 3, "{}", seen(&store));
+    }
+
+    /// Deleting the record and adding the same file again lifts the hold offline (the way out
+    /// for a licence without a refresh token), but the record starts no earlier than the
+    /// licence's `issued_at` and the devices' last syncs.
+    #[test]
+    fn adding_the_file_again_after_the_record_is_deleted_starts_from_the_floors() {
+        let file = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
+        let store = store_with(&file);
+        check(&store, test_key::keys(), T0 + 10 * DAY, None);
+        store.delete(&seen_id()).unwrap();
+        // The clock put back to the licence's issue: the floors are what the Node recorded.
+        let synced = T0 + 8 * DAY;
+        let err = add(&store, test_key::keys(), &file, T0, Some(synced)).unwrap_err();
+        assert!(err.contains("date and time"), "{err}");
+        add(
+            &store,
+            test_key::keys(),
+            &file,
+            T0 + 8 * DAY - 3_600,
+            Some(synced),
+        )
+        .unwrap();
+        assert_eq!(seen(&store), synced);
+        // With nothing recorded, the licence's issue is the floor.
+        store.delete(&seen_id()).unwrap();
+        add(&store, test_key::keys(), &file, T0 - 3_600, None).unwrap();
+        assert_eq!(seen(&store), T0);
+    }
+
+    /// A latest time seen ahead of the clock (the clock was put back, or was ahead before) is
+    /// used within a day and refused beyond it.
+    #[test]
+    fn a_latest_time_seen_ahead_of_the_clock_is_used_within_a_day() {
+        let file = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
+        let store = store_with(&file);
+        store
+            .set(&seen_id(), &Secret::new((T0 + 5 * DAY).to_string()))
+            .unwrap();
+        assert!(check(&store, test_key::keys(), T0 + 4 * DAY + 3_600, None).allows_use());
+        assert_eq!(seen(&store), T0 + 5 * DAY, "used, not lowered");
+        let status = check(&store, test_key::keys(), T0 + 3 * DAY, None);
+        assert!(
+            refusal(&status).unwrap().contains("clock is behind"),
+            "{status:?}"
+        );
+        assert_eq!(seen(&store), T0 + 5 * DAY, "not lowered");
     }
 
     /// A Node that has never run and keeps a licence added before adding wrote the record

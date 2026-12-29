@@ -735,7 +735,7 @@ async fn refresh_licence(
     }
 }
 
-/// Runs jobs only while the licence allows it: checks the licence at least once an hour, at
+/// Runs jobs only while the licence allows it: checks the licence every five minutes, at
 /// the moment it ends and when asked, and starts or stops the scheduler to match. Devices'
 /// sync and pairing read the same [`licence::Gate`].
 async fn licence_loop(
@@ -758,7 +758,7 @@ async fn licence_loop(
     }
     let mut jobs: Option<Jobs> = None;
     let mut first = true;
-    let running = licence::RunningClock::start(&*secrets);
+    let clock = licence::RunningClock::start(&*secrets);
     loop {
         let refreshed = refresh_licence(&gate, &*secrets, &db).await;
         let status = if first && !refreshed {
@@ -768,7 +768,7 @@ async fn licence_loop(
                 &*secrets,
                 licence::trusted(),
                 now_secs(),
-                running.floor(licence::newest_recorded(&lock(&db))),
+                clock.floor(licence::newest_recorded(&lock(&db))),
             )
         };
         if !first && status != gate.get() {
@@ -797,6 +797,10 @@ async fn licence_loop(
             () = recheck.notified() => {}
             () = tokio::time::sleep(Duration::from_secs(wait.max(1) as u64)) => {}
         }
+    }
+    // The time run since the last check, so a restart starts from it.
+    if let Err(e) = clock.record(&*secrets) {
+        eprintln!("dn node: the latest time seen wasn't recorded at stop: {e}");
     }
     match jobs {
         Some(running) => stop_jobs(running, &scheduler).await,
