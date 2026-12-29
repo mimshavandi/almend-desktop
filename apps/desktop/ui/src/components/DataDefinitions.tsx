@@ -30,6 +30,7 @@ import {
   ICON,
   IconButton,
   InlineMessage,
+  SEARCH_INPUT,
   Select,
   Skeleton,
   TextField,
@@ -334,6 +335,7 @@ export function DataDefinitions({
             <input
               className="df-search"
               type="search"
+              {...SEARCH_INPUT}
               placeholder="Search definitions"
               aria-label="Search definitions"
               value={search}

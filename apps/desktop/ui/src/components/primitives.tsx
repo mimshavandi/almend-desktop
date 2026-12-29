@@ -178,6 +178,12 @@ type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id"> & {
   error?: string | null;
 };
 
+/**
+ * What every search field turns off: the system's autocomplete, autocorrect (its correction
+ * bubble covered the field, #1720), autocapitalise and spell check. A query is not prose.
+ */
+export const SEARCH_INPUT = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
+
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
   { label, help, error, className, ...rest },
   ref,
@@ -193,6 +199,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         id={id}
         aria-invalid={hasError || undefined}
         aria-describedby={hasError || help !== undefined ? describedBy : undefined}
+        {...(rest.type === "search" ? SEARCH_INPUT : {})}
         {...rest}
       />
       {hasError ? (

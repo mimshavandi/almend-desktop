@@ -600,6 +600,11 @@ fn send_turn(
             conversation_id,
             NewMessage::assistant_placeholder(Some(model.to_string())),
         )?;
+        // An edit replaced or hid a message: the past-chats index follows now, not only when
+        // the answer ends, so search doesn't trace hits through lines that changed (#1738).
+        if outcome.is_some() {
+            crate::knowledge::chat_changed(conversation_id);
+        }
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
@@ -745,6 +750,10 @@ pub fn regenerate(
             }
             _ => store::add_message(&db, conversation_id, placeholder)?,
         };
+        // The old answer was dropped or hidden: the past-chats index follows now (#1738).
+        if after.is_some() {
+            crate::knowledge::chat_changed(conversation_id);
+        }
         // Everything after the answer is written: a refused retry (the version limit) has
         // changed nothing else. If a step fails, the answer is marked failed rather than left
         // streaming, which would block its arrows and Retry until the app restarts.
