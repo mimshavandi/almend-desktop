@@ -10,6 +10,10 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 - **Japanese:** on a computer set to Japanese, the first-run tour, its checklist and the notes that say why an answer stopped are in Japanese. The rest of the app is still English, and there is no Language setting yet ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
 
+### Fixed
+
+- **Windows: the artifact view stays in its place:** when the pane's layout changed while the view was being placed, two position updates could arrive out of order and leave the view over the wrong part of the pane. Updates now go one at a time, in order, and one that failed is sent again at the next change ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
+
 ## [0.2.0] - 2026-12-29
 
 Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search through your chats and files, diagrams and slides, Appearance and Performance settings, model files described in plain words, encrypted data with a recovery key, an incognito chat, and a first-run tour, and it changes how models are chosen for tasks. Your chats, settings and models from the earlier preview are copied over the first time it starts; the earlier app's data is never changed.
