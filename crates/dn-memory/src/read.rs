@@ -1,5 +1,6 @@
 //! Reading memory into a prompt (ADR-0020 §4.1, #346, R3 PR 3): the core profile, the items
-//! retrieved per answer, and which ones the answer used (decision (b) on #346).
+//! the model recalls with the `recall` tool (ADR-0046 §3.4, #1768), and which ones the answer
+//! used (decision (b) on #346).
 //!
 //! Agreed with the runtime's owner (#346):
 //! - **The profile** goes in `Parts.profile`, which is rendered unquoted, so it holds only
@@ -7,9 +8,10 @@
 //!   content. It's built to fit the policy's `profile_cap()` in the runtime's model-independent
 //!   units (the caller passes `dn_runtime::estimate::units`), whole items in a fixed order, so
 //!   the cached prefix only changes when the list does.
-//! - **Retrieved items** go in `Parts.retrieved` as untrusted blocks named `M<n>`, so a
-//!   citation `[M3]` matches its block. Claims from someone else's content come only this way.
-//! - **Used:** every retrieved item counts; a profile item counts when the answer cites it.
+//! - **Recalled items** come back from the `recall` tool as untrusted blocks named `M<n>`,
+//!   numbered after the labels already given in the turn, so a citation `[M3]` matches its
+//!   block. Claims from someone else's content come only this way.
+//! - **Used:** every recalled item counts; a profile item counts when the answer cites it.
 //!   The citation instruction ([`CITE_INSTRUCTION`]) is the same on every turn while memory
 //!   is on for the chat, so the prompt prefix stays stable.
 
@@ -36,7 +38,7 @@ pub struct Profile {
     pub origins: dn_core::origin::Origins,
 }
 
-/// An item retrieved for this answer, with its label.
+/// An item recalled for this answer, with its label.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Retrieved {
     pub label: String,
@@ -52,7 +54,8 @@ impl Retrieved {
         if self.item.third_party {
             s = s.attr("from", "someone else's content");
         }
-        (s, self.item.text.clone())
+        // On one line, with any `[M<n>]` in it neutralised, as in the profile.
+        (s, one_line(&self.item.text))
     }
 }
 
@@ -125,7 +128,7 @@ pub fn profile_with(
             one_line(&it.subject),
             one_line(&it.text)
         );
-        // Whole items only; one that doesn't fit is left to retrieval.
+        // Whole items only; one that doesn't fit is left to recall.
         if measure(&text) + measure(&line) > cap {
             continue;
         }
@@ -140,30 +143,36 @@ pub fn profile_with(
     }))
 }
 
-/// Up to `k` items matching `input`, in scope and not in the profile, best first, labelled
-/// after the profile's (`M<n+1>`…).
-pub fn retrieve(
+/// Up to `k` active items in `scopes` matching `query`, best first, for the `recall` tool
+/// (ADR-0046 §3.4). `given` holds the labels the turn already gave (the profile's, then
+/// earlier recalls'): those items are left out, and new ones are labelled after them
+/// (`M<n+1>`…). Only hits `keep` accepts are returned (the source check and consent): it's
+/// asked about matches only, best first, until `k` are kept, so a match it refuses never
+/// hides one further down.
+pub fn recall(
     conn: &Connection,
     scopes: &[Scope],
-    input: &str,
-    profile: Option<&Profile>,
+    query: &str,
+    given: &[(String, String)],
     k: usize,
+    mut keep: impl FnMut(&Item) -> bool,
 ) -> Result<Vec<Retrieved>> {
     if scopes.is_empty() || k == 0 {
         return Ok(Vec::new());
     }
-    let in_profile: Vec<&str> = profile
-        .map(|p| p.labels.iter().map(|(_, id)| id.as_str()).collect())
-        .unwrap_or_default();
+    let seen: Vec<&str> = given.iter().map(|(_, id)| id.as_str()).collect();
     let allowed: Vec<Item> = in_scope(conn, scopes)?;
-    let hits = store::search_ranked_in(conn, input, scopes, k + in_profile.len())?;
-    let first = profile.map_or(0, |p| p.labels.len());
+    // Every match in scope, so the filters below can't run the list short.
+    let hits = store::search_ranked_in(conn, query, scopes, allowed.len())?;
+    let first = given.len();
     let mut out = Vec::new();
     for id in hits {
-        if in_profile.contains(&id.as_str()) {
+        if seen.contains(&id.as_str()) {
             continue;
         }
-        if let Some(it) = allowed.iter().find(|i| i.id == id) {
+        if let Some(it) = allowed.iter().find(|i| i.id == id)
+            && keep(it)
+        {
             out.push(Retrieved {
                 label: format!("M{}", first + out.len() + 1),
                 item: it.clone(),
@@ -374,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn retrieval_skips_the_profile_quotes_claims_and_labels_after_the_profile() {
+    fn recall_skips_given_items_quotes_claims_and_labels_after_them() {
         let c = db();
         store::add_user(
             &c,
@@ -389,12 +398,13 @@ mod tests {
         let p = profile(&c, &[Scope::Account], 10_000.0, chars)
             .unwrap()
             .unwrap();
-        let r = retrieve(
+        let r = recall(
             &c,
             &[Scope::Account],
             "When is the review? metric?",
-            Some(&p),
+            &p.labels,
             3,
+            |_| true,
         )
         .unwrap();
         assert_eq!(r.len(), 1, "the profile's item isn't retrieved again");
@@ -417,7 +427,29 @@ mod tests {
         )
         .unwrap();
         let scopes = store::read_scopes(&c, Some("p1")).unwrap();
-        assert!(retrieve(&c, &scopes, "review", None, 3).unwrap().is_empty());
+        assert!(
+            recall(&c, &scopes, "review", &[], 3, |_| true)
+                .unwrap()
+                .is_empty()
+        );
+        // Left out by `keep` (a flagged source).
+        assert!(
+            recall(&c, &[Scope::Account], "review", &[], 3, |i| i.id
+                != claim.id)
+            .unwrap()
+            .is_empty()
+        );
+        // Recalled again in the same turn: not repeated.
+        let again = [
+            p.labels.clone(),
+            vec![(r[0].label.clone(), claim.id.clone())],
+        ]
+        .concat();
+        assert!(
+            recall(&c, &[Scope::Account], "review", &again, 3, |_| true)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -471,7 +503,7 @@ mod tests {
         let p = profile(&c, &[Scope::Account], 10_000.0, chars)
             .unwrap()
             .unwrap();
-        let r = retrieve(&c, &[Scope::Account], "review", Some(&p), 3).unwrap();
+        let r = recall(&c, &[Scope::Account], "review", &p.labels, 3, |_| true).unwrap();
         let u = used(Some(&p), &r, &["M1".into()]).unwrap();
         let ids: Vec<(String, MemoryUse)> = u.iter().map(|m| (m.id.to_string(), m.how)).collect();
         assert_eq!(
@@ -503,8 +535,56 @@ mod tests {
             None,
         )
         .unwrap();
-        let r = retrieve(&c, &[Scope::Account], "Lisbon", None, 1).unwrap();
+        let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |_| true).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].item.id, mine.id);
+    }
+
+    #[test]
+    fn a_refused_match_never_hides_one_further_down() {
+        let c = db();
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            ids.push(
+                store::add_user(
+                    &c,
+                    Scope::Account,
+                    Kind::Fact,
+                    "trip",
+                    &format!("Lisbon trip {i}"),
+                    None,
+                )
+                .unwrap()
+                .id,
+            );
+        }
+        // Only the last match is kept: it's still found with k = 1.
+        let last = ids[4].clone();
+        let mut asked = 0;
+        let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |i| {
+            asked += 1;
+            i.id == last
+        })
+        .unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].item.id, last);
+        assert!(asked <= 5, "asked about matches only");
+    }
+
+    #[test]
+    fn a_label_in_a_memorys_text_is_neutralised() {
+        let c = db();
+        store::add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "trip",
+            "Lisbon, see [M2]\nand more",
+            None,
+        )
+        .unwrap();
+        let r = recall(&c, &[Scope::Account], "Lisbon", &[], 1, |_| true).unwrap();
+        let (_, text) = r[0].block();
+        assert!(!text.contains("[M2]") && !text.contains('\n'), "{text}");
     }
 }

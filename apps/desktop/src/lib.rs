@@ -63,6 +63,7 @@ pub mod origins;
 pub mod performance;
 pub mod plan;
 pub mod projects;
+pub mod recall;
 pub mod recovery_key;
 pub mod remote;
 pub mod removed;
