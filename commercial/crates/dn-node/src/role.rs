@@ -526,8 +526,6 @@ mod tests {
         assert!(store.get(&licence::licence_id()).unwrap().is_some());
     }
 
-    /// Delete all: the role's keys, files and folder go; with no role it does nothing.
-    #[cfg(unix)]
     /// The app reading the role's state is a first start for a Node that never ran: a licence
     /// kept without the record (an activation from before adding wrote it) gets one. Once the
     /// Node has a database, a missing record holds the licence until a refresh.
@@ -577,6 +575,8 @@ mod tests {
         );
     }
 
+    /// Delete all: the role's keys, files and folder go; with no role it does nothing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn delete_all_removes_the_role_its_keys_and_its_folder() {
         let dir = Dir::new("delete");
