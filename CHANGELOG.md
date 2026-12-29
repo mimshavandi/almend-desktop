@@ -6,12 +6,15 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
+
 ### Added
 
 - **Japanese:** on a computer set to Japanese, the first-run tour, its checklist and the notes that say why an answer stopped are in Japanese. The rest of the app is still English, and there is no Language setting yet ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
 
 ### Fixed
 
+- **Release builds:** the macOS release build checks the self-update signature with the right key and finds the self-updater in the app, so 0.2.1 can be published with signed updates ([#1860](https://github.com/mimshavandi/almend-desktop/pull/1860), [#1864](https://github.com/mimshavandi/almend-desktop/pull/1864)).
 - **Windows: the artifact view stays in its place:** when the pane's layout changed while the view was being placed, two position updates could arrive out of order and leave the view over the wrong part of the pane. Updates now go one at a time, in order, and one that failed is sent again at the next change ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
 
 ## [0.2.0] - 2026-12-29
