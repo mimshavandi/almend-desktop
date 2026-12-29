@@ -241,6 +241,7 @@ pub fn models_local_only(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
 
 /// The version of the wording the add-on's cloud consent was given under (1: the Chat
 /// model's provider only). Meaningful only while "Local models only" is off.
+#[cfg(test)]
 pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<i64> {
     Ok(conn
         .query_row(
@@ -252,14 +253,13 @@ pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::
         .unwrap_or(1))
 }
 
-/// Keeps "Local models only" on for `plugin`. Nothing outside tests can turn it off: that
-/// needs the person's consent ("Let ‹add-on› use a cloud model?"), which isn't built yet.
+/// Keeps "Local models only" on for `plugin`. Turning it off needs the person's consent
+/// ("Let ‹add-on› use a cloud model?"): see [`allow_cloud_models`].
 pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
     write_models_local_only(conn, plugin, true)
 }
 
-/// The version of the cloud consent that names both providers (see
-/// [`cloud_consent_version`]).
+/// The version of the cloud consent that names both providers (see [`cloud_consent`]).
 pub const CLOUD_CONSENT_BOTH: i64 = 2;
 
 /// The providers a cloud consent covers, one per slot: a provider's id (its kind and
@@ -296,7 +296,7 @@ pub fn cloud_consent(
 }
 
 /// Turns "Local models only" off for `plugin`, recording the providers the person was shown.
-/// Only [`super::Addons::set_models_local_only`] calls it, after the person confirmed the
+/// Only the app's `Addons::set_models_local_only` calls it, after the person confirmed the
 /// one-time consent dialog; `providers` are the ones bound to that consent when it began.
 pub fn allow_cloud_models(
     conn: &Connection,
@@ -722,7 +722,9 @@ pub fn receipt(
 }
 
 /// Removes everything stored for one add-on: ownership, state, consent and settings. A
-/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a).
+/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a). For tests
+/// (also the consent crate's, through `test-util`): nothing in the app calls it yet.
+#[cfg(any(test, feature = "test-util"))]
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
         "app_addon_signed_consent",
@@ -808,24 +810,6 @@ pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
         [plugin],
     )?;
     Ok(())
-}
-
-/// A device removed from a Node: deletes every consent in force that `signer` (its device
-/// id, lowercase hex) signed, and returns the add-ons it was for, whose grants the Node then
-/// sets to none (ADR-0014 §6a). The Node runs it in the transaction that removes the device.
-/// The nonces and tombstones stay, so none of its consents can be applied again.
-pub fn forget_signer(conn: &Connection, signer: &str) -> rusqlite::Result<Vec<PluginId>> {
-    let mut stmt =
-        conn.prepare("DELETE FROM app_addon_signed_consent WHERE signer = ?1 RETURNING plugin_id")?;
-    let ids = stmt
-        .query_map([signer], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // A stored id that no longer parses was never a loaded add-on, so it has no grants to
-    // zero, and it must not keep a lost device from being removed.
-    Ok(ids
-        .into_iter()
-        .filter_map(|id| PluginId::new(&id).ok())
-        .collect())
 }
 
 /// "Delete all local data". A Node's signed consent goes too; its nonces and tombstones

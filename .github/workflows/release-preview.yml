@@ -3,7 +3,7 @@
 # SHA256SUMS.txt.
 #
 # The builds are the reusable workflows build-macos.yml, build-windows.yml and build-linux.yml,
-# which release.yml (the `v*` tag release) calls too.
+# which the release workflows (release-macos.yml, release-windows.yml, release-linux.yml) call too.
 #
 # Signing: Linux is unsigned. macOS has an ad-hoc signature, except in a run started by hand
 # from `main` (the builds then run in GitHub Environment `release`): there, if the environment

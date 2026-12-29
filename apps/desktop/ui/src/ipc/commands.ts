@@ -94,6 +94,7 @@ import type {
   StopRunning,
   StopSummary,
   TourState,
+  BuildFeatures,
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
@@ -269,6 +270,7 @@ interface Commands {
   add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
   edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
   keep_memory: { args: { id: string }; ret: MemoryItem };
+  keep_memory_source: { args: { id: string }; ret: MemoryItem };
   dismiss_memory: { args: { id: string }; ret: MemoryUndo };
   dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
   undo_dismiss_memories: { args: { undo: Id }; ret: number };
@@ -354,6 +356,7 @@ interface Commands {
   close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
+  build_features: { args: Record<string, never>; ret: BuildFeatures };
   get_tour: { args: Record<string, never>; ret: TourState };
   set_tour: { args: { tour: TourState }; ret: TourState };
   model_context: { args: { modelRef: string }; ret: ModelContext };
@@ -688,6 +691,7 @@ export const api = {
   addMemory: (input: MemoryInput) => call("add_memory", { input }),
   editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
   keepMemory: (id: string) => call("keep_memory", { id }),
+  keepMemorySource: (id: string) => call("keep_memory_source", { id }),
   dismissMemory: (id: string) => call("dismiss_memory", { id }),
   dismissAllMemories: () => call("dismiss_all_memories", {}),
   undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
@@ -809,6 +813,7 @@ export const api = {
   closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
+  buildFeatures: () => call("build_features", {}),
   getTour: () => call("get_tour", {}),
   setTour: (tour: TourState) => call("set_tour", { tour }),
   modelContext: (modelRef: string) => call("model_context", { modelRef }),

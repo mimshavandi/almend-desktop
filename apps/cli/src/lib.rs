@@ -7,6 +7,7 @@
 mod bench;
 mod embed_eval;
 mod eval;
+#[cfg(feature = "commercial")]
 mod node;
 mod quality;
 mod report;
@@ -70,6 +71,7 @@ enum Cmd {
         cmd: ModelsCmd,
     },
     /// The Almend Node: the engine run as a service on your own machine.
+    #[cfg(feature = "commercial")]
     Node {
         #[command(subcommand)]
         cmd: node::NodeCmd,
@@ -1546,8 +1548,12 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
         Cmd::SetupEval(a) => setup_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
+        #[cfg(feature = "commercial")]
         Cmd::Node { cmd } => node::command(cmd, addons).await,
     };
+    // Only `dn node` loads add-ons; a build without it has nothing to load them into.
+    #[cfg(not(feature = "commercial"))]
+    drop(addons);
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

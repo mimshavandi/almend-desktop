@@ -10,7 +10,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import type { Conversation, Id, MessageSearchResult, ProjectSummary } from "../ipc/types";
 import { highlights, matches, textWords, words } from "../searchMatch";
 import { Dialog } from "./Dialog";
-import { ICON } from "./primitives";
+import { ICON, SEARCH_INPUT } from "./primitives";
 
 /** How many results a group shows before "Show all". */
 const GROUP_MAX = 5;
@@ -299,10 +299,7 @@ export function SearchDialog({
             aria-activedescendant={rows.length > 0 ? `${listId}-${cur}` : undefined}
             aria-autocomplete="list"
             placeholder="Search chats, messages and projects"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
+            {...SEARCH_INPUT}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

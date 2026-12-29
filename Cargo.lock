@@ -111,17 +111,18 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "almend-desktop"
 version = "0.2.0"
 dependencies = [
+ "almend-desktop-node",
  "aws-lc-rs",
  "base64 0.22.1",
  "dn-addons",
  "dn-agent",
  "dn-artifacts",
  "dn-blocks",
- "dn-connect",
  "dn-core",
  "dn-data",
  "dn-docs",
  "dn-inference",
+ "dn-ipc",
  "dn-jobs",
  "dn-knowledge",
  "dn-memory",
@@ -131,7 +132,6 @@ dependencies = [
  "dn-oml",
  "dn-plugin-api",
  "dn-providers",
- "dn-relay",
  "dn-runtime",
  "dn-sandbox",
  "dn-secrets",
@@ -142,7 +142,6 @@ dependencies = [
  "dn-web",
  "dn-whisper",
  "futures-core",
- "qrcode",
  "reqwest",
  "rusqlite",
  "serde",
@@ -164,6 +163,36 @@ dependencies = [
  "url",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "almend-desktop-node"
+version = "0.2.0"
+dependencies = [
+ "dn-addon-consent",
+ "dn-addons",
+ "dn-connect",
+ "dn-core",
+ "dn-ipc",
+ "dn-jobs",
+ "dn-node",
+ "dn-plugin-api",
+ "dn-relay",
+ "dn-secrets",
+ "dn-store",
+ "dn-sync",
+ "dn-sync-engine",
+ "dn-tools",
+ "qrcode",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tauri",
+ "tauri-plugin-opener",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -1566,7 +1595,7 @@ dependencies = [
  "dn-memory",
  "dn-modelcheck",
  "dn-models",
- "dn-node",
+ "dn-node-cli",
  "dn-plugin-api",
  "dn-providers",
  "dn-runtime",
@@ -1586,6 +1615,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-addon-consent"
+version = "0.2.0"
+dependencies = [
+ "aws-lc-rs",
+ "dn-addons",
+ "dn-core",
+ "dn-jobs",
+ "dn-plugin-api",
+ "dn-store",
+ "dn-sync",
+ "dn-sync-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "dn-addons"
 version = "0.2.0"
 dependencies = [
@@ -1595,7 +1642,6 @@ dependencies = [
  "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "dn-sync",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1651,6 +1697,7 @@ version = "0.2.0"
 dependencies = [
  "dn-store",
  "dn-sync",
+ "dn-sync-engine",
  "dn-tools",
  "rusqlite",
  "serde",
@@ -1736,6 +1783,20 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dn-ipc"
+version = "0.2.0"
+dependencies = [
+ "dn-core",
+ "dn-data",
+ "dn-memory",
+ "dn-secrets",
+ "dn-store",
+ "serde",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1846,6 +1907,7 @@ name = "dn-node"
 version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
+ "dn-addon-consent",
  "dn-addons",
  "dn-agent",
  "dn-connect",
@@ -1858,6 +1920,7 @@ dependencies = [
  "dn-secrets",
  "dn-store",
  "dn-sync",
+ "dn-sync-engine",
  "dn-tools",
  "futures-core",
  "reqwest",
@@ -1866,6 +1929,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "dn-node-cli"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "dn-core",
+ "dn-inference",
+ "dn-models",
+ "dn-node",
+ "dn-plugin-api",
+ "dn-store",
+ "tokio",
 ]
 
 [[package]]
@@ -2040,12 +2117,9 @@ name = "dn-sync"
 version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
- "dn-core",
  "dn-licence",
- "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "hpke",
  "rusqlite",
  "rustls",
  "serde",
@@ -2053,6 +2127,29 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "zeroize",
+]
+
+[[package]]
+name = "dn-sync-engine"
+version = "0.2.0"
+dependencies = [
+ "aws-lc-rs",
+ "dn-core",
+ "dn-mobile",
+ "dn-plugin-api",
+ "dn-relay",
+ "dn-secrets",
+ "dn-store",
+ "dn-sync",
+ "hpke",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
  "zeroize",
 ]
 

@@ -1,81 +1,59 @@
-//! dn-sync: device identity, pairing and (later) sync between a user's devices and their
-//! Almend Node (ADR-0014, design note `docs/design/dn-sync.md`).
+//! dn-sync: device identity, pairing and the shared formats of sync between a user's devices
+//! and their Almend Node (ADR-0014, design note `docs/design/dn-sync.md`). These are the parts
+//! the free code uses too: the Relay's pairing, the phone app's link to its Node and the
+//! tables every build migrates. The sync engine and the Node's side of pairing (sync rounds,
+//! records, membership, snapshots, shared spaces) are in `commercial/crates/dn-sync-engine`.
 //!
-//! This first part has no network code:
 //! - [`identity`]: this device's long-term key pairs, kept in the secret store.
 //! - [`pairing`]: the pairing link (QR code payload), the one-time secret, the proof that a
 //!   joining device knows it, and the check numbers both sides show.
 //! - [`devices`]: the device list of a group, stored in `sync_devices`.
-//! - [`hlc`], [`change`], [`envelope`], [`inbox`]: sync step 1 (design note §14): the clock,
-//!   change numbers and vectors, signed and sealed envelopes, and the inbox that applies
-//!   changes in causal order.
+//! - [`link`]: on a client, the Node this device is paired with.
 //! - [`transport`]: the paired channel (TLS 1.3, each side pinning the other's key), its
-//!   version handshake, and pairing over it.
-//! - [`membership`], [`group`]: the Node-signed membership chain and the group key (step 2).
-//! - [`records`]: synced records, conflicts and tombstones (step 3).
-//! - [`session`]: a sync round between a device and its Node on the direct route (step 4).
-//! - [`snapshot`]: snapshots and compaction, so a new device doesn't replay the whole
-//!   history (#294).
-//! - [`space`]: shared spaces (ADR-0035): the space chain, its steward, space identities
-//!   and the space key.
-//! - [`signed`]: the envelope every signed message to a Node shares (ADR-0014 §6a), signed
-//!   on the sending device and verified on the Node, its nonce table, and the transaction
-//!   that applies one.
+//!   version handshake, and the joining device's side of pairing.
+//! - [`relay_pair`]: the mailbox operations a pairing over the Relay needs.
+//! - [`versions`]: the message-version rows free code keeps tidy.
+//! - [`b64`]: the base64 the formats use.
+//! - [`schema`]: the SQL of every sync table, run as one migration set.
 
-pub mod at_rest;
 pub mod b64;
-pub mod change;
 pub mod devices;
-pub mod envelope;
-pub mod group;
-pub mod held_answer;
-pub mod hlc;
 pub mod identity;
-pub mod inbox;
 pub mod link;
-pub mod membership;
-pub mod node_call;
-pub mod node_kinds;
 pub mod pairing;
-pub mod pause;
-pub mod records;
 pub mod relay_pair;
-pub mod seal;
-pub mod session;
-pub mod signed;
-pub mod snapshot;
-pub mod space;
+pub mod schema;
 pub mod transport;
 pub mod versions;
 
 pub use devices::{Device, DeviceKind, DeviceList};
 pub use identity::{DeviceId, DeviceKeys, PublicIdentity};
-pub use pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer};
+pub use pairing::{CheckNumbers, LinkText, PairingLink};
 
 /// Schema migrations for this crate (tables prefixed `sync_`). `dn-store` runs them.
 pub fn migrations() -> &'static [&'static str] {
     &[
         devices::MIGRATION_DEVICES,
-        inbox::MIGRATION,
+        schema::INBOX_MIGRATION,
         devices::MIGRATION_NODE_LINK,
-        membership::MIGRATION,
-        records::MIGRATION,
-        session::MIGRATION,
-        at_rest::MIGRATION,
-        snapshot::MIGRATION,
+        schema::MEMBERSHIP_MIGRATION,
+        schema::RECORDS_MIGRATION,
+        schema::SESSION_MIGRATION,
+        schema::AT_REST_MIGRATION,
+        schema::SNAPSHOT_MIGRATION,
         devices::MIGRATION_NODE_LINK_RELAY,
-        signed::MIGRATION,
-        pause::MIGRATION,
-        node_call::MIGRATION,
-        records::MIGRATION_REMOVALS,
-        versions::MIGRATION,
-        versions::MIGRATION_SHOWN,
-        space::MIGRATION,
-        space::request::MIGRATION,
-        space::removal::MIGRATION,
-        space::marks::MIGRATION,
-        space::standby::MIGRATION,
-        space::takeover::MIGRATION,
+        schema::SIGNED_MIGRATION,
+        schema::PAUSE_MIGRATION,
+        schema::NODE_CALL_MIGRATION,
+        schema::RECORDS_MIGRATION_REMOVALS,
+        schema::VERSIONS_MIGRATION,
+        schema::VERSIONS_SHOWN_MIGRATION,
+        schema::SPACE_MIGRATION,
+        schema::SPACE_REQUEST_MIGRATION,
+        schema::SPACE_REMOVAL_MIGRATION,
+        schema::SPACE_MARKS_MIGRATION,
+        schema::SPACE_STANDBY_MIGRATION,
+        schema::SPACE_TAKEOVER_MIGRATION,
     ]
 }
 

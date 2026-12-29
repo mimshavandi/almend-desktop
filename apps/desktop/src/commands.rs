@@ -920,9 +920,9 @@ pub async fn choose_version(
 pub async fn chat_versions(
     state: AppStateRef<'_>,
     conversation_id: Id,
-) -> IpcResult<crate::node_sync::ChatVersions> {
+) -> IpcResult<crate::node_host::ChatVersions> {
     blocking(&state, move |s| {
-        crate::node_sync::chat_versions(&*s.db()?, conversation_id)
+        crate::node_host::chat_versions(&*s.db()?, conversation_id)
             .map_err(|e| IpcError::new("storage", e))
     })
     .await
@@ -1701,25 +1701,8 @@ pub(crate) async fn delete_activity_and_tell_the_node(state: &Arc<AppState>) -> 
     })
     .await
     .map_err(|e| IpcError::new("activity", e.to_string()))??;
-    crate::node_activity_run::nudge(state);
+    crate::node_host::activity_deleted(state);
     Ok(())
-}
-
-/// What the screen shows about the paired Node's rows: reachable, unreachable (with the
-/// reason), a Delete the Node hasn't heard yet.
-#[tauri::command]
-pub async fn node_activity_status(
-    state: AppStateRef<'_>,
-) -> IpcResult<crate::node_activity_run::Status> {
-    Ok(state.node.activity.status())
-}
-
-/// "Retry": a try now; the status after it.
-#[tauri::command]
-pub async fn retry_node_activity(
-    state: AppStateRef<'_>,
-) -> IpcResult<crate::node_activity_run::Status> {
-    Ok(crate::node_activity_run::run_once(state.inner()).await)
 }
 
 #[tauri::command]
@@ -3336,88 +3319,19 @@ mod tests {
     }
 }
 
-// Settings › Devices (ADR-0014): see crate::node.
-
-/// The paired Node's status and devices, asked now; `paired: null` when none.
-#[tauri::command]
-pub async fn node_overview(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
-    crate::node::overview(state.inner()).await
-}
-
-/// Starts joining the Node in `link` (from `dn node pair`); returns the check numbers.
-#[tauri::command]
-pub async fn node_join_begin(
-    state: AppStateRef<'_>,
-    link: String,
-) -> IpcResult<crate::node::JoinStarted> {
-    let st = state.inner().clone();
-    crate::node::join_begin(&st, &st.node, &link).await
-}
-
-/// Waits until the person answers on the Node, then records it.
-#[tauri::command]
-pub async fn node_join_wait(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
-    let st = state.inner().clone();
-    crate::node::join_wait(&st, &st.node).await
-}
-
-/// "They don't match" or Cancel: nothing is added.
-#[tauri::command]
-pub async fn node_join_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
-    crate::node::join_cancel(&state.inner().node).await;
-    Ok(())
+/// What this build includes, so the UI shows only the screens it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BuildFeatures {
+    /// The paid features: the Node and this computer's link to it, the Node role and
+    /// Settings › Plan. A build without them hides those screens.
+    pub paid: bool,
 }
 
 #[tauri::command]
-pub async fn node_remove_device(
-    state: AppStateRef<'_>,
-    id: String,
-) -> IpcResult<crate::node::NodeOverview> {
-    crate::node::remove_device(state.inner(), &id).await
-}
-
-#[tauri::command]
-pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
-    crate::node::unpair(state.inner()).await
-}
-
-/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
-/// minutes (ADR-0014 §2).
-#[tauri::command]
-pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
-    crate::node_pair::start(state.inner()).await
-}
-
-/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
-#[tauri::command]
-pub async fn node_pair_progress(
-    state: AppStateRef<'_>,
-) -> IpcResult<dn_sync::transport::PairProgress> {
-    crate::node_pair::progress(state.inner()).await
-}
-
-/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
-/// `numbers` are the ones the dialog was showing.
-#[tauri::command]
-pub async fn node_pair_answer(
-    state: AppStateRef<'_>,
-    accepted: bool,
-    attempt: String,
-    numbers: String,
-) -> IpcResult<dn_sync::transport::PairProgress> {
-    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
-}
-
-/// Closing the dialog: the code stops working.
-#[tauri::command]
-pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
-    crate::node_pair::cancel(state.inner()).await
-}
-
-/// "Sync now": a sync round at once (and sync starts again after it stopped).
-#[tauri::command]
-pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
-    crate::node::sync_now(state.inner()).await
+pub fn build_features() -> BuildFeatures {
+    BuildFeatures {
+        paid: cfg!(feature = "commercial"),
+    }
 }
 
 /// Where the first-run tour stands (design: FirstRunGuide).
@@ -3436,28 +3350,6 @@ pub fn set_tour(
     let db = state.db()?;
     crate::settings::save_tour(&db, &tour).map_err(IpcError::from)?;
     Ok(tour)
-}
-
-/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
-#[tauri::command]
-pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
-    crate::node_role::status(state.inner()).await
-}
-
-/// Makes this computer the Node, if the licence file's text is an Almend Pro or trial licence in
-/// force. Nothing is created otherwise.
-#[tauri::command]
-pub async fn node_role_activate(
-    state: AppStateRef<'_>,
-    licence: String,
-) -> IpcResult<crate::node_role::RoleView> {
-    crate::node_role::activate(state.inner(), licence).await
-}
-
-/// Forgets the Node on this computer only (a Node that is gone or removed this computer).
-#[tauri::command]
-pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
-    crate::node::forget(state.inner()).await
 }
 
 /// How much a model reads at once, and who said so (ADR-0020 §2.1, design ContextSize).
