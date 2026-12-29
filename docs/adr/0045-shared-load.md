@@ -135,7 +135,7 @@ We looked at the current open-source projects for sharing inference between mach
 
 ### 11. Licence
 
-- **Shared load is part of Mesh** (ADR-0042 §3), with the Node and sync (ADR-0014 §9a, ADR-0025 §9), and covers only the person's own devices (§2). It uses the same signed, offline licence check. A single computer needs no licence, as today.
+- **Shared load is part of the paid Node features** (ADR-0042 §3), with the Node and sync (ADR-0014 §9a, ADR-0025 §9), and covers only the person's own devices (§2). It uses the same signed, offline licence check. A single computer needs no licence, as today.
 - **Where the code lives** (ADR-0042 §2):
   - the message types (capacity notice, call, tokens, heartbeat, end) and the address record go in free crates, as types no key gates;
   - choosing a helper (on the requester) and serving calls (on the helper) go in `commercial/`, each behind the licence key. Serving is a server route in ADR-0042 §2's sense, so it checks too.
@@ -201,7 +201,7 @@ We looked at the current open-source projects for sharing inference between mach
 - **Q1. Default:** helpers stay off until the person turns sharing on, on each computer (§3).
 - **Q2. Team helpers:** no. Shared load never sends one person's data to another person's device (§2); there is no phase for team helpers.
 - **Q3. Continue after a helper stops:** yes, Continue is offered (§6).
-- **Q4. Licence:** Mesh, the person's own devices only (§11). A team's shared work is synced through shared spaces (ADR-0035), not shared compute.
+- **Q4. Licence:** the paid Node features, the person's own devices only (§11). A team's shared work is synced through shared spaces (ADR-0035), not shared compute.
 
 ## Action items
 

@@ -107,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "add_memory",
     "edit_memory",
     "keep_memory",
+    "keep_memory_source",
     "dismiss_memory",
     "dismiss_all_memories",
     "undo_dismiss_memories",

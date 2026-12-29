@@ -1942,6 +1942,13 @@ export interface MemoryItem {
   source?: MemorySource;
   /** When the person edited it: the Edited tag. */
   edited_at?: number;
+  /** When the person kept it after its source changed or went: the Kept tag. */
+  kept_at?: number;
+  /**
+   * Whether the words it came from are still there (ADR-0046). A changed or gone source keeps
+   * it out of chats until the person keeps or deletes it.
+   */
+  source_check: "found" | "changed" | "gone";
 }
 
 export interface MemoryList {

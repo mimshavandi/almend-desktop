@@ -786,6 +786,52 @@ pub fn is_shown(conn: &Connection, conversation_id: Id, id: Id) -> Result<bool> 
     Ok(view.path().contains(&id.as_str()))
 }
 
+/// A message on the shown path, read without its content: for checks that only need to know
+/// what the chat shows (the memory source check, ADR-0046 §4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: Id,
+    pub redacted: bool,
+    pub updated_at: i64,
+}
+
+/// The messages on the path shown now (every message, with versions off), in order, without
+/// parsing their content.
+pub fn shown(conn: &Connection, conversation_id: Id) -> Result<Vec<Shown>> {
+    let view = View::load(conn, conversation_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, redacted_at IS NOT NULL, updated_at FROM store_messages
+         WHERE conversation_id = ?1",
+    )?;
+    let mut by_id: HashMap<String, (bool, i64)> = stmt
+        .query_map([conversation_id.to_string()], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for id in view.path() {
+        if let Some((redacted, updated_at)) = by_id.remove(id) {
+            out.push(Shown {
+                id: parse_id(id)?,
+                redacted,
+                updated_at,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Whether message `id` was redacted; `None` when there's no such message.
+pub fn is_redacted(conn: &Connection, id: Id) -> Result<Option<bool>> {
+    Ok(conn
+        .query_row(
+            "SELECT redacted_at IS NOT NULL FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
 pub fn versions_on(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
@@ -1428,18 +1474,6 @@ pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
     }
 }
 
-/// Which of these message ids are stored, shown or not, in one query (a memory's Source gone,
-/// ADR-0046). Ids are given as text, as memory sources keep them.
-pub fn stored_message_ids(conn: &Connection, ids: &[String]) -> Result<HashSet<String>> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let mut stmt = conn
-        .prepare("SELECT id FROM store_messages WHERE id IN (SELECT value FROM json_each(?1))")?;
-    let rows = stmt.query_map([serde_json::to_string(ids)?], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
 /// Every message of a conversation, hidden versions included, in `(created_at, id)` order:
 /// for sync, retention, purge, expiry and redaction (ADR-0007 Amendment A, point 5).
 pub fn list_all_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
@@ -1603,44 +1637,6 @@ mod tests {
     use super::*;
     use crate::open_in_memory;
 
-    #[test]
-    fn stored_message_ids_answers_for_many_ids_in_one_go() {
-        let c = crate::open_in_memory(&[]).unwrap();
-        let conv = create_conversation(&c, "t").unwrap().id;
-        let a = add_message(&c, conv, NewMessage::user_text("a"))
-            .unwrap()
-            .id
-            .to_string();
-        let ids = vec![a.clone(), Id::new().to_string(), "not an id".into()];
-        assert_eq!(stored_message_ids(&c, &ids).unwrap(), HashSet::from([a]));
-        assert!(stored_message_ids(&c, &[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn stored_message_ids_counts_hidden_versions_and_takes_duplicates_and_many_ids() {
-        let (c, conv) = versioned();
-        let q = add_message(&c, conv, NewMessage::user_text("q"))
-            .unwrap()
-            .id;
-        add_message(&c, conv, NewMessage::assistant_placeholder(None)).unwrap();
-        c.execute("UPDATE store_messages SET status = 'complete'", [])
-            .unwrap();
-        let edited = edit_message(&c, conv, q, NewMessage::user_text("x"))
-            .unwrap()
-            .id;
-        assert!(
-            !shown(&c, conv).contains(&"q".to_owned()),
-            "q is hidden now"
-        );
-        let (q, edited) = (q.to_string(), edited.to_string());
-        let mut ids: Vec<String> = (0..500).map(|_| Id::new().to_string()).collect();
-        ids.extend([q.clone(), q.clone(), edited.clone()]);
-        assert_eq!(
-            stored_message_ids(&c, &ids).unwrap(),
-            HashSet::from([q, edited])
-        );
-    }
-
     fn text(t: &str) -> Vec<ContentPart> {
         vec![ContentPart::Text { text: t.into() }]
     }
@@ -1685,6 +1681,42 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shown_lists_the_shown_path_like_list_messages_without_content() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let a = add_message(&c, conv, NewMessage::user_text("a1")).unwrap();
+        let q2 = edit_message(&c, conv, q.id, NewMessage::user_text("q2")).unwrap();
+        let ids = |c: &Connection| -> Vec<Id> {
+            super::shown(c, conv)
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect()
+        };
+        let listed: Vec<Id> = list_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids(&c), listed);
+        assert_eq!(ids(&c), vec![q2.id]);
+        choose_version(&c, conv, q.id).unwrap();
+        assert_eq!(ids(&c), vec![q.id, a.id]);
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [a.id.to_string()],
+        )
+        .unwrap();
+        assert!(super::shown(&c, conv).unwrap()[1].redacted);
+        assert_eq!(is_redacted(&c, a.id).unwrap(), Some(true));
+        assert_eq!(is_redacted(&c, q.id).unwrap(), Some(false));
+        assert_eq!(is_redacted(&c, Id::new()).unwrap(), None);
+        // Versions off: every message.
+        set_versions_on(&c, false).unwrap();
+        assert_eq!(ids(&c).len(), 3);
     }
 
     #[test]
