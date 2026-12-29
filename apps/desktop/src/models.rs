@@ -18,15 +18,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+/// What a fixed model's load waits for, on the blocking thread that loads it.
+type LoadWait = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 pub struct ModelRegistry {
     fixed: HashMap<String, Arc<dyn ChatModel>>,
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
-    /// Fixed models that take this long to "load" (the dev fake and tests, standing in for a
+    /// Fixed models that wait this long to "load" (the dev fake and tests, standing in for a
     /// local model's weights), so the chat's loading state can be seen and tested.
-    load_delay: HashMap<String, std::time::Duration>,
+    load_wait: HashMap<String, LoadWait>,
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
@@ -75,8 +78,24 @@ impl ModelRegistry {
     ) {
         self.register(model.clone(), backend);
         if !delay.is_zero() {
-            self.load_delay.insert(model.to_string(), delay);
+            self.load_wait.insert(
+                model.to_string(),
+                Arc::new(move || std::thread::sleep(delay)),
+            );
         }
+    }
+
+    /// Like [`Self::register_slow_load`], but the load ends when `wait` returns: a test holds
+    /// the model "loading" until the event it checks has happened, instead of for a time.
+    #[cfg(test)]
+    pub fn register_loading(
+        &mut self,
+        model: ModelRef,
+        backend: Arc<dyn ChatModel>,
+        wait: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.register(model.clone(), backend);
+        self.load_wait.insert(model.to_string(), Arc::new(wait));
     }
 
     /// Whether [`Self::get`] for `model` can take long (seconds): a local model's weights
@@ -85,7 +104,7 @@ impl ModelRegistry {
     pub fn loads_slowly(&self, model: &ModelRef) -> bool {
         let key = model.to_string();
         if self.fixed.contains_key(&key) {
-            return self.load_delay.contains_key(&key);
+            return self.load_wait.contains_key(&key);
         }
         self.local.is_some() && matches!(model, ModelRef::Local { .. })
     }
@@ -295,8 +314,8 @@ impl ModelRegistry {
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
-            if let Some(delay) = self.load_delay.get(&model.to_string()) {
-                std::thread::sleep(*delay);
+            if let Some(wait) = self.load_wait.get(&model.to_string()) {
+                wait();
             }
             return Ok(Arc::clone(m));
         }

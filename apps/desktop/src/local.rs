@@ -3465,7 +3465,9 @@ mod tests {
             })
         })));
         lm.download("m").unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        // The first run holds the file lock once it has started; pausing before that would
+        // leave nothing to wait for (and the resume would be the script's first call).
+        until(|| held.load(Ordering::SeqCst)).await;
         lm.pause("m");
         lm.download("m").unwrap();
         until(|| {

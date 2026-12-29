@@ -2,7 +2,7 @@ import { Folder, FolderPlus, MoreHorizontal, Pin, Search, Settings, Trash2 } fro
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Conversation, Id, ProjectSummary } from "../ipc/types";
 import { DropdownMenu } from "./DropdownMenu";
-import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
+import { Button, EmptyState, ICON, IconButton, InlineMessage, SEARCH_INPUT, Skeleton } from "./primitives";
 import { activityByProject, whenText } from "./projectActivity";
 import type { ListState } from "./Sidebar";
 
@@ -159,6 +159,7 @@ export function ProjectsPage({
                   <input
                     id={searchId}
                     type="search"
+                    {...SEARCH_INPUT}
                     value={query}
                     placeholder="Name or instructions"
                     onChange={(e) => setQuery(e.target.value)}

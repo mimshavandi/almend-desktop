@@ -211,6 +211,119 @@ mod offer_tests {
         }))
     }
 
+    /// Whether a search from `asking` finds chat `c` with `query`, after indexing `c` again.
+    fn finds(st: &AppState, asking: Id, c: Id, query: &str) -> bool {
+        let db = st.db().unwrap();
+        chats::index_chat(&db, c, None).unwrap();
+        let asking = store::get_conversation(&db, asking).unwrap();
+        let v = standin(st, query).unwrap();
+        chats::search(&db, &asking, query, v.as_ref())
+            .unwrap()
+            .iter()
+            .any(|f| f.conversation_id == c.to_string())
+    }
+
+    fn answer(db: &rusqlite::Connection, c: Id, text: &str) -> store::StoredMessage {
+        let a = store::add_message(db, c, NewMessage::assistant_placeholder(None)).unwrap();
+        store::finish_message(
+            db,
+            a.id,
+            store::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text { text: text.into() }],
+                tool_calls: vec![],
+                status: store::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        store::get_message(db, a.id).unwrap()
+    }
+
+    /// #1738, with versions on: what an edit or Regenerate hid isn't found once the chat is
+    /// indexed again, and what replaced it is.
+    #[test]
+    fn with_versions_on_a_hidden_version_leaves_the_index_and_its_replacement_joins() {
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let (c, q, a) = {
+            let db = st.db().unwrap();
+            store::set_versions_on(&db, true).unwrap();
+            let c = store::create_conversation(&db, "Travel").unwrap().id;
+            let q = store::add_message(&db, c, NewMessage::user_text("I live in Lisbon.")).unwrap();
+            let a = answer(&db, c, "Noted: your dentist is on Friday.");
+            (c, q, a)
+        };
+        assert!(finds(&st, asking, c, "Lisbon") && finds(&st, asking, c, "dentist"));
+        // Regenerate: a new version of the answer.
+        {
+            let db = st.db().unwrap();
+            let again =
+                store::edit_message(&db, c, a.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message(
+                &db,
+                again.id,
+                store::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Noted: your physio is on Monday.".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: store::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
+                },
+            )
+            .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "dentist"));
+        assert!(finds(&st, asking, c, "physio"));
+        // An edit: a new version of the question.
+        {
+            let db = st.db().unwrap();
+            store::edit_message(&db, c, q.id, NewMessage::user_text("I live in Porto.")).unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Lisbon"));
+        assert!(finds(&st, asking, c, "Porto"));
+        // Back to the first version: found again.
+        {
+            let db = st.db().unwrap();
+            store::choose_version(&db, c, q.id).unwrap();
+        }
+        assert!(finds(&st, asking, c, "Lisbon"));
+    }
+
+    #[test]
+    fn a_redacted_message_stays_out_of_the_index() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let c = {
+            let db = st.db().unwrap();
+            let c = store::create_conversation(&db, "Mail").unwrap().id;
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            store::add_message(
+                &db,
+                c,
+                NewMessage::user_text("The flight leaves from Hamburg.")
+                    .with_origins(Origins::one(gmail.clone(), stamp)),
+            )
+            .unwrap();
+            c
+        };
+        assert!(finds(&st, asking, c, "Hamburg"));
+        {
+            let mut db = st.db().unwrap();
+            dn_store::retention::revoke_and_remove(&mut db, &gmail, crate::origins::REMOVERS)
+                .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Hamburg"));
+    }
+
     fn call(query: &str) -> ToolCall {
         ToolCall {
             id: "c1".into(),
