@@ -322,9 +322,24 @@ mod tests {
                     kind: Kind::Fact,
                     subject: "trip".into(),
                     text: "Flies to Lisbon in May".into(),
-                    third_party: false,
+                    // Mail's content is a claim about the mail, not the person's own words.
+                    third_party: true,
                     created_by: "model:test@1".into(),
-                    sources: vec![],
+                    sources: vec![dn_memory::Source {
+                        kind: dn_memory::SourceKind::Message,
+                        ref_id: store::add_message(
+                            &db,
+                            asking,
+                            NewMessage::user_text("My flight to Lisbon is in May."),
+                        )
+                        .unwrap()
+                        .id
+                        .to_string(),
+                        conversation_id: Some(asking.to_string()),
+                        title: "Today".into(),
+                        at: 1,
+                        quote: None,
+                    }],
                     origins: mail,
                 },
             )
