@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-12-19; questions 1 to 9 answered as recommended) · **Date:** 2026-12-19 · **Extends:** [ADR-0029](0029-setup-helper.md) (§6, §11 and action item 6: the seven languages, and how translated text is stored and chosen), [ADR-0010](0010-design-system.md) · **Relates to:** [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) (native-speaker review), [#1069](https://github.com/mimshavandi/almend-desktop/issues/1069) (the first-run tour in seven languages, closed) · **Updates:** the paragraph on languages and right to left in `docs/design/design-system.md` (§3), which says the page is not mirrored
 
+**Amended by [ADR-0048](0048-localization-without-native-speakers.md):** the text is in Project Fluent catalogues (`ui/src/locales/<area>/<lang>.ftl`), not typed objects, and "a missing string is a type error" is a CI check that every language has every message. The first-run tour was moved first ([#1852](https://github.com/mimshavandi/almend-desktop/issues/1852)). Where this record says `{name}` filling, `en.ts` or `TourText` per area, read the catalogue: control names are `control-…` messages the sentences refer to. The phases, the Language setting and right to left are unchanged.
+
 This is a plan. No product code changes with it. It answers the question "where do I change the app's language to the website's languages?" Today nowhere: there is no language setting, and only the first-run tour is translated. The setup screens of ADR-0029 are planned in seven languages but not built. The screens in §1 go to the Design System for review before anything is built.
 
 ## Context
