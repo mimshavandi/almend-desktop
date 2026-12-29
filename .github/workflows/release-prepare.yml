@@ -213,11 +213,12 @@ jobs:
           g config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           g switch -c "$branch"
           g apply --index "$IN/release.patch"
-          # Only the files a version bump touches, each one only modified. The list is read
-          # first, so a failing `git diff` stops the job instead of passing an empty list.
+          # Only the files a version bump touches, each one only modified; the workspace members
+          # are the root Cargo.toml's (crates/*, commercial/crates/*, apps/cli, apps/desktop). The
+          # list is read first, so a failing `git diff` stops the job instead of passing an empty list.
           changed="$(g diff --cached --name-status)"
           [ -n "$changed" ] || { echo "::error::the patch changes nothing"; exit 1; }
-          member='^(Cargo\.toml|crates/[A-Za-z0-9_-]+/Cargo\.toml|apps/(cli|desktop)/Cargo\.toml)$'
+          member='^(Cargo\.toml|(commercial/)?crates/[A-Za-z0-9_-]+/Cargo\.toml|apps/(cli|desktop)/Cargo\.toml)$'
           bad=0
           while IFS=$'\t' read -r status file; do
             case "$status:$file" in
@@ -231,7 +232,7 @@ jobs:
           # (scripts/release/check-patch.mjs, from this commit: the patch can't have touched it).
           old="$(g show HEAD:apps/desktop/tauri.conf.json | jq -r .version)"
           diff="$(g diff --cached --no-ext-diff --no-textconv -U1)"
-          mapfile -t members < <(g ls-files 'crates/*/Cargo.toml' apps/cli/Cargo.toml apps/desktop/Cargo.toml)
+          mapfile -t members < <(g ls-files 'crates/*/Cargo.toml' 'commercial/crates/*/Cargo.toml' apps/cli/Cargo.toml apps/desktop/Cargo.toml)
           node scripts/release/check-patch.mjs --old "$old" --new "$VERSION" --members "${members[@]}" <<< "$diff"
           g commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
