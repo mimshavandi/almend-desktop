@@ -42,6 +42,7 @@ jobs:
         with:
           # The whole history: the tagged commit must be on main.
           fetch-depth: 0
+          persist-credentials: false
       # A tag on a commit that isn't on main is a mistake (a release from an unmerged branch).
       # This is a check for mistakes, not a boundary: a tag on a commit whose workflow files
       # were edited runs those files. Who may create `v*` tags is a repository ruleset.
@@ -60,10 +61,12 @@ jobs:
       # The list of blocked models: same rule, its own key.
       - run: node scripts/models/denylist.mjs check
       - id: m
+        env:
+          VERSION: ${{ steps.t.outputs.version }}
         run: |
           {
             echo "short=${GITHUB_SHA::7}"
-            echo "prefix=Almend-Desktop-${{ steps.t.outputs.version }}"
+            echo "prefix=Almend-Desktop-$VERSION"
           } >> "$GITHUB_OUTPUT"
 
   # No release without its update key: fail here, before any build. Names only, never values.
@@ -77,6 +80,8 @@ jobs:
       pubkey: ${{ steps.key.outputs.pubkey }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: The updater's private key, its password and its public key are set
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -132,8 +137,7 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
           # The tag still points at the commit this run built: a tag moved since would
           # release other code than the one that was built and tested.
-          line="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n1)"
-          [ "${line%%[[:space:]]*}" = "$GITHUB_SHA" ] \
+          [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$GITHUB_SHA" ] \
             || { echo "::error::$TAG no longer points at $GITHUB_SHA, the commit this run built"; exit 1; }
           mkdir -p smoke
           mv dist/smoke-* smoke/

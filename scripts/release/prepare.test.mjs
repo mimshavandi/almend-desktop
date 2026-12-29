@@ -36,6 +36,8 @@ test("a later version is newer; the same, an earlier one or a pre-release of a r
   assert.equal(isNewer("0.3.0", "0.3.0-rc.1"), false);
   assert.throws(() => isNewer("0.2.0", "v0.3.0"), /isn't a version/);
   assert.throws(() => isNewer("0.2.0", "0.3"), /isn't a version/);
+  for (const v of ["0.3.0-", "0.3.0-rc..1", "0.3.0-rc.", "0.3.0-.rc"]) assert.throws(() => isNewer("0.2.0", v), /isn't a version/, v);
+  assert.equal(isNewer("0.2.0", "0.3.0-rc-x.1"), true);
 });
 
 test("the CHANGELOG cut names the version and date, adds an empty Unreleased and fixes the links", () => {

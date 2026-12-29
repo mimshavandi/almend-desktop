@@ -12,10 +12,16 @@
 #
 # Merging that pull request tags it and starts the macOS release (release-tag.yml).
 #
-# It needs no secret, only GITHUB_TOKEN with `contents: write` (to push the branch) and
-# `pull-requests: write` (to open the pull request; the repository setting "Allow GitHub
-# Actions to create and approve pull requests" must be on). A pull request opened with
-# GITHUB_TOKEN starts no workflow, so its checks start when someone closes and reopens it.
+# Two jobs, so no write token is ever near code that builds: `prepare` makes the edits and
+# runs the checks (cargo runs third-party build scripts) with a read-only token, and hands on
+# only a patch and the pull request's text, as an artifact. `open` runs no code from the
+# repository or its dependencies: it applies the patch to the same commit, refuses any file
+# outside the list a version bump may touch, and commits, pushes and opens the pull request
+# with GITHUB_TOKEN (`contents: write`, `pull-requests: write`; the repository setting "Allow
+# GitHub Actions to create and approve pull requests" must be on). It needs no secret.
+#
+# A pull request opened with GITHUB_TOKEN starts no workflow, so its checks start when someone
+# closes and reopens it.
 name: release-prepare
 on:
   workflow_dispatch:
@@ -34,8 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -43,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run release-prepare from main, not $GITHUB_REF"; exit 1; }
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
             || { echo "::error::$VERSION isn't a version (for example 0.3.0 or 0.3.0-rc.1, without v)"; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -51,16 +56,17 @@ jobs:
           # left in .git/config while code from the repository builds and runs.
           fetch-depth: 0
           persist-credentials: false
-      - name: No release branch, pull request or tag for this version yet
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [ -z "$(git ls-remote origin "refs/heads/release/v$VERSION" "refs/tags/v$VERSION")" ] \
-            || { echo "::error::release/v$VERSION or v$VERSION already exists"; exit 1; }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      # Exact ref names (scripts/release/remote-ref.mjs): a branch merely ending in the same
+      # words doesn't count.
+      - name: No release branch or tag for this version yet
+        run: |
+          set -euo pipefail
+          for ref in "refs/heads/release/v$VERSION" "refs/tags/v$VERSION"; do
+            [ -z "$(node scripts/release/remote-ref.mjs "$ref")" ] || { echo "::error::$ref already exists"; exit 1; }
+          done
       - name: The version edits (steps 2 to 4)
         id: edits
         run: |
@@ -154,31 +160,76 @@ jobs:
             echo "Merging tags the merge commit \`v$VERSION\` and starts the macOS release. It waits for the maintainer's approval of the \`release\` environment before signing, and ends in a draft release."
           } > body.md
           rm -f sizes.txt signed.md
+      # Only the result leaves this job: the edits as a patch, and the pull request's text.
+      - name: The patch
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git diff --binary > out/release.patch
+          git diff --stat
+          mv body.md out/body.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-prepare
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
+
+  # Applies the patch to the same commit and opens the pull request. It runs no code from the
+  # repository or its dependencies, only git and gh, and accepts only the files a version
+  # bump touches.
+  open:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepare
+          path: ${{ runner.temp }}/release-prepare
       - name: Push release/v${{ inputs.version }} and open the pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          IN: ${{ runner.temp }}/release-prepare
         run: |
           set -euo pipefail
           branch="release/v$VERSION"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add -u
-          git status --short
-          # Only tracked files the edits changed: nothing new, nothing left over.
-          [ -z "$(git status --porcelain --untracked-files=no | grep -v '^M ')" ] || { echo "::error::unexpected changes"; git status; exit 1; }
-          git commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
+          # No hooks, whatever the checkout holds.
+          g() { git -c core.hooksPath=/dev/null "$@"; }
+          g config user.name "github-actions[bot]"
+          g config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          g switch -c "$branch"
+          g apply --index "$IN/release.patch"
+          # Only the files a version bump touches, each one only modified.
+          bad=0
+          while IFS=$'\t' read -r status file; do
+            case "$status:$file" in
+              M:CHANGELOG.md|M:Cargo.toml|M:Cargo.lock|M:*/Cargo.toml|M:apps/desktop/tauri.conf.json|M:apps/desktop/package.json|M:apps/desktop/package-lock.json|M:packaging/flatpak/ai.almend.app.metainfo.xml) ;;
+              *) echo "::error::the patch may not touch $file ($status)"; bad=1 ;;
+            esac
+          done < <(g diff --cached --name-status)
+          [ "$bad" = 0 ]
+          g diff --cached --stat
+          g commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$branch"
-          if url="$(gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file body.md --label "changelog: edit released")"; then
+          g -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$branch"
+          if url="$(gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file "$IN/body.md" --label "changelog: edit released")"; then
             echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             {
               echo "The branch $branch is pushed, but the pull request couldn't be opened (is \"Allow GitHub Actions to create and approve pull requests\" on?)."
               echo "Open it from https://github.com/$GITHUB_REPOSITORY/compare/main...$branch with the label \`changelog: edit released\` and this body:"
               echo
-              cat body.md
+              cat "$IN/body.md"
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::error::couldn't open the pull request; the run summary has the link and the body"
             exit 1

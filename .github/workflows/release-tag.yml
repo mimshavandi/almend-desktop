@@ -60,8 +60,8 @@ jobs:
             echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # A tag that already exists must be this commit's (a re-run); another commit's is an error.
-          line="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n1)"
-          if [ -n "$line" ] && [ "${line%%[[:space:]]*}" != "$GITHUB_SHA" ]; then
+          existing="$(node scripts/release/remote-ref.mjs "refs/tags/$tag")"
+          if [ -n "$existing" ] && [ "$existing" != "$GITHUB_SHA" ]; then
             echo "::error::$tag already exists on another commit"; exit 1
           fi
           echo "Release $now ($was before), merged from release/$tag"
@@ -91,8 +91,11 @@ jobs:
           TAG: ${{ needs.detect.outputs.tag }}
         run: |
           set -euo pipefail
-          if [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+          existing="$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")"
+          if [ "$existing" = "$GITHUB_SHA" ]; then
             echo "$TAG already points at $GITHUB_SHA"; exit 0
+          elif [ -n "$existing" ]; then
+            echo "::error::$TAG already exists on $existing, not on $GITHUB_SHA"; exit 1
           fi
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" > /dev/null \
             || { echo "::error::couldn't create $TAG. If the tag ruleset refused it, give GitHub Actions a bypass for tag creation, or create the tag yourself and run release-macos on it (docs/releasing.md)."; exit 1; }
