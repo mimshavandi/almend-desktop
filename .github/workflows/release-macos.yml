@@ -15,11 +15,17 @@
 # Windows and Linux have their own release workflows (release-windows.yml, release-linux.yml),
 # started only by hand; nothing here runs them or spends a Windows signing.
 #
-# Secrets: none are passed to the build (no `secrets: inherit`). Only the jobs that name the
-# Environment `release` read its secrets: `updater-key` and build-macos.yml's `macos-signed`.
-# That environment allows only `main` and `v*` tags and waits for the maintainer's approval.
-# Both jobs wait at the same time, so one approval starts them. The `draft` job has no
-# environment and no signing secret, only a token that can create the draft release.
+# Secrets: the build is called with `secrets: inherit`. GitHub gives a job in a called workflow
+# only the secrets its caller passes, the secrets of the job's own Environment included: without
+# `inherit`, build-macos.yml's `macos-signed` gets the Environment `release`'s variables but
+# none of its secrets. The repository holds only two secrets, TAURI_SIGNING_PRIVATE_KEY and its
+# password (the updater key); the Apple and eSigner secrets are the Environment `release`'s, and
+# only a job that names that environment gets them. Here those jobs are `updater-key` and
+# build-macos.yml's `macos-signed` (with `release-env: true` the unsigned `macos` job doesn't
+# run). When this workflow is itself called (from release-tag.yml), that call passes `inherit`
+# too. The environment allows only `main` and `v*` tags and waits for the maintainer's approval;
+# both jobs wait at the same time, so one approval starts them. The `draft` job has no
+# environment and reads no secret, only a token that can create the draft release.
 #
 # The tag must be `v<version>` for the version in tauri.conf.json, package.json and
 # Cargo.toml, with a CHANGELOG section, on a commit that is on `main`
@@ -137,6 +143,8 @@ jobs:
   macos:
     needs: meta
     uses: ./.github/workflows/build-macos.yml
+    # Without it `macos-signed` gets none of the Environment `release`'s secrets (see the top).
+    secrets: inherit
     with:
       prefix: ${{ needs.meta.outputs.prefix }}
       commit: ${{ needs.meta.outputs.short }}

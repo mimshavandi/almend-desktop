@@ -12,8 +12,10 @@
 # approval of the Environment `release` before anything is signed, and ends in a draft
 # release; nothing publishes.
 #
-# No secret is passed on (no `secrets: inherit`): release-macos.yml's signing jobs read the
-# Environment `release`'s secrets themselves. Windows and Linux are not built here.
+# The call passes `secrets: inherit`: GitHub gives a job in a called workflow only the secrets
+# its caller passes, the secrets of the job's own Environment included, so without it
+# release-macos.yml's `updater-key` and Mac build would have no signing secret. Only the jobs
+# that name the Environment `release` get its secrets. Windows and Linux are not built here.
 name: release-tag
 on:
   push:
@@ -106,5 +108,6 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/release-macos.yml
+    secrets: inherit
     with:
       tag: ${{ needs.detect.outputs.tag }}

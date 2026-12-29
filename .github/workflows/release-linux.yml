@@ -10,10 +10,13 @@
 # refuses a tag that already has one; adding Linux to a release made by another platform's
 # pipeline (and merging the platforms in latest.json) is for when this pipeline is taken up.
 #
-# The tag must be `v<version>` for the version in tauri.conf.json, package.json and
-# Cargo.toml, with a CHANGELOG section, on a commit that is on `main`
-# (scripts/release/tag-check.mjs). No secret is passed to the build: the signed jobs read the
-# Environment `release`'s, which allows only `main` and `v*` tags.
+# The tag must be `v<version>` for the version in tauri.conf.json, package.json and Cargo.toml,
+# with a CHANGELOG section, on a commit that is on `main` (scripts/release/tag-check.mjs). The
+# build is called with `secrets: inherit`: GitHub gives a job in a called workflow only the
+# secrets its caller passes, the secrets of the job's own Environment included, so without it
+# build-linux.yml's `linux-release` would get the Environment `release`'s variables but none of
+# its secrets. Only jobs that name that environment, which allows only `main` and `v*` tags, get
+# its secrets; with `release-env: true` the build's unsigned job doesn't run.
 name: release-linux
 on:
   workflow_dispatch:
@@ -102,6 +105,7 @@ jobs:
   linux:
     needs: [meta, updater-key]
     uses: ./.github/workflows/build-linux.yml
+    secrets: inherit
     with:
       prefix: ${{ needs.meta.outputs.prefix }}
       commit: ${{ needs.meta.outputs.short }}

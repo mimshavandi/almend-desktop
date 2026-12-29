@@ -4,6 +4,9 @@
 # environment) and `linux-release` (in the Environment `release`, because a release's update
 # signature needs the updater's private key). `release-env` picks the one that runs. Linux
 # packages are not code-signed: the AppImage carries the updater's own signature.
+#
+# Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
+# caller passes, the secrets of the job's own Environment included.
 name: build-linux
 on:
   workflow_call:
