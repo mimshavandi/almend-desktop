@@ -77,7 +77,7 @@ jobs:
       # A release has the self-updater: its feature, its config (update bundles and their
       # signatures) and its crates in the licences list. Without it these are empty.
       ALMEND_FEATURES: ${{ inputs.updater && 'updater' || '' }}
-      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--features updater --config tauri.updater.conf.json' || '' }}
+      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--features updater --config tauri.updater.conf.json --config tauri.updater-key.conf.json' || '' }}
     steps: &macos-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -139,6 +139,14 @@ jobs:
       # (ADR-0021 Amendment A, #515). Only release builds pass this config.
       - name: Stage the sandbox launcher
         run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs && node scripts/package/stage-docs.mjs
+      # The Tauri CLI checks the update signature's key against `plugins.updater.pubkey`, which
+      # is empty in tauri.conf.json: this writes the repository's (public) key into the config
+      # the build passes after tauri.updater.conf.json.
+      - name: Updater key in the Tauri config
+        if: inputs.updater
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/updater-config.mjs apps/desktop/tauri.updater-key.conf.json
       - name: tauri build (release, ad-hoc signature)
         if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop

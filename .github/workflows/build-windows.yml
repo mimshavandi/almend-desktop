@@ -197,6 +197,14 @@ jobs:
           node scripts/release/sign-windows.mjs target/vulkan-loader/vulkan-1.dll
           node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-whisper-x86_64-pc-windows-msvc.exe
           node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-docs-x86_64-pc-windows-msvc.exe
+      # The Tauri CLI checks the update signature's key against `plugins.updater.pubkey`, which
+      # is empty in tauri.conf.json: this writes the repository's (public) key into the config
+      # the build passes after tauri.updater.conf.json.
+      - name: Updater key in the Tauri config
+        if: inputs.updater
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/updater-config.mjs apps/desktop/tauri.updater-key.conf.json
       - name: tauri build (release, unsigned)
         if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop
@@ -208,7 +216,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $features = 'vulkan'; $updater = @()
-          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json') }
+          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json', '--config', 'tauri.updater-key.conf.json') }
           npx tauri build --ci --features $features --config tauri.vulkan-windows.conf.json @updater --bundles nsis
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
       # Tauri calls the sign command for the app and the installer (and for the files above,
@@ -228,7 +236,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $features = 'vulkan'; $updater = @()
-          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json') }
+          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json', '--config', 'tauri.updater-key.conf.json') }
           $script = (Resolve-Path ../../scripts/release/sign-windows.mjs).Path -replace '\\', '/'
           $cfg = Join-Path $env:RUNNER_TEMP 'tauri.windows-sign.conf.json'
           @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'node'; args = @($script, '%1') } } } } | ConvertTo-Json -Depth 8 | Set-Content $cfg
