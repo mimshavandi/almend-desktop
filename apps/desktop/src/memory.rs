@@ -268,23 +268,30 @@ fn source_view(messages: &mut Messages<'_>, item_id: &str, s: &Source) -> IpcRes
 }
 
 /// Clears the stored quotes of messages that were redacted (ADR-0022): the words mustn't
-/// outlive the message. The one place every path that hands quotes on goes through first:
-/// an origin removal (after dn-store's, in [`crate::origins::REMOVERS`]), Export, the undo
-/// copy a delete keeps and a restore from it. Redactions that don't come with a removal
-/// (sync, a block send) are caught there; Why also hides and clears them as it reads.
-pub(crate) fn clear_redacted_quotes(conn: &rusqlite::Connection) -> IpcResult<usize> {
-    let mut n = 0;
-    for (item, message) in mem::quoted_message_sources(conn)? {
-        let Some(id) = parse_id(&message) else {
-            continue;
-        };
-        if dn_store::chat::is_redacted(conn, id)? == Some(true)
-            && mem::clear_quote(conn, &item, &message)?
-        {
-            n += 1;
-        }
-    }
-    Ok(n)
+/// outlive the message. One statement over memory's sources and the store's messages (the app
+/// composes both crates' tables, so it lives here). Run after an origin removal (after
+/// dn-store's, in [`crate::origins::REMOVERS`]) and, through [`quotes_cleared`], in the same
+/// transaction as Export, the undo copy a delete keeps and a restore from it. Redactions that
+/// don't come with a removal (sync, a block send) are caught there; Why also hides and clears
+/// them as it reads.
+pub(crate) fn clear_redacted_quotes(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE memory_sources SET quote = NULL, quote_start = NULL, quote_end = NULL
+         WHERE kind = 'message' AND quote IS NOT NULL
+           AND ref_id IN (SELECT id FROM store_messages WHERE redacted_at IS NOT NULL)",
+        [],
+    )
+}
+
+/// Runs `f` in one transaction with the redacted quotes cleared before it (what it reads or
+/// copies) and after it (what it restores), so no redaction lands in between (#1819).
+fn quotes_cleared<T>(db: &rusqlite::Connection, f: impl FnOnce() -> IpcResult<T>) -> IpcResult<T> {
+    let sp = dn_store::savepoint(db, "memory_quotes").map_err(dn_store::StoreError::from)?;
+    clear_redacted_quotes(db).map_err(dn_store::StoreError::from)?;
+    let v = f()?;
+    clear_redacted_quotes(db).map_err(dn_store::StoreError::from)?;
+    sp.release().map_err(dn_store::StoreError::from)?;
+    Ok(v)
 }
 
 /// [`clear_redacted_quotes`] after an origin removal.
@@ -293,7 +300,6 @@ pub fn remove_by_origin(
     _: &dn_core::origin::Removal,
 ) -> rusqlite::Result<usize> {
     clear_redacted_quotes(conn)
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.message.into()))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -713,11 +719,12 @@ pub(crate) fn allowed<'a>(
 pub fn delete(state: &AppState, id: &str) -> IpcResult<Undoable> {
     let db = state.db()?;
     own(&db, id)?;
-    // The undo copy never keeps a redacted message's words.
-    clear_redacted_quotes(&db)?;
-    // With every chat's frozen copy of it (#346).
-    let d = crate::chat_profile::delete_memory(&db, id)
-        .map_err(|e| IpcError::new("memory", format!("Couldn't delete the memory: {e}")))?;
+    // With every chat's frozen copy of it (#346); the undo copy never keeps a redacted
+    // message's words.
+    let d = quotes_cleared(&db, || {
+        crate::chat_profile::delete_memory(&db, id)
+            .map_err(|e| IpcError::new("memory", format!("Couldn't delete the memory: {e}")))
+    })?;
     Ok(Undoable {
         undo: hold(Held::Memory(Box::new(d))),
         count: 1,
@@ -730,19 +737,21 @@ pub fn restore(state: &AppState, undo: Id) -> IpcResult<MemoryView> {
     };
     let settings = state.settings()?;
     let db = state.db()?;
-    mem::restore(&db, &d, allowed(&db, &settings))?;
     // A message can be redacted while the undo copy waits.
-    clear_redacted_quotes(&db)?;
+    quotes_cleared(&db, || Ok(mem::restore(&db, &d, allowed(&db, &settings))?))?;
     view(&mut Messages::new(&db), &page_scopes(&db)?, &d.detail.item)
 }
 
 pub fn delete_all(state: &AppState) -> IpcResult<Undoable> {
     let db = state.db()?;
-    clear_redacted_quotes(&db)?;
-    let all = mem::delete_all_memories(&db)?;
-    // And every chat's frozen copy (#346).
-    crate::chat_profile::delete_all(&db)
-        .map_err(|e| IpcError::new("memory", format!("Couldn't clear the chats' memory: {e}")))?;
+    let all = quotes_cleared(&db, || {
+        let all = mem::delete_all_memories(&db)?;
+        // And every chat's frozen copy (#346).
+        crate::chat_profile::delete_all(&db).map_err(|e| {
+            IpcError::new("memory", format!("Couldn't clear the chats' memory: {e}"))
+        })?;
+        Ok(all)
+    })?;
     let count = all.items.len();
     Ok(Undoable {
         undo: hold(Held::All(Box::new(all))),
@@ -756,8 +765,11 @@ pub fn restore_all(state: &AppState, undo: Id) -> IpcResult<RestoredAll> {
     };
     let settings = state.settings()?;
     let db = state.db()?;
-    let r = mem::restore_all(&db, &all, allowed(&db, &settings), |s| scope_exists(&db, s))?;
-    clear_redacted_quotes(&db)?;
+    let r = quotes_cleared(&db, || {
+        Ok(mem::restore_all(&db, &all, allowed(&db, &settings), |s| {
+            scope_exists(&db, s)
+        })?)
+    })?;
     Ok(RestoredAll {
         left_out: r.left_out_items.len()
             + r.map.left_out_entities.len()
@@ -813,20 +825,23 @@ pub fn undo_dismiss(state: &AppState, undo: Id) -> IpcResult<usize> {
 /// add-on's.
 pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
     let db = state.db()?;
-    clear_redacted_quotes(&db)?;
-    let scopes: Vec<Scope> = page_scopes(&db)?.into_iter().map(|(k, _)| k).collect();
+    quotes_cleared(&db, || export_from(&db))
+}
+
+fn export_from(db: &rusqlite::Connection) -> IpcResult<serde_json::Value> {
+    let scopes: Vec<Scope> = page_scopes(db)?.into_iter().map(|(k, _)| k).collect();
     let mut items = Vec::new();
     for status in [Status::Active, Status::Pending, Status::Superseded] {
         for scope in &scopes {
             for it in mem::list(
-                &db,
+                db,
                 &mem::Filter {
                     status: Some(status),
                     scope: Some(scope.clone()),
                     ..Default::default()
                 },
             )? {
-                items.extend(mem::detail(&db, &it.id)?);
+                items.extend(mem::detail(db, &it.id)?);
             }
         }
     }
@@ -834,13 +849,13 @@ pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
     let mut entities = Vec::new();
     for scope in &scopes {
         for e in mem::map::list_entities(
-            &db,
+            db,
             &mem::map::EntityFilter {
                 scope: Some(scope.clone()),
                 ..Default::default()
             },
         )? {
-            entities.extend(mem::map::entity(&db, &e.id)?);
+            entities.extend(mem::map::entity(db, &e.id)?);
         }
     }
     Ok(serde_json::json!({
@@ -1319,6 +1334,95 @@ mod tests {
             "dn-store redacted it first, then memory cleared it"
         );
         drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A kept memory quoting a stored message, and that message's id.
+    fn quoted_memory(st: &AppState) -> (mem::Item, Id) {
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "Trip").unwrap().id;
+        let m = dn_store::chat::add_message(
+            &db,
+            conv,
+            dn_store::chat::NewMessage::user_text("I always fly from Hamburg."),
+        )
+        .unwrap();
+        let it = quoting(
+            &db,
+            conv,
+            m.id,
+            "Flies from Hamburg",
+            "I always fly from Hamburg",
+        );
+        mem::keep(&db, &it.id).unwrap();
+        (it, m.id)
+    }
+
+    fn redact(st: &AppState, m: Id) {
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+                [m.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn stored_quote(st: &AppState, id: &str) -> Option<mem::Quote> {
+        let db = st.db().unwrap();
+        mem::detail(&db, id).unwrap().unwrap().sources[0]
+            .quote
+            .clone()
+    }
+
+    #[test]
+    fn delete_all_keeps_no_redacted_quote_for_undo_and_restore_all_brings_none_back() {
+        let (st, dir) = state();
+        let (it, m) = quoted_memory(&st);
+        redact(&st, m);
+        let d = delete_all(&st).unwrap();
+        // The undo copy itself holds no quote.
+        let Held::All(all) = take(d.undo).unwrap() else {
+            panic!("not the copy of everything")
+        };
+        assert!(
+            all.items
+                .iter()
+                .all(|i| i.detail.sources.iter().all(|s| s.quote.is_none()))
+        );
+        let undo = hold(Held::All(all));
+        restore_all(&st, undo).unwrap();
+        assert!(stored_quote(&st, &it.id).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_message_redacted_while_the_undo_copy_waits_doesnt_get_its_quote_back() {
+        let (st, dir) = state();
+        let (it, m) = quoted_memory(&st);
+        let d = delete(&st, &it.id).unwrap();
+        // Redacted after the delete: the copy still has the quote.
+        redact(&st, m);
+        restore(&st, d.undo).unwrap();
+        assert!(stored_quote(&st, &it.id).is_none());
+        // The same for everything.
+        let (it, m) = quoted_memory(&st);
+        let d = delete_all(&st).unwrap();
+        redact(&st, m);
+        restore_all(&st, d.undo).unwrap();
+        assert!(stored_quote(&st, &it.id).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_clear_is_one_statement_over_redacted_messages_only() {
+        let (st, dir) = state();
+        let (a, m) = quoted_memory(&st);
+        let (b, _) = quoted_memory(&st);
+        redact(&st, m);
+        assert_eq!(clear_redacted_quotes(&st.db().unwrap()).unwrap(), 1);
+        assert!(stored_quote(&st, &a.id).is_none());
+        assert!(stored_quote(&st, &b.id).is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
