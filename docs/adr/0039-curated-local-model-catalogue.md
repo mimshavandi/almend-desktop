@@ -1,6 +1,6 @@
 # ADR-0039: Local models come from a curated, tested catalogue; every other model comes by connection
 
-**Status:** Accepted (2026-12-24) · **Date:** 2026-12-24 · **Deciders:** maintainers · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **Amended by:** Amendment 1 below (Proposed, 2026-12-30; reverses §3's "no signed catalogue file" and §4's "never mirror") · **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
+**Status:** Accepted (2026-12-24) · **Date:** 2026-12-24 · **Deciders:** maintainers · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **Amended by:** Amendment 1 below (Accepted, 2026-12-30; reverses §3's "no signed catalogue file" and §4's "never mirror") · **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
 
 The maintainers approved this note on 2026-12-24, with the thresholds of §1, the grace release of §7, no signed catalogue file for v1 (§3) and Huge starting at 96 GB (§6) as written below. Screens are not drawn here; they go to the Design System for the maintainers' review before any interface is built (§8).
 
@@ -146,7 +146,9 @@ Models on the Mac outside phase 1 (gpt-oss 20B and 120B, Gemma 4 12B and 26B-A4B
 
 Write the documents, diagrams and Mermaid suites; settle the thresholds and Huge's lower edge; add `tested`, `settings`, `licence_check`, `provider`, `size` and `origin` to the catalogue schema and its test; the Models page and migration screens (Design System first); remove the Hugging Face search, deep link, file and cache paths with the migration; run the gate in §10's order (phase 1), then phase 2; the licence checks.
 
-## Amendment 1 (Proposed, 2026-12-30): a signed model list on Hugging Face, so new models need no release
+## Amendment 1 (Accepted, 2026-12-30): a signed model list on Hugging Face, so new models need no release
+
+**Status:** Accepted (2026-12-30) · **Deciders:** maintainers. The acceptance covers the licence wording of §A1.6. Mirroring a model still needs it to pass the gate (§1) and the licence check (§5) first.
 
 **Issue:** #1896 · **Reverses:** §3 "no signed catalogue file between releases for v1" and §4 "we never mirror a publisher's unchanged file" · **Keeps:** §1 (the gate), §5 (the licence check), §6 (the grid), §7 (everything else by connection)
 
@@ -166,7 +168,7 @@ Write the documents, diagrams and Mermaid suites; settle the thresholds and Huge
 
 ### A1.3 Privacy
 
-The fetch is a plain GET of two public files. It sends no account, device or install identifier, no cookie, no Hugging Face token (even if the person has stored one for gated downloads), no query and no app version; the client identifies itself with one fixed generic string. Hugging Face sees the IP address of the request, as it does for any download; the Models page and the privacy documentation say so. The fetch is listed with the other outbound connections the app makes and follows the same rules as they do (no telemetry by default, ADR-0009; a setting that turns the check off, in which case the app uses the last accepted list or the built-in one). It runs at most once a day, when the Models page opens or the app starts, and never blocks the app.
+The fetch is a plain GET of two public files. It sends no account, device or install identifier, no cookie, no Hugging Face token (even if the person has stored one for gated downloads), no query and no app version; the client identifies itself with one fixed generic string. Hugging Face sees the IP address of the request, as it does for any download; the Models page and the privacy documentation say so. The fetch is listed with the other outbound connections the app makes and follows the same rules as they do (no telemetry by default, ADR-0009; a setting turns the check off, in which case the app uses the last accepted list or the built-in one). **Decided:** the check is on by default for new installs). It runs at most once a day, when the Models page opens or the app starts, and never blocks the app.
 
 ### A1.4 What the signed list can and can't do
 
@@ -211,8 +213,9 @@ The maintainer creates the Hugging Face organisation and a public repository, an
 - **Easier:** a tested model reaches people the day it is signed; a removed model leaves the next day; our own quantised files and adapters (§4, §9) and the publishers' files sit under one pin.
 - **Harder:** one more key to guard and rotate by release; licence duties of a distributor; a public repo that has to stay in step with the list (the CI check); the privacy text and the Models page gain a network connection to explain.
 - **Not changed:** the gate, the grid, the signed denylist, connection-only for everything else, and "nothing downloads without a click".
-- **Revisit:** whether the check defaults to on or off for new installs; whether a second signer is needed once more than one maintainer can sign; the 30-day age warning; the storage terms yearly.
+- **Decided:** the daily check is on by default for new installs, with a setting to turn it off; one signing key and one signer for now.
+- **Revisit:** a second signer when there is a second maintainer; the 30-day age warning; the storage terms yearly.
 
 ### A1.11 Build plan
 
-Issues, filed with this amendment, each one pull request: the list format, parser and verification with the key, `build.rs` check and test key; the fetch, the stored last good list, the setting and the privacy text; the Models page's source, age and error states; the CI check of a list against its mirror and the signing and upload scripts with the release-document steps; and the maintainer's one-time setup (organisation, repository, token, key), which is not a code task. They are not started before this amendment is accepted.
+Issues, filed with this amendment, each one pull request: the list format, parser and verification with the key, `build.rs` check and test key; the fetch, the stored last good list, the setting and the privacy text; the Models page's source, age and error states; the CI check of a list against its mirror and the signing and upload scripts with the release-document steps; and the maintainer's one-time setup (organisation, repository, token, key), which is not a code task. The amendment is accepted, so they can start.
