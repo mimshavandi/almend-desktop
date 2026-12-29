@@ -2822,6 +2822,46 @@ mod tests {
             }),
             Duration::from_millis(load_ms),
         );
+        state_with_chat_model(models)
+    }
+
+    /// A shut-or-open door for a model's load: the load waits at it (at most a minute, so a
+    /// broken test ends instead of hanging) until the test opens it.
+    #[derive(Clone, Default)]
+    struct LoadGate(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+    impl LoadGate {
+        fn open(&self) {
+            *self.0.0.lock().unwrap() = true;
+            self.0.1.notify_all();
+        }
+
+        fn wait(&self) {
+            let _ = self
+                .0
+                .1
+                .wait_timeout_while(self.0.0.lock().unwrap(), Duration::from_secs(60), |open| {
+                    !*open
+                })
+                .unwrap();
+        }
+    }
+
+    /// A state whose only model keeps loading until `gate` is opened.
+    fn gated_loading_state(gate: &LoadGate) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        let gate = gate.clone();
+        models.register_loading(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+            move || gate.wait(),
+        );
+        state_with_chat_model(models)
+    }
+
+    fn state_with_chat_model(models: crate::models::ModelRegistry) -> Arc<AppState> {
         let mut s = AppState::in_memory().unwrap();
         s.models = models;
         let st = Arc::new(s);
@@ -2838,13 +2878,16 @@ mod tests {
     /// is refused as busy (the chat shows the running turn and Stop, not nothing).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_loading_model_lets_the_turn_start_at_once_and_says_it_is_loading() {
-        let st = slow_loading_state(800);
+        // The model stays "loading" until the gate is opened below, so a call that waited for it
+        // would sit here for the gate's whole minute: the check is the order, not a clock.
+        let gate = LoadGate::default();
+        let st = gated_loading_state(&gate);
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let began = std::time::Instant::now();
         let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
         assert!(
-            began.elapsed() < Duration::from_millis(400),
+            began.elapsed() < Duration::from_secs(30),
             "the call waited for the model: {:?}",
             began.elapsed()
         );
@@ -2854,6 +2897,9 @@ mod tests {
             send(&st, conv.id, "again".into(), s2).unwrap_err().code,
             "busy"
         );
+        // Told it is loading while the model is still shut out.
+        wait_for_event(&events, |e| matches!(e, ChatEvent::ModelLoading { .. })).await;
+        gate.open();
         wait_idle(&st, conv.id).await;
         let seen = events.lock().unwrap().clone();
         let at = |f: fn(&ChatEvent) -> bool| seen.iter().position(f);
