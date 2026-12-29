@@ -20,7 +20,7 @@ A person who adds a model the app can't drive sees a broken app, not a weak mode
 
 ### 1. The test gate
 
-A model (or adapter, §9) is listed only after it passes `dn eval` against the real app's tool loop, with the numbers recorded in its catalogue entry (§3). Suites and thresholds (the owner approved them; they are revisited after the first full run):
+A model (or adapter, §9) is listed only after it passes `dn eval` against the real app's tool loop, with the numbers recorded in its catalogue entry (§3). Suites and thresholds (the maintainers approved them; they are revisited after the first full run):
 
 | Suite | Today | Pass |
 |---|---|---|
@@ -110,7 +110,7 @@ Other models come by connection: a provider key (BYOK), the person's own server 
 
 ### 8. Screens
 
-The Models page loses the search and add-file entries, shows the grid (an empty cell says so), the tested badge and, for Gemma, the terms before download, the note on what Small turns off, and gains "Connect your own" and the migration section of §7. These are drawn in the Design System after the owner approves the direction.
+The Models page loses the search and add-file entries, shows the grid (an empty cell says so), the tested badge and, for Gemma, the terms before download, the note on what Small turns off, and gains "Connect your own" and the migration section of §7. These are drawn in the Design System after the maintainers approve the direction.
 
 ### 9. Adapters tuned for Almend
 
@@ -121,7 +121,7 @@ A LoRA adapter that passes ships through the same catalogue, as an entry of kind
 1. **Qwen3 8B** (Medium): the only model measured on the artifact tasks (89%); it is on the maintainer's Mac.
 2. **Qwen3 30B-A3B** (Large): on the Mac, in two quantisations (Q4_K_M and IQ4_XS).
 3. **Mistral Small 24B** (Large): on the Mac.
-4. **Qwen3 4B** (Small): needs downloading; also run once with tools and artifacts, as an experiment to see how far down they go (Small stays off unless the owner changes it).
+4. **Qwen3 4B** (Small): needs downloading; also run once with tools and artifacts, as an experiment to see how far down they go (Small stays off unless the maintainers change it).
 5. **Ministral 3 3B, 8B and 14B** (Small and Medium): need downloading.
 6. **Qwen3.5 and Mistral 3 models** that run in our llama.cpp, in the cells above, before Qwen3 and Mistral Small are fixed as defaults.
 7. **Qwen3 235B-A22B and Mistral's large model** (Huge): last; fitted to the 64 GiB budget of §6 first.
