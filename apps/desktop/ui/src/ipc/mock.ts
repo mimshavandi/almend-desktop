@@ -155,6 +155,7 @@ export function createMockApi(): Api {
       third_party: false,
       said_by_you: true,
       kept_by_you: true,
+      source_check: "found",
       created_by: "user",
       valid_from: Date.now() - 20 * 86_400_000,
       updated_at: Date.now() - 20 * 86_400_000,
@@ -170,6 +171,7 @@ export function createMockApi(): Api {
       third_party: false,
       said_by_you: false,
       kept_by_you: true,
+      source_check: "found",
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 5 * 86_400_000,
       updated_at: Date.now() - 5 * 86_400_000,
@@ -188,6 +190,7 @@ export function createMockApi(): Api {
       third_party: true,
       said_by_you: false,
       kept_by_you: false,
+      source_check: "found",
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 2 * 3_600_000,
       updated_at: Date.now() - 2 * 3_600_000,
@@ -1253,6 +1256,7 @@ export function createMockApi(): Api {
         third_party: false,
         said_by_you: true,
         kept_by_you: true,
+        source_check: "found",
         created_by: "user",
         valid_from: now,
         updated_at: now,
@@ -1273,6 +1277,7 @@ export function createMockApi(): Api {
         third_party: false,
         said_by_you: true,
         kept_by_you: true,
+        source_check: "found",
         updated_at: Date.now(),
       };
       if (at >= 0) memoryItems[at] = m;
@@ -1289,6 +1294,16 @@ export function createMockApi(): Api {
       memoryPending.splice(at, 1);
       const m: MemoryItem = { ...p, status: "active", kept_by_you: true, updated_at: Date.now() };
       memoryItems.unshift(m);
+      return m;
+    },
+    keepMemorySource: async (mid) => {
+      const m = memoryItems.find((i) => i.id === mid);
+      if (m === undefined) throw { code: "not_found", message: "That memory doesn't exist any more." };
+      if (m.source !== undefined) {
+        const { quote: _cleared, ...rest } = m.source;
+        m.source = rest;
+      }
+      Object.assign(m, { source_check: "found", kept_at: Date.now(), updated_at: Date.now() });
       return m;
     },
     dismissMemory: async (mid) => {

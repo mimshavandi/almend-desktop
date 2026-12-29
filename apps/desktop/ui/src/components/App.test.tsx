@@ -510,6 +510,9 @@ function fakeApi() {
     keepMemory: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
+    keepMemorySource: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     dismissMemory: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
@@ -5716,7 +5719,7 @@ describe("Search opens a message (#1718)", () => {
     msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
     const memory = {
       id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
-      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, created_by: "model:m@memory-extract-v3",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, source_check: "found" as const, created_by: "model:m@memory-extract-v3",
       valid_from: 0, updated_at: 0,
       source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
     };

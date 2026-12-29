@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { MemoryItem, MemorySource } from "../ipc/types";
 import { createMockApi } from "../ipc/mock";
@@ -39,6 +39,7 @@ const base: MemoryItem = {
   created_by: "model:m@memory-extract-v3",
   valid_from: 0,
   updated_at: 0,
+  source_check: "found",
 };
 const msg = (extra: Partial<MemorySource> = {}): MemorySource => ({
   kind: "message",
@@ -54,7 +55,8 @@ const quote = { text: "I always fly from Hamburg", start: 0, end: 25 };
 const tagged: MemoryItem[] = [
   { ...base, id: "quoted", text: "Flies from Hamburg.", updated_at: 5 * DAY, source: msg({ quote }) },
   { ...base, id: "theirs", text: "Alice says the review moved.", third_party: true, updated_at: 4 * DAY, source: msg({ quote }) },
-  { ...base, id: "gone", text: "Prefers window seats.", updated_at: 3 * DAY, source: msg({ quote, gone: true }) },
+  { ...base, id: "gone", text: "Prefers window seats.", updated_at: 3 * DAY, source_check: "gone", source: msg({ quote, gone: true }) },
+  { ...base, id: "changed", text: "Works in Porto.", updated_at: 2.5 * DAY, source_check: "changed", source: msg({ quote: { text: "I work in Porto", start: 0, end: 15 } }) },
   { ...base, id: "edited", text: "Flies from Bremen.", said_by_you: true, updated_at: 2 * DAY, edited_at: Date.UTC(2026, 11, 26), source: msg({ quote }) },
   { ...base, id: "old", text: "Sister lives in Graz.", updated_at: 1 * DAY, source: msg() },
 ];
@@ -287,6 +289,7 @@ describe("Memory page", () => {
     expect(tags(await rowOf("Flies from Hamburg."))).toEqual([]);
     expect(tags(await rowOf("Alice says the review moved."))).toEqual(["From someone else"]);
     expect(tags(await rowOf("Prefers window seats."))).toEqual(["Source gone"]);
+    expect(tags(await rowOf("Works in Porto."))).toEqual(["Source changed"]);
     expect(tags(await rowOf("Flies from Bremen."))).toEqual([edited]);
     expect(tags(await rowOf("Sister lives in Graz."))).toEqual(["No quote kept"]);
   });
@@ -309,6 +312,32 @@ describe("Memory page", () => {
     expect(await within(why).findByText("Source gone")).toBeTruthy();
     expect(within(why).getByText(/The quote above is the copy Almend kept/)).toBeTruthy();
     expect(within(why).queryByRole("button", { name: /Open in chat/ })).toBeNull();
+  });
+
+  it("says a changed source keeps the memory out of chats, and Keep brings it back", async () => {
+    const before = [...tagged];
+    onTestFinished(() => void tagged.splice(0, tagged.length, ...before));
+    const api = taggedApi();
+    const keepSource = vi.fn(async (id: string) => {
+      const m = tagged.find((t) => t.id === id)!;
+      const { quote: _cleared, ...source } = m.source!;
+      const kept: MemoryItem = { ...m, source_check: "found", kept_at: Date.UTC(2026, 11, 28), source };
+      tagged.splice(tagged.indexOf(m), 1, kept);
+      return kept;
+    });
+    api.keepMemorySource = keepSource;
+    ui(api, vi.fn());
+    fireEvent.click(within(await rowOf("Works in Porto.")).getByRole("button", { name: /Why Almend remembers/ }));
+    const why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(await within(why).findByText(/Source changed: the message it came from no longer has these words/)).toBeTruthy();
+    expect(within(why).getByText(/doesn't use this memory in chats until you keep or delete it/)).toBeTruthy();
+    fireEvent.click(within(why).getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(keepSource).toHaveBeenCalledWith("changed"));
+    await waitFor(() => expect(within(why).queryByText(/until you keep or delete it/)).toBeNull());
+    expect(tags(why)).toEqual([expect.stringMatching(/^Kept · /)]);
+    expect(within(why).queryByText("No quote kept")).toBeNull();
+    fireEvent.click(within(why).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(tags(screen.getByText("Works in Porto.").closest<HTMLElement>("[data-testid=memory-row]")!)).toEqual([expect.stringMatching(/^Kept · /)]));
   });
 
   it("marks an edited memory and captions the quote it first came from; an old one has no quote", async () => {
