@@ -776,6 +776,9 @@ pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if tool == crate::chat_search::TOOL_NAME {
         return Some(crate::chat_search::CAPABILITY_ID.into());
     }
+    if tool == crate::recall::TOOL_NAME {
+        return Some(crate::recall::CAPABILITY_ID.into());
+    }
     tool.strip_prefix("artifact_")
         .map(|op| format!("artifact.{op}"))
 }
@@ -814,6 +817,9 @@ pub struct RunTools {
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+    /// `recall` (ADR-0046 §3.4, #1768): `None` for a model without tool calls. Offered per
+    /// call only when the manifest allows it and memory is on for the chat.
+    pub recall: Option<crate::recall::Recall>,
     /// Where this run's calls of the tools above are listed as activity. `None` in tests.
     pub activity: Option<Arc<dn_tools::Executor>>,
 }
@@ -994,6 +1000,9 @@ impl RunTools {
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
+        if let Some(r) = &self.recall {
+            v.extend(r.specs());
+        }
         v
     }
 }
@@ -1049,6 +1058,10 @@ impl ToolExecutor for RunTools {
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
+        v.retain(|s| s.name != crate::recall::TOOL_NAME);
+        if let Some(r) = &self.recall {
+            v.extend(r.specs());
+        }
         v
     }
 
@@ -1085,6 +1098,7 @@ fn builtin_listing(name: &str) -> (&'static str, bool) {
         n if n == crate::blocks::TOOL_NAME => ("Show a chart or block", true),
         n if n == crate::file_out::TOOL_NAME => ("Make a file", true),
         n if n == crate::chat_search::TOOL_NAME => ("Search earlier chats", true),
+        n if n == crate::recall::TOOL_NAME => ("Look up memories", true),
         n if crate::data_tools::is_data_tool(n) => ("Read a data file", true),
         _ => ("Make or change an artifact", true),
     }
@@ -1162,6 +1176,15 @@ impl RunTools {
                         None => ToolOutput::error(
                             "Searching earlier chats isn't available in this chat.",
                         ),
+                    },
+                );
+            }
+            if call.name == crate::recall::TOOL_NAME {
+                return Ok(
+                    match self.recall.as_ref().filter(|r| !r.specs().is_empty()) {
+                        // Its output carries the recalled items' origins (ADR-0022 §2).
+                        Some(r) => capped(&r.state, call, ctx, r.execute(call).await),
+                        None => ToolOutput::error("Memories aren't available in this chat."),
                     },
                 );
             }

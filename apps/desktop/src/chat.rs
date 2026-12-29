@@ -1314,6 +1314,9 @@ fn start(
     // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
     let base_origins = base_origins.union(&history.profile_origins);
     let profile_labels = history.profile_labels.clone();
+    // The memory labels the turn gives: the profile's, then each `recall`'s (#1768).
+    let memory_labels: crate::recall::Given =
+        Arc::new(std::sync::Mutex::new(profile_labels.clone()));
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
     // The level the person chose, used as it is over the reasoning policy (#1548).
@@ -1403,6 +1406,7 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
+    let locality = gate.locality;
     // Every request of the run, compaction included, passes the consent backstop; what it
     // needs is kept here, and the guard is put round the backend once that is loaded.
     let consent = (
@@ -1439,6 +1443,12 @@ fn start(
             chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
                 state: Arc::clone(&state),
                 conversation_id,
+            }),
+            recall: (mode == ArtifactMode::Tools).then(|| crate::recall::Recall {
+                state: Arc::clone(&state),
+                conversation_id,
+                given: Arc::clone(&memory_labels),
+                locality,
             }),
             activity: state.executor.clone(),
         })
@@ -1545,7 +1555,15 @@ fn start(
             }
         };
         calls.base = base_origins;
-        calls.profile_labels = profile_labels;
+        let labels = memory_labels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        calls.recalled = labels[profile_labels.len()..]
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        calls.profile_labels = labels;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -1703,8 +1721,11 @@ struct CallLog {
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
-    /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
+    /// The memory labels the turn gave (`M<n>` → memory item id): the core profile's, then
+    /// each `recall`'s, for their citations (#346, #1768).
     profile_labels: Vec<(String, String)>,
+    /// The items `recall` returned: all count as used by the answer.
+    recalled: Vec<String>,
     /// The chat's scope in the approval gate, to record that the model's own web search ran.
     scope: Option<String>,
 }
@@ -1994,10 +2015,21 @@ fn persist(
             &mut w,
         )?;
     }
-    // The profile items the answer cited (decision (b) on #346), on the answer's row.
-    if !cited.is_empty() {
+    // The profile items the answer cited (decision (b) on #346) and every item it recalled
+    // (#1768), on the answer's row.
+    if !cited.is_empty() || !calls.recalled.is_empty() {
         let title = store::get_conversation(&db, conversation_id)?.title;
-        let used: Vec<(String, &str)> = cited.into_iter().map(|id| (id, "profile")).collect();
+        let mut used: Vec<(String, &str)> = calls
+            .recalled
+            .iter()
+            .map(|id| (id.clone(), "retrieved"))
+            .collect();
+        used.extend(
+            cited
+                .into_iter()
+                .filter(|id| !calls.recalled.contains(id))
+                .map(|id| (id, "profile")),
+        );
         if let Err(e) = dn_memory::record_used(&db, &placeholder.to_string(), &title, &used) {
             tracing::warn!("couldn't record which memories an answer used: {e}");
         }
@@ -5287,6 +5319,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: None,
         };
         let on = run(true);
@@ -5313,6 +5346,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: None,
         };
         let ctx = dn_agent::ToolContext {
@@ -5386,6 +5420,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: Some(Arc::clone(&exec)),
         };
         let conversation = Id::new();
@@ -6611,6 +6646,129 @@ mod tests {
             (used[0].0.id.as_str(), used[0].1.as_str()),
             (item.id.as_str(), "profile")
         );
+    }
+
+    /// #1768: calls `recall`, then answers citing the profile item and the recalled one.
+    #[derive(Default)]
+    struct Recalls {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Recalls {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::{StreamEvent, ToolCall};
+            let answered = req.messages.iter().any(|m| m.role == Role::Tool);
+            self.requests.lock().unwrap().push(req);
+            let events: Vec<Result<StreamEvent, CoreError>> = if answered {
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Briefly [M1]: you fly in May [M2].".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            } else {
+                vec![
+                    Ok(StreamEvent::ToolCall {
+                        call: ToolCall {
+                            id: "call_1".into(),
+                            name: crate::recall::TOOL_NAME.into(),
+                            arguments: serde_json::json!({ "query": "Lisbon trip" }),
+                        },
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::ToolCalls,
+                        usage: Usage::default(),
+                    }),
+                ]
+            };
+            Box::pin(Iter(events.into_iter()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recalled_memories_are_labelled_after_the_profile_and_recorded_as_used() {
+        let model = Arc::new(Recalls::default());
+        let st = artifact_state("local:recalls", model.clone(), true);
+        let conv = st.create_conversation().unwrap();
+        let (profile, trip) = {
+            let db = st.db().unwrap();
+            let add = |kind, subject: &str, text: &str| {
+                dn_memory::add_user(&db, dn_memory::Scope::Account, kind, subject, text, None)
+                    .unwrap()
+            };
+            (
+                add(
+                    dn_memory::Kind::Preference,
+                    "answers",
+                    "Prefers short answers.",
+                ),
+                add(dn_memory::Kind::Fact, "trip", "Flies to Lisbon in May."),
+            )
+        };
+        // The profile has room for both; take the trip out of it so only recall finds it.
+        {
+            let db = st.db().unwrap();
+            db.execute(
+                "UPDATE memory_items SET trust = 1 WHERE id = ?1",
+                [&trip.id],
+            )
+            .unwrap();
+        }
+        let (started, _) = turn(&st, conv.id, "When do I fly?").await;
+        wait_idle(&st, conv.id).await;
+
+        let reqs = model.requests.lock().unwrap();
+        assert!(
+            reqs[0]
+                .tools
+                .iter()
+                .any(|t| t.name == crate::recall::TOOL_NAME),
+            "offered"
+        );
+        let result = reqs[1]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .map(all_text_of)
+            .unwrap();
+        assert!(
+            result.contains("SOURCE M2") && result.contains("Flies to Lisbon in May."),
+            "{result}"
+        );
+        drop(reqs);
+
+        let db = st.db().unwrap();
+        let answer = store::list_messages(&db, conv.id)
+            .unwrap()
+            .into_iter()
+            .rfind(|m| m.role == Role::Assistant)
+            .unwrap();
+        assert_eq!(answer.text(), "Briefly: you fly in May.");
+        // Recorded on the row the turn started with, as for the profile's citations.
+        let mut used: Vec<(String, String)> =
+            dn_memory::used_by(&db, &started.assistant_message.id.to_string())
+                .unwrap()
+                .into_iter()
+                .map(|(i, how)| (i.id, how))
+                .collect();
+        used.sort();
+        let mut want = vec![
+            (profile.id.clone(), "profile".to_owned()),
+            (trip.id.clone(), "retrieved".to_owned()),
+        ];
+        want.sort();
+        assert_eq!(used, want);
     }
 
     fn all_text_of(m: &ChatMessage) -> String {

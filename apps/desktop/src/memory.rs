@@ -1160,7 +1160,8 @@ mod tests {
         assert_eq!(messages.reads, 1);
         // The profile's check shares one too.
         let mut messages = Messages::new(&db);
-        let flagged = crate::chat_profile::flagged(&db, &mut messages, &[Scope::Account]).unwrap();
+        let flagged =
+            crate::chat_profile::flagged(&db, &mut messages, &[Scope::Account], |_| true).unwrap();
         assert!(flagged.is_empty());
         assert_eq!(messages.reads, 1);
         drop(db);
