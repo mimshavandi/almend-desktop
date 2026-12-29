@@ -267,27 +267,33 @@ fn source_view(messages: &mut Messages<'_>, item_id: &str, s: &Source) -> IpcRes
     })
 }
 
-/// Clears the quotes of messages that were redacted (ADR-0022): runs after dn-store's own
-/// removal in [`crate::origins::REMOVERS`], so its redactions are seen. Other redactions
-/// (sync, a refused origin) are cleared when Why or the source check next reads them.
-pub fn remove_by_origin(
-    conn: &rusqlite::Connection,
-    _: &dn_core::origin::Removal,
-) -> rusqlite::Result<usize> {
-    let fail =
-        |e: &dyn std::fmt::Display| rusqlite::Error::ToSqlConversionFailure(e.to_string().into());
+/// Clears the stored quotes of messages that were redacted (ADR-0022): the words mustn't
+/// outlive the message. The one place every path that hands quotes on goes through first:
+/// an origin removal (after dn-store's, in [`crate::origins::REMOVERS`]), Export, the undo
+/// copy a delete keeps and a restore from it. Redactions that don't come with a removal
+/// (sync, a block send) are caught there; Why also hides and clears them as it reads.
+pub(crate) fn clear_redacted_quotes(conn: &rusqlite::Connection) -> IpcResult<usize> {
     let mut n = 0;
-    for (item, message) in mem::quoted_message_sources(conn).map_err(|e| fail(&e))? {
+    for (item, message) in mem::quoted_message_sources(conn)? {
         let Some(id) = parse_id(&message) else {
             continue;
         };
-        if dn_store::chat::is_redacted(conn, id).map_err(|e| fail(&e))? == Some(true)
-            && mem::clear_quote(conn, &item, &message).map_err(|e| fail(&e))?
+        if dn_store::chat::is_redacted(conn, id)? == Some(true)
+            && mem::clear_quote(conn, &item, &message)?
         {
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// [`clear_redacted_quotes`] after an origin removal.
+pub fn remove_by_origin(
+    conn: &rusqlite::Connection,
+    _: &dn_core::origin::Removal,
+) -> rusqlite::Result<usize> {
+    clear_redacted_quotes(conn)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.message.into()))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -707,6 +713,8 @@ pub(crate) fn allowed<'a>(
 pub fn delete(state: &AppState, id: &str) -> IpcResult<Undoable> {
     let db = state.db()?;
     own(&db, id)?;
+    // The undo copy never keeps a redacted message's words.
+    clear_redacted_quotes(&db)?;
     // With every chat's frozen copy of it (#346).
     let d = crate::chat_profile::delete_memory(&db, id)
         .map_err(|e| IpcError::new("memory", format!("Couldn't delete the memory: {e}")))?;
@@ -723,11 +731,14 @@ pub fn restore(state: &AppState, undo: Id) -> IpcResult<MemoryView> {
     let settings = state.settings()?;
     let db = state.db()?;
     mem::restore(&db, &d, allowed(&db, &settings))?;
+    // A message can be redacted while the undo copy waits.
+    clear_redacted_quotes(&db)?;
     view(&mut Messages::new(&db), &page_scopes(&db)?, &d.detail.item)
 }
 
 pub fn delete_all(state: &AppState) -> IpcResult<Undoable> {
     let db = state.db()?;
+    clear_redacted_quotes(&db)?;
     let all = mem::delete_all_memories(&db)?;
     // And every chat's frozen copy (#346).
     crate::chat_profile::delete_all(&db)
@@ -746,6 +757,7 @@ pub fn restore_all(state: &AppState, undo: Id) -> IpcResult<RestoredAll> {
     let settings = state.settings()?;
     let db = state.db()?;
     let r = mem::restore_all(&db, &all, allowed(&db, &settings), |s| scope_exists(&db, s))?;
+    clear_redacted_quotes(&db)?;
     Ok(RestoredAll {
         left_out: r.left_out_items.len()
             + r.map.left_out_entities.len()
@@ -801,6 +813,7 @@ pub fn undo_dismiss(state: &AppState, undo: Id) -> IpcResult<usize> {
 /// add-on's.
 pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
     let db = state.db()?;
+    clear_redacted_quotes(&db)?;
     let scopes: Vec<Scope> = page_scopes(&db)?.into_iter().map(|(k, _)| k).collect();
     let mut items = Vec::new();
     for status in [Status::Active, Status::Pending, Status::Superseded] {
@@ -1217,6 +1230,94 @@ mod tests {
             assert_eq!(remove_by_origin(&db, &removal).unwrap(), 1);
         }
         assert!(stored(&b.id).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_quote_of_a_message_sync_redacted_isnt_exported_or_kept_for_undo() {
+        let (st, dir) = state();
+        let it = {
+            let db = st.db().unwrap();
+            let conv = dn_store::chat::create_conversation(&db, "Trip").unwrap().id;
+            // From mail: only content from a connected service can be redacted by sync.
+            let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            let m = dn_store::chat::add_message(
+                &db,
+                conv,
+                dn_store::chat::NewMessage::user_text("I always fly from Hamburg.")
+                    .with_origins(dn_core::origin::Origins::one(gmail, stamp)),
+            )
+            .unwrap();
+            let it = quoting(
+                &db,
+                conv,
+                m.id,
+                "Flies from Hamburg",
+                "I always fly from Hamburg",
+            );
+            mem::keep(&db, &it.id).unwrap();
+            // Another device redacted it; the redaction arrives by sync, with no removal here.
+            let mut row = dn_store::sync_rows::message(&db, &m.id.to_string())
+                .unwrap()
+                .unwrap();
+            row.content =
+                serde_json::json!([{ "type": "text", "text": dn_core::origin::MARKER_REVOKED }])
+                    .to_string();
+            row.redacted_at = Some(9);
+            dn_store::sync_rows::insert_message(&db, &row, None).unwrap();
+            assert_eq!(dn_store::chat::is_redacted(&db, m.id).unwrap(), Some(true));
+            it
+        };
+        let exported = export_json(&st).unwrap().to_string();
+        assert!(exported.contains("Flies from Hamburg"));
+        assert!(
+            !exported.contains("I always fly from Hamburg"),
+            "{exported}"
+        );
+        // Nor does the undo copy of a delete bring it back.
+        let d = delete(&st, &it.id).unwrap();
+        restore(&st, d.undo).unwrap();
+        let db = st.db().unwrap();
+        assert!(
+            mem::detail(&db, &it.id).unwrap().unwrap().sources[0]
+                .quote
+                .is_none()
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_removal_through_the_removers_clears_the_quotes_of_the_messages_it_redacted() {
+        use dn_core::origin::{OriginId, Origins};
+        let (st, dir) = state();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let it = {
+            let db = st.db().unwrap();
+            let conv = dn_store::chat::create_conversation(&db, "Mail").unwrap().id;
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            let m = dn_store::chat::add_message(
+                &db,
+                conv,
+                dn_store::chat::NewMessage::user_text("My flight is on Friday.")
+                    .with_origins(Origins::one(gmail.clone(), stamp)),
+            )
+            .unwrap();
+            quoting(&db, conv, m.id, "Flies on Friday", "My flight is on Friday")
+        };
+        {
+            let mut db = st.db().unwrap();
+            let removal = dn_store::retention::revoke(&db, &gmail).unwrap();
+            dn_store::retention::run(&mut db, &removal, crate::origins::REMOVERS).unwrap();
+        }
+        let db = st.db().unwrap();
+        let d = mem::detail(&db, &it.id).unwrap().unwrap();
+        assert!(
+            d.sources[0].quote.is_none(),
+            "dn-store redacted it first, then memory cleared it"
+        );
+        drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
 
