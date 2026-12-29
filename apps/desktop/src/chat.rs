@@ -6355,6 +6355,72 @@ mod tests {
         assert!(!next.contains("Question 0."));
     }
 
+    /// #1837: a summary of an earlier turn that called `recall` holds the note later turns
+    /// read, never the recalled text, so a memory deleted or flagged since can't live on in it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summary_never_holds_what_recall_returned() {
+        let model = Arc::new(Summer::default());
+        let st = artifact_state("local:summer", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            store::add_message(&db, conv.id, NewMessage::user_text("Where do I fly?")).unwrap();
+            let step =
+                store::add_message(&db, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message(
+                &db,
+                step.id,
+                store::MessageOutcome {
+                    content: vec![],
+                    tool_calls: vec![dn_core::chat::ToolCall {
+                        id: "r1".into(),
+                        name: crate::recall::TOOL_NAME.into(),
+                        arguments: serde_json::json!({}),
+                    }],
+                    status: MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
+                },
+            )
+            .unwrap();
+            store::add_message(
+                &db,
+                conv.id,
+                NewMessage::tool_result("r1", "SOURCE M1: Flies to Lisbon in May"),
+            )
+            .unwrap();
+            for i in 0..30 {
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                store::add_message(&db, conv.id, a).unwrap();
+                store::add_message(
+                    &db,
+                    conv.id,
+                    NewMessage::user_text(format!("Question {i}. {}", "q".repeat(1200))),
+                )
+                .unwrap();
+            }
+        }
+        turn(&st, conv.id, "And back?").await;
+        let reqs = model.requests.lock().unwrap();
+        let asked = reqs
+            .iter()
+            .find(|r| r.caller == "chat.summary")
+            .map(all_text)
+            .expect("summarised");
+        assert!(
+            asked.contains("Where do I fly?"),
+            "the recall's turn is summarised"
+        );
+        assert!(asked.contains(crate::recall::EARLIER));
+        assert!(!asked.contains("Lisbon"), "{asked}");
+    }
+
     /// ADR-0022 §2: a run's messages are stored with what it read: a tool result with its
     /// own origins, every answer after it with everything read so far (the chat's own
     /// content included); a result whose service was disconnected meanwhile keeps its place
