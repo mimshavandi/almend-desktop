@@ -10,7 +10,11 @@ Code ported into our crates under its own licence: `crates/dn-skillscan` derives
 | thiserror | all | typed errors | MIT/Apache-2.0 | T-CORE-01 |
 | uuid (v7) | dn-core, dn-jobs, dn-flows | time-ordered, sync-safe ids | MIT/Apache-2.0 | T-CORE-01 |
 | futures-core | dn-core | `Stream` trait for `ChatModel::chat` | MIT/Apache-2.0 | T-CORE-01 |
-| keyring 3 | dn-secrets | OS keychain for BYOK keys and MCP tokens (ADR-0007). Features `apple-native`, `windows-native`, `async-secret-service` + `tokio` + `crypto-rust`, so there are no C deps (libdbus/openssl) | MIT/Apache-2.0 | T-PRV-03 |
+| keyring-core 1 | dn-secrets | OS keychain for BYOK keys and MCP tokens (ADR-0007): the `Entry` API, with one store per OS below. Replaces keyring 3, whose Linux backend pinned zbus 4 (RUSTSEC-2026-0740/0741) | MIT/Apache-2.0 | #1892 |
+| apple-native-keyring-store 1 | dn-secrets (macOS, iOS) | Keychain store for keyring-core: `keychain` (macOS, as keyring 3 used) and `protected` (iOS) | MIT/Apache-2.0 | #1892 |
+| windows-native-keyring-store 1 | dn-secrets (Windows) | Credential Manager store for keyring-core; same target names and UTF-16 passwords as keyring 3 | MIT/Apache-2.0 | #1892 |
+| zbus-secret-service-keyring-store 1 | dn-secrets (Linux, BSD) | Secret Service store for keyring-core over zbus 5, so there are no C deps (libdbus/openssl); finds items keyring 3 saved | MIT/Apache-2.0 | #1892 |
+| secret-service 5 | dn-secrets (Linux, BSD) | only to choose `rt-tokio-crypto-rust` for the Secret Service store, as keyring 3's features did | MIT/Apache-2.0 | #1892 |
 | tokio | dn-agent, dn-secrets, dn-providers, dn-sync, dn-jobs, dn-runtime (tests only) | async runtime; `sync` for streams/cancellation, `rt` for `AsyncSecrets::spawn_blocking`; dn-providers also `time` for SSE first-byte/idle timeouts (T-PRV-04); approved wave-1 dependency | MIT | T-AGT-02 |
 | reqwest 0.13 | dn-providers | HTTPS client for BYOK providers. `rustls` (aws-lc-rs, platform verifier) + `http2` + `charset`; no OpenSSL. SSE parsing is hand-rolled (`dn_providers::sse`) | MIT/Apache-2.0 | T-PRV-01 |
 | zeroize 1 | dn-secrets, dn-addons, dn-tools, dn-store, apps/desktop, dn-flows (tests only: the encrypted-copy test's key) | wipe `Secret` buffers on drop (`Zeroizing<String>`); dn-addons: an add-on database's key in memory; dn-tools: the activity and ledger keys kept in memory; already a transitive dep of keyring | MIT/Apache-2.0 | T-PRV-03 |

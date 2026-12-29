@@ -10,10 +10,21 @@ rust-version.workspace = true
 [dependencies]
 aws-lc-rs.workspace = true
 dn-core.workspace = true
-keyring.workspace = true
+keyring-core.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 zeroize.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+# Only to choose the runtime and crypto the store's Secret Service client uses.
+secret-service.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

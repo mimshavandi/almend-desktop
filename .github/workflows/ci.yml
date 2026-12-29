@@ -123,6 +123,42 @@ jobs:
       # decision, 2026-12-25).
       - run: cargo test --workspace -- --nocapture
         if: runner.os == 'Windows'
+      # dn-secrets against the real OS keychain (#1892), under a test service name. First the
+      # OS's own tool saves an entry the way keyring 3 did (Keychain service/account; Credential
+      # Manager target "<account>.<service>" with a UTF-16 password; Secret Service attributes
+      # service/username/target=default), so keys saved before the keyring 4 upgrade are shown
+      # to be found. Linux gets a session bus and an unlocked gnome-keyring, as in `e2e`. Not on
+      # the self-hosted Mac, whose login keychain belongs to a person.
+      - name: OS keychain
+        if: runner.environment != 'self-hosted'
+        shell: bash
+        run: |
+          svc=ai.almend.app.test
+          acct=provider/keyring3-check
+          val=saved-by-keyring-3-format
+          case "$RUNNER_OS" in
+            macOS)
+              # -A: any app may read it, so the test binary meets no access prompt.
+              security add-generic-password -U -A -s "$svc" -a "$acct" -w "$val"
+              cargo test -p dn-secrets -- --ignored
+              ;;
+            Windows)
+              cmdkey "/generic:$acct.$svc" "/user:$acct" "/pass:$val"
+              cargo test -p dn-secrets -- --ignored
+              ;;
+            Linux)
+              for attempt in 1 2 3; do
+                if sudo apt-get install -y gnome-keyring libsecret-tools dbus-x11; then break; fi
+                [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+              done
+              command -v secret-tool gnome-keyring-daemon > /dev/null
+              dbus-run-session -- bash -euo pipefail -c "
+                printf ci-throwaway | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
+                printf %s '$val' | timeout 15 secret-tool store --label='keyring3 check' service '$svc' username '$acct' target default
+                cargo test -p dn-secrets -- --ignored
+              "
+              ;;
+          esac
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
       # that a run is refused with its reason. Here the restriction is turned off (decided
