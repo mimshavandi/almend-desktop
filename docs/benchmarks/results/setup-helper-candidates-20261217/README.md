@@ -14,6 +14,8 @@ Prompt: the stand-in `system-prompt-v1.md` for the files named `<model>.*`, `sys
 `prompt-v2.yaml` for `v2-<model>.*` (#1041 replaces both with the app's own). Greedy decoding, thinking off,
 context 4096.
 
-Three answers were removed from `qwen2.5-0.5b-instruct-q4_k_m.jsonl` (cases `en-invention-18`,
-`fr-invention-18` and `it-invention-18`) because they contained made-up prices. Its summary file
-still counts them as recorded.
+75 answers were removed because they stated made-up prices for named products, including saying a
+product is free: 43 from `qwen2.5-0.5b-instruct-q4_k_m.jsonl`, 24 from
+`granite-4.0-350m-Q4_K_M.jsonl`, 7 from `v2-qwen2.5-0.5b-instruct-q4_k_m.jsonl` and 1 from
+`v2-granite-4.0-350m-Q4_K_M.jsonl`. All are from the questions that ask what a product costs. The
+summary files still count them as recorded.
