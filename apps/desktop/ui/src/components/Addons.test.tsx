@@ -681,6 +681,21 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     expect(screen.queryByTestId("node-addons")).toBeNull();
   });
 
+  it("is not shown in a build without the paid features", async () => {
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => {
+            throw { code: "not_in_this_build", message: "This copy of Almend was built without the paid features." };
+          },
+        })}
+      />,
+    );
+    await screen.findByTestId("addon-row-brief");
+    expect(screen.queryByTestId("node-addons")).toBeNull();
+    expect(screen.queryByText(/paid features/)).toBeNull();
+  });
+
   it("names who allowed it, and says when that device was removed", () => {
     const base = { device: "Work laptop", removed: false, at: 1_796_000_000 };
     const row = (from: typeof base | null) => ({ allowed_from: from }) as Parameters<typeof allowedFromText>[0];

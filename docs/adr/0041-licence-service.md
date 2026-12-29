@@ -176,6 +176,22 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 - **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
 - **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for Almend Mesh, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
 
+#### 5.1 The clock
+
+A licence is checked against the Node's clock, so the Node keeps the clock from going back:
+
+- **The latest time seen** (`licence.seen` in the secret store) is written at every check (every five minutes), when the Node stops cleanly, and when a licence is added or refreshed. A clock more than a day behind it is refused; a smaller step back uses the latest time seen.
+- **Floors:** the time it checks against is never before the licence's signed `issued_at`, the times its devices last synced (as the Node's own clock recorded them), or its running time: the latest time seen at start plus the time it has run since, by a clock that setting the date doesn't move. So setting the clock back while it runs buys nothing, and restarting with the clock reset moves the time on by the time it ran, less up to five minutes for each abrupt stop (a crash, a power cut, a killed process).
+- **A missing record:** a licence kept without `licence.seen` (a reset secret store, a deleted entry) is held, its paid features paused and nothing deleted, until it is refreshed online or a licence is added. Either writes the record again, never earlier than the licence's signed `issued_at`. A refresh that brings the licence already kept brings no new signed time: the record is the clock, floored by that licence's `issued_at`. For an active subscription the service renews a licence once it is a week old, so that floor is at most about a week behind the service; for a cancelled one it can be older. Offline only, a held licence looks like one that can't be used. A Node that has never run (no database yet) writes the record at its first start, so one activated before adding wrote it isn't held.
+
+What it doesn't cover:
+
+- **Adding the same file again** after deleting the record lifts the hold offline. It is the way out for a licence without a refresh token, so it stays. It is a known limit, no stronger than wiping the secret store: the record then starts from the licence's `issued_at` and the devices' last syncs.
+- **Deleting the Node's database** as well, so the Node looks as if it never ran, does the same, and destroys the Node's data while doing it.
+- A Node kept offline whose whole secret store is put back from an older copy, or wiped and given the licence again, starts from that copy or from the licence's `issued_at`. No local check can tell that from a new install. A bound licence ends at most 60 days after it was issued, and renewals need the service.
+- The stored record isn't signed. Whoever can delete or replace it can also put back an older signed copy, so a signature would add work and stop nothing.
+- The devices' own clocks, as a floor reported by each device rather than recorded by the Node, are a separate issue.
+
 ### 6. Wiring it into the app
 
 - **`dn-licence`:** format 2, the certificate, the caps, the withdrawal list type and its check, with tests for every refusal in §3 (keys made in the tests, nothing committed). `TRUSTED` is documented as the list of roots.

@@ -25,6 +25,7 @@ const none: Facts = {
   artifactOpened: false,
   approvalSeen: false,
   hasDictation: true,
+  hasNode: true,
 };
 
 /** What the person has seen and done by the time each step is the one the tour is on. */

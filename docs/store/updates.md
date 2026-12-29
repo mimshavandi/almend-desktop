@@ -48,7 +48,7 @@ Then:
 
 ## What a release publishes
 
-`.github/workflows/release.yml` (see [Releasing](../releasing.md#the-release-workflow)) builds each direct-download platform with the updater on, per OS:
+Each platform's release workflow (`.github/workflows/release-macos.yml`, `release-windows.yml`, `release-linux.yml`; see [Releasing](../releasing.md#the-release-workflows)) builds its direct-download installers with the updater on:
 
 ```bash
 ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
@@ -76,6 +76,7 @@ The draft release holds:
 ```
 
 - macOS and Windows are listed only when their installers are code-signed, so an installed, signed app is never offered an unsigned update.
+- Each platform's pipeline makes its own draft for now, and its `latest.json` lists only that platform: the macOS release lists `darwin-aarch64` and `darwin-x86_64`. The example above is the shape with every platform.
 - The Linux key names the package. The updater looks for `linux-x86_64-<appimage|deb|rpm>` first and then plain `linux-x86_64`; only the AppImage is listed, so a `.deb` or `.rpm` install is never offered a package it can't install. Those users download the new package by hand.
 - `SHA256SUMS.txt`.
 

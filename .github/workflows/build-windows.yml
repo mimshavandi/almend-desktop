@@ -1,4 +1,4 @@
-# The Windows build (NSIS installer, Vulkan), shared by release-preview.yml and release.yml.
+# The Windows build (NSIS installer, Vulkan), shared by release-preview.yml and release-windows.yml.
 #
 # Two jobs share one definition through YAML anchors: `windows` (never touches the `release`
 # environment, so its builds are unsigned) and `windows-signed` (in the Environment `release`).
@@ -8,6 +8,9 @@
 # some the run fails and names the missing ones.
 #
 # Every action in the jobs that can hold signing secrets is pinned by full commit SHA.
+#
+# Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
+# caller passes, the secrets of the job's own Environment included.
 name: build-windows
 on:
   workflow_call:

@@ -510,6 +510,9 @@ function fakeApi() {
     keepMemory: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
+    keepMemorySource: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     dismissMemory: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
@@ -748,6 +751,7 @@ function fakeApi() {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tourState,
     setTour: async (t) => {
       tourState = t;
@@ -5404,6 +5408,27 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
   });
 
+  it("leaves out Devices and Plan in a build without the paid features", async () => {
+    const { api } = fakeApi();
+    api.buildFeatures = async () => ({ paid: false });
+    render(<App api={api} />);
+    await openSettings("General");
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await waitFor(() =>
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "General",
+        "Models",
+        "Voice",
+        "Tools",
+        "Activity",
+        "Performance",
+        "Skills",
+        "Memory",
+        "About",
+      ]),
+    );
+  });
+
   it("shows Add-ons only in a build with add-ons", async () => {
     const { api } = fakeApi();
     api.addonsList = async () => [
@@ -5716,7 +5741,7 @@ describe("Search opens a message (#1718)", () => {
     msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
     const memory = {
       id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
-      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, created_by: "model:m@memory-extract-v3",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, source_check: "found" as const, created_by: "model:m@memory-extract-v3",
       valid_from: 0, updated_at: 0,
       source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
     };
@@ -5735,6 +5760,13 @@ describe("Search opens a message (#1718)", () => {
     await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
     expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
     expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+    // Settings has gone, so focus is on the message (#1789).
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[data-found="memory"]')).toBeNull());
+    // Clearing the highlight leaves focus where it was, not on the page.
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
   });
 
   it("keys that belong to an open menu or dialog don't clear it", async () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
+import { notInThisBuild } from "../buildFeatures";
 import { errorCode, errorMessage, type NodeAddonRow, type NodeAddons } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { Badge, Button, InlineMessage, Skeleton, Switch } from "./primitives";
@@ -54,7 +55,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         setLoad(value.addons.length === 0 ? { kind: "none" } : { kind: "ready", value });
         onFound?.(value.addons.length > 0);
       } catch (e) {
-        if (errorCode(e) === NODE_ADDONS_UNAVAILABLE) setLoad({ kind: "none" });
+        if (errorCode(e) === NODE_ADDONS_UNAVAILABLE || notInThisBuild(e)) setLoad({ kind: "none" });
         else setLoad({ kind: "unreachable", message: errorMessage(e), relay: errorCode(e) === "node_relay" });
       }
     },

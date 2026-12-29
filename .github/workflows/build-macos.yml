@@ -1,4 +1,4 @@
-# The macOS builds (arm64 and x64), shared by release-preview.yml and release.yml.
+# The macOS builds (arm64 and x64), shared by release-preview.yml and release-macos.yml.
 #
 # Two jobs share one definition through YAML anchors: `macos` (ad-hoc signature; never
 # touches the `release` environment) and `macos-signed` (in the Environment `release`, whose
@@ -8,6 +8,9 @@
 # documented behaviour.
 #
 # Every action in the jobs that can hold signing secrets is pinned by full commit SHA.
+#
+# Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
+# caller passes, the secrets of the job's own Environment included.
 name: build-macos
 on:
   workflow_call:

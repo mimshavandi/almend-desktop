@@ -1,5 +1,5 @@
 //! dn-memory — the memory store (ADR-0020 §4.1, #346): the explicit memory layer, one
-//! host-owned list for chats and add-ons. Added with the owner's approval (2026-11-28) as an
+//! host-owned list for chats and add-ons. Added after review (2026-11-28) as an
 //! amendment to ADR-0001's crate list.
 //!
 //! It owns its `memory_*` tables through [`migrations`] and works on the

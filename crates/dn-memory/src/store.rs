@@ -772,6 +772,142 @@ pub fn keep(conn: &Connection, id: &str) -> Result<Item> {
     })
 }
 
+/// What the source check found (ADR-0046 §4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCheck {
+    /// The words are still there, or there's nothing to check (no message source, or the
+    /// person added, edited or kept the memory).
+    Found,
+    /// The message is there but no longer has the quoted words (edited or redacted).
+    Changed,
+    /// The message isn't stored any more (Regenerate or an edit removed it).
+    Gone,
+}
+
+/// Checks a memory's sources against the messages as they are now. `message` gives a
+/// message source's current text (empty when redacted), or `None` when it isn't shown any more
+/// (removed, or a version no longer shown); it reads another crate's tables, so the app passes
+/// it. A memory with a `settings` source (added, edited or kept by the person) is never
+/// flagged.
+///
+/// - **Quoted sources decide:** Found if any of them still has its words; else Changed if any
+///   message is still shown (edited, redacted); else Gone.
+/// - **Without a quote** (made before quotes were kept): Found if any message is still shown
+///   with text; Changed if the only ones left were redacted; Gone if none is shown.
+pub fn check_sources<E>(
+    sources: &[Source],
+    mut message: impl FnMut(&Source) -> std::result::Result<Option<String>, E>,
+) -> std::result::Result<SourceCheck, E> {
+    if sources.iter().any(|s| s.kind == SourceKind::Settings) {
+        return Ok(SourceCheck::Found);
+    }
+    let messages: Vec<&Source> = sources
+        .iter()
+        .filter(|s| s.kind == SourceKind::Message)
+        .collect();
+    if messages.is_empty() {
+        return Ok(SourceCheck::Found);
+    }
+    let quoted: Vec<(&Source, &Quote)> = messages
+        .iter()
+        .filter_map(|s| s.quote.as_ref().map(|q| (*s, q)))
+        .collect();
+    let mut shown = false;
+    if quoted.is_empty() {
+        for s in &messages {
+            match message(s)? {
+                Some(text) if !text.trim().is_empty() => return Ok(SourceCheck::Found),
+                Some(_) => shown = true,
+                None => {}
+            }
+        }
+    } else {
+        for (s, q) in quoted {
+            match message(s)? {
+                Some(text) if crate::extract::quote_found(&q.text, &text) => {
+                    return Ok(SourceCheck::Found);
+                }
+                Some(_) => shown = true,
+                None => {}
+            }
+        }
+    }
+    Ok(if shown {
+        SourceCheck::Changed
+    } else {
+        SourceCheck::Gone
+    })
+}
+
+/// Keep an active memory whose source changed or went (ADR-0046 §4.2): its quotes are
+/// cleared, since they no longer match a message, and it gets a `settings` source, so it is
+/// the person's from now on: never flagged again, and kept when its chat is deleted. Refused
+/// unless [`check_sources`] with `message` says Changed or Gone: a memory whose words are
+/// still there keeps its quotes.
+pub fn keep_source<E: std::fmt::Display>(
+    conn: &Connection,
+    id: &str,
+    message: impl FnMut(&Source) -> std::result::Result<Option<String>, E>,
+) -> Result<Item> {
+    atomic(conn, || {
+        let it = must(conn, id)?;
+        if it.status != Status::Active {
+            return Err(MemoryError::Invalid(format!(
+                "memory {id} is {}; only a kept memory's source can be kept",
+                it.status.as_str()
+            )));
+        }
+        let sources = detail(conn, id)?.map(|d| d.sources).unwrap_or_default();
+        let check = check_sources(&sources, message)
+            .map_err(|e| MemoryError::Invalid(format!("couldn't check its source: {e}")))?;
+        if check == SourceCheck::Found {
+            return Err(MemoryError::Invalid(
+                "the words this memory came from are still there; there's nothing to keep".into(),
+            ));
+        }
+        let now = now_ms();
+        conn.execute(
+            "UPDATE memory_sources SET quote = NULL, quote_start = NULL, quote_end = NULL \
+             WHERE item_id = ?1",
+            [id],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO memory_sources (item_id, kind, ref_id, conversation_id, title, at) \
+             VALUES (?1, 'settings', ?2, NULL, 'Kept by you', ?3)",
+            params![id, format!("kept:{id}"), now],
+        )?;
+        conn.execute(
+            "UPDATE memory_items SET updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        must(conn, id)
+    })
+}
+
+/// The message sources that keep a quote, as (item id, message id): to clear the quotes of
+/// messages that were redacted (ADR-0022).
+pub fn quoted_message_sources(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut st = conn.prepare(
+        "SELECT item_id, ref_id FROM memory_sources WHERE kind = 'message' AND quote IS NOT NULL",
+    )?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Clears the quote a memory keeps from message `ref_id`, once that message was redacted:
+/// the words shouldn't outlive it (ADR-0022). The source stays. Returns whether a quote went.
+pub fn clear_quote(conn: &Connection, item_id: &str, ref_id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE memory_sources SET quote = NULL, quote_start = NULL, quote_end = NULL \
+         WHERE item_id = ?1 AND kind = 'message' AND ref_id = ?2 AND quote IS NOT NULL",
+        params![item_id, ref_id],
+    )?;
+    Ok(n > 0)
+}
+
 /// Dismiss a suggestion (retracted, so Undo can bring it back).
 pub fn dismiss(conn: &Connection, id: &str) -> Result<Item> {
     set_status(conn, id, Status::Pending, Status::Retracted)

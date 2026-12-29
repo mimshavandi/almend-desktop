@@ -21,7 +21,7 @@ import {
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
-import { markPhrase, markWords } from "../foundMarks";
+import { focusFound, markPhrase, markWords } from "../foundMarks";
 import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
@@ -459,6 +459,8 @@ export function ChatView(p: Props) {
     const memory = found.from === "memory";
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
+    // The view it came from has gone, so focus goes to the message itself (#1789).
+    focusFound(el);
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();

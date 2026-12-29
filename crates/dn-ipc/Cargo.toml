@@ -1,0 +1,22 @@
+[package]
+name = "dn-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The one error type the desktop app's commands return to the UI: a code, a message and recovery actions"
+
+[dependencies]
+dn-core.workspace = true
+dn-data.workspace = true
+dn-memory = { path = "../dn-memory", version = "0.2.0" }
+dn-secrets.workspace = true
+dn-store.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
