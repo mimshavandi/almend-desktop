@@ -690,6 +690,74 @@ mod tests {
         dn_store::chat::get_message(db, a.id).unwrap()
     }
 
+    fn stamps(db: &Connection, c: &dn_store::chat::Conversation) -> Option<String> {
+        db.query_row(
+            "SELECT sources FROM app_chat_profile WHERE conversation_id = ?1",
+            [c.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_frozen_profile_is_reused_while_its_source_chats_dont_move() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        assert!(has(&db, &c, "Lisbon"));
+        let before = stamps(&db, &c).unwrap();
+        assert!(before.contains(&c.id.to_string()), "{before}");
+        // A new memory doesn't change it: the stamps match, so it's reused as it was.
+        remember(&db, "Prefers short answers.");
+        assert!(!has(&db, &c, "short answers"));
+        assert_eq!(stamps(&db, &c).unwrap(), before);
+        // A new message in the source chat moves its stamp: checked again and built again.
+        dn_store::chat::add_message(&db, c.id, dn_store::chat::NewMessage::user_text("Hi."))
+            .unwrap();
+        assert!(has(&db, &c, "short answers"));
+        assert_ne!(stamps(&db, &c).unwrap(), before);
+    }
+
+    #[test]
+    fn a_profile_frozen_before_stamps_upgrades_and_is_built_again() {
+        // A database with only the first migration, and a frozen profile in it.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(migrations()[0]).unwrap();
+        conn.execute(
+            "INSERT INTO app_chat_profile (conversation_id, text, labels, items, origins, locality, updated_at)
+             VALUES ('c', 'old', '[]', '[]', NULL, 'on_device', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(migrations()[1]).unwrap();
+        let sources: Option<String> = conn
+            .query_row("SELECT sources FROM app_chat_profile", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sources, None);
+        // Such a row isn't reused: the next turn builds the profile again, with stamps.
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        from_chat(
+            &db,
+            &c,
+            "I live in Lisbon.",
+            "I live in Lisbon",
+            "Lives in Lisbon.",
+        );
+        assert!(has(&db, &c, "Lisbon"));
+        db.execute("UPDATE app_chat_profile SET sources = NULL", [])
+            .unwrap();
+        remember(&db, "Prefers short answers.");
+        assert!(has(&db, &c, "short answers"), "built again");
+        assert!(stamps(&db, &c).is_some());
+    }
+
     #[test]
     fn with_versions_on_an_edit_hides_the_source_and_switching_back_shows_it() {
         let (st, c) = setup();
