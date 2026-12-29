@@ -1,11 +1,11 @@
-// The app's languages: the seven of the Almend website (ADR-0029). Which text a part of the app
+// The app's languages: the seven of the Almend website (ADR-0029) and Japanese. Which text a part of the app
 // shows is chosen here; the text itself is in Fluent catalogues, one file per area and language
 // (`locales/<area>/<lang>.ftl`, read by `messages`; the first-run tour's is `locales/tour`). A
 // language is complete when it has every message English has: `messages/check.ts` checks that.
 
 import { createContext, useContext } from "react";
 
-export const LANGS = ["en", "de", "fr", "es", "it", "ar", "fa"] as const;
+export const LANGS = ["en", "de", "fr", "es", "it", "ar", "fa", "ja"] as const;
 export type Lang = (typeof LANGS)[number];
 
 /** Arabic and Persian read right to left. */

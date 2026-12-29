@@ -108,6 +108,19 @@ describe("the tour's text in every language", () => {
     expect(joined).not.toMatch(/(^|\s)(می|نمی) /);
   });
 
+  it("Japanese is written in kana and kanji with full-width sentence stops, and in the polite form", () => {
+    const t = tourText("ja");
+    const all = strings(t);
+    // The control names are the app's own English labels in every language.
+    for (const s of all.filter((x) => !Object.values(t.controls).includes(x))) {
+      expect(s, s).toMatch(/[぀-ヿ一-鿿]/);
+      expect(s, s).not.toMatch(/[.!?] |[.!?]$/);
+    }
+    // Sentences end in です/ます (or a request in ください), never in the plain form of the verb.
+    const polite = /(です|でした|ます|ません|ました|ください|でしょう|ましょう)$/;
+    for (const s of all) for (const sentence of s.match(/[^。]+(?=。)/g) ?? []) expect(sentence, sentence).toMatch(polite);
+  });
+
   it("French sets a no-break space before : ; ? ! and », and after «", () => {
     const t = tourText("fr");
     expect(t.steps["get-model"].text).toContain("exécute sur cet appareil : rien");
@@ -120,7 +133,7 @@ describe("the tour's text in every language", () => {
   });
 
   it("says the 14-day trial in every language, in its digits", () => {
-    const trial = { en: "14", de: "14", fr: "14", es: "14", it: "14", ar: "١٤", fa: "۱۴" } as const;
+    const trial = { en: "14", de: "14", fr: "14", es: "14", it: "14", ar: "١٤", fa: "۱۴", ja: "14" } as const;
     for (const lang of LANGS) expect(tourText(lang).steps.node.text, lang).toContain(trial[lang]);
   });
 
