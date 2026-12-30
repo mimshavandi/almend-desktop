@@ -64,8 +64,8 @@
       "../../skills/": "skills/"
     },
     "linux": {
-      "deb": { "conflicts": ["demios-desktop"], "replaces": ["demios-desktop"] },
-      "rpm": { "obsoletes": ["demios-desktop"] }
+      "deb": { "conflicts": ["demios-desktop"], "replaces": ["demios-desktop"], "recommends": ["fonts-noto-cjk"] },
+      "rpm": { "obsoletes": ["demios-desktop"], "recommends": ["google-noto-sans-cjk-ttc-fonts"] }
     }
   },
   "plugins": {
