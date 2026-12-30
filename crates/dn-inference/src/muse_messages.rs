@@ -197,7 +197,18 @@ impl MuseMessages {
                 {
                     self.stopped = true;
                 }
-                String::new()
+                // Muse writes a JSON call after its address without `<|message|>` between
+                // them (seen: `to=tool_call>\n{"name":…}`), so a `{` after an address starts
+                // the message.
+                match self.header.find('{') {
+                    Some(i) if !self.stopped && self.header[..i].contains("to=") => {
+                        let body = self.header.split_off(i);
+                        let mut out = self.mark(Mark::Message);
+                        out.push_str(&self.text(&body));
+                        out
+                    }
+                    _ => String::new(),
+                }
             }
             Where::Body(Kind::Reasoning) | Where::Body(Kind::Text) => s.into(),
             Where::Body(Kind::Call) => {
