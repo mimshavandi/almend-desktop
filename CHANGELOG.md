@@ -6,6 +6,12 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
+
+### Fixed
+
+- **Release builds:** the macOS release build checks the self-update signature with the right key and finds the self-updater in the app, so 0.2.1 can be published with signed updates ([#1860](https://github.com/mimshavandi/almend-desktop/pull/1860), [#1864](https://github.com/mimshavandi/almend-desktop/pull/1864)).
+
 ## [0.2.0] - 2026-12-29
 
 Almend Desktop 0.2.0 is the first release under the name Almend. It adds Search through your chats and files, diagrams and slides, Appearance and Performance settings, model files described in plain words, encrypted data with a recovery key, an incognito chat, and a first-run tour, and it changes how models are chosen for tasks. Your chats, settings and models from the earlier preview are copied over the first time it starts; the earlier app's data is never changed.
