@@ -175,7 +175,15 @@ pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, S
     for roles in &chats {
         let turns = masked(roles);
         for generation in [true, false] {
-            out.push(t.render_with(&turns, generation).map_err(|e| e.to_string()));
+            // As at runtime: a template that refuses the chat gets the merged turns.
+            let r = match t.render_with(&turns, generation) {
+                Err(TemplateError::Raised(_)) => match crate::prompt::retry_turns(&turns) {
+                    Some(m) => t.render_with(&m, generation),
+                    None => t.render_with(&turns, generation),
+                },
+                r => r,
+            };
+            out.push(r.map_err(|e| e.to_string()));
         }
     }
     out
@@ -419,6 +427,17 @@ mod tests {
         let ok = p.iter().filter(|r| r.is_ok()).count();
         let err = p.iter().filter(|r| r.is_err()).count();
         assert!(ok > 0 && err > 0, "{ok} rendered, {err} refused");
+    }
+
+    #[test]
+    fn probes_use_the_merged_turns_for_a_template_that_wants_alternation() {
+        let src = "{%- for m in messages -%}\
+            {%- if (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('alternate') }}{%- endif -%}\
+            {{ m.role }}{%- endfor -%}";
+        let probes = render_probes(src, "", "");
+        // Only the chats no merge can fix (an assistant turn first) still fail.
+        let failed = probes.iter().filter(|p| p.is_err()).count();
+        assert_eq!(failed, 2 * 2, "{probes:?}");
     }
 
     #[test]

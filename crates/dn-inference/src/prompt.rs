@@ -30,6 +30,36 @@ pub fn merge_system(turns: &[Turn]) -> Option<Vec<Turn>> {
     Some(out)
 }
 
+/// The turns with each run of turns of one role joined into one turn (their texts, a blank
+/// line apart), for a chat template that wants the roles to alternate (Mistral's does). `None`
+/// when no two turns in a row share a role: nothing to merge.
+pub fn merge_same_role(turns: &[Turn]) -> Option<Vec<Turn>> {
+    let mut out: Vec<Turn> = Vec::with_capacity(turns.len());
+    let mut merged = false;
+    for t in turns {
+        match out.last_mut() {
+            Some(last) if last.role == t.role => {
+                last.content = format!("{}\n\n{}", last.content, t.content);
+                merged = true;
+            }
+            _ => out.push(t.clone()),
+        }
+    }
+    merged.then_some(out)
+}
+
+/// The turns a template that refused `turns` may accept: the system turn put into the first
+/// user turn, then each run of one role joined (see [`merge_system`], [`merge_same_role`]).
+/// `None` when neither changes anything.
+pub fn retry_turns(turns: &[Turn]) -> Option<Vec<Turn>> {
+    let sys = merge_system(turns);
+    let base = sys.as_deref().unwrap_or(turns);
+    match merge_same_role(base) {
+        Some(m) => Some(m),
+        None => sys,
+    }
+}
+
 pub fn tool_system_prompt(tools: &[ToolSpec]) -> String {
     // Only the tags that are special tokens on some models are trusted. The text around them,
     // newlines included, stays plain, so the tokenizer merges it as it does anywhere else.
@@ -366,6 +396,30 @@ mod tests {
         );
         assert!(super::merge_system(&[t("user", "U")]).is_none());
         assert!(super::merge_system(&[t("system", "S")]).is_none());
+    }
+
+    #[test]
+    fn same_role_runs_are_joined_and_nothing_else_changes() {
+        let m = super::merge_same_role(&[
+            t("system", "S"),
+            t("user", "A"),
+            t("user", "B"),
+            t("assistant", "C"),
+            t("user", "D"),
+        ])
+        .unwrap();
+        let got: Vec<_> = m.iter().map(|x| (x.role, x.content.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("system", "S"),
+                ("user", "A\n\nB"),
+                ("assistant", "C"),
+                ("user", "D")
+            ]
+        );
+        assert!(super::merge_same_role(&[t("user", "U"), t("assistant", "A")]).is_none());
+        assert!(super::merge_same_role(&[]).is_none());
     }
 
     use super::*;
