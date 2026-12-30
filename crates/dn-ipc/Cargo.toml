@@ -11,7 +11,7 @@ description = "The one error type the desktop app's commands return to the UI: a
 [dependencies]
 dn-core.workspace = true
 dn-data.workspace = true
-dn-memory = { path = "../dn-memory", version = "0.2.0" }
+dn-memory = { path = "../dn-memory", version = "0.2.1" }
 dn-secrets.workspace = true
 dn-store.workspace = true
 serde.workspace = true
