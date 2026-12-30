@@ -154,6 +154,10 @@ struct Loaded {
     /// recognised by its id, which only the model sampling that very token can produce; text it
     /// writes as ordinary tokens never has these ids.
     harmony_markers: Vec<(LlamaToken, &'static str)>,
+    /// For a model that writes `[TOOL_CALLS]name[ARGS]{json}` (Mistral 4): the two control
+    /// tokens' ids. Recognised by id only, so text the model writes as ordinary tokens never
+    /// starts a call (#1904).
+    mistral_calls: Option<(LlamaToken, LlamaToken)>,
     /// Every spelling of a control or user-defined token, for tokenizing content (see
     /// [`tokenize_content`]).
     special_spellings: SpecialSpellings,
@@ -585,6 +589,13 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
     } else {
         vec![]
     };
+    let mistral_calls = if source.as_deref().is_some_and(|t| {
+        t.contains(crate::mistral_calls::CALLS) && t.contains(crate::mistral_calls::ARGS)
+    }) {
+        mistral_call_ids(&vocab)
+    } else {
+        None
+    };
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
         None => Err(InferenceError::NoChatTemplate),
@@ -624,6 +635,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         thinks,
         harmony,
         harmony_markers,
+        mistral_calls,
         special_spellings,
         prefix_reuse,
         swa_window,
@@ -652,6 +664,21 @@ fn harmony_marker_ids(
             ))),
         })
         .collect()
+}
+
+/// The ids of `[TOOL_CALLS]` and `[ARGS]` when each is one control token of the vocabulary;
+/// `None` otherwise (the template mentions them, but the model can't write them as markers).
+fn mistral_call_ids(
+    vocab: &llama_cpp_2::vocab::LlamaVocab<'_>,
+) -> Option<(LlamaToken, LlamaToken)> {
+    let one = |m: &str| match vocab.tokenize(m.as_bytes(), false, true)[..] {
+        [t] if vocab.is_control(t) => Some(t),
+        _ => None,
+    };
+    Some((
+        one(crate::mistral_calls::CALLS)?,
+        one(crate::mistral_calls::ARGS)?,
+    ))
 }
 
 /// The request's adapter must be one loaded with this model, at a strength in range.
