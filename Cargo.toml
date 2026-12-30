@@ -73,7 +73,7 @@ process-wrap = { version = "10", default-features = false, features = ["tokio1",
 dn-providers = { path = "crates/dn-providers", version = "0.2.0" }
 dn-inference = { path = "crates/dn-inference", version = "0.2.0", default-features = false }
 dn-models = { path = "crates/dn-models", version = "0.2.0" }
-llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common"] }
+llama-cpp-2 = { version = "0.1.162", git = "https://github.com/dialai-ca/llama-cpp-rs", rev = "8057364c9055b371cd81a5a37d4b3c1cf5e7df7b", default-features = false, features = ["common"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "serde", "json", "fuel", "macros"] }
 minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }
 sha2 = "0.11"

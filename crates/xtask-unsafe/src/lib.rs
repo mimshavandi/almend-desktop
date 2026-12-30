@@ -940,6 +940,25 @@ fn target_path_ok(p: &str) -> bool {
         && !p.split('/').any(|c| c == "..")
 }
 
+/// The one git dependency allowed: name, repository and the full commit it is pinned to. Only in
+/// the workspace table, so no crate can name another source; a changed URL or commit fails here
+/// until this line is changed in a reviewed PR. Temporary: it goes when a crates.io release of
+/// llama-cpp-2 has llama.cpp's `inkling2` tokenizer.
+const APPROVED_GIT: [(&str, &str, &str); 1] = [(
+    "llama-cpp-2",
+    "https://github.com/dialai-ca/llama-cpp-rs",
+    "8057364c9055b371cd81a5a37d4b3c1cf5e7df7b",
+)];
+
+fn git_dep_approved(name: &str, spec: &toml::Value) -> bool {
+    let get = |k: &str| spec.get(k).and_then(|v| v.as_str());
+    spec.get("registry").is_none()
+        && ["branch", "tag"].iter().all(|k| spec.get(*k).is_none())
+        && APPROVED_GIT
+            .iter()
+            .any(|(n, git, rev)| *n == name && get("git") == Some(git) && get("rev") == Some(rev))
+}
+
 /// Where a path dependency may point: a folder under `crates/`, `commercial/crates/` or `apps/`
 /// (all read in full), never into a build folder or an npm project's `node_modules`.
 fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
@@ -947,7 +966,8 @@ fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
     for (where_, table) in dependency_tables(doc) {
         for (name, spec) in table {
             // A git or other-registry dependency is code no check here reads.
-            if spec.get("git").is_some() || spec.get("registry").is_some() {
+            let approved_git = where_ == "workspace.dependencies" && git_dep_approved(name, spec);
+            if (spec.get("git").is_some() && !approved_git) || spec.get("registry").is_some() {
                 found.push(format!(
                     "{file}: [{where_}] {name}: git and other-registry dependencies aren't allowed (no check reads them)"
                 ));
