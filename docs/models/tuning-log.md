@@ -125,7 +125,6 @@ and min-p 0.05 for every model (#1364). Publishers recommend other settings. The
   not drop. Gemma 4 26B makes no artifact calls at all here, a separate problem.
 - **Result:** accepted for every model but Llama 3.2 3B, which keeps the general settings.
 
-
 ### Mistral 4 writes its tool calls as control tokens the app drops, so no tool call is read
 Seen on: Mistral Small 4 119B (UD-Q4_K_M) · First logged: 2026-12-30 · Issue: #1904
 
@@ -136,4 +135,4 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Why:** the call text was correct and complete; only the markers were lost.
 - **Predicted (before the run):** not written before the run; the failure was first seen in a run of `dn eval artifacts --only todo-list` (0 of 1: "made no artifact"). Expected after the change: the case makes an artifact.
 - **Observed:** `dn eval artifacts … --only todo-list --repeats 1` with `--accept-model-warnings --accept-template d579fedf…`: pass, completed calls `artifact_create`. One case, one run; not a gate score.
-- **Result:** open (the template is still refused without the two flags, #1904) · PR to follow.
+- **Result:** open (the template is still refused without the two flags, #1904) · #1905.

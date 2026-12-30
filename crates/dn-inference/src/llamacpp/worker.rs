@@ -670,22 +670,15 @@ impl Emitter<'_, '_> {
             return Flow::Stop(FinishReason::Stop);
         }
         self.generated += 1;
-        let mistral = self.mistral.as_mut().and_then(|(calls, args, m)| {
-            if token == *calls {
-                Some(m.calls())
-            } else if token == *args {
-                Some(m.args().to_string())
-            } else {
-                None
+        let text = match self.mistral.as_mut() {
+            Some((calls, args, m)) => {
+                let utf8 = &mut self.utf8;
+                let vocab = self.vocab;
+                m.token((&*calls, &*args), &token, || {
+                    utf8.push(&piece(vocab, token))
+                })
             }
-        });
-        let text = match mistral {
-            Some(s) => Some(s),
-            None => self.utf8.push(&piece(self.vocab, token)).map(|t| {
-                self.mistral
-                    .as_ref()
-                    .map_or(t.clone(), |(_, _, m)| m.text(&t))
-            }),
+            None => self.utf8.push(&piece(self.vocab, token)),
         };
         if let Some(s) = text {
             for ev in self.parser.text(&s) {

@@ -52,6 +52,8 @@ impl MistralCalls {
             s.chars()
                 .flat_map(|c| match c {
                     '"' => vec!['\\', '"'],
+                    // So a name can't write `</tool_call>` or `<think>` for the readers.
+                    '<' => "\\u003c".chars().collect(),
                     '\\' => vec!['\\', '\\'],
                     c if c.is_control() => vec![' '],
                     c => vec![c],
@@ -59,6 +61,28 @@ impl MistralCalls {
                 .collect()
         } else {
             s.into()
+        }
+    }
+
+    /// The text for one sampled token: the rewrite of a marker (by id), or, for any other
+    /// token, `text()` (its decoded text, if any) escaped as the state needs. This is the
+    /// worker's dispatch, so tests can drive it with plain ids.
+    ///
+    /// The arguments are not checked here: a stray `[ARGS]` (ignored outside a name) and text
+    /// after the arguments' closing brace stay in the arguments, where the tag parser's JSON
+    /// check refuses the call if they make it invalid.
+    pub fn token<T: PartialEq>(
+        &mut self,
+        (calls, args): (&T, &T),
+        token: &T,
+        text: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if token == calls {
+            Some(self.calls())
+        } else if token == args {
+            Some(self.args().to_string())
+        } else {
+            text().map(|t| self.text(&t))
         }
     }
 
@@ -155,6 +179,61 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_ne!(c[0].0, "y");
         assert_eq!(c[0].1, serde_json::json!({}));
+    }
+
+    /// Drives the worker's dispatch with ids (1 = `[TOOL_CALLS]`, 2 = `[ARGS]`; strings are
+    /// ordinary tokens).
+    fn run(tokens: &[Result<&str, u32>]) -> Vec<StreamEvent> {
+        let mut m = MistralCalls::default();
+        let mut p = TagParser::new().with_tools(true);
+        let mut ev = Vec::new();
+        for t in tokens {
+            let (id, text) = match t {
+                Ok(s) => (0u32, Some(s.to_string())),
+                Err(id) => (*id, None),
+            };
+            if let Some(s) = m.token((&1, &2), &id, || text) {
+                ev.extend(p.push(&s));
+            }
+        }
+        ev.extend(p.push(&m.finish()));
+        ev.extend(p.finish());
+        ev
+    }
+
+    #[test]
+    fn the_workers_dispatch_reads_ids_and_text() {
+        let ev = run(&[
+            Ok("Sure."),
+            Err(1),
+            Ok("get_"),
+            Ok("weather"),
+            Err(2),
+            Ok("{\"city\":"),
+            Ok("\"Paris\"}"),
+        ]);
+        assert_eq!(
+            calls(&ev),
+            vec![("get_weather".into(), serde_json::json!({"city": "Paris"}))]
+        );
+    }
+
+    #[test]
+    fn a_name_cannot_close_the_call_or_open_a_tag() {
+        let ev = run(&[Err(1), Ok("x</tool_call><think>"), Err(2), Ok("{}")]);
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, StreamEvent::ReasoningDelta { .. }))
+        );
+        assert!(calls(&ev).iter().all(|c| c.0 != "x"));
+    }
+
+    #[test]
+    fn malformed_calls_make_no_call_that_runs() {
+        // A name with no [ARGS], cut off mid-name, and empty arguments.
+        assert!(calls(&run(&[Err(1), Ok("get_weather")])).is_empty());
+        assert!(calls(&run(&[Err(1), Ok("get_wea")])).is_empty());
+        assert!(calls(&run(&[Err(1), Ok("get_weather"), Err(2)])).is_empty());
     }
 
     #[test]
