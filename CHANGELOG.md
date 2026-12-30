@@ -6,6 +6,8 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
 Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
 
 ### Added
@@ -271,7 +273,8 @@ Preview build, not signed: installers for macOS, Windows and Linux on the [GitHu
 - The app's commands are available only to the app's own page, not to any other view in its window ([#85](https://github.com/mimshavandi/almend-desktop/pull/85)).
 - Problem and answer reports carry only the app version, your operating system and, for an answer, the model's name. No chat content is sent; you add what you choose in the form ([#42](https://github.com/mimshavandi/almend-desktop/pull/42)).
 
-[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...main
+[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.1...main
+[0.2.1]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.8cd482c...v0.2.0
 [0.1.0-preview.8cd482c]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.454e01b...v0.1.0-preview.8cd482c
 [0.1.0-preview.454e01b]: https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.454e01b
