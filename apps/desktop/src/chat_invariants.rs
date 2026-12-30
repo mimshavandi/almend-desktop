@@ -120,10 +120,19 @@ fn scripted(steps: Vec<Vec<StreamEvent>>) -> Arc<Scripted> {
 /// Sends `typed` and waits until the turn is over: the answer stored, the chat released and
 /// the closing event sent.
 async fn turn(st: &Arc<AppState>, conv: Id, typed: &str) -> Vec<ChatEvent> {
+    let user_rows = |st: &AppState| {
+        store::list_messages(&st.db().unwrap(), conv)
+            .unwrap()
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count()
+    };
+    let before = user_rows(st);
     let events = Arc::new(Mutex::new(Vec::new()));
     let e2 = Arc::clone(&events);
     send(st, conv, typed.into(), move |e| e2.lock().unwrap().push(e)).unwrap();
     wait_over(st, conv, &events).await;
+    assert_eq!(user_rows(st), before + 1, "one new user row per send");
     events.lock().unwrap().clone()
 }
 
@@ -173,6 +182,19 @@ pub fn assert_sound(st: &AppState, conv: Id, typed: &[&str], ended: (MessageStat
             "a tool result without the call before it"
         );
     }
+    // Each call has exactly one result, and each result a call.
+    let mut calls: Vec<String> = rows
+        .iter()
+        .flat_map(|m| m.tool_calls.iter().map(|c| c.id.clone()))
+        .collect();
+    let mut results: Vec<String> = rows
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| m.tool_call_id.clone().expect("a tool row names its call"))
+        .collect();
+    calls.sort();
+    results.sort();
+    assert_eq!(calls, results, "every tool call has exactly one result");
     let last = rows.last().expect("rows");
     assert_eq!(last.role, Role::Assistant, "the turn ends with an answer");
     assert_eq!(last.status, ended.0);
@@ -225,10 +247,11 @@ async fn a_tool_call_then_an_answer_over_two_turns() {
         (MessageStatus::Complete, StopReason::Completed),
     );
     let rows = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
-    assert!(
-        rows.iter().any(|m| m.role == Role::Tool),
-        "the result is stored"
-    );
+    let result = rows
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .expect("the result is stored");
+    assert_eq!(result.text(), "42");
     turn(&st, conv.id, "thanks").await;
     assert_sound(
         &st,
@@ -271,21 +294,44 @@ async fn a_model_that_fails_mid_answer() {
     );
 }
 
+/// Writes a word, then waits for an hour: the answer is always partial when the person stops.
+struct Hangs;
+struct HangStream {
+    sent: bool,
+    wait: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+impl futures_core::Stream for HangStream {
+    type Item = Item;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Item>> {
+        use std::future::Future;
+        if !self.sent {
+            self.sent = true;
+            return std::task::Poll::Ready(Some(Ok(text("Hal"))));
+        }
+        self.wait.as_mut().poll(cx).map(|()| None)
+    }
+}
+impl ChatModel for Hangs {
+    fn limits<'a>(
+        &'a self,
+        _model: &'a dn_core::model::ModelRef,
+    ) -> dn_core::chat::BoxFuture<'a, ModelLimits> {
+        Box::pin(async { ModelLimits::known(32_768, LimitSource::Provider) })
+    }
+    fn chat(&self, _: ChatRequest) -> EventStream {
+        Box::pin(HangStream {
+            sent: false,
+            wait: Box::pin(tokio::time::sleep(Duration::from_secs(3600))),
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_the_person_stops() {
-    let mut models = crate::models::ModelRegistry::default();
-    models.register(
-        "local:script".parse().unwrap(),
-        Arc::new(crate::fake::FakeChatModel {
-            delay: Duration::from_millis(20),
-        }),
-    );
-    let mut s = AppState::in_memory().unwrap();
-    s.models = models;
-    let st = Arc::new(s);
-    let mut settings = crate::settings::Settings::default();
-    settings.slots.insert("chat".into(), "local:script".into());
-    st.save_settings(&settings).unwrap();
+    let st = app(Arc::new(Hangs));
     let conv = st.create_conversation().unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
     let e2 = Arc::clone(&events);
@@ -293,7 +339,7 @@ async fn a_turn_the_person_stops() {
         e2.lock().unwrap().push(e)
     })
     .unwrap();
-    for _ in 0..2000 {
+    for _ in 0..4000 {
         if events
             .lock()
             .unwrap()
@@ -312,6 +358,55 @@ async fn a_turn_the_person_stops() {
         &["stop me"],
         (MessageStatus::Cancelled, StopReason::Cancelled),
     );
+    let rows = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+    assert_eq!(
+        rows.last().unwrap().text(),
+        "Hal",
+        "the partial answer is kept"
+    );
+}
+
+/// A scripted model makes a page: the artifact is stored with a version, and its call has its
+/// result.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_the_model_makes_is_stored_with_a_version() {
+    let call = StreamEvent::ToolCall {
+        call: ToolCall {
+            id: "a1".into(),
+            name: "artifact_create".into(),
+            arguments: serde_json::json!({
+                "type": "html", "title": "Plan", "content": "<p>x</p>"
+            }),
+        },
+    };
+    let mut models = crate::models::ModelRegistry::default();
+    models.register(
+        "local:script".parse().unwrap(),
+        scripted(vec![
+            vec![call, done(FinishReason::ToolCalls)],
+            vec![text("Made it."), done(FinishReason::Stop)],
+        ]),
+    );
+    let mut s = AppState::in_memory().unwrap();
+    s.models = models;
+    s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+    let st = Arc::new(s);
+    let mut settings = crate::settings::Settings::default();
+    settings.slots.insert("chat".into(), "local:script".into());
+    st.save_settings(&settings).unwrap();
+    let conv = st.create_conversation().unwrap();
+    turn(&st, conv.id, "make a plan page").await;
+    assert_sound(
+        &st,
+        conv.id,
+        &["make a plan page"],
+        (MessageStatus::Complete, StopReason::Completed),
+    );
+    let db = st.db().unwrap();
+    let made = dn_artifacts::ArtifactStore::new(&db).list(conv.id).unwrap();
+    assert_eq!(made.len(), 1, "one artifact in the chat");
+    assert_eq!(made[0].title, "Plan");
+    assert!(made[0].latest_n >= 1, "a version is stored");
 }
 
 /// The #1936 bug: a note to the model stored as a message in the person's voice. The check
@@ -329,6 +424,38 @@ async fn a_note_stored_in_the_persons_voice_fails_the_check() {
         &st.db().unwrap(),
         conv.id,
         store::NewMessage::user_text("Nothing of that call ran; write it again."),
+    )
+    .unwrap();
+    assert_sound(
+        &st,
+        conv.id,
+        &["hi"],
+        (MessageStatus::Complete, StopReason::Completed),
+    );
+}
+
+/// A result with no call before it (or a call with no result) fails the check.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "without the call")]
+async fn a_tool_result_with_no_call_fails_the_check() {
+    let st = app(scripted(vec![vec![
+        text("Hello."),
+        done(FinishReason::Stop),
+    ]]));
+    let conv = st.create_conversation().unwrap();
+    turn(&st, conv.id, "hi").await;
+    store::add_message(
+        &st.db().unwrap(),
+        conv.id,
+        store::NewMessage {
+            role: Role::Tool,
+            content: vec![dn_core::chat::ContentPart::Text { text: "42".into() }],
+            tool_call_id: Some("nobody-asked".into()),
+            model: None,
+            status: MessageStatus::Complete,
+            origins: Default::default(),
+            error: None,
+        },
     )
     .unwrap();
     assert_sound(
