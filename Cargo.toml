@@ -50,7 +50,9 @@ keyring-core = "1.1"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain", "protected"] }
 windows-native-keyring-store = "1.1"
 zbus-secret-service-keyring-store = "1.0.1"
-secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
+# async-io, not tokio: turning on zbus 5's `tokio` feature would switch every zbus 5 user
+# (the Tauri plugins too) to zbus's tokio runtime.
+secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
 dn-core = { path = "crates/dn-core", version = "0.2.0" }
