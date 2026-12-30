@@ -2220,13 +2220,23 @@ fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
     }
     let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}-{nanos}", std::process::id()));
+    let mut made = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+    // `create` (not `create_dir_all`) fails if the path exists, so a folder planted there is not used.
+    made.create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut items: Vec<serde_json::Value> = Vec::new();
     let mut template: Option<serde_json::Value> = None;
+    let mut n = 0u32;
     for round in 0..a.repeats {
         for c in &file.cases {
-            let report = dir.join(format!("{}-{round}.json", c.id));
+            let report = dir.join(format!("{n}.json"));
+            n += 1;
             let output = std::process::Command::new(&exe)
                 .args(child_args(&argv, &c.id, a.round_offset + round, &report))
                 .stdin(std::process::Stdio::null())
