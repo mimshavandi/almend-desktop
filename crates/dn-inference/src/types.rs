@@ -184,7 +184,17 @@ pub struct Sampling {
     pub top_p: Option<f32>,
     pub top_k: Option<u32>,
     pub min_p: Option<f32>,
+    /// Taken off the score of every token already written in this answer (the last
+    /// [`PENALTY_WINDOW`] tokens), once per token however often it appeared. `None`: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
 }
+
+/// How many of the last written tokens a presence penalty looks at.
+pub const PENALTY_WINDOW: i32 = 256;
+
+/// The presence penalties the engine accepts (the range the OpenAI API documents).
+pub const PRESENCE_PENALTY_RANGE: std::ops::RangeInclusive<f32> = -2.0..=2.0;
 
 impl Sampling {
     /// For a model whose publisher gives no settings, and for a request that sets its own
@@ -194,6 +204,7 @@ impl Sampling {
         top_p: Some(0.95),
         top_k: Some(40),
         min_p: Some(0.05),
+        presence_penalty: None,
     };
 }
 

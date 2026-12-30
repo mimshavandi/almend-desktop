@@ -855,6 +855,7 @@ fn model_sampling(m: dn_models::ModelSampling) -> dn_inference::ModelSampling {
         top_p: s.top_p,
         top_k: s.top_k,
         min_p: s.min_p,
+        presence_penalty: s.presence_penalty,
     };
     dn_inference::ModelSampling {
         default: one(m.default),

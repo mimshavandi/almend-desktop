@@ -169,3 +169,15 @@ The model writes `<|start|>assistant to=RECIPIENT<|message|>…<|eom|>` (more fo
 - **Predicted (before the run):** a one-sentence prompt should print only the answer, with the reasoning counted as reasoning; `p2-0147-checklist` should make an artifact (the model followed the app's `<tool_call>` prompt in the one early run, before any reader: a JSON call after `to=tool_call>`, which the reader had dropped).
 - **Observed:** `dn eval artifacts --cases <the case> --repeats 2 --max-tokens 6000`: run 1 pass (`artifact_guide`, `artifact_create`; reasoning 185 characters, then the text), run 2 ended in the middle of the artifact call at the 6000-token limit and nothing ran. The call is written in two shapes (JSON after `to=tool_call>` with no `<|message|>`, and `<tool_call>` tags after `to=artifact_create<|message|>`); both are read. The model never wrote its native `<atem:…>` call, as the app's tool prompt asks for the tag form. One case, 2 runs; not a gate.
 - **Result:** open · tests from the real turns (`crates/dn-inference/tests/fixtures/muse-glimmer-checklist-turns.txt`).
+
+### Local models repeat the same line or row in lists and tables
+Seen on: not measured yet (the base local models in the catalogue) · First logged: 2026-12-30
+
+The question: does a presence penalty (a flat amount off the score of every token already written in this answer, once per token) make a local model write fewer repeated lines, without costing the cases that need repeated syntax (table pipes, list markers, JSON keys, code)? The catalogue's `presence_penalty` (#1956) and `dn eval … --presence-penalty` set it per model; the window is the last 256 written tokens.
+
+#### 2026-12-30 · base local models · presence penalty 0, 0.5 and 1.0 on the artifact, tool-call and table/list cases
+- **Change:** `Sampling.presence_penalty` in the catalogue and the engine; `--presence-penalty` on `dn eval` for a model loaded in-process. No catalogue entry sets it yet.
+- **Why:** maintainers asked to test whether a presence penalty helps list- and table-heavy answers of the base local models. Whether it does, and at which value, has not been measured.
+- **Predicted (before the run):** on table- and list-heavy cases, 0.5 raises the score of at least one model by 5 or more points of the case pass rate over 0; 1.0 does no better than 0.5 and loses points on the code, JSON and tool-call cases, because it discourages reusing the same syntax tokens. Tool calls under the grammar should not change (the grammar leaves one choice). A value is kept for a model only where its scores rise and no suite regresses. This is a guess, not a measurement.
+- **Observed:** not measured yet (the unit tests only check that the setting reaches the sampler; no model was run).
+- **Result:** open · #1956.
