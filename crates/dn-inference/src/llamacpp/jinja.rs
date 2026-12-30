@@ -16,7 +16,9 @@
 //! Rendering follows Hugging Face `transformers`: `trim_blocks` and `lstrip_blocks` on,
 //! Python string methods (`strip`, `startswith`, `split`, …) through minijinja-contrib's
 //! `pycompat`, and the variables `messages`, `add_generation_prompt`, `bos_token` and
-//! `eos_token`.
+//! `eos_token`. Hugging Face's `{% generation %}` / `{% endgeneration %}` tags, which mark
+//! the assistant's text for a training mask, pass their content through, as they do when
+//! `transformers` builds a prompt.
 
 use crate::prompt::Turn;
 use minijinja::syntax::SyntaxConfig;
@@ -93,7 +95,7 @@ impl ChatTemplate {
             ))
         });
         env.add_function("strftime_now", |fmt: String| strftime_now(&fmt));
-        env.add_template_owned(NAME, source.to_string())?;
+        env.add_template_owned(NAME, without_generation_tags(source))?;
         Ok(Self {
             env,
             bos: bos.to_string(),
@@ -126,6 +128,42 @@ impl ChatTemplate {
         }
         Ok(out)
     }
+}
+
+/// minijinja doesn't know Hugging Face's `{% generation %}` and `{% endgeneration %}` tags
+/// (a training mask: the text between them is what the model is trained to write). They
+/// don't change a prompt, so each becomes a comment that keeps the tag's `-` whitespace
+/// control and the `trim_blocks` handling of its line.
+fn without_generation_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(i) = rest.find("{%") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some((len, left, right)) = generation_tag(tail) {
+            out.push_str("{#");
+            out.push_str(if left { "-" } else { "" });
+            out.push(' ');
+            out.push_str(if right { "-" } else { "" });
+            out.push_str("#}");
+            rest = &tail[len..];
+        } else {
+            out.push_str("{%");
+            rest = &tail[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// If `tail` starts with a `generation` or `endgeneration` tag: its length, and whether it
+/// has `-` on the left and on the right.
+fn generation_tag(tail: &str) -> Option<(usize, bool, bool)> {
+    let end = tail.find("%}")?;
+    let body = &tail[2..end];
+    let (left, body) = body.strip_prefix('-').map_or((false, body), |b| (true, b));
+    let (right, body) = body.strip_suffix('-').map_or((false, body), |b| (true, b));
+    matches!(body.trim(), "generation" | "endgeneration").then_some((end + 2, left, right))
 }
 
 /// The prompts `source` builds for a range of chats, for the model check to scan (#421,
@@ -536,5 +574,40 @@ mod tests {
         let out = t.render(&[turn("user", "  hi  ")]).unwrap();
         assert!(out.starts_with("<s>Today: 20"), "{out}");
         assert!(out.ends_with("|hi"));
+    }
+
+    #[test]
+    fn generation_tags_pass_their_content_through() {
+        // A synthetic template shaped like the ones that mark the assistant text.
+        let src = concat!(
+            "{%- for m in messages %}\n",
+            "{%- if m.role == 'assistant' %}\n",
+            "<a>\n",
+            "{%- generation %}\n",
+            "{{ m.content }}\n",
+            "{%- endgeneration %}\n",
+            "</a>\n",
+            "{%- else %}<u>{{ m.content }}</u>\n",
+            "{%- endif %}\n",
+            "{%- endfor %}\n",
+        );
+        let turns = [turn("user", "hi"), turn("assistant", "hello")];
+        let out = ChatTemplate::new(src, "", "")
+            .unwrap()
+            .render_with(&turns, false);
+        assert_eq!(out.unwrap(), "<u>hi</u><a>hello</a>");
+    }
+
+    #[test]
+    fn other_block_tags_are_left_alone() {
+        assert_eq!(
+            without_generation_tags("{% if x %}{%- generation -%}a{% endgeneration %}{% endif %}"),
+            "{% if x %}{#- -#}a{# #}{% endif %}"
+        );
+        assert_eq!(
+            without_generation_tags("{% set generation = 1 %}"),
+            "{% set generation = 1 %}"
+        );
+        assert_eq!(without_generation_tags("{%"), "{%");
     }
 }
