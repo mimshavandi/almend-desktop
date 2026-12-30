@@ -27,6 +27,7 @@
 mod backend;
 mod error;
 pub mod harmony;
+pub mod mistral_calls;
 pub mod prompt;
 mod stream;
 pub mod tags;

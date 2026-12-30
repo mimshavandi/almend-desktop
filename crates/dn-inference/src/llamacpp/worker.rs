@@ -17,6 +17,7 @@ use super::draft;
 use super::slots::{self, SlotCache, Source};
 use super::{BenchRun, Loaded, context, piece, request_tokens, sampler, send, utf8::Utf8Buf};
 use crate::harmony::{HarmonyParser, Piece};
+use crate::mistral_calls::MistralCalls;
 use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
@@ -354,6 +355,9 @@ impl<'m> Worker<'m> {
                         .with_tools(!req.tools.is_empty()),
                 )
             },
+            mistral: l
+                .mistral_calls
+                .map(|(calls, args)| (calls, args, MistralCalls::default())),
             utf8: Utf8Buf::default(),
             generated: 0,
             reasoning: 0,
@@ -579,6 +583,8 @@ struct Emitter<'a, 'v> {
     /// The harmony markers' token ids (empty for other models).
     markers: &'a [(LlamaToken, &'static str)],
     parser: Reader,
+    /// A Mistral 4 model's `[TOOL_CALLS]` and `[ARGS]` ids and the rewrite into `<tool_call>`.
+    mistral: Option<(LlamaToken, LlamaToken, MistralCalls)>,
     utf8: Utf8Buf,
     generated: usize,
     /// Of `generated`, the tokens written while the model was reasoning.
@@ -664,7 +670,24 @@ impl Emitter<'_, '_> {
             return Flow::Stop(FinishReason::Stop);
         }
         self.generated += 1;
-        if let Some(s) = self.utf8.push(&piece(self.vocab, token)) {
+        let mistral = self.mistral.as_mut().and_then(|(calls, args, m)| {
+            if token == *calls {
+                Some(m.calls())
+            } else if token == *args {
+                Some(m.args().to_string())
+            } else {
+                None
+            }
+        });
+        let text = match mistral {
+            Some(s) => Some(s),
+            None => self.utf8.push(&piece(self.vocab, token)).map(|t| {
+                self.mistral
+                    .as_ref()
+                    .map_or(t.clone(), |(_, _, m)| m.text(&t))
+            }),
+        };
+        if let Some(s) = text {
             for ev in self.parser.text(&s) {
                 if !send(self.tx, ev) {
                     return Flow::Closed;
@@ -689,7 +712,10 @@ impl Emitter<'_, '_> {
 
     /// Sends what's left in the buffers. `false` if the stream was dropped.
     fn finish(&mut self) -> bool {
-        let tail = self.utf8.finish();
+        let mut tail = self.utf8.finish();
+        if let Some((_, _, m)) = self.mistral.as_mut() {
+            tail.push_str(&m.finish());
+        }
         let mut evs = self.parser.text(&tail);
         evs.extend(self.parser.finish());
         evs.into_iter().all(|ev| send(self.tx, ev))
