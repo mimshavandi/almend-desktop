@@ -165,6 +165,14 @@
       "file": "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf",
       "license": "nvidia-nemotron-open-model-license",
       "reviewed": "Fetched by Claude on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "5da44855ab7e0641774d5ed0ff0b4f89671d01df7d316e54d06557a962211cb4",
+      "repo": "unsloth/Qwen3-235B-A22B-GGUF",
+      "revision": "09e11417ffdc30c1c63d0296a40fd8fde0abb180",
+      "file": "Q4_K_M/Qwen3-235B-A22B-Q4_K_M-00001-of-00003.gguf",
+      "license": "apache-2.0",
+      "reviewed": "Read by Claude on 2026-12-30 from the GGUF producer's file at the pinned revision (the model's publisher, Qwen/Qwen3-235B-A22B, apache-2.0, ships a different GGUF template, 57f1fd00). It is a compatibility rewrite of the Qwen3 template (a55ee1b1…); the diff is quoted in the PR for review."
     }
   ]
 }
