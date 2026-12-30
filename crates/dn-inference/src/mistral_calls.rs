@@ -25,6 +25,11 @@ pub struct MistralCalls {
     at: Where,
     /// How far into the arguments' JSON object the text has got.
     args: Object,
+    /// In a name: it has a character, and blanks since it are held back.
+    name_seen: bool,
+    blank_held: bool,
+    /// Every character so far is one a function name is made of.
+    name_plain: bool,
 }
 
 /// A scan of the arguments for where their top-level object closes. Only an object that starts
@@ -86,6 +91,9 @@ impl MistralCalls {
     pub fn calls(&mut self) -> String {
         let mut s = self.finish();
         self.at = Where::Name;
+        self.name_seen = false;
+        self.blank_held = false;
+        self.name_plain = true;
         s.push_str("<tool_call>{\"name\":\"");
         s
     }
@@ -107,29 +115,57 @@ impl MistralCalls {
     /// 4 sometimes writes a stray `</art` after a call before its end-of-turn token, which would
     /// otherwise land inside the arguments and make them unreadable. Elsewhere it is unchanged.
     pub fn text(&mut self, s: &str) -> String {
-        if self.at == Where::Args {
-            return match self.args.closes_in(s) {
-                Some(end) => {
-                    self.at = Where::Between;
-                    format!("{}}}</tool_call>{}", &s[..end], &s[end..])
-                }
-                None => s.into(),
-            };
+        match self.at {
+            Where::Args => self.args_text(s),
+            Where::Name => self.name_text(s),
+            Where::Between => s.into(),
         }
-        if self.at == Where::Name {
-            s.chars()
-                .flat_map(|c| match c {
-                    '"' => vec!['\\', '"'],
-                    // So a name can't write `</tool_call>` or `<think>` for the readers.
-                    '<' => "\\u003c".chars().collect(),
-                    '\\' => vec!['\\', '\\'],
-                    c if c.is_control() => vec![' '],
-                    c => vec![c],
-                })
-                .collect()
-        } else {
-            s.into()
+    }
+
+    fn args_text(&mut self, s: &str) -> String {
+        match self.args.closes_in(s) {
+            Some(end) => {
+                self.at = Where::Between;
+                format!("{}}}</tool_call>{}", &s[..end], &s[end..])
+            }
+            None => s.into(),
         }
+    }
+
+    /// Text in a call's name. A `{` after the name starts the arguments as `[ARGS]` would:
+    /// Mistral 4 sometimes writes `[TOOL_CALLS]name\n{json}` and leaves the marker out (#1904).
+    /// Only a name made of letters, digits and `_ . -` is ended that way. Blanks around the
+    /// name are dropped; the name is escaped for the JSON string it lands in.
+    fn name_text(&mut self, s: &str) -> String {
+        let mut out = String::new();
+        for (i, c) in s.char_indices() {
+            if c == '{' && self.name_seen && self.name_plain {
+                self.at = Where::Args;
+                self.args = Object::default();
+                out.push_str("\",\"arguments\":");
+                out.push_str(&self.args_text(&s[i..]));
+                return out;
+            }
+            if c.is_whitespace() {
+                self.blank_held = self.name_seen;
+                continue;
+            }
+            if std::mem::take(&mut self.blank_held) {
+                out.push(' ');
+                self.name_plain = false;
+            }
+            self.name_seen = true;
+            self.name_plain &= c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+            match c {
+                '"' => out.push_str("\\\""),
+                // So a name can't write `</tool_call>` or `<think>` for the readers.
+                '<' => out.push_str("\\u003c"),
+                '\\' => out.push_str("\\\\"),
+                c if c.is_control() => out.push(' '),
+                c => out.push(c),
+            }
+        }
+        out
     }
 
     /// The text for one sampled token: the rewrite of a marker (by id), or, for any other
@@ -365,6 +401,42 @@ mod tests {
         assert!(calls(&run(&[Err(1), Ok("a"), Err(2), Ok("[1] x")])).is_empty());
         // A call cut off inside its object runs nothing.
         assert!(calls(&run(&[Err(1), Ok("a"), Err(2), Ok("{\"x\": {\"y\": 1}")])).is_empty());
+    }
+
+    #[test]
+    fn a_call_that_leaves_out_the_args_marker_is_read() {
+        // What Mistral Small 4 wrote for p2-0147-checklist: the name, a line break, the object.
+        let ev = run(&[
+            Err(1),
+            Ok("artifact"),
+            Ok("_create"),
+            Ok("\n"),
+            Ok(LONG_CALL),
+        ]);
+        let c = calls(&ev);
+        assert_eq!(c.len(), 1, "{ev:?}");
+        assert_eq!(c[0].0, "artifact_create");
+        assert_eq!(c[0].1["type"], "react");
+        // A space instead, and blanks before the name.
+        let c = calls(&run(&[
+            Err(1),
+            Ok(" get_weather "),
+            Ok("{\"city\": \"Paris\"}"),
+        ]));
+        assert_eq!(
+            c,
+            vec![("get_weather".into(), serde_json::json!({"city": "Paris"}))]
+        );
+        // With the marker, as before.
+        let c = calls(&run(&[Err(1), Ok("get_weather\n"), Err(2), Ok("{}")]));
+        assert_eq!(c, vec![("get_weather".into(), serde_json::json!({}))]);
+    }
+
+    #[test]
+    fn a_name_with_no_object_after_it_still_runs_nothing() {
+        assert!(calls(&run(&[Err(1), Ok("get_weather\n")])).is_empty());
+        // A brace first is no name: nothing runs.
+        assert!(calls(&run(&[Err(1), Ok("{\"city\": 1}")])).is_empty());
     }
 
     #[test]
