@@ -20,6 +20,8 @@ pub mod blocks;
 pub mod chat;
 pub mod chat_export;
 pub mod chat_files;
+#[cfg(test)]
+mod chat_invariants;
 pub mod chat_profile;
 pub mod chat_search;
 pub mod chat_thinking;
