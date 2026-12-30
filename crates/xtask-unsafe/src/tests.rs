@@ -726,6 +726,21 @@ fn the_third_reviews_findings() {
         ))
         .is_empty()
     );
+    // No other key on the approved entry.
+    for extra in [
+        "package = \"other\"",
+        "path = \"crates/x\"",
+        "registry = \"other\"",
+        "tag = \"v1\"",
+    ] {
+        assert!(
+            !ws(&format!(
+                "llama-cpp-2 = {{ git = \"{url}\", rev = \"{rev}\", {extra} }}"
+            ))
+            .is_empty(),
+            "{extra}"
+        );
+    }
 }
 
 #[test]

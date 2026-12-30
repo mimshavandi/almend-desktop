@@ -952,11 +952,15 @@ const APPROVED_GIT: [(&str, &str, &str); 1] = [(
 
 fn git_dep_approved(name: &str, spec: &toml::Value) -> bool {
     let get = |k: &str| spec.get(k).and_then(|v| v.as_str());
-    spec.get("registry").is_none()
-        && ["branch", "tag"].iter().all(|k| spec.get(*k).is_none())
-        && APPROVED_GIT
-            .iter()
-            .any(|(n, git, rev)| *n == name && get("git") == Some(git) && get("rev") == Some(rev))
+    // Only these keys: a `package` (renaming another package from the repository), `path`,
+    // `registry`, `branch`, `tag` and anything else fail.
+    spec.as_table().is_some_and(|t| {
+        t.keys().all(|k| {
+            ["git", "rev", "version", "default-features", "features"].contains(&k.as_str())
+        })
+    }) && APPROVED_GIT
+        .iter()
+        .any(|(n, git, rev)| *n == name && get("git") == Some(git) && get("rev") == Some(rev))
 }
 
 /// Where a path dependency may point: a folder under `crates/`, `commercial/crates/` or `apps/`
