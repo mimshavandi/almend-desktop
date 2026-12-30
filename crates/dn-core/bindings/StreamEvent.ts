@@ -17,4 +17,10 @@ bytes: number,
  * For an unreadable call: the byte where its JSON stopped making sense, if known.
  * Numbers only, so the model can be told where without the call being sent back.
  */
-stopped_at: number | null, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "web_search_ran" } | { "type": "search_suggestions", html: string, } | { "type": "provider_state", } | { "type": "done", finish_reason: FinishReason, usage: Usage, };
+stopped_at: number | null, 
+/**
+ * The function the call named, when it could be read and is a plain name (letters,
+ * digits, `_ . -`, up to 64). Unchecked: the agent loop only uses it if it is a tool
+ * that was offered.
+ */
+tool: string | null, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "web_search_ran" } | { "type": "search_suggestions", html: string, } | { "type": "provider_state", } | { "type": "done", finish_reason: FinishReason, usage: Usage, };

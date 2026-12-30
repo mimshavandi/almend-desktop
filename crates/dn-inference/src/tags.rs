@@ -70,7 +70,7 @@ pub struct TagParser {
     /// couldn't run, and the caller fails the turn with this message.
     refused: Option<&'static str>,
     /// For a refused call: its size, and where its JSON stopped making sense, if it did.
-    refused_at: (u32, Option<u32>),
+    refused_at: (u32, Option<u32>, Option<String>),
     /// Where the answer's text stands, to tell a tag written as an example from a call: inside
     /// a code fence, and the current line so far.
     in_fence: bool,
@@ -105,7 +105,7 @@ impl TagParser {
             calls: 0,
             tools: true,
             refused: None,
-            refused_at: (0, None),
+            refused_at: (0, None, None),
             in_fence: false,
             line: String::new(),
             progress_name: None,
@@ -167,6 +167,7 @@ impl TagParser {
             reason,
             bytes: self.refused_at.0,
             stopped_at: self.refused_at.1,
+            tool: self.refused_at.2.clone(),
         })
     }
 
@@ -475,9 +476,9 @@ fn parse_tool_json(s: &str) -> Option<(String, serde_json::Value)> {
     Some((name, args))
 }
 
-/// The size of a call that couldn't be read, and the byte where its JSON stopped making sense
+/// The size of a call that couldn't be read, the function it named if it can be told, and the byte where its JSON stopped making sense
 /// (counted from 1; the size itself when it simply ended early). Numbers only: the call isn't sent anywhere.
-fn refusal_place(s: &str) -> (u32, Option<u32>) {
+fn refusal_place(s: &str) -> (u32, Option<u32>, Option<String>) {
     let size = u32::try_from(s.len()).unwrap_or(u32::MAX);
     let at = serde_json::from_str::<serde_json::Value>(s).err().map(|e| {
         let before: usize = s
@@ -487,7 +488,11 @@ fn refusal_place(s: &str) -> (u32, Option<u32>) {
             .sum();
         u32::try_from((before + e.column()).min(s.len())).unwrap_or(u32::MAX)
     });
-    (size, at)
+    let tool = match leading_name(s) {
+        NameRead::Name(n) => Some(n),
+        _ => None,
+    };
+    (size, at, tool)
 }
 
 /// Length of the longest suffix of `s` that is a proper prefix of `tag`.
@@ -893,6 +898,7 @@ mod tests {
                 reason: dn_core::chat::ToolCallRefusal::CutOff,
                 bytes: call.len() as u32,
                 stopped_at: Some(call.len() as u32),
+                tool: Some("artifact_create".into()),
             }),
             "a call that was cut off can be written again"
         );
@@ -913,6 +919,7 @@ mod tests {
                 reason: dn_core::chat::ToolCallRefusal::Unreadable,
                 bytes: call.len() as u32,
                 stopped_at: Some(call.len() as u32),
+                tool: Some("a".into()),
             })
         );
     }

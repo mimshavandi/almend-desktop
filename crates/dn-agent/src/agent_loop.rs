@@ -333,6 +333,26 @@ pub async fn run_loop_with(
     .await
 }
 
+/// Adds the note that tells the model why a tool call it wrote didn't run, and remembers where
+/// it is so the run's result leaves it out. Only a function name that is one of the offered
+/// tools is put in it; nothing else the model wrote is.
+fn push_note(
+    messages: &mut Vec<ChatMessage>,
+    notes: &std::sync::Mutex<Vec<usize>>,
+    tools: &dyn ToolExecutor,
+    (reason, bytes, at, tool): (ToolCallRefusal, u32, Option<u32>, Option<String>),
+) {
+    let offered = tool.filter(|n| tools.tools().iter().any(|t| &t.name == n));
+    notes
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(messages.len());
+    messages.push(ChatMessage::text(
+        Role::User,
+        reason.for_model(bytes, at, offered.as_deref()),
+    ));
+}
+
 /// Calls [`ToolExecutor::run_finished`] when dropped.
 struct Finished<'a> {
     tools: &'a dyn ToolExecutor,
@@ -369,6 +389,9 @@ async fn run(
     // The last step's context use and drops, for the run result.
     let mut last: (Option<ContextUse>, Vec<Dropped>) = (None, Vec::new());
     let call_retries = std::sync::atomic::AtomicU32::new(0);
+    // Where the notes to the model about a call that didn't run sit in `messages`. They belong
+    // to the request only: the run's result, which the app stores and shows, leaves them out.
+    let retry_notes = std::sync::Mutex::new(Vec::<usize>::new());
     let outcome = |messages: Vec<ChatMessage>,
                    meter: RunMeter,
                    stop,
@@ -393,7 +416,15 @@ async fn run(
             "run finished"
         );
         RunOutcome {
-            messages: messages[start..].to_vec(),
+            messages: {
+                let notes = retry_notes.lock().unwrap_or_else(|p| p.into_inner());
+                messages
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i >= start && !notes.contains(i))
+                    .map(|(_, m)| m)
+                    .collect()
+            },
             result,
             final_text,
             stop_note: None,
@@ -499,7 +530,7 @@ async fn run(
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         // The model wrote a tool call that can't run (see `StreamEvent::ToolCallRefused`).
-        let mut refused: Option<(ToolCallRefusal, u32, Option<u32>)> = None;
+        let mut refused: Option<(ToolCallRefusal, u32, Option<u32>, Option<String>)> = None;
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
@@ -564,7 +595,8 @@ async fn run(
                     reason,
                     bytes,
                     stopped_at,
-                })) => refused = Some((reason, bytes, stopped_at)),
+                    tool,
+                })) => refused = Some((reason, bytes, stopped_at, tool)),
                 Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
@@ -654,7 +686,8 @@ async fn run(
         }
         // A call that can't run is never run, not even in part. The model may write it again a
         // few times in a row (each try is a step); past that the turn fails as it always did.
-        if let Some((reason, ..)) = refused {
+        if let Some((reason, ..)) = &refused {
+            let reason = *reason;
             let retrying = refused_in_a_row < cfg.max_call_retries;
             on_event(AgentEvent::ToolCallRefused {
                 step,
@@ -740,8 +773,8 @@ async fn run(
         }
         if calls.is_empty() && refused.is_some() {
             // Nothing ran. The model hears why and writes the call again.
-            if let Some((reason, bytes, at)) = refused {
-                messages.push(ChatMessage::text(Role::User, reason.for_model(bytes, at)));
+            if let Some(r) = refused {
+                push_note(&mut messages, &retry_notes, tools, r);
             }
             continue;
         }
@@ -1062,8 +1095,8 @@ async fn run(
         }
         // The calls that were whole have run and have their results; now the model hears about
         // the one that wasn't.
-        if let Some((reason, bytes, at)) = refused {
-            messages.push(ChatMessage::text(Role::User, reason.for_model(bytes, at)));
+        if let Some(r) = refused {
+            push_note(&mut messages, &retry_notes, tools, r);
         }
     }
     Ok(outcome(

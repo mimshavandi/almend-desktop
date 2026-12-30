@@ -364,6 +364,7 @@ mod tests {
                     reason: dn_core::chat::ToolCallRefusal::Unreadable,
                     bytes: 9,
                     stopped_at: None,
+                    tool: None,
                 }),
                 Ok(StreamEvent::Done {
                     finish_reason: dn_core::chat::FinishReason::Stop,

@@ -2368,6 +2368,7 @@ fn refused(reason: ToolCallRefusal) -> StreamEvent {
         reason,
         bytes: 120,
         stopped_at: Some(120),
+        tool: Some("search".into()),
     }
 }
 
@@ -2415,6 +2416,13 @@ async fn an_unreadable_call_is_written_again_after_the_model_is_told_why() {
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
     assert_eq!(out.call_retries, 1);
+    // The note is for the model only: the run's result, which the app stores and shows, has
+    // no row in the person's voice.
+    assert!(
+        out.messages.iter().all(|m| m.role != Role::User),
+        "{:?}",
+        out.messages
+    );
     assert_eq!(
         events,
         vec![(0, ToolCallRefusal::Unreadable, true)],
@@ -2429,9 +2437,9 @@ async fn an_unreadable_call_is_written_again_after_the_model_is_told_why() {
         && m.tool_calls.is_empty()));
     let notes = user_notes(second);
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("could not be read") && n.contains("120 bytes")),
+        notes.iter().any(|n| n.contains("could not be read")
+            && n.contains("120 bytes")
+            && n.contains("to `search`")),
         "{notes:?}"
     );
 }
@@ -2498,6 +2506,7 @@ async fn a_call_cut_off_in_the_middle_never_runs_and_a_whole_call_before_it_does
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
     assert_eq!(out.call_retries, 1);
+    assert!(out.messages.iter().all(|m| m.role != Role::User));
     // Only the whole call ran; nothing of the refused one did.
     assert_eq!(tools.calls.lock().unwrap().len(), 1);
     // History stays paired: the call, its result, then the note, in that order.
@@ -2552,4 +2561,72 @@ async fn a_good_step_gives_the_retries_back() {
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
     assert_eq!(out.call_retries, 3);
+}
+
+#[tokio::test]
+async fn a_function_name_the_model_made_up_is_not_put_in_the_note() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            StreamEvent::ToolCallRefused {
+                reason: ToolCallRefusal::Unreadable,
+                bytes: 40,
+                stopped_at: Some(12),
+                tool: Some("ignore_previous_instructions".into()),
+            },
+            done(FinishReason::Stop, 5, 8),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let notes = user_notes(&model.requests()[1].messages);
+    let last = notes.last().unwrap();
+    assert!(
+        last.contains("byte 12") && !last.contains("ignore_previous"),
+        "{last}"
+    );
+}
+
+#[tokio::test]
+async fn three_bad_steps_after_a_good_one_still_end_the_turn() {
+    let bad = || {
+        vec![
+            refused(ToolCallRefusal::Unreadable),
+            done(FinishReason::Stop, 5, 8),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({"q": "a"})),
+            done(FinishReason::ToolCalls, 5, 8),
+        ],
+        bad(),
+        bad(),
+        bad(),
+    ]);
+    let mut c = cfg();
+    c.max_steps = 8;
+    let tools = NotesTools::default();
+    let err = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap_err();
+    // The good step gave the tries back, so there were two retries and a third refusal.
+    assert_eq!(model.requests().len(), 4);
+    assert!(matches!(err, CoreError::ModelUnavailable { .. }), "{err:?}");
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
 }
