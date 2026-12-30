@@ -407,8 +407,8 @@ impl<'m> Worker<'m> {
         // otherwise the turn fails, with the reason.
         if let Some(why) = out.parser.refused() {
             match out.parser.refusal() {
-                Some(reason) => {
-                    if !send(tx, StreamEvent::ToolCallRefused { reason }) {
+                Some(ev) => {
+                    if !send(tx, ev) {
                         return Ok(());
                     }
                 }
@@ -578,7 +578,7 @@ impl Reader {
     }
 
     /// [`Self::refused`] as a reason the model can be told (see [`TagParser::refusal`]).
-    fn refusal(&self) -> Option<dn_core::chat::ToolCallRefusal> {
+    fn refusal(&self) -> Option<StreamEvent> {
         match self {
             Self::Tags(t) => t.refusal(),
             Self::Harmony(_) => None,

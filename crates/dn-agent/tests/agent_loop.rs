@@ -2363,7 +2363,12 @@ async fn a_repeated_view_is_not_told_to_read_the_artifact() {
 }
 
 fn refused(reason: ToolCallRefusal) -> StreamEvent {
-    StreamEvent::ToolCallRefused { reason }
+    // 120 bytes written, its JSON ended there.
+    StreamEvent::ToolCallRefused {
+        reason,
+        bytes: 120,
+        stopped_at: Some(120),
+    }
 }
 
 fn user_notes(msgs: &[ChatMessage]) -> Vec<String> {
@@ -2424,7 +2429,9 @@ async fn an_unreadable_call_is_written_again_after_the_model_is_told_why() {
         && m.tool_calls.is_empty()));
     let notes = user_notes(second);
     assert!(
-        notes.iter().any(|n| n.contains("could not be read")),
+        notes
+            .iter()
+            .any(|n| n.contains("could not be read") && n.contains("120 bytes")),
         "{notes:?}"
     );
 }

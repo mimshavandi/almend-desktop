@@ -143,7 +143,7 @@ impl futures_core::Stream for Tee {
                     self.reasoning_chars += text.chars().count()
                 }
                 StreamEvent::ToolCall { call } => self.calls.push(call.name.clone()),
-                StreamEvent::ToolCallRefused { reason } => self.refused = Some(*reason),
+                StreamEvent::ToolCallRefused { reason, .. } => self.refused = Some(*reason),
                 StreamEvent::Done {
                     finish_reason,
                     usage,
@@ -362,6 +362,8 @@ mod tests {
                 text("I'll write it."),
                 Ok(StreamEvent::ToolCallRefused {
                     reason: dn_core::chat::ToolCallRefusal::Unreadable,
+                    bytes: 9,
+                    stopped_at: None,
                 }),
                 Ok(StreamEvent::Done {
                     finish_reason: dn_core::chat::FinishReason::Stop,

@@ -499,7 +499,7 @@ async fn run(
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         // The model wrote a tool call that can't run (see `StreamEvent::ToolCallRefused`).
-        let mut refused: Option<ToolCallRefusal> = None;
+        let mut refused: Option<(ToolCallRefusal, u32, Option<u32>)> = None;
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
@@ -560,7 +560,11 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
-                Some(Ok(StreamEvent::ToolCallRefused { reason })) => refused = Some(reason),
+                Some(Ok(StreamEvent::ToolCallRefused {
+                    reason,
+                    bytes,
+                    stopped_at,
+                })) => refused = Some((reason, bytes, stopped_at)),
                 Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
@@ -650,7 +654,7 @@ async fn run(
         }
         // A call that can't run is never run, not even in part. The model may write it again a
         // few times in a row (each try is a step); past that the turn fails as it always did.
-        if let Some(reason) = refused {
+        if let Some((reason, ..)) = refused {
             let retrying = refused_in_a_row < cfg.max_call_retries;
             on_event(AgentEvent::ToolCallRefused {
                 step,
@@ -736,8 +740,8 @@ async fn run(
         }
         if calls.is_empty() && refused.is_some() {
             // Nothing ran. The model hears why and writes the call again.
-            if let Some(reason) = refused {
-                messages.push(ChatMessage::text(Role::User, reason.for_model()));
+            if let Some((reason, bytes, at)) = refused {
+                messages.push(ChatMessage::text(Role::User, reason.for_model(bytes, at)));
             }
             continue;
         }
@@ -1058,8 +1062,8 @@ async fn run(
         }
         // The calls that were whole have run and have their results; now the model hears about
         // the one that wasn't.
-        if let Some(reason) = refused {
-            messages.push(ChatMessage::text(Role::User, reason.for_model()));
+        if let Some((reason, bytes, at)) = refused {
+            messages.push(ChatMessage::text(Role::User, reason.for_model(bytes, at)));
         }
     }
     Ok(outcome(

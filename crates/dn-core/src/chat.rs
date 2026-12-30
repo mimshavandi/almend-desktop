@@ -338,6 +338,11 @@ pub enum StreamEvent {
     /// the call again a few times before the turn fails.
     ToolCallRefused {
         reason: ToolCallRefusal,
+        /// How many bytes the call was, as written.
+        bytes: u32,
+        /// For an unreadable call: the byte where its JSON stopped making sense, if known.
+        /// Numbers only, so the model can be told where without the call being sent back.
+        stopped_at: Option<u32>,
     },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
@@ -388,17 +393,28 @@ impl ToolCallRefusal {
         }
     }
 
-    /// What the model is told, so it can write the call again.
-    pub fn for_model(self) -> &'static str {
-        match self {
-            Self::Unreadable => {
-                "Not run: your last tool call could not be read (its JSON ended early or did not \
-                 parse), so none of it ran. Write the call again, complete and valid."
-            }
-            Self::CutOff => {
-                "Not run: your last answer ended in the middle of a tool call, so none of it \
-                 ran. Write the call again, complete and valid."
-            }
+    /// What the model is told, so it can write the call again: the reason and where it went
+    /// wrong, in numbers. The call itself is not sent back.
+    pub fn for_model(self, bytes: u32, stopped_at: Option<u32>) -> String {
+        match (self, stopped_at) {
+            (Self::Unreadable, Some(at)) if at >= bytes => format!(
+                "Not run: your last tool call ({bytes} bytes) could not be read: its JSON ended \
+                 early, with a bracket, brace or string still open, so none of it ran. Write \
+                 the call again, complete and valid."
+            ),
+            (Self::Unreadable, Some(at)) => format!(
+                "Not run: your last tool call ({bytes} bytes) could not be read: its JSON stopped \
+                 making sense at byte {at}, so none of it ran. Write the call again, complete \
+                 and valid."
+            ),
+            (Self::Unreadable, None) => format!(
+                "Not run: your last tool call ({bytes} bytes) could not be read as JSON, so none \
+                 of it ran. Write the call again, complete and valid."
+            ),
+            (Self::CutOff, _) => format!(
+                "Not run: your last answer ended in the middle of a tool call, after {bytes} \
+                 bytes of it, so none of it ran. Write the call again, complete and valid."
+            ),
         }
     }
 }
@@ -632,5 +648,31 @@ mod tests {
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "web_citations");
         assert_eq!(serde_json::from_value::<StreamEvent>(v).unwrap(), e);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::ToolCallRefusal::*;
+
+    #[test]
+    fn the_note_to_the_model_says_where_in_numbers_and_never_quotes_the_call() {
+        let early = Unreadable.for_model(900, Some(900));
+        assert!(
+            early.contains("900 bytes") && early.contains("ended early"),
+            "{early}"
+        );
+        let mid = Unreadable.for_model(900, Some(412));
+        assert!(mid.contains("byte 412"), "{mid}");
+        let unknown = Unreadable.for_model(900, None);
+        assert!(
+            unknown.contains("900 bytes") && !unknown.contains("byte 0"),
+            "{unknown}"
+        );
+        let cut = CutOff.for_model(55, Some(55));
+        assert!(
+            cut.contains("55 bytes") && cut.contains("middle of a tool call"),
+            "{cut}"
+        );
     }
 }

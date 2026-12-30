@@ -8,4 +8,13 @@ import type { WebCitation } from "./WebCitation";
 /**
  * One item of a streamed response.
  */
-export type StreamEvent = { "type": "text_delta", text: string, } | { "type": "reasoning_delta", text: string, } | { "type": "tool_call", call: ToolCall, } | { "type": "tool_call_progress", name: string, bytes: number, } | { "type": "tool_call_refused", reason: ToolCallRefusal, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "web_search_ran" } | { "type": "search_suggestions", html: string, } | { "type": "provider_state", } | { "type": "done", finish_reason: FinishReason, usage: Usage, };
+export type StreamEvent = { "type": "text_delta", text: string, } | { "type": "reasoning_delta", text: string, } | { "type": "tool_call", call: ToolCall, } | { "type": "tool_call_progress", name: string, bytes: number, } | { "type": "tool_call_refused", reason: ToolCallRefusal, 
+/**
+ * How many bytes the call was, as written.
+ */
+bytes: number, 
+/**
+ * For an unreadable call: the byte where its JSON stopped making sense, if known.
+ * Numbers only, so the model can be told where without the call being sent back.
+ */
+stopped_at: number | null, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "web_search_ran" } | { "type": "search_suggestions", html: string, } | { "type": "provider_state", } | { "type": "done", finish_reason: FinishReason, usage: Usage, };
