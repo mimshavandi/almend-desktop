@@ -23,6 +23,61 @@ enum Where {
 #[derive(Debug, Default)]
 pub struct MistralCalls {
     at: Where,
+    /// How far into the arguments' JSON object the text has got.
+    args: Object,
+}
+
+/// A scan of the arguments for where their top-level object closes. Only an object that starts
+/// the arguments is followed; any other arguments stay open until the next call or the end of the
+/// turn, as the tag parser's JSON check then decides.
+#[derive(Debug, Default)]
+struct Object {
+    /// Seen the opening `{`, and so how deep in braces and arrays the text is.
+    depth: u32,
+    opened: bool,
+    /// The first non-blank character wasn't `{`: not followed.
+    other: bool,
+    in_string: bool,
+    escaped: bool,
+}
+
+impl Object {
+    /// The byte offset after the brace that closes the object, if `s` holds it.
+    fn closes_in(&mut self, s: &str) -> Option<usize> {
+        for (i, c) in s.char_indices() {
+            if self.other {
+                return None;
+            }
+            if !self.opened && !c.is_whitespace() && c != '{' {
+                self.other = true;
+                return None;
+            }
+            if self.in_string {
+                match (self.escaped, c) {
+                    (true, _) => self.escaped = false,
+                    (false, '\\') => self.escaped = true,
+                    (false, '"') => self.in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => self.in_string = true,
+                '{' | '[' => {
+                    self.opened = true;
+                    self.depth += 1;
+                }
+                '}' | ']' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.opened && self.depth == 0 {
+                        return Some(i + c.len_utf8());
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 impl MistralCalls {
@@ -39,6 +94,7 @@ impl MistralCalls {
     pub fn args(&mut self) -> &'static str {
         if self.at == Where::Name {
             self.at = Where::Args;
+            self.args = Object::default();
             "\",\"arguments\":"
         } else {
             ""
@@ -46,8 +102,20 @@ impl MistralCalls {
     }
 
     /// Text the model wrote. In a call's name it is escaped for the JSON string it lands in,
-    /// so a name can't close the string and write fields of its own; elsewhere it is unchanged.
-    pub fn text(&self, s: &str) -> String {
+    /// so a name can't close the string and write fields of its own. In the arguments the call
+    /// ends at the brace that closes their object, and what follows it is ordinary text: Mistral
+    /// 4 sometimes writes a stray `</art` after a call before its end-of-turn token, which would
+    /// otherwise land inside the arguments and make them unreadable. Elsewhere it is unchanged.
+    pub fn text(&mut self, s: &str) -> String {
+        if self.at == Where::Args {
+            return match self.args.closes_in(s) {
+                Some(end) => {
+                    self.at = Where::Between;
+                    format!("{}}}</tool_call>{}", &s[..end], &s[end..])
+                }
+                None => s.into(),
+            };
+        }
         if self.at == Where::Name {
             s.chars()
                 .flat_map(|c| match c {
@@ -68,9 +136,9 @@ impl MistralCalls {
     /// token, `text()` (its decoded text, if any) escaped as the state needs. This is the
     /// worker's dispatch, so tests can drive it with plain ids.
     ///
-    /// The arguments are not checked here: a stray `[ARGS]` (ignored outside a name) and text
-    /// after the arguments' closing brace stay in the arguments, where the tag parser's JSON
-    /// check refuses the call if they make it invalid.
+    /// The arguments are not checked here beyond where their object closes: a stray `[ARGS]`
+    /// (ignored outside a name) stays in the arguments, where the tag parser's JSON check
+    /// refuses the call if it makes them invalid.
     pub fn token<T: PartialEq>(
         &mut self,
         (calls, args): (&T, &T),
@@ -234,6 +302,69 @@ mod tests {
         assert!(calls(&run(&[Err(1), Ok("get_weather")])).is_empty());
         assert!(calls(&run(&[Err(1), Ok("get_wea")])).is_empty());
         assert!(calls(&run(&[Err(1), Ok("get_weather"), Err(2)])).is_empty());
+    }
+
+    /// What Mistral Small 4 wrote for `artifact_create` (the arguments of a to-do page, 7 KB, with
+    /// escaped quotes and line breaks, braces and `${}` inside strings), then `\n</art` before its
+    /// end-of-turn token. The stray text used to land inside the arguments (#1904).
+    const LONG_CALL: &str = include_str!("../tests/fixtures/mistral4-artifact-create-args.txt");
+
+    #[test]
+    fn a_stray_closing_tag_after_long_arguments_is_not_part_of_them() {
+        let ev = run(&[Err(1), Ok("artifact_create"), Err(2), Ok(LONG_CALL)]);
+        let c = calls(&ev);
+        assert_eq!(c.len(), 1, "{ev:?}");
+        assert_eq!(c[0].0, "artifact_create");
+        assert_eq!(c[0].1["type"], "react");
+        assert_eq!(c[0].1["capabilities"], serde_json::json!(["storage"]));
+        assert!(c[0].1["content"].as_str().unwrap().contains("clearDone"));
+        // Nothing is lost: the stray text is shown as text after the call.
+        let shown: String = ev
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.trim(), "</art");
+    }
+
+    #[test]
+    fn the_arguments_are_read_however_the_text_is_split() {
+        // The same text a token at a time, and cut at every byte of the closing brace's line.
+        let one_by_one: Vec<String> = LONG_CALL.chars().map(String::from).collect();
+        let mut tokens = vec![Err(1), Ok("artifact_create"), Err(2)];
+        tokens.extend(one_by_one.iter().map(|s| Ok(s.as_str())));
+        let c = calls(&run(&tokens));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].1["type"], "react");
+    }
+
+    #[test]
+    fn text_after_the_arguments_does_not_run_into_the_next_call() {
+        let ev = run(&[
+            Err(1),
+            Ok("a"),
+            Err(2),
+            Ok("{\"x\": [1, {\"y\": \"}\\\"\"}]}"),
+            Ok("\n</a"),
+            Err(1),
+            Ok("b"),
+            Err(2),
+            Ok("{}"),
+        ]);
+        let c = calls(&ev);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].1, serde_json::json!({"x": [1, {"y": "}\""}]}));
+        assert_eq!(c[1].0, "b");
+    }
+
+    #[test]
+    fn arguments_that_are_not_an_object_are_left_to_the_json_check() {
+        // Not followed: a call with text after a non-object stays unreadable, as before.
+        assert!(calls(&run(&[Err(1), Ok("a"), Err(2), Ok("[1] x")])).is_empty());
+        // A call cut off inside its object runs nothing.
+        assert!(calls(&run(&[Err(1), Ok("a"), Err(2), Ok("{\"x\": {\"y\": 1}")])).is_empty());
     }
 
     #[test]
