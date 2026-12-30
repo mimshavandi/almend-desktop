@@ -129,7 +129,8 @@ pub const ARTIFACT_LIBRARIES: [&str; 14] = [
 const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
     next to the chat (web page, React component, SVG, Mermaid diagram, Markdown document or code \
     file). Use it only when the person asks you to make something to keep or use: a page, an app, a \
-    document, a drawing (\"can you make me a timer?\" is that request). A question gets an \
+    document, a drawing (\"can you make me a timer?\" is that request). So is asking you to \
+    write, draft or jot down a note, letter, report or plan to keep or send. A question gets an \
     answer in text, and no artifact: \"can you build small apps?\" or \"what can you make?\" asks \
     what you can do, so say yes and offer; \"what is...\", \"how do I...\" and \"give me a list \
     of...\" are answered in the reply, unless the person asks for it as a document. \
@@ -1201,6 +1202,7 @@ mod tests {
         assert!(d.contains("A question gets an answer in text"));
         assert!(d.contains("can you build small apps?"));
         assert!(d.contains("give me a list"));
+        assert!(d.contains("write, draft or jot down a note, letter, report or plan"));
     }
 
     #[test]
