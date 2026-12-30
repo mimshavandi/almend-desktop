@@ -2314,9 +2314,14 @@ fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}-{nanos}", std::process::id()));
-    let mut made = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+    let made = {
+        let mut b = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let made = std::fs::DirBuilder::new();
     // `create` (not `create_dir_all`) fails if the path exists, so a folder planted there is not used.
     made.create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
