@@ -610,4 +610,45 @@ mod tests {
         );
         assert_eq!(without_generation_tags("{%"), "{%");
     }
+
+    #[test]
+    fn a_tag_that_is_not_generation_is_still_refused() {
+        for src in [
+            "{% foo %}x{% endfoo %}",
+            "{% generations %}x{% endgenerations %}",
+            "{% generation x %}x{% endgeneration %}",
+            "{% endgeneration extra %}",
+        ] {
+            let r = ChatTemplate::new(src, "", "");
+            assert!(matches!(r, Err(TemplateError::Syntax(_))), "{src}: {r:?}");
+        }
+    }
+
+    /// Muse Glimmer 1.5's chat template, `chat_template.jinja` in
+    /// `meta-models/Muse-Glimmer-1.5-30B` at 4bc2b4050e6e (Apache-2.0); the GGUF's copy is
+    /// byte-identical (SHA-256 `ea996e9c…`). It marks the assistant text with
+    /// `{%- generation %}` tags.
+    const MUSE: &str = include_str!("../../tests/fixtures/muse-glimmer-1.5-chat-template.jinja");
+
+    #[test]
+    fn the_muse_template_renders_and_the_generation_tags_leave_nothing() {
+        let turns = [
+            turn("system", "Be brief."),
+            turn("user", "Hi"),
+            turn("assistant", "Hello."),
+            turn("user", "Again"),
+        ];
+        let t = ChatTemplate::new(MUSE, "<|begin_of_text|>", "<|end_of_text|>").unwrap();
+        let out = t.render(&turns).unwrap();
+        // The assistant's earlier message is written as the template says, with the tags
+        // gone and its text intact; the prompt ends where the model writes.
+        assert!(
+            out.contains("<|start|>assistant to=user<|message|>Hello.<|eot|>"),
+            "{out}"
+        );
+        assert!(!out.contains("generation"), "{out}");
+        assert!(out.starts_with("<|begin_of_text|><|start|>system<|message|>"));
+        assert!(out.contains("<|start|>user<|message|>Again<|eot|>"));
+        assert!(out.ends_with("<|start|>assistant"), "{out}");
+    }
 }
