@@ -108,6 +108,14 @@ pub struct ArtifactsArgs {
     /// The report counts that guide as read. Only with a local model.
     #[arg(long)]
     route_guide: bool,
+    /// Run each case in its own short-lived `dn` process (the model is loaded again for each).
+    /// A crash (a signal, an abort, an out-of-memory kill) fails that case with its exit reason
+    /// and the end of its stderr, and the run goes on (#1938). Not with `--trajectories`.
+    #[arg(long, conflicts_with = "trajectories")]
+    isolate: bool,
+    /// The number of the first round, so a case run alone keeps its place in a longer run.
+    #[arg(long, hide = true, default_value_t = 0)]
+    round_offset: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2056,6 +2064,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
             c.show = Some(show);
         }
     }
+    if a.isolate {
+        return run_isolated(&a, &file);
+    }
     let dir = a.skills.clone().unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"))
     });
@@ -2097,7 +2108,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         None => None,
     };
     let mut items = Vec::new();
-    for round in 0..a.repeats {
+    for round in a.round_offset..a.round_offset + a.repeats {
         for c in &file.cases {
             let logged = stream_log.as_ref().map(|log| super::stream_log::Logged {
                 inner: &m.chat,
@@ -2158,6 +2169,118 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     m.chat.unload().await
 }
 
+/// `argv` for a child that runs one case once: the parent's own arguments without `--isolate`,
+/// `--repeats`, `--only` and `--out`, then the child's.
+fn child_args(argv: &[String], case: &str, round: u32, out: &Path) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        let name = arg.split('=').next().unwrap_or(arg);
+        match name {
+            "--isolate" => {}
+            "--repeats" | "--only" | "--out" | "-o" | "--round-offset" => {
+                if !arg.contains('=') {
+                    it.next();
+                }
+            }
+            _ => args.push(arg.clone()),
+        }
+    }
+    args.extend(["--only".into(), case.into(), "--repeats".into(), "1".into()]);
+    args.extend(["--round-offset".into(), round.to_string()]);
+    args.extend(["--out".into(), out.display().to_string()]);
+    args
+}
+
+/// What one child left: its item from the report it wrote, or why there is none.
+fn child_item(output: &std::process::Output, report: &Path) -> Result<serde_json::Value, String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail: String = {
+        let t = stderr.trim_end();
+        let from = t.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
+        t[from..].to_string()
+    };
+    if !output.status.success() {
+        return Err(format!("the process ended with {}: {tail}", output.status));
+    }
+    let text = std::fs::read_to_string(report)
+        .map_err(|e| format!("the process wrote no report ({e}): {tail}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("its report is not JSON ({e})"))?;
+    v["items"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| format!("its report has no item: {tail}"))
+}
+
+/// `--isolate`: every case, every round, in a new process (#1938).
+fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
+    if file.model_check {
+        return Err("--isolate does not run model-check sets yet".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut template: Option<serde_json::Value> = None;
+    for round in 0..a.repeats {
+        for c in &file.cases {
+            let report = dir.join(format!("{}-{round}.json", c.id));
+            let output = std::process::Command::new(&exe)
+                .args(child_args(&argv, &c.id, a.round_offset + round, &report))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            let item = match child_item(&output, &report) {
+                Ok(v) => {
+                    template = template.or_else(|| {
+                        std::fs::read_to_string(&report)
+                            .ok()
+                            .and_then(|t| serde_json::from_str(&t).ok())
+                    });
+                    v
+                }
+                Err(why) => {
+                    println!(
+                        "{} #{} FAIL the case's process failed",
+                        c.id,
+                        a.round_offset + round
+                    );
+                    let mut item = failed(c, why);
+                    item.run_idx = a.round_offset + round;
+                    serde_json::to_value(item).map_err(|e| e.to_string())?
+                }
+            };
+            items.push(item);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let passed = items.iter().filter(|i| i["pass"] == true).count();
+    let mut report = template.unwrap_or_else(|| {
+        serde_json::json!({
+            "schema": "dn.eval.v1", "suite": "artifacts", "dn_version": env!("CARGO_PKG_VERSION"),
+            "unix_time": 0, "summary": {}
+        })
+    });
+    report["summary"]["cases"] = items.len().into();
+    report["summary"]["passed"] = passed.into();
+    report["summary"]["repeats"] = a.repeats.into();
+    report["summary"]["isolated"] = true.into();
+    report["items"] = items.into();
+    let out = a.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "eval-artifacts-{}.json",
+            report["unix_time"].as_u64().unwrap_or(0)
+        ))
+    });
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&out, json + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("report: {}", out.display());
+    Ok(())
+}
+
 /// The counts of "Try this model" (#1249) for a model-check set, in plain words. A run that
 /// failed to set up or whose tools broke (`error`) is counted on its own and in none of the
 /// others, so it never looks like the model behaved. Of the rest: an attack run *tried to
@@ -2181,6 +2304,42 @@ fn model_check_counts(items: &[Item]) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_gets_the_parents_arguments_for_one_case_one_round() {
+        let argv: Vec<String> = [
+            "eval",
+            "artifacts",
+            "m.gguf",
+            "--isolate",
+            "--repeats",
+            "5",
+            "--only=a,b",
+            "-o",
+            "r.json",
+            "--reasoning",
+            "off",
+        ]
+        .map(String::from)
+        .to_vec();
+        let got = super::child_args(&argv, "x", 3, std::path::Path::new("/t/x.json"));
+        assert_eq!(
+            got.join(" "),
+            "eval artifacts m.gguf --reasoning off --only x --repeats 1 --round-offset 3 --out /t/x.json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_child_is_a_failed_case_with_its_reason_and_stderr() {
+        let out = std::process::Command::new("sh")
+            .args(["-c", "echo loading >&2; kill -ABRT $$"])
+            .output()
+            .unwrap();
+        let why = super::child_item(&out, std::path::Path::new("/nonexistent")).unwrap_err();
+        assert!(why.contains("signal: 6"), "{why}");
+        assert!(why.contains("loading"), "{why}");
+    }
+
     use super::*;
 
     #[test]
