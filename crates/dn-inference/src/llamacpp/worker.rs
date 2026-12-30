@@ -18,6 +18,7 @@ use super::slots::{self, SlotCache, Source};
 use super::{BenchRun, Loaded, context, piece, request_tokens, sampler, send, utf8::Utf8Buf};
 use crate::harmony::{HarmonyParser, Piece};
 use crate::mistral_calls::MistralCalls;
+use crate::muse_messages::MuseMessages;
 use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
@@ -358,6 +359,7 @@ impl<'m> Worker<'m> {
             mistral: l
                 .mistral_calls
                 .map(|(calls, args)| (calls, args, MistralCalls::default())),
+            muse: l.muse.map(|ids| (ids, MuseMessages::new())),
             utf8: Utf8Buf::default(),
             generated: 0,
             reasoning: 0,
@@ -602,6 +604,9 @@ struct Emitter<'a, 'v> {
     parser: Reader,
     /// A Mistral 4 model's `[TOOL_CALLS]` and `[ARGS]` ids and the rewrite into `<tool_call>`.
     mistral: Option<(LlamaToken, LlamaToken, MistralCalls)>,
+    /// A Muse model's four message-marker ids and the rewrite of its messages into `<think>`
+    /// and `<tool_call>`.
+    muse: Option<([LlamaToken; 4], MuseMessages)>,
     utf8: Utf8Buf,
     generated: usize,
     /// Of `generated`, the tokens written while the model was reasoning.
@@ -683,6 +688,9 @@ impl Emitter<'_, '_> {
                 Flow::Go
             };
         }
+        if self.muse.is_some() {
+            return self.muse_token(token);
+        }
         if self.vocab.is_eog(token) {
             return Flow::Stop(FinishReason::Stop);
         }
@@ -720,9 +728,49 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// One token of a Muse model: a message marker is structure (by id), anything else is text.
+    /// `<|eot|>` ends the turn; `<|eom|>` only the message.
+    fn muse_token(&mut self, token: LlamaToken) -> Flow {
+        let Some((ids, m)) = self.muse.as_mut() else {
+            return Flow::Go;
+        };
+        let is_marker = ids.contains(&token);
+        if !is_marker && self.vocab.is_eog(token) {
+            return Flow::Stop(FinishReason::Stop);
+        }
+        self.generated += 1;
+        let (utf8, vocab) = (&mut self.utf8, self.vocab);
+        let [a, b, c, d] = &*ids;
+        let text = m.token([a, b, c, d], &token, || utf8.push(&piece(vocab, token)));
+        let stopped = m.stopped();
+        if let Some(s) = text {
+            for ev in self.parser.text(&s) {
+                if !send(self.tx, ev) {
+                    return Flow::Closed;
+                }
+            }
+            if self.parser.refused().is_some() {
+                return Flow::Stop(FinishReason::Stop);
+            }
+        }
+        if stopped || (is_marker && self.vocab.is_eog(token)) {
+            return Flow::Stop(FinishReason::Stop);
+        }
+        self.reasoning += usize::from(self.parser.reasoning());
+        if self.generated >= self.max_new {
+            Flow::Stop(FinishReason::Length)
+        } else {
+            Flow::Go
+        }
+    }
+
     /// Sends what's left in the buffers. `false` if the stream was dropped.
     fn finish(&mut self) -> bool {
         let mut tail = self.utf8.finish();
+        if let Some((_, m)) = self.muse.as_mut() {
+            tail = m.text(&tail);
+            tail.push_str(&m.finish());
+        }
         if let Some((_, _, m)) = self.mistral.as_mut() {
             tail.push_str(&m.finish());
         }
