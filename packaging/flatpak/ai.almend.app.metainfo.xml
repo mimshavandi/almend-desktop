@@ -101,7 +101,9 @@
         <p>Changes in this version:</p>
         <ul>
           <li>Japanese</li>
+          <li>Japanese on Linux</li>
           <li>Release builds</li>
+          <li>Mistral 4 models</li>
           <li>Windows: the artifact view stays in its place</li>
         </ul>
       </description>
