@@ -947,7 +947,7 @@ fn target_path_ok(p: &str) -> bool {
 const APPROVED_GIT: [(&str, &str, &str); 1] = [(
     "llama-cpp-2",
     "https://github.com/dialai-ca/llama-cpp-rs",
-    "8057364c9055b371cd81a5a37d4b3c1cf5e7df7b",
+    "81b2356b2c1b60bb38ec0259caa3c6c215f54454",
 )];
 
 fn git_dep_approved(name: &str, spec: &toml::Value) -> bool {

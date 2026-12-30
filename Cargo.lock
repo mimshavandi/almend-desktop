@@ -2387,7 +2387,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4019,7 +4019,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "llama-cpp-2"
 version = "0.1.162"
-source = "git+https://github.com/dialai-ca/llama-cpp-rs?rev=8057364c9055b371cd81a5a37d4b3c1cf5e7df7b#8057364c9055b371cd81a5a37d4b3c1cf5e7df7b"
+source = "git+https://github.com/dialai-ca/llama-cpp-rs?rev=81b2356b2c1b60bb38ec0259caa3c6c215f54454#81b2356b2c1b60bb38ec0259caa3c6c215f54454"
 dependencies = [
  "enumflags2",
  "llama-cpp-sys-2",
@@ -4031,7 +4031,7 @@ dependencies = [
 [[package]]
 name = "llama-cpp-sys-2"
 version = "0.1.162"
-source = "git+https://github.com/dialai-ca/llama-cpp-rs?rev=8057364c9055b371cd81a5a37d4b3c1cf5e7df7b#8057364c9055b371cd81a5a37d4b3c1cf5e7df7b"
+source = "git+https://github.com/dialai-ca/llama-cpp-rs?rev=81b2356b2c1b60bb38ec0259caa3c6c215f54454#81b2356b2c1b60bb38ec0259caa3c6c215f54454"
 dependencies = [
  "cc",
  "cmake",
@@ -5287,7 +5287,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5643,7 +5643,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5701,7 +5701,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7016,7 +7016,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8186,7 +8186,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

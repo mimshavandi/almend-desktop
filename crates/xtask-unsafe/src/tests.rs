@@ -699,7 +699,7 @@ fn the_third_reviews_findings() {
     };
     let (url, rev) = (
         "https://github.com/dialai-ca/llama-cpp-rs",
-        "8057364c9055b371cd81a5a37d4b3c1cf5e7df7b",
+        "81b2356b2c1b60bb38ec0259caa3c6c215f54454",
     );
     let r = ws(&format!(
         "llama-cpp-2 = {{ version = \"0.1.162\", git = \"{url}\", rev = \"{rev}\" }}"
