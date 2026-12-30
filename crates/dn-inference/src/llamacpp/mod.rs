@@ -154,6 +154,10 @@ struct Loaded {
     /// recognised by its id, which only the model sampling that very token can produce; text it
     /// writes as ordinary tokens never has these ids.
     harmony_markers: Vec<(LlamaToken, &'static str)>,
+    /// For a model that writes `[TOOL_CALLS]name[ARGS]{json}` (Mistral 4): the two control
+    /// tokens' ids. Recognised by id only, so text the model writes as ordinary tokens never
+    /// starts a call (#1904).
+    mistral_calls: Option<(LlamaToken, LlamaToken)>,
     /// Every spelling of a control or user-defined token, for tokenizing content (see
     /// [`tokenize_content`]).
     special_spellings: SpecialSpellings,
@@ -585,6 +589,13 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
     } else {
         vec![]
     };
+    let mistral_calls = if source.as_deref().is_some_and(|t| {
+        t.contains(crate::mistral_calls::CALLS) && t.contains(crate::mistral_calls::ARGS)
+    }) {
+        mistral_call_ids(&vocab)
+    } else {
+        None
+    };
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
         None => Err(InferenceError::NoChatTemplate),
@@ -624,6 +635,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         thinks,
         harmony,
         harmony_markers,
+        mistral_calls,
         special_spellings,
         prefix_reuse,
         swa_window,
@@ -652,6 +664,21 @@ fn harmony_marker_ids(
             ))),
         })
         .collect()
+}
+
+/// The ids of `[TOOL_CALLS]` and `[ARGS]` when each is one control token of the vocabulary;
+/// `None` otherwise (the template mentions them, but the model can't write them as markers).
+fn mistral_call_ids(
+    vocab: &llama_cpp_2::vocab::LlamaVocab<'_>,
+) -> Option<(LlamaToken, LlamaToken)> {
+    let one = |m: &str| match vocab.tokenize(m.as_bytes(), false, true)[..] {
+        [t] if vocab.is_control(t) => Some(t),
+        _ => None,
+    };
+    Some((
+        one(crate::mistral_calls::CALLS)?,
+        one(crate::mistral_calls::ARGS)?,
+    ))
 }
 
 /// The request's adapter must be one loaded with this model, at a strength in range.
@@ -856,8 +883,8 @@ fn sidecar_template(path: &std::path::Path) -> Result<Option<String>> {
 }
 
 /// Renders `turns` (as placeholders, see [`prompt::masked`]) and returns the turns that were
-/// rendered. A template that refuses the system role ("roles must alternate", as Mistral 7B
-/// Instruct v0.3's does) gets the system text put into the first user turn instead. Any other
+/// rendered. A template that refuses the chat ("roles must alternate", as Mistral's do) gets the
+/// system text put into the first user turn and each run of one role joined into one turn instead. Any other
 /// failure, or a chat with no user turn to put it in, is an error; the system text is never
 /// dropped.
 fn render_chat(l: &Loaded, turns: &[Turn]) -> Result<(String, Vec<Turn>)> {
@@ -871,11 +898,7 @@ fn render_chat(l: &Loaded, turns: &[Turn]) -> Result<(String, Vec<Turn>)> {
 fn render_with(t: &jinja::ChatTemplate, turns: &[Turn]) -> Result<(String, Vec<Turn>)> {
     let refused = match t.render(&prompt::masked(turns)) {
         Ok(s) => return Ok((s, turns.to_vec())),
-        Err(jinja::TemplateError::Raised(why))
-            if turns.first().is_some_and(|t| t.role == "system") =>
-        {
-            why
-        }
+        Err(jinja::TemplateError::Raised(why)) => why,
         Err(e) => return Err(InferenceError::ChatTemplate(e.to_string())),
     };
     let not_accepted = |why: &str| {
@@ -883,7 +906,7 @@ fn render_with(t: &jinja::ChatTemplate, turns: &[Turn]) -> Result<(String, Vec<T
             "the model's chat template doesn't accept this chat: {why}"
         ))
     };
-    let merged = prompt::merge_system(turns).ok_or_else(|| not_accepted(&refused))?;
+    let merged = prompt::retry_turns(turns).ok_or_else(|| not_accepted(&refused))?;
     let s = t
         .render(&prompt::masked(&merged))
         .map_err(|e| not_accepted(&e.to_string()))?;
@@ -1826,6 +1849,33 @@ mod tests {
         // No system turn: nothing to merge, rendered as given.
         let (_, used) = render_with(&t, &turns[1..]).unwrap();
         assert_eq!(used, turns[1..]);
+    }
+
+    /// A template like Mistral 4's: roles must alternate user and assistant.
+    const ALTERNATES: &str = "{%- for m in messages -%}\
+        {%- if (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('roles must alternate') }}{%- endif -%}\
+        [{{ m.role }}]{{ m.content }}\
+        {%- endfor -%}";
+
+    #[test]
+    fn a_template_that_wants_alternating_roles_gets_runs_of_one_role_joined() {
+        let t = jinja::ChatTemplate::new(ALTERNATES, "", "").unwrap();
+        let turn = |role, c: &str| Turn {
+            role,
+            content: c.into(),
+        };
+        let turns = vec![turn("user", "A"), turn("user", "B"), turn("assistant", "C")];
+        let (rendered, used) = render_with(&t, &turns).unwrap();
+        assert_eq!(used.len(), 2);
+        assert_eq!(used[0].content, "A\n\nB");
+        assert!(prompt::split_rendered(&rendered, &used).is_some());
+        // Already alternating: rendered as given.
+        let ok = vec![turn("user", "A"), turn("assistant", "C")];
+        assert_eq!(render_with(&t, &ok).unwrap().1, ok);
+        // An assistant first can't be fixed by joining: a clear error.
+        let bad = vec![turn("assistant", "C"), turn("user", "A")];
+        let e = render_with(&t, &bad).unwrap_err().to_string();
+        assert!(e.contains("doesn't accept this chat"), "{e}");
     }
 
     /// A template that accepts a system role is rendered as given: no merge.

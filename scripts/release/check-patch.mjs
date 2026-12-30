@@ -28,7 +28,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-export const MEMBER_TOML = /^(Cargo\.toml|crates\/[A-Za-z0-9_-]+\/Cargo\.toml|apps\/(cli|desktop)\/Cargo\.toml)$/;
+// The members of the root Cargo.toml: crates/*, commercial/crates/*, apps/cli and apps/desktop.
+export const MEMBER_TOML = /^(Cargo\.toml|(commercial\/)?crates\/[A-Za-z0-9_-]+\/Cargo\.toml|apps\/(cli|desktop)\/Cargo\.toml)$/;
 const FREE_TEXT = new Set(["CHANGELOG.md", "packaging/flatpak/ai.almend.app.metainfo.xml"]);
 
 /**
