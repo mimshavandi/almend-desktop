@@ -166,9 +166,11 @@ pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, S
         chats.push(turns);
         chats.push(with_system);
     }
-    // Unusual orders a real chat can have: an assistant first, two user turns in a row
-    // (merged tool results), a system message alone.
-    chats.push(vec!["assistant", "user"]);
+    // Unusual orders a real chat can have: two user turns in a row (merged tool results), a
+    // system message alone. Not an assistant turn first: every path that builds a chat starts
+    // it with the person's turn (compaction cuts at a user turn and keeps the summary in the
+    // system message; stored chats, resumed chats and the artifact bridge start with a user
+    // turn), so a template that wants alternation is not faulted for refusing one.
     chats.push(vec!["user", "user", "assistant", "user"]);
     chats.push(vec!["system"]);
     let mut out = Vec::new();
@@ -399,7 +401,7 @@ mod tests {
             "<|begin|>",
             "<|end|>",
         );
-        assert_eq!(p.len(), 46);
+        assert_eq!(p.len(), 44);
         let p: Vec<String> = p.into_iter().map(Result::unwrap).collect();
         assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
         // The model's BOS and the runtime's placeholders, as at chat time.
@@ -432,12 +434,11 @@ mod tests {
     #[test]
     fn probes_use_the_merged_turns_for_a_template_that_wants_alternation() {
         let src = "{%- for m in messages -%}\
-            {%- if (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('alternate') }}{%- endif -%}\
+            {%- if m.role != 'system' and (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('alternate') }}{%- endif -%}\
             {{ m.role }}{%- endfor -%}";
         let probes = render_probes(src, "", "");
-        // Only the chats no merge can fix (an assistant turn first) still fail.
-        let failed = probes.iter().filter(|p| p.is_err()).count();
-        assert_eq!(failed, 2 * 2, "{probes:?}");
+        // The chats with two user turns in a row render, joined.
+        assert!(probes.iter().all(Result::is_ok), "{probes:?}");
     }
 
     #[test]
