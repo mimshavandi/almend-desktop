@@ -233,17 +233,17 @@ Mistral Small 4 (119B parameters, about 6B used per token) was run at two precis
 | Turns that ended on a tool call that could not be read | 10 of 14 | 3 of 14 |
 | Cases passed | 2 of 14 | 5 of 14 |
 
-One run per case is noisy, and Q8_0 does not remove the failures (the call retry of #1935 still matters; some Q8_0 runs fail a content check instead). But the weights are the only difference, and the settings were checked first: same context, an unquantised (f16) KV cache, no stop strings, and a lower temperature did not help. Long documents are where Q4_K_M fails most. Q8_0 does not fit Huge's budget (§6), so the better file has no cell.
+The evidence compares two files, Q4_K_M and Q8_0, neither of them the IQ4_XS file Huge's gate runs on (§6), so it says nothing about IQ4_XS. One run per case is noisy, and Q8_0 does not remove the failures (the call retry of #1935 still matters; some Q8_0 runs fail a content check instead). But the weights are the only difference, and the settings were checked first: same context, an unquantised (f16) KV cache, no stop strings, and a lower temperature did not help. Long documents are where Q4_K_M fails most. Q8_0 does not fit Huge's budget (§6), so the better file has no cell.
 
 ### A2.2 Decision
 
 - **A fifth size, "Giant", for 256 GB and up.** Huge becomes 96 GB up to (not including) 256 GB. Nothing else in §6 changes: a cell holds one default model, a model that fails the gate leaves its cell empty, and a size's file budget is the app's own fit rule applied to the smallest computer of the band.
-- **Mistral Small 4 appears in both.** Huge keeps the Q4_K_M (or IQ4_XS, see §6) entry; Giant's recommended Mistral entry is Q8_0. Both are pinned by revision and SHA-256 (§3) and both pass the gate (§1) on a computer of their band before they are listed. A computer of the Giant size is offered Q8_0 first and Q4_K_M as the smaller choice.
+- **Mistral Small 4 appears in both.** Huge keeps the entry of §6 (IQ4_XS, because Q4_K_M, 68.7 GiB, is over Huge's file budget of about 64 GiB); Giant's recommended Mistral entry is Q8_0. Both are pinned by revision and SHA-256 (§3) and both pass the gate (§1) on a computer of their band before they are listed. A computer of the Giant size is offered Q8_0. Q4_K_M is the smaller choice only on 192 GB-class computers, which are in Huge but have room for it (budget 144 GiB, Ready up to about 115 GiB of need).
 - **A model-card note** on both entries: long documents are more reliable at Q8_0 than at Q4_K_M, measured as above.
 
 ### A2.3 The arithmetic: why 256 GB
 
-The fit rule (`dn fit`, `crates/dn-models/src/fit.rs`): on unified memory above 36 GiB the GPU budget is `B = RAM × 3/4` (or the Metal working-set limit when llama.cpp reports it, which is higher on the machine tested); `r = need / B`; a model shows **Ready** at `r ≤ 0.80` and **Caution** at `r ≤ 0.95`.
+The fit rule (`dn fit`, `crates/dn-models/src/fit.rs`): on unified memory above 36 GiB the GPU budget is `B = RAM × 3/4` (or the Metal working-set limit when llama.cpp reports it); `r = need / B`; a model shows **Ready** at `r ≤ 0.80` and **Caution** at `r ≤ 0.95`.
 
 - Weights `W`: the four Q8_0 shards are 7,875,616 + 49,907,902,432 + 49,897,984,704 + 26,659,236,320 = 126,472,999,072 bytes = **117.79 GiB**.
 - KV cache: the model stores 20,736 elements per token across its layers, 41,472 bytes per token at f16: **0.63 GiB at 16,384 tokens** (the context of the runs above), **1.27 GiB at 32,768**.
@@ -256,7 +256,7 @@ The fit rule (`dn fit`, `crates/dn-models/src/fit.rs`): on unified memory above 
 | 256 GiB | 192 GiB | 0.63 | **Ready** |
 | 512 GiB | 384 GiB | 0.32 | Ready |
 
-`Ready` needs `B ≥ 121.0 / 0.80 = 151` GiB, so RAM of at least 202 GiB: the next size sold above 192 GB is 256 GB. A 192 GB computer runs it ("fits; little room for other apps") but the app would show Caution, and §6 says a cell's model shows Ready on the smallest computer of its band. So Giant starts at **256 GB**, with a file budget of about **150 GiB** (256 × 3/4 × 0.80 = 153.6 GiB, rounded down). A 192 GB computer is in Huge and keeps the Q4_K_M entry; it may still add the Q8_0 file by hand (Caution) once the add-a-model path of Amendment 1 allows it.
+`Ready` needs `B ≥ 121.0 / 0.80 = 151` GiB, so RAM of at least 202 GiB: the next size sold above 192 GB is 256 GB. A 192 GB computer runs it ("fits; little room for other apps") but the app would show Caution, and §6 says a cell's model shows Ready on the smallest computer of its band. So Giant starts at **256 GB**, with a file budget of about **150 GiB** (256 × 3/4 × 0.80 = 153.6 GiB, rounded down). A 192 GB computer is in Huge and keeps Huge's entry (IQ4_XS, §6; Q4_K_M also fits it); it may still add the Q8_0 file by hand (Caution) once the add-a-model path of Amendment 1 allows it.
 
 The same budget makes Qwen3 235B-A22B at Q4_K_M (about 142 GB, 132 GiB) a Giant model; §6 already said it needs a 256 GB computer. Its gate run belongs to the Giant size and is not part of this amendment.
 
