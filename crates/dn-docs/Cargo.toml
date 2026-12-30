@@ -32,7 +32,7 @@ rustix = { version = "1.1", features = ["process", "stdio"] }
 # On Windows the helper runs in a job object with a hard memory limit (dn-sandbox's approved
 # job, #1199).
 [target.'cfg(windows)'.dependencies]
-dn-sandbox = { path = "../dn-sandbox", version = "0.2.0", optional = true }
+dn-sandbox = { path = "../dn-sandbox", version = "0.2.1", optional = true }
 
 # `client`: the app's side, which runs the helper. The helper binary is built without it
 # (`scripts/package/stage-docs.mjs`), so it links none of them.
@@ -41,7 +41,7 @@ default = ["client"]
 client = ["dep:aws-lc-rs", "dep:dn-sandbox", "dep:sysinfo"]
 
 [dev-dependencies]
-dn-sandbox = { path = "../dn-sandbox", version = "0.2.0" }
+dn-sandbox = { path = "../dn-sandbox", version = "0.2.1" }
 
 [[bin]]
 name = "almend-docs"

@@ -24,7 +24,7 @@ describe("Japanese font", () => {
   });
 
   it("is applied to Japanese text and nothing else", () => {
-    expect(baseCss).toMatch(/:lang\(ja\)\s*\{\s*font-family:\s*var\(--dn-font-sans-ja\);\s*\}/);
+    expect(baseCss).toMatch(/:lang\(ja\):not\(code, pre, kbd\)\s*\{\s*font-family:\s*var\(--dn-font-sans-ja\);\s*\}/);
     expect(tokens.font["sans"]).not.toMatch(/CJK/);
   });
 

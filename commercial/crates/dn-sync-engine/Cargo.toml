@@ -27,8 +27,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 # The free iPhone core, for its tests that pair against a Node.
-dn-mobile = { path = "../../../crates/dn-mobile", version = "0.2.0" }
-dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client", "server"] }
+dn-mobile = { path = "../../../crates/dn-mobile", version = "0.2.1" }
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.1", features = ["client", "server"] }
 dn-store.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "net", "time"] }
 

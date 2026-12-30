@@ -96,6 +96,22 @@
 
   <!-- One entry per release, newest first, from CHANGELOG.md (docs/releasing.md). -->
   <releases>
+    <release version="0.2.1" type="stable" date="2026-12-30">
+      <description>
+        <p>Changes in this version:</p>
+        <ul>
+          <li>Japanese</li>
+          <li>Japanese on Linux</li>
+          <li>Release builds</li>
+          <li>Mistral 4 models</li>
+          <li>Replies after an artifact</li>
+          <li>Checklists</li>
+          <li>Qwen3 235B</li>
+          <li>Windows: the artifact view stays in its place</li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
+    </release>
     <release version="0.2.0" type="stable" date="2026-12-29">
       <description>
         <p>The first release under the name Almend. It adds:</p>

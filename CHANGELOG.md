@@ -6,6 +6,8 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
 Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
 
 ### Added
@@ -16,7 +18,11 @@ Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS releas
 ### Fixed
 
 - **Release builds:** the macOS release build checks the self-update signature with the right key and finds the self-updater in the app, so 0.2.1 can be published with signed updates ([#1860](https://github.com/mimshavandi/almend-desktop/pull/1860), [#1864](https://github.com/mimshavandi/almend-desktop/pull/1864)).
-- **Windows: the artifact view stays in its place:** when the pane's layout changed while the view was being placed, two position updates could arrive out of order and leave the view over the wrong part of the pane. Updates now go one at a time, in order, and one that failed is sent again at the next change ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
+- **Mistral 4 models:** the tool calls of Mistral Small 4 and other Mistral 4 models are now read correctly (they were shown as text before), so these models can create artifacts. Long documents often still fail, because the model writes an incomplete call; checklists, notes and apps fail less often ([#1905](https://github.com/mimshavandi/almend-desktop/pull/1905), [#1906](https://github.com/mimshavandi/almend-desktop/pull/1906), [#1914](https://github.com/mimshavandi/almend-desktop/pull/1914), [#1916](https://github.com/mimshavandi/almend-desktop/pull/1916)).
+- **Replies after an artifact:** once an artifact is made, the reply is usually a sentence or two instead of repeating the page, and a link in the reply to an artifact of the chat is a button that opens it (it showed as a broken image before). A plain question, such as what the assistant can build, gets a text answer instead of an artifact ([#1834](https://github.com/mimshavandi/almend-desktop/pull/1834)).
+- **Checklists:** a checklist you ask for now more often has your items in the checklist itself, not only in the chat reply ([#1927](https://github.com/mimshavandi/almend-desktop/pull/1927)).
+- **Qwen3 235B:** Unsloth's GGUF of Qwen3-235B-A22B now loads without a template warning ([#1912](https://github.com/mimshavandi/almend-desktop/pull/1912)).
+- **Windows: the artifact view stays in its place:** when the pane's layout changed while the view was being placed, two position updates could arrive out of order and leave the view over the wrong part of the pane. Updates now go one at a time, in order, and one that failed is sent again at the next change. A view that is being closed is no longer moved or shown once more ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866), [#1910](https://github.com/mimshavandi/almend-desktop/pull/1910)).
 
 ## [0.2.0] - 2026-12-29
 
@@ -272,7 +278,8 @@ Preview build, not signed: installers for macOS, Windows and Linux on the [GitHu
 - The app's commands are available only to the app's own page, not to any other view in its window ([#85](https://github.com/mimshavandi/almend-desktop/pull/85)).
 - Problem and answer reports carry only the app version, your operating system and, for an answer, the model's name. No chat content is sent; you add what you choose in the form ([#42](https://github.com/mimshavandi/almend-desktop/pull/42)).
 
-[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...main
+[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.1...main
+[0.2.1]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.8cd482c...v0.2.0
 [0.1.0-preview.8cd482c]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.454e01b...v0.1.0-preview.8cd482c
 [0.1.0-preview.454e01b]: https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.454e01b

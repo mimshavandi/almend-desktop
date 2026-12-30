@@ -1,5 +1,5 @@
 import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   toolFailureOf,
@@ -1161,6 +1161,11 @@ export function Message({
     problems,
   );
   const text = raw;
+  // The artifacts of this chat by id, so a reply that links one gets a button that opens it.
+  const chatTitles = useMemo(
+    () => new Map([...(known ?? []), ...artifacts].map((a) => [a.id.toLowerCase(), a.title] as const)),
+    [known, artifacts],
+  );
   const fix = m.role === "user" ? parseFixMessage(text) : null;
   if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} id={m.id} />;
   if (m.role === "user") {
@@ -1192,7 +1197,12 @@ export function Message({
       ) : (
         text !== "" && (
           <div className="msg-body">
-            <Markdown source={text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
+            <Markdown
+              source={text}
+              artifacts={chatTitles}
+              onOpenArtifact={onOpenArtifact}
+              {...(onOpenLink !== undefined ? { onOpenLink } : {})}
+            />
             {streaming && <span className="caret" aria-hidden="true" />}
           </div>
         )

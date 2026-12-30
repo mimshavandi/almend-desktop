@@ -136,3 +136,17 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Predicted (before the run):** not written before the run; the failure was first seen in a run of `dn eval artifacts --only todo-list` (0 of 1: "made no artifact"). Expected after the change: the case makes an artifact.
 - **Observed:** `dn eval artifacts … --only todo-list --repeats 1` with `--accept-model-warnings --accept-template d579fedf…`: pass, completed calls `artifact_create`. One case, one run; not a gate score.
 - **Result:** open (the template is still refused without the two flags, #1904) · #1905.
+
+#### 2026-12-30 · Mistral Small 4 UD-Q4_K_M · end the call at the brace that closes its arguments
+- **Change:** `mistral_calls.rs`: in a call's arguments the rewrite follows the JSON object and writes `}</tool_call>` at the brace that closes it; what comes after is ordinary text.
+- **Why:** a teacher pilot (200 cases) ended 78 runs (39%) in "The model wrote a tool call that could not be read". Token by token, the model writes the full `artifact_create` arguments, then `\n</art`, then its end-of-turn token. The converter kept that `</art` inside the arguments, so the JSON no longer parsed.
+- **Predicted (before the run):** not written before the run. After the change the case `p2-0147-checklist` should never end in "could not be read" (before: 1 of 3 runs in the first repeat set).
+- **Observed:** 10 runs of `p2-0147-checklist` with `--model-sampling --reasoning off`: 0 "could not be read" (before: 1 of 3 in the first set, 78 of 200 in the pilot). Task checks still fail in 9 of 10 (none of the words `paint`/`clean`/`photos` in the page; 2 runs "made no artifact"): not this problem. One case; not a gate score.
+- **Result:** fixed for this cause · test from the real call (`crates/dn-inference/tests/fixtures/mistral4-artifact-create-args.txt`).
+
+#### 2026-12-30 · Mistral Small 4 UD-Q4_K_M · a `{` after the name starts the arguments
+- **Change:** `mistral_calls.rs`: when the name is made only of letters, digits and `_ . -` and a `{` follows (blanks around the name dropped), the arguments start there as if `[ARGS]` had been written.
+- **Why:** with #1914 in, a re-run of the failed pilot cases still ended 8 of 27 in "could not be read". Raw calls of three of them: (1) `[TOOL_CALLS]artifact_create`, a line break, then the JSON, with no `[ARGS]` token, so the JSON was swallowed into the name; (2) a call to `file_create` (not a tool) whose JSON closes a list with `}`: invalid, correctly refused; (3) page text, then a bare `[TOOL_CALLS]` as the last token: correctly refused.
+- **Predicted (before the run):** not written before the run. Only form 1 is changed; forms 2 and 3 should still be refused. Not yet measured on the real model (the GPU was in use).
+- **Observed:** unit test with the real form-1 call. Real-model result: pending.
+- **Result:** open · measure on the failed pilot ids.
