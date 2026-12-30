@@ -13,6 +13,7 @@ Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS releas
 ### Added
 
 - **Japanese:** on a computer set to Japanese, the first-run tour, its checklist and the notes that say why an answer stopped are in Japanese. The rest of the app is still English, and there is no Language setting yet ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
+- **Japanese on Linux:** the `.deb` and `.rpm` now recommend Noto Sans CJK, and Japanese text uses it after the Japanese fonts macOS and Windows ship with, so a normal install shows Japanese instead of empty boxes. No font is bundled; with the AppImage, or an install that skips recommended packages, install `fonts-noto-cjk` yourself ([#1867](https://github.com/mimshavandi/almend-desktop/issues/1867)).
 
 ### Fixed
 

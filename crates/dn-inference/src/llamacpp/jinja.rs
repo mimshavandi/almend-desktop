@@ -166,16 +166,26 @@ pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, S
         chats.push(turns);
         chats.push(with_system);
     }
-    // Unusual orders a real chat can have: an assistant first, two user turns in a row
-    // (merged tool results), a system message alone.
-    chats.push(vec!["assistant", "user"]);
+    // Unusual orders a real chat can have: two user turns in a row (merged tool results), a
+    // system message alone. Not an assistant turn first: every path that builds a chat starts
+    // it with the person's turn (compaction cuts at a user turn and keeps the summary in the
+    // system message; stored chats, resumed chats and the artifact bridge start with a user
+    // turn), so a template that wants alternation is not faulted for refusing one.
     chats.push(vec!["user", "user", "assistant", "user"]);
     chats.push(vec!["system"]);
     let mut out = Vec::new();
     for roles in &chats {
         let turns = masked(roles);
         for generation in [true, false] {
-            out.push(t.render_with(&turns, generation).map_err(|e| e.to_string()));
+            // As at runtime: a template that refuses the chat gets the merged turns.
+            let r = match t.render_with(&turns, generation) {
+                Err(TemplateError::Raised(_)) => match crate::prompt::retry_turns(&turns) {
+                    Some(m) => t.render_with(&m, generation),
+                    None => t.render_with(&turns, generation),
+                },
+                r => r,
+            };
+            out.push(r.map_err(|e| e.to_string()));
         }
     }
     out
@@ -391,7 +401,7 @@ mod tests {
             "<|begin|>",
             "<|end|>",
         );
-        assert_eq!(p.len(), 46);
+        assert_eq!(p.len(), 44);
         let p: Vec<String> = p.into_iter().map(Result::unwrap).collect();
         assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
         // The model's BOS and the runtime's placeholders, as at chat time.
@@ -419,6 +429,16 @@ mod tests {
         let ok = p.iter().filter(|r| r.is_ok()).count();
         let err = p.iter().filter(|r| r.is_err()).count();
         assert!(ok > 0 && err > 0, "{ok} rendered, {err} refused");
+    }
+
+    #[test]
+    fn probes_use_the_merged_turns_for_a_template_that_wants_alternation() {
+        let src = "{%- for m in messages -%}\
+            {%- if m.role != 'system' and (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('alternate') }}{%- endif -%}\
+            {{ m.role }}{%- endfor -%}";
+        let probes = render_probes(src, "", "");
+        // The chats with two user turns in a row render, joined.
+        assert!(probes.iter().all(Result::is_ok), "{probes:?}");
     }
 
     #[test]
