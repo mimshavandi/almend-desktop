@@ -104,6 +104,7 @@
           <li>Japanese on Linux</li>
           <li>Release builds</li>
           <li>Mistral 4 models</li>
+          <li>Qwen3 235B</li>
           <li>Windows: the artifact view stays in its place</li>
         </ul>
       </description>
