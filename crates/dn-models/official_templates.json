@@ -173,6 +173,14 @@
       "file": "Q4_K_M/Qwen3-235B-A22B-Q4_K_M-00001-of-00003.gguf",
       "license": "apache-2.0",
       "reviewed": "Read by Claude on 2026-12-30 from the GGUF producer's file at the pinned revision (the model's publisher, Qwen/Qwen3-235B-A22B, apache-2.0, ships a different GGUF template, 57f1fd00). It is a compatibility rewrite of the Qwen3 template (a55ee1b1…); the diff is quoted in the PR for review."
+    },
+    {
+      "template_sha256": "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3",
+      "repo": "meta-models/Muse-Glimmer-1.5-30B",
+      "revision": "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
+      "file": "chat_template.jinja",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by Claude on 2026-12-30 from the model's publisher at the pinned revision; the GGUF's copy (meta-models/Muse-Glimmer-1.5-30B-GGUF at 916bf4e6) is byte-identical. Text quoted in the PR for review."
     }
   ]
 }
