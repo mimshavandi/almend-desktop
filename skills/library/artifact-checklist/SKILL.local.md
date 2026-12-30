@@ -5,17 +5,25 @@ allowed-tools:
   - artifact.*
 license: Apache-2.0
 ---
-A list the person ticks off (a failed save keeps the list on screen and says so): a `react` artifact with `capabilities: ["storage"]`. Required: real `<input type="checkbox">` in a `<label>`; every change saved at once as JSON through `window.almend.storage`; add and delete (edit and reorder if the page has room); "n of m done"; an empty state; a loading state; an error message; "Clear done items" when some are done. No `<form onSubmit>` (the sandbox blocks it): buttons with `onClick`, plus Enter on the input. Show item text as text. If stored JSON is wrong, start empty. Start from this template and change what the brief asks for:
+A list the person ticks off (a failed save keeps the list on screen and says so): a `react` artifact with `capabilities: ["storage"]`. Required: real `<input type="checkbox">` in a `<label>`; every change saved at once as JSON through `window.almend.storage`; add and delete (edit and reorder if the page has room); "n of m done"; an empty state; a loading state; an error message; "Clear done items" when some are done. No `<form onSubmit>` (the sandbox blocks it): buttons with `onClick`, plus Enter on the input. Show item text as text. Put the items the brief asks for in `SEED` (not only in your reply): the page shows them when nothing is saved yet; a saved empty list stays empty; wrong JSON starts empty. Start from this template and change what the brief asks for:
 
 ```tsx
 import { useEffect, useState } from "react";
 
 type Item = { id: string; text: string; done: boolean };
 const KEY = "checklist.v1";
+// The items the person asked for. Replace these with the real ones for the brief (a dozen or so, specific to it).
+// They are what the page shows when nothing is saved yet, so the page itself holds the list, not only your reply.
+const SEED: Item[] = [
+  { id: "s1", text: "First item for this request", done: false },
+  { id: "s2", text: "Second item for this request", done: false },
+  { id: "s3", text: "Third item for this request", done: false },
+];
 
 function parse(raw: string | null): Item[] {
   try {
-    const v: unknown = raw ? JSON.parse(raw) : [];
+    if (raw === null) return SEED;
+    const v: unknown = JSON.parse(raw);
     if (!Array.isArray(v)) return [];
     return v.flatMap((x) =>
       x && typeof x.id === "string" && typeof x.text === "string" && typeof x.done === "boolean"
