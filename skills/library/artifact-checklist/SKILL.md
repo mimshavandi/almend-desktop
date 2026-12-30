@@ -16,7 +16,7 @@ Use this for a to-do, packing, shopping or any other list the person ticks off. 
 - Show a loading state until storage answers (never flash the empty state first), and say so when loading or saving fails.
 - Items are text: show them as `{it.text}`, never as HTML. Nothing stored yet (`null`) starts with the seed items; a saved empty list stays empty; stored JSON of the wrong shape starts empty.
 
-**The items belong in the page.** When the brief names a topic (a ski trip, selling a house), the page must open with that list already in it. Writing the items only in your reply leaves the page empty. Keep what the person saved: seed only when nothing is stored.
+**The items belong in the page.** When the brief names a topic (a fishing trip, a sailing course), the page must open with that list already in it. Writing the items only in your reply leaves the page empty. Keep what the person saved: seed only when nothing is stored.
 
 **How to start.** Copy the template below, then change what the brief asks for: the title, the key, the starting items (`SEED`: put the items the person asked for there, specific and complete, because the page must show them when nothing is stored yet; an empty `SEED` is only right when they asked for a blank list), the groups, the wording. Keep the checkboxes, the saving, the states and the labels. Do not remove them to make the page shorter. For a list in groups (days, rooms, categories), keep one `items` array with a `group` field and show a heading per group.
 
