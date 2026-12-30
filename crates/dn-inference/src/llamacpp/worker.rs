@@ -402,9 +402,18 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
-        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        // A tool call that couldn't run is not the answer. If the model can write it again, the
+        // step says so and ends as usual (the agent loop decides how many tries it gets);
+        // otherwise the turn fails, with the reason.
         if let Some(why) = out.parser.refused() {
-            return Err(InferenceError::Runtime(why.into()));
+            match out.parser.refusal() {
+                Some(reason) => {
+                    if !send(tx, StreamEvent::ToolCallRefused { reason }) {
+                        return Ok(());
+                    }
+                }
+                None => return Err(InferenceError::Runtime(why.into())),
+            }
         }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
@@ -564,6 +573,14 @@ impl Reader {
     fn refused(&self) -> Option<&'static str> {
         match self {
             Self::Tags(t) => t.refused(),
+            Self::Harmony(_) => None,
+        }
+    }
+
+    /// [`Self::refused`] as a reason the model can be told (see [`TagParser::refusal`]).
+    fn refusal(&self) -> Option<dn_core::chat::ToolCallRefusal> {
+        match self {
+            Self::Tags(t) => t.refusal(),
             Self::Harmony(_) => None,
         }
     }

@@ -366,6 +366,9 @@ pub struct Turn {
     pub result: RunResult,
     /// The run's error, when it failed (the suite goes on with the next case).
     pub error: Option<String>,
+    /// How many times the model was asked to write a tool call again (see
+    /// `StreamEvent::ToolCallRefused`), counted whether or not the run ended well.
+    pub call_retries: u32,
 }
 
 /// Loop settings for eval runs: deterministic, no thinking, one model call (no tools yet).
@@ -403,7 +406,11 @@ pub async fn turn_with_messages(
     history: Vec<ChatMessage>,
 ) -> (Turn, Vec<ChatMessage>) {
     let mut meter = RunMeter::start(dn_core::Id::new(), cfg.caller.clone(), cfg.model.clone());
+    let mut call_retries = 0u32;
     let r = run_loop(model, tools, cfg, history, &CancelToken::new(), &mut |e| {
+        if let dn_agent::AgentEvent::ToolCallRefused { retrying: true, .. } = &e {
+            call_retries += 1;
+        }
         dn_agent::observe_event(&mut meter, &e)
     })
     .await;
@@ -413,6 +420,7 @@ pub async fn turn_with_messages(
                 text: o.final_text,
                 result: o.result,
                 error: None,
+                call_retries,
             },
             o.messages,
         ),
@@ -421,6 +429,7 @@ pub async fn turn_with_messages(
                 text: String::new(),
                 result: meter.finish(StopReason::Failed),
                 error: Some(e.to_string()),
+                call_retries,
             },
             Vec::new(),
         ),

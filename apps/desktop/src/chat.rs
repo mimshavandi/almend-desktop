@@ -1577,6 +1577,7 @@ fn start(
                             result: result.clone(),
                             final_text: String::new(),
                             stop_note: None,
+                            call_retries: 0,
                         };
                         (Ok(outcome), CallLog::default(), result)
                     }
@@ -1827,6 +1828,9 @@ fn on_agent_event(
                 summary: summary(&output.content),
             })
         }
+        // A call the model writes again isn't shown; a turn that runs out of tries fails with
+        // its reason, as before.
+        AgentEvent::ToolCallRefused { .. } => {}
         AgentEvent::WebSearched { .. } => {
             // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
             if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {

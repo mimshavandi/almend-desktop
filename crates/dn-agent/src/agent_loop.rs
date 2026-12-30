@@ -17,7 +17,7 @@ use crate::stop_note::{StopNote, minutes};
 use crate::{BoxFuture, CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
-    StreamEvent, ToolCall, Usage,
+    StreamEvent, ToolCall, ToolCallRefusal, Usage,
 };
 use dn_core::model::ModelRef;
 use dn_core::run::{ContextUse, Dropped, RunMeter, RunResult, StopReason};
@@ -54,6 +54,9 @@ pub struct LoopConfig {
     pub max_near_identical_calls: u32,
     /// Stop after this many tool calls in a row came back as errors (#513).
     pub max_tool_error_streak: u32,
+    /// How many times in a row the model may be asked to write a tool call again after one
+    /// that couldn't run ([`MAX_CALL_RETRIES`]).
+    pub max_call_retries: u32,
     /// The run's wall-clock limit (#513); `None` for none.
     pub time_limit: Option<std::time::Duration>,
     /// The most tokens the run may add to the chat (#1252): what it writes plus what its tools
@@ -67,6 +70,9 @@ pub struct LoopConfig {
     /// The provider's own web search, when the person chose it in Settings (#369).
     pub native_web_search: Option<dn_core::chat::NativeWebSearch>,
 }
+
+/// Tries the model gets, in a row, to write a tool call again after one that couldn't run.
+pub const MAX_CALL_RETRIES: u32 = 2;
 
 /// The default for [`LoopConfig::max_identical_calls`].
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
@@ -106,6 +112,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
+            max_call_retries: MAX_CALL_RETRIES,
             time_limit: None,
             max_total_tokens: None,
             incognito: false,
@@ -128,6 +135,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
+            max_call_retries: MAX_CALL_RETRIES,
             time_limit: None,
             max_total_tokens: None,
             incognito: false,
@@ -171,6 +179,13 @@ pub enum AgentEvent {
     WebSearched {
         step: u32,
     },
+    /// The model wrote a tool call that can't run, and nothing of it did. `retrying`: the model
+    /// is told why and writes it again; otherwise the turn fails.
+    ToolCallRefused {
+        step: u32,
+        reason: ToolCallRefusal,
+        retrying: bool,
+    },
     StepFinished {
         step: u32,
         finish_reason: FinishReason,
@@ -192,6 +207,10 @@ pub struct RunOutcome {
     /// For a stop the person should be told about (a stuck cap, a limit, an output that was
     /// cut off): why, in plain words (see [`StopNote`]).
     pub stop_note: Option<StopNote>,
+    /// How many times the model was asked to write a tool call again, because the one it wrote
+    /// could not run (see `StreamEvent::ToolCallRefused`). Evals tell a first try from a retry
+    /// with it.
+    pub call_retries: u32,
 }
 
 /// What the model is told for each tool call it was still writing when it hit its output
@@ -224,6 +243,7 @@ pub fn observe_event(meter: &mut RunMeter, ev: &AgentEvent) {
         AgentEvent::ToolCallProgress { .. }
         | AgentEvent::ToolCallStarted { .. }
         | AgentEvent::ToolCallFinished { .. }
+        | AgentEvent::ToolCallRefused { .. }
         | AgentEvent::WebSearched { .. } => {}
     }
 }
@@ -348,6 +368,7 @@ async fn run(
     let mut final_text = String::new();
     // The last step's context use and drops, for the run result.
     let mut last: (Option<ContextUse>, Vec<Dropped>) = (None, Vec::new());
+    let call_retries = std::sync::atomic::AtomicU32::new(0);
     let outcome = |messages: Vec<ChatMessage>,
                    meter: RunMeter,
                    stop,
@@ -376,6 +397,7 @@ async fn run(
             result,
             final_text,
             stop_note: None,
+            call_retries: call_retries.load(std::sync::atomic::Ordering::Relaxed),
         }
     };
 
@@ -399,6 +421,9 @@ async fn run(
     let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
     let mut streak_own = true;
+    // Tool calls the model was asked to write again: in a row now (the allowance), and in the
+    // whole run (the result).
+    let mut refused_in_a_row = 0u32;
 
     for step in 0..cfg.max_steps {
         if cancel.is_cancelled() {
@@ -473,6 +498,8 @@ async fn run(
         let mut provider_state = None;
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
+        // The model wrote a tool call that can't run (see `StreamEvent::ToolCallRefused`).
+        let mut refused: Option<ToolCallRefusal> = None;
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
@@ -533,6 +560,7 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::ToolCallRefused { reason })) => refused = Some(reason),
                 Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
@@ -620,6 +648,27 @@ async fn run(
                 }],
             });
         }
+        // A call that can't run is never run, not even in part. The model may write it again a
+        // few times in a row (each try is a step); past that the turn fails as it always did.
+        if let Some(reason) = refused {
+            let retrying = refused_in_a_row < cfg.max_call_retries;
+            on_event(AgentEvent::ToolCallRefused {
+                step,
+                reason,
+                retrying,
+            });
+            if !retrying {
+                return Err(CoreError::ModelUnavailable {
+                    user_message: "The model could not answer.".into(),
+                    developer_message: format!("inference failed: {}", reason.plain()),
+                    recovery: vec![],
+                });
+            }
+            refused_in_a_row += 1;
+            call_retries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            refused_in_a_row = 0;
+        }
         // Out of tokens in the middle of a tool call: the call is half-formed, so it never
         // runs. It stays in history with its arguments emptied (the cut-off ones may not even
         // be valid JSON) and gets a result that tells the model, so the model can go on in
@@ -648,19 +697,23 @@ async fn run(
             }
         }
         final_text = text.clone();
-        messages.push(ChatMessage {
-            role: Role::Assistant,
-            content: if text.is_empty() {
-                vec![]
-            } else {
-                vec![ContentPart::Text { text }]
-            },
-            tool_calls: calls.clone(),
-            tool_call_id: None,
-            web_citations,
-            search_suggestions,
-            provider_state,
-        });
+        // A refused call leaves nothing of itself: a step with no text and no whole call adds
+        // no assistant message, only the note below.
+        if !(refused.is_some() && text.is_empty() && calls.is_empty()) {
+            messages.push(ChatMessage {
+                role: Role::Assistant,
+                content: if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![ContentPart::Text { text }]
+                },
+                tool_calls: calls.clone(),
+                tool_call_id: None,
+                web_citations,
+                search_suggestions,
+                provider_state,
+            });
+        }
         if cut_off {
             // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
             for call in &calls {
@@ -678,6 +731,13 @@ async fn run(
                     output: output.clone(),
                 });
                 messages.push(tool_message(call, &output));
+            }
+            continue;
+        }
+        if calls.is_empty() && refused.is_some() {
+            // Nothing ran. The model hears why and writes the call again.
+            if let Some(reason) = refused {
+                messages.push(ChatMessage::text(Role::User, reason.for_model()));
             }
             continue;
         }
@@ -995,6 +1055,11 @@ async fn run(
             let mut o = outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
             o.stop_note = Some(note);
             return Ok(o);
+        }
+        // The calls that were whole have run and have their results; now the model hears about
+        // the one that wasn't.
+        if let Some(reason) = refused {
+            messages.push(ChatMessage::text(Role::User, reason.for_model()));
         }
     }
     Ok(outcome(

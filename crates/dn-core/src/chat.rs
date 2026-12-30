@@ -333,6 +333,12 @@ pub enum StreamEvent {
         name: String,
         bytes: u32,
     },
+    /// The model wrote a tool call that can't run, and nothing of it did (ADR-0003 Amendment D).
+    /// The step still ends with `Done`; the agent loop tells the model why and lets it write
+    /// the call again a few times before the turn fails.
+    ToolCallRefused {
+        reason: ToolCallRefusal,
+    },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {
@@ -358,6 +364,43 @@ pub enum StreamEvent {
         finish_reason: FinishReason,
         usage: Usage,
     },
+}
+
+/// Why a tool call the model wrote was not run (ADR-0003 Amendment D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallRefusal {
+    /// The call was written whole but isn't valid: its JSON ended early or didn't parse.
+    Unreadable,
+    /// The answer ended in the middle of the call.
+    CutOff,
+}
+
+impl ToolCallRefusal {
+    /// What the person is told when the turn fails because of it.
+    pub fn plain(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The model wrote a tool call that could not be read, so nothing ran."
+            }
+            Self::CutOff => "The answer ended in the middle of a tool call, so nothing ran.",
+        }
+    }
+
+    /// What the model is told, so it can write the call again.
+    pub fn for_model(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "Not run: your last tool call could not be read (its JSON ended early or did not \
+                 parse), so none of it ran. Write the call again, complete and valid."
+            }
+            Self::CutOff => {
+                "Not run: your last answer ended in the middle of a tool call, so none of it \
+                 ran. Write the call again, complete and valid."
+            }
+        }
+    }
 }
 
 /// Stream of events for one chat call.

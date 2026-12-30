@@ -71,6 +71,7 @@ impl ChatModel for Logged<'_> {
             text: String::new(),
             calls: Vec::new(),
             reasoning_chars: 0,
+            refused: None,
             written: false,
         })
     }
@@ -94,6 +95,9 @@ struct Tee {
     text: String,
     calls: Vec<String>,
     reasoning_chars: usize,
+    /// The model wrote a tool call that couldn't run (`unreadable` or `cut_off`), so it is asked
+    /// to write it again, or the turn fails.
+    refused: Option<dn_core::chat::ToolCallRefusal>,
     /// A line for this call is already in the file.
     written: bool,
 }
@@ -115,6 +119,7 @@ impl Tee {
             "case": self.case, "round": self.round, "step": self.step,
             "text": self.text, "tool_calls": self.calls,
             "reasoning_chars": self.reasoning_chars,
+            "refused": self.refused,
             "finish_reason": finish_reason, "usage": usage, "ended": ended,
         }));
     }
@@ -138,6 +143,7 @@ impl futures_core::Stream for Tee {
                     self.reasoning_chars += text.chars().count()
                 }
                 StreamEvent::ToolCall { call } => self.calls.push(call.name.clone()),
+                StreamEvent::ToolCallRefused { reason } => self.refused = Some(*reason),
                 StreamEvent::Done {
                     finish_reason,
                     usage,
@@ -242,6 +248,7 @@ mod tests {
         assert_eq!(line["finish_reason"], "tool_calls");
         assert_eq!(line["usage"]["output_tokens"], 7);
         assert_eq!(line["ended"], "done");
+        assert!(line["refused"].is_null());
         assert!(log.error().is_none());
         std::fs::remove_dir_all(dir).ok();
     }
@@ -346,5 +353,25 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0]["text"], "abc");
         assert_eq!(dropped[0]["ended"], "dropped");
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_is_marked_on_its_line() {
+        let l = lines_of(
+            vec![
+                text("I'll write it."),
+                Ok(StreamEvent::ToolCallRefused {
+                    reason: dn_core::chat::ToolCallRefusal::Unreadable,
+                }),
+                Ok(StreamEvent::Done {
+                    finish_reason: dn_core::chat::FinishReason::Stop,
+                    usage: dn_core::chat::Usage::default(),
+                }),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(l[0]["refused"], "unreadable");
+        assert_eq!(l[0]["tool_calls"], serde_json::json!([]));
     }
 }

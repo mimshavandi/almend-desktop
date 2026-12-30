@@ -150,6 +150,18 @@ impl TagParser {
         self.refused
     }
 
+    /// [`refused`](Self::refused) as a typed reason, when the model can be asked to write the
+    /// call again; `None` for no refusal, and for one that no new try would change (no tools
+    /// were offered for the answer).
+    pub fn refusal(&self) -> Option<dn_core::chat::ToolCallRefusal> {
+        use dn_core::chat::ToolCallRefusal;
+        match self.refused? {
+            UNREADABLE => Some(ToolCallRefusal::Unreadable),
+            CUT_OFF => Some(ToolCallRefusal::CutOff),
+            _ => None,
+        }
+    }
+
     /// Number of tool calls emitted so far.
     pub fn tool_calls(&self) -> u32 {
         self.calls
@@ -849,6 +861,11 @@ mod tests {
         p.push("<tool_call>{\"name\":\"artifact_create\",\"arguments\":{\"content\":\"abc");
         p.finish();
         assert_eq!(p.refused(), Some(CUT_OFF));
+        assert_eq!(
+            p.refusal(),
+            Some(dn_core::chat::ToolCallRefusal::CutOff),
+            "a call that was cut off can be written again"
+        );
     }
 
     #[test]
@@ -858,6 +875,10 @@ mod tests {
         ev.extend(p.finish());
         assert!(ev.is_empty(), "{ev:?}");
         assert_eq!(p.refused(), Some(UNREADABLE));
+        assert_eq!(
+            p.refusal(),
+            Some(dn_core::chat::ToolCallRefusal::Unreadable)
+        );
     }
 
     #[test]

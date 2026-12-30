@@ -7,7 +7,7 @@ use dn_agent::{
 use dn_core::CoreError;
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Role, StreamEvent,
-    ToolCall, ToolSpec, Usage,
+    ToolCall, ToolCallRefusal, ToolSpec, Usage,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -2360,4 +2360,189 @@ async fn a_repeated_view_is_not_told_to_read_the_artifact() {
         steer.contains("artifact_update") && !steer.contains("Read the artifact"),
         "{steer}"
     );
+}
+
+fn refused(reason: ToolCallRefusal) -> StreamEvent {
+    StreamEvent::ToolCallRefused { reason }
+}
+
+fn user_notes(msgs: &[ChatMessage]) -> Vec<String> {
+    msgs.iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| format!("{:?}", m.content))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_unreadable_call_is_written_again_after_the_model_is_told_why() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            text("Searching."),
+            refused(ToolCallRefusal::Unreadable),
+            done(FinishReason::Stop, 5, 8),
+        ],
+        vec![
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::ToolCalls, 5, 8),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
+    let tools = NotesTools::default();
+    let mut events = Vec::new();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallRefused {
+                step,
+                reason,
+                retrying,
+            } = e
+            {
+                events.push((step, reason, retrying));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.call_retries, 1);
+    assert_eq!(
+        events,
+        vec![(0, ToolCallRefusal::Unreadable, true)],
+        "the person's screen hears of it"
+    );
+    // Only the whole call ran.
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
+    // The second request carries what the model wrote (its text) and why the call didn't run.
+    let second = &model.requests()[1].messages;
+    assert!(second.iter().any(|m| m.role == Role::Assistant
+        && format!("{:?}", m.content).contains("Searching.")
+        && m.tool_calls.is_empty()));
+    let notes = user_notes(second);
+    assert!(
+        notes.iter().any(|n| n.contains("could not be read")),
+        "{notes:?}"
+    );
+}
+
+#[tokio::test]
+async fn retries_used_up_end_the_turn_as_before() {
+    let bad = || {
+        vec![
+            refused(ToolCallRefusal::Unreadable),
+            done(FinishReason::Stop, 5, 8),
+        ]
+    };
+    let model = ScriptedModel::new(vec![bad(), bad(), bad()]);
+    let mut events = Vec::new();
+    let err = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallRefused { retrying, .. } = e {
+                events.push(retrying);
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    // The first try and two retries; the third refusal fails the turn with the same text as
+    // before.
+    assert_eq!(model.requests().len(), 3);
+    assert_eq!(events, vec![true, true, false]);
+    match err {
+        CoreError::ModelUnavailable {
+            developer_message, ..
+        } => assert_eq!(
+            developer_message,
+            "inference failed: The model wrote a tool call that could not be read, so nothing ran."
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_cut_off_in_the_middle_never_runs_and_a_whole_call_before_it_does() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({"q": "gro"})),
+            refused(ToolCallRefusal::CutOff),
+            done(FinishReason::Stop, 5, 8),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.call_retries, 1);
+    // Only the whole call ran; nothing of the refused one did.
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
+    // History stays paired: the call, its result, then the note, in that order.
+    let second = &model.requests()[1].messages;
+    let roles: Vec<_> = second.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles[roles.len() - 3..],
+        [Role::Assistant, Role::Tool, Role::User]
+    );
+    assert!(
+        user_notes(second)
+            .last()
+            .unwrap()
+            .contains("ended in the middle of a tool call")
+    );
+}
+
+#[tokio::test]
+async fn a_good_step_gives_the_retries_back() {
+    let bad = || {
+        vec![
+            refused(ToolCallRefusal::Unreadable),
+            done(FinishReason::Stop, 5, 8),
+        ]
+    };
+    let good = |id: &str| {
+        vec![
+            call(id, "search", json!({"q": id})),
+            done(FinishReason::ToolCalls, 5, 8),
+        ]
+    };
+    // Three refusals in all, never more than two in a row.
+    let model = ScriptedModel::new(vec![
+        bad(),
+        bad(),
+        good("a"),
+        bad(),
+        good("b"),
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
+    let mut c = cfg();
+    c.max_steps = 8;
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.call_retries, 3);
 }

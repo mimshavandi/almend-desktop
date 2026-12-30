@@ -78,3 +78,14 @@ Accepted by the project's maintainers for the Performance tab (#1694).
 - Only the llama.cpp backend fills them, with a monotonic clock around its own prompt decode and generation loop. A provider's adapter leaves them 0, and 0 means "not reported", not "instant".
 - Speeds are derived by the reader: written tokens per second is `output_tokens / (gen_ms / 1000)`; read tokens per second is `(input_tokens - cached_input_tokens) / (prompt_ms / 1000)`. With speculative decoding the written speed counts accepted tokens, as `output_tokens` does.
 - Numbers only: no text, no model name, nothing that identifies a person. Runs do not store them yet; a run's `wall_ms` still is the stored time.
+
+## Amendment D (2026-12-30): a tool call that can't run is reported, and the model may write it again
+
+Accepted by the maintainers (#1935).
+
+- **Why.** A local model sometimes writes a tool call that can't run: its JSON ends early or doesn't parse, or the answer ends inside the call. The backend used to fail the whole turn with the reason. On Mistral Small 4 (119B, Q4_K_M) that ended 46 of 78 artifact cases, mostly long nested `doc` calls that stopped one or two closing brackets short; a lower temperature didn't change it. Asking the model to write the call again is cheap and, for these, often works.
+- `StreamEvent::ToolCallRefused { reason }` (`dn-core`) says the answer held a call that didn't run, and that none of it did. `reason` is `ToolCallRefusal::Unreadable` or `CutOff`. It is a new variant, so every `match` on `StreamEvent` names it. The step still ends with `Done`; whole calls written before the refused one arrive as `ToolCall` as before.
+- A refusal the model can't help (no tools were offered for the answer) is still an error that fails the turn. Only the tag reader of the in-process llama.cpp backend sends the event so far; any adapter can.
+- **The agent loop** (`dn-agent`) never runs any part of a refused call. It adds the text the model wrote (if any) to the history, runs the whole calls of the step as usual, then adds one plain note for the model saying why nothing of the refused call ran and to write it again. The model gets `MAX_CALL_RETRIES` (2, `LoopConfig::max_call_retries`) tries in a row; a step with no refusal gives them back. After the last, the turn fails with the same message as before. Each retry is a step, so `max_steps` still bounds the run.
+- **Counted.** `AgentEvent::ToolCallRefused { step, reason, retrying }` reaches the caller (the desktop app shows nothing for it, and shows the failure message if the tries run out); `RunOutcome::call_retries` counts the retries of a run. `dn eval artifacts` writes `call_retries` on each item and `refused` on each line of its stream log.
+- Not changed: how a call is read, and what counts as unreadable.
