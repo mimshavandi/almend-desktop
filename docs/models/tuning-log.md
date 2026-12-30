@@ -150,3 +150,15 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Predicted (before the run):** not written before the run. Only form 1 is changed; forms 2 and 3 should still be refused. Not yet measured on the real model (the GPU was in use).
 - **Observed:** unit test with the real form-1 call. Real-model result: pending.
 - **Result:** open · measure on the failed pilot ids.
+
+### Muse Glimmer writes addressed messages the app shows as text, with its reasoning mixed into the answer
+Seen on: Muse Glimmer 1.5 · First logged: 2026-12-30
+
+The model writes `<|start|>assistant to=RECIPIENT<|message|>…<|eom|>` (more follows) or `<|eot|>` (the turn ends): `to=self` is reasoning, `commentary` and `user` are text, a tool's name is a call. Its template has no `<|channel|>`, so the app read it as tag-format text and showed the markers, with the reasoning ahead of the answer.
+
+#### 2026-12-30 · Muse Glimmer 1.5 INT4 (Q4_K) · read the messages by marker id
+- **Change:** `crates/dn-inference/src/muse_messages.rs` and its use in the llama.cpp worker: the four markers (by token id) become `<think>…</think>` around `to=self` messages and `<tool_call>` tags around a call's JSON; the tag parser reads the rest.
+- **Why:** reasoning counted as reasoning, text as text, calls as calls, without a second parser (as #1905 did for Mistral 4).
+- **Predicted (before the run):** a one-sentence prompt should print only the answer, with the reasoning counted as reasoning; `p2-0147-checklist` should make an artifact (the model followed the app's `<tool_call>` prompt in the one early run, before any reader: a JSON call after `to=tool_call>`, which the reader had dropped).
+- **Observed:** `dn eval artifacts --cases <the case> --repeats 2 --max-tokens 6000`: run 1 pass (`artifact_guide`, `artifact_create`; reasoning 185 characters, then the text), run 2 ended in the middle of the artifact call at the 6000-token limit and nothing ran. The call is written in two shapes (JSON after `to=tool_call>` with no `<|message|>`, and `<tool_call>` tags after `to=artifact_create<|message|>`); both are read. The model never wrote its native `<atem:…>` call, as the app's tool prompt asks for the tag form. One case, 2 runs; not a gate.
+- **Result:** open · tests from the real turns (`crates/dn-inference/tests/fixtures/muse-glimmer-checklist-turns.txt`).

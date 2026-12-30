@@ -158,6 +158,10 @@ struct Loaded {
     /// tokens' ids. Recognised by id only, so text the model writes as ordinary tokens never
     /// starts a call (#1904).
     mistral_calls: Option<(LlamaToken, LlamaToken)>,
+    /// For a model that addresses its messages (`<|start|>assistant to=self<|message|>…`, Muse
+    /// Glimmer): the ids of `<|start|>`, `<|message|>`, `<|eom|>` and `<|eot|>`, recognised by
+    /// id only, as for [`Self::harmony_markers`].
+    muse: Option<[LlamaToken; 4]>,
     /// Every spelling of a control or user-defined token, for tokenizing content (see
     /// [`tokenize_content`]).
     special_spellings: SpecialSpellings,
@@ -596,6 +600,15 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
     } else {
         None
     };
+    let muse = if source.as_deref().is_some_and(|t| {
+        t.contains(crate::muse_messages::EOM)
+            && t.contains(crate::muse_messages::EOT)
+            && t.contains("<atem:function_calls>")
+    }) {
+        muse_ids(&vocab)
+    } else {
+        None
+    };
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
         None => Err(InferenceError::NoChatTemplate),
@@ -636,6 +649,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         harmony,
         harmony_markers,
         mistral_calls,
+        muse,
         special_spellings,
         prefix_reuse,
         swa_window,
@@ -679,6 +693,19 @@ fn mistral_call_ids(
         one(crate::mistral_calls::CALLS)?,
         one(crate::mistral_calls::ARGS)?,
     ))
+}
+
+/// The ids of Muse's four message markers when each is one token of the vocabulary; `None`
+/// otherwise (the template mentions them, but the model can't write them as markers). Like
+/// gpt-oss's, they are not flagged as control tokens, so they are known by id: only the model
+/// sampling that very token produces one, and `tokenize_content` never makes one from text.
+fn muse_ids(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>) -> Option<[LlamaToken; 4]> {
+    let one = |m: &str| match vocab.tokenize(m.as_bytes(), false, true)[..] {
+        [t] => Some(t),
+        _ => None,
+    };
+    let [a, b, c, d] = crate::muse_messages::MARKERS;
+    Some([one(a)?, one(b)?, one(c)?, one(d)?])
 }
 
 /// The request's adapter must be one loaded with this model, at a strength in range.
