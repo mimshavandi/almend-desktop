@@ -136,3 +136,10 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Predicted (before the run):** not written before the run; the failure was first seen in a run of `dn eval artifacts --only todo-list` (0 of 1: "made no artifact"). Expected after the change: the case makes an artifact.
 - **Observed:** `dn eval artifacts … --only todo-list --repeats 1` with `--accept-model-warnings --accept-template d579fedf…`: pass, completed calls `artifact_create`. One case, one run; not a gate score.
 - **Result:** open (the template is still refused without the two flags, #1904) · #1905.
+
+#### 2026-12-30 · Mistral Small 4 UD-Q4_K_M · end the call at the brace that closes its arguments
+- **Change:** `mistral_calls.rs`: in a call's arguments the rewrite follows the JSON object and writes `}</tool_call>` at the brace that closes it; what comes after is ordinary text.
+- **Why:** a teacher pilot (200 cases) ended 78 runs (39%) in "The model wrote a tool call that could not be read". Token by token, the model writes the full `artifact_create` arguments, then `\n</art`, then its end-of-turn token. The converter kept that `</art` inside the arguments, so the JSON no longer parsed.
+- **Predicted (before the run):** not written before the run. After the change the case `p2-0147-checklist` should never end in "could not be read" (before: 1 of 3 runs in the first repeat set).
+- **Observed:** 10 runs of `p2-0147-checklist` with `--model-sampling --reasoning off`: 0 "could not be read" (before: 1 of 3 in the first set, 78 of 200 in the pilot). Task checks still fail in 9 of 10 (none of the words `paint`/`clean`/`photos` in the page; 2 runs "made no artifact"): not this problem. One case; not a gate score.
+- **Result:** fixed for this cause · test from the real call (`crates/dn-inference/tests/fixtures/mistral4-artifact-create-args.txt`).
