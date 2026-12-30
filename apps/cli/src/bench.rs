@@ -220,6 +220,7 @@ async fn chat_once(
             // The benchmark never asks for the provider's own search.
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::ToolCallRefused { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. }

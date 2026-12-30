@@ -151,6 +151,13 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Observed:** unit test with the real form-1 call. Real-model result: pending.
 - **Result:** open · measure on the failed pilot ids.
 
+#### 2026-12-30 · Mistral Small 4 UD-Q4_K_M · unreadable calls are a model limit, not temperature, escaping or the prompt
+- **Change:** none to the model's settings. Findings only; the app change is #1935 (the model is told why a call didn't run and writes it again, up to twice).
+- **Why:** after #1914 and #1916, a re-run of 78 failed pilot cases (`--model-sampling --reasoning off`, temperature 0.7 as no catalogue entry exists) still ended 46 in "could not be read" (doc 24 of 33, markdown 10 of 15, checklist 7 of 17, app 5 of 11, chart 0 of 2; 0 passes among docs). Raw output of 8 of them: 20 valid `[TOOL_CALLS]name[ARGS]{json}` calls and 1 valid `<tool_call>` call; 4 failed calls were JSON that stops early (the `]}` of a `files` list missing, a doc ending `}]`, a tag-form call ending `"}`) or has one slip in nested blocks (`{"type": "text": "…"}`). No bare `[TOOL_CALLS]`, no call to a name that isn't a tool, no bad escapes in the 22 calls. Qwen3-235B on the same 200 cases and prompt: 0 unreadable.
+- **Predicted (before the run):** temperature is the cause (Mistral recommends about 0.15, the app used 0.7); at 0.15 unreadable doc calls should fall from about 70% to under 20%.
+- **Observed:** the 6 doc cases that failed at 0.7, one run each at `--temperature 0.15`: 5 of 6 still ended "could not be read" and the sixth made no artifact. 3 checklist cases that failed unreadable at 0.7: none ended unreadable at 0.15, none passed.
+- **Result:** hypothesis refuted. No catalogue sampling entry. Mistral Small 4 at this quantization can't reliably write the long nested `artifact_create` JSON that `doc` needs; claim no more than "its tool calls are read, but doc artifacts mostly fail" until the retry (#1935) has been measured.
+
 ### Muse Glimmer writes addressed messages the app shows as text, with its reasoning mixed into the answer
 Seen on: Muse Glimmer 1.5 · First logged: 2026-12-30
 

@@ -1243,6 +1243,8 @@ pub struct Item {
     checks: Checks,
     pass: bool,
     steps: u32,
+    /// Tool calls the model was asked to write again after one that couldn't run.
+    call_retries: u32,
     input_tokens: u64,
     output_tokens: u64,
     /// Of the output tokens, the ones the model spent thinking.
@@ -1407,6 +1409,7 @@ async fn run_case(
         turn.error = next.error;
         turn.result.stop = next.result.stop;
         turn.result.steps += next.result.steps;
+        turn.call_retries += next.call_retries;
         turn.result.usage.input_tokens += next.result.usage.input_tokens;
         turn.result.usage.output_tokens += next.result.usage.output_tokens;
         turn.result.usage.reasoning_tokens += next.result.usage.reasoning_tokens;
@@ -1508,6 +1511,7 @@ async fn run_case(
         pass,
         checks,
         steps: turn.result.steps,
+        call_retries: turn.call_retries,
         input_tokens: u64::from(turn.result.usage.input_tokens),
         output_tokens: u64::from(turn.result.usage.output_tokens),
         reasoning_tokens: u64::from(turn.result.usage.reasoning_tokens),
@@ -1953,6 +1957,7 @@ fn failed(case: &Case, error: String) -> Item {
         checks: Checks::default(),
         pass: false,
         steps: 0,
+        call_retries: 0,
         input_tokens: 0,
         output_tokens: 0,
         reasoning_tokens: 0,
@@ -2034,6 +2039,7 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
             "pass": item.pass,
             "stop": item.stop,
             "steps": item.steps,
+            "call_retries": item.call_retries,
             "error": item.error,
             "grade": item.task_grade,
             "log": item.log,
@@ -3337,6 +3343,7 @@ mod tests {
             checks: Checks::default(),
             pass: false,
             steps: 1,
+            call_retries: 0,
             input_tokens: 0,
             output_tokens: 0,
             reasoning_tokens: 0,
