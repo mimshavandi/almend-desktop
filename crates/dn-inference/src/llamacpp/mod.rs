@@ -160,7 +160,7 @@ struct Loaded {
     mistral_calls: Option<(LlamaToken, LlamaToken)>,
     /// For a model that addresses its messages (`<|start|>assistant to=self<|message|>…`, Muse
     /// Glimmer): the ids of `<|start|>`, `<|message|>`, `<|eom|>` and `<|eot|>`, recognised by
-    /// id only, as for [`Self::mistral_calls`].
+    /// id only, as for [`Self::harmony_markers`].
     muse: Option<[LlamaToken; 4]>,
     /// Every spelling of a control or user-defined token, for tokenizing content (see
     /// [`tokenize_content`]).
@@ -695,11 +695,13 @@ fn mistral_call_ids(
     ))
 }
 
-/// The ids of Muse's four message markers when each is one control token of the vocabulary;
-/// `None` otherwise (the template mentions them, but the model can't write them as markers).
+/// The ids of Muse's four message markers when each is one token of the vocabulary; `None`
+/// otherwise (the template mentions them, but the model can't write them as markers). Like
+/// gpt-oss's, they are not flagged as control tokens, so they are known by id: only the model
+/// sampling that very token produces one, and `tokenize_content` never makes one from text.
 fn muse_ids(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>) -> Option<[LlamaToken; 4]> {
     let one = |m: &str| match vocab.tokenize(m.as_bytes(), false, true)[..] {
-        [t] if vocab.is_control(t) => Some(t),
+        [t] => Some(t),
         _ => None,
     };
     let [a, b, c, d] = crate::muse_messages::MARKERS;
