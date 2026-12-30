@@ -85,8 +85,8 @@ test("tauri.conf.json and package.json: only the top-level version", () => {
 });
 
 test("member paths and crate names", () => {
-  for (const f of ["Cargo.toml", "crates/dn-core/Cargo.toml", "apps/cli/Cargo.toml", "apps/desktop/Cargo.toml"]) assert.ok(MEMBER_TOML.test(f), f);
-  for (const f of ["crates/a/b/Cargo.toml", "apps/other/Cargo.toml", "x/Cargo.toml", "crates/../Cargo.toml"]) assert.ok(!MEMBER_TOML.test(f), f);
+  for (const f of ["Cargo.toml", "crates/dn-core/Cargo.toml", "commercial/crates/dn-node/Cargo.toml", "apps/cli/Cargo.toml", "apps/desktop/Cargo.toml"]) assert.ok(MEMBER_TOML.test(f), f);
+  for (const f of ["crates/a/b/Cargo.toml", "apps/other/Cargo.toml", "x/Cargo.toml", "crates/../Cargo.toml", "commercial/Cargo.toml", "commercial/x/Cargo.toml", "commercial/crates/a/b/Cargo.toml", "other/crates/a/Cargo.toml"]) assert.ok(!MEMBER_TOML.test(f), f);
   const files = { a: '[package]\nname = "dn-core"\nversion.workspace = true\n\n[dependencies]\nname = "no"\n', b: '[lib]\nname = "nolib"\n' };
   assert.deepEqual(crateNames((f) => files[f], ["a", "b"]), ["dn-core"]);
   assert.equal(parseDiff(GOOD).length, 8);
