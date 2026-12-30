@@ -726,6 +726,24 @@ macro_rules! flow {
     };
 }
 
+/// What `LlamaSampler::sample` does, with the last step, accepting the token, made so a C++
+/// exception from it is an error and not a crash: a grammar sampler that is told a token its
+/// grammar can't take throws, and an exception that crosses into Rust aborts the process.
+/// The sampler is not used again after an error: its grammar is in no state to go on from.
+fn sample(sampler: &mut LlamaSampler, ctx: &LlamaContext<'_>, idx: i32) -> Result<LlamaToken> {
+    let mut candidates = ctx.token_data_array_ith(idx);
+    sampler.apply(&mut candidates);
+    let token = candidates
+        .selected_token()
+        .ok_or_else(|| InferenceError::Runtime("the sampler picked no token".into()))?;
+    sampler.try_accept(token).map_err(|e| {
+        InferenceError::Runtime(format!(
+            "the sampler could not take the token it picked (the tool-call grammar rejected it): {e}"
+        ))
+    })?;
+    Ok(token)
+}
+
 /// One token at a time from the target model.
 fn plain(
     live: &mut Live<'_>,
@@ -735,7 +753,7 @@ fn plain(
 ) -> Result<Option<FinishReason>> {
     flow!(out.start());
     loop {
-        let token = sampler.sample(&live.ctx, batch.n_tokens() - 1);
+        let token = sample(sampler, &live.ctx, batch.n_tokens() - 1)?;
         flow!(out.token(token));
         decode_one(live, token, batch)?;
     }
@@ -787,7 +805,7 @@ impl Speculation<'_, '_> {
         let mut dbatch = LlamaBatch::new(self.n_batch, 1);
         let mut greedy = LlamaSampler::greedy();
         let mut k = draft::START_K.min(self.max_k);
-        let mut last = sampler.sample(&self.live.ctx, batch.n_tokens() - 1);
+        let mut last = sample(sampler, &self.live.ctx, batch.n_tokens() - 1)?;
         flow!(out.token(last));
         loop {
             // Never draft past the context or the answer's limit.
@@ -795,7 +813,7 @@ impl Speculation<'_, '_> {
             let k_now = k.min(room).min(out.left().saturating_sub(1));
             if k_now == 0 {
                 decode_one(self.live, last, batch)?;
-                last = sampler.sample(&self.live.ctx, 0);
+                last = sample(sampler, &self.live.ctx, 0)?;
                 flow!(out.token(last));
                 continue;
             }
@@ -813,7 +831,7 @@ impl Speculation<'_, '_> {
                 .decode(batch)
                 .map_err(|e| InferenceError::Runtime(format!("decode: {e}")))?;
             let live = &*self.live;
-            let v = draft::verify(&drafted, |i| sampler.sample(&live.ctx, i as i32));
+            let v = draft::verify(&drafted, |i| sample(sampler, &live.ctx, i as i32))?;
             // Both caches keep `last` and the accepted tokens.
             self.live.tokens.push(last);
             self.live.tokens.extend_from_slice(&drafted[..v.accepted]);
