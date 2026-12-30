@@ -27,6 +27,8 @@ use std::time::Instant;
 pub const FORMAT: &str = "dn.eval-artifacts.v1";
 const BUILTIN: &str = include_str!("../../eval/artifacts.default.json");
 const GUIDE_PREFIX: &str = "artifact-";
+const SUMMARY_NOTE: &str =
+    "read from the page's source; reload, keyboard, empty state and layout need the renderer";
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum ReasoningArg {
@@ -113,6 +115,10 @@ pub struct ArtifactsArgs {
     /// and the end of its stderr, and the run goes on (#1938). Not with `--trajectories`.
     #[arg(long, conflicts_with = "trajectories")]
     isolate: bool,
+    /// With `--isolate`: the most seconds one case's process may run (default 1200). A case that
+    /// takes longer is killed and fails as "timed out"; the run goes on.
+    #[arg(long, default_value_t = 1200, requires = "isolate")]
+    case_timeout: u64,
     /// The number of the first round, so a case run alone keeps its place in a longer run.
     #[arg(long, hide = true, default_value_t = 0)]
     round_offset: u32,
@@ -2158,7 +2164,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         "repeats": a.repeats,
         "temperature": cfg.temperature,
         "local_guides": local,
-        "note": "read from the page's source; reload, keyboard, empty state and layout need the renderer",
+        "note": SUMMARY_NOTE,
     });
     if file.model_check {
         summary["model_check"] = model_check_counts(&items);
@@ -2178,7 +2184,7 @@ fn child_args(argv: &[String], case: &str, round: u32, out: &Path) -> Vec<String
         let name = arg.split('=').next().unwrap_or(arg);
         match name {
             "--isolate" => {}
-            "--repeats" | "--only" | "--out" | "-o" | "--round-offset" => {
+            "--repeats" | "--only" | "--out" | "-o" | "--round-offset" | "--case-timeout" => {
                 if !arg.contains('=') {
                     it.next();
                 }
@@ -2186,20 +2192,24 @@ fn child_args(argv: &[String], case: &str, round: u32, out: &Path) -> Vec<String
             _ => args.push(arg.clone()),
         }
     }
-    args.extend(["--only".into(), case.into(), "--repeats".into(), "1".into()]);
+    // `--only=<id>`: an id that starts with `-` is still a value, not a flag.
+    args.extend([format!("--only={case}"), "--repeats".into(), "1".into()]);
     args.extend(["--round-offset".into(), round.to_string()]);
     args.extend(["--out".into(), out.display().to_string()]);
     args
 }
 
+/// The last 2,000 characters of a child's stderr.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let t = stderr.trim_end();
+    let from = t.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
+    t[from..].to_string()
+}
+
 /// What one child left: its item from the report it wrote, or why there is none.
 fn child_item(output: &std::process::Output, report: &Path) -> Result<serde_json::Value, String> {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let tail: String = {
-        let t = stderr.trim_end();
-        let from = t.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
-        t[from..].to_string()
-    };
+    let tail = stderr_tail(&output.stderr);
     if !output.status.success() {
         return Err(format!("the process ended with {}: {tail}", output.status));
     }
@@ -2211,6 +2221,86 @@ fn child_item(output: &std::process::Output, report: &Path) -> Result<serde_json
         .get(0)
         .cloned()
         .ok_or_else(|| format!("its report has no item: {tail}"))
+}
+
+/// Runs `cmd` for at most `limit`. Over that it is killed and the error says "timed out", with
+/// the end of its stderr.
+fn run_child(
+    mut cmd: std::process::Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the process: {e}"))?;
+    // Read both pipes while it runs, or a full pipe would stop it.
+    fn drain(mut p: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = p.read_to_end(&mut v);
+            v
+        })
+    }
+    let out = drain(child.stdout.take().ok_or("no stdout")?);
+    let err = drain(child.stderr.take().ok_or("no stderr")?);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(st);
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    match status {
+        Some(status) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(format!(
+            "timed out after {} s: {}",
+            limit.as_secs(),
+            stderr_tail(&stderr)
+        )),
+    }
+}
+
+/// A folder removed when it goes out of scope, on an early return too.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The report's frame when no child left one to copy: the fields a run writes itself.
+fn fallback_report(model: &str, local: bool, temperature: Option<f32>) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "dn.eval.v1",
+        "suite": "artifacts",
+        "dn_version": env!("CARGO_PKG_VERSION"),
+        "unix_time": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        "backend": "none: no case's process left a report",
+        "model": { "name": model },
+        "machine": crate::bench::machine_json(),
+        "load_ms": null,
+        "summary": {
+            "temperature": temperature,
+            "local_guides": local,
+            "note": SUMMARY_NOTE,
+        },
+    })
 }
 
 /// `--isolate`: every case, every round, in a new process (#1938).
@@ -2230,20 +2320,21 @@ fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
     // `create` (not `create_dir_all`) fails if the path exists, so a folder planted there is not used.
     made.create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let scratch = Scratch(dir);
+    let limit = std::time::Duration::from_secs(a.case_timeout);
     let mut items: Vec<serde_json::Value> = Vec::new();
     let mut template: Option<serde_json::Value> = None;
     let mut n = 0u32;
     for round in 0..a.repeats {
         for c in &file.cases {
-            let report = dir.join(format!("{n}.json"));
+            let report = scratch.0.join(format!("{n}.json"));
             n += 1;
-            let output = std::process::Command::new(&exe)
-                .args(child_args(&argv, &c.id, a.round_offset + round, &report))
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|e| format!("{}: {e}", exe.display()))?;
-            print!("{}", String::from_utf8_lossy(&output.stdout));
-            let item = match child_item(&output, &report) {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(child_args(&argv, &c.id, a.round_offset + round, &report));
+            let item = match run_child(cmd, limit).and_then(|output| {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                child_item(&output, &report)
+            }) {
                 Ok(v) => {
                     template = template.or_else(|| {
                         std::fs::read_to_string(&report)
@@ -2266,13 +2357,15 @@ fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
             items.push(item);
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     let passed = items.iter().filter(|i| i["pass"] == true).count();
     let mut report = template.unwrap_or_else(|| {
-        serde_json::json!({
-            "schema": "dn.eval.v1", "suite": "artifacts", "dn_version": env!("CARGO_PKG_VERSION"),
-            "unix_time": 0, "summary": {}
-        })
+        // What a run would have sent: no temperature with `--model-sampling`, else the one asked for.
+        let t = if a.model_sampling {
+            None
+        } else {
+            Some(a.temperature.unwrap_or(0.0))
+        };
+        fallback_report(&a.model.name(), a.model.is_local(), t)
     });
     report["summary"]["cases"] = items.len().into();
     report["summary"]["passed"] = passed.into();
@@ -2334,8 +2427,62 @@ mod tests {
         let got = super::child_args(&argv, "x", 3, std::path::Path::new("/t/x.json"));
         assert_eq!(
             got.join(" "),
-            "eval artifacts m.gguf --reasoning off --only x --repeats 1 --round-offset 3 --out /t/x.json"
+            "eval artifacts m.gguf --reasoning off --only=x --repeats 1 --round-offset 3 --out /t/x.json"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_runs_too_long_is_killed_and_reported_as_timed_out() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo started >&2; exec sleep 30"]);
+        let t = std::time::Instant::now();
+        let why = super::run_child(cmd, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(why.starts_with("timed out after 0 s"), "{why}");
+        assert!(why.contains("started"), "{why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_scratch_folder_goes_when_it_goes_out_of_scope() {
+        let dir = std::env::temp_dir().join(format!("dn-scratch-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("0.json"), "{}").unwrap();
+        fn early(dir: &std::path::Path) -> Result<(), String> {
+            let _scratch = super::Scratch(dir.to_path_buf());
+            Err("an early return".to_string())
+        }
+        let result = early(&dir);
+        assert!(result.is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_report_with_no_child_report_has_the_fields_of_a_real_one() {
+        let r = super::fallback_report("m", true, None);
+        for k in [
+            "schema",
+            "suite",
+            "dn_version",
+            "unix_time",
+            "backend",
+            "model",
+            "machine",
+            "load_ms",
+            "summary",
+        ] {
+            assert!(r.get(k).is_some(), "{k}");
+        }
+        for k in ["temperature", "local_guides", "note"] {
+            assert!(r["summary"].get(k).is_some(), "{k}");
+        }
+        assert!(r["summary"]["temperature"].is_null());
+    }
+
+    #[test]
+    fn a_case_id_that_starts_with_a_dash_stays_a_value() {
+        let got = super::child_args(&["eval".into()], "-x", 0, std::path::Path::new("/t/a.json"));
+        assert!(got.contains(&"--only=-x".to_string()));
     }
 
     #[cfg(unix)]
