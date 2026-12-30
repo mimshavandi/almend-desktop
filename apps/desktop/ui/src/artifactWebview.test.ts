@@ -69,6 +69,19 @@ describe("ArtifactWebviewFrame placement", () => {
     expect(calls.map((c) => c.bounds?.y)).toEqual([140, 112, 140]);
   });
 
+  it("sends nothing queued once the frame is destroyed", async () => {
+    await flush();
+    rect = { left: 100, top: 112, right: 400, bottom: 800 };
+    window.dispatchEvent(new Event("resize"));
+    await flush();
+    expect(calls.length).toBe(1);
+
+    frame.destroy(); // the second position is queued behind the first call
+    calls[0]!.done();
+    await flush();
+    expect(calls.map((c) => c.bounds?.y)).toEqual([140]);
+  });
+
   it("sends a position again after a call failed", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await flush();

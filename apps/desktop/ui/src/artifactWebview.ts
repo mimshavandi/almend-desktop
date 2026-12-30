@@ -141,7 +141,7 @@ export class ArtifactWebviewFrame implements FrameLike {
     // calls in flight can finish in either order and leave the child at the older position.
     this.moving = this.moving
       .then(() => this.opened)
-      .then(() => api.artifactChildBounds(bounds))
+      .then(() => (this.dead ? undefined : api.artifactChildBounds(bounds))) // closed meanwhile: don't move or show a child that is going away
       .catch((e: unknown) => {
         // Not moved: forget this position so the next layout change sends it again.
         if (this.last === key) this.last = "";
