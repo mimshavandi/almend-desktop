@@ -75,6 +75,9 @@ enum Atem {
     Value(bool),
     /// After `</atem:invoke>`.
     Done,
+    /// The message is a JSON call, `{"name":…,"arguments":…}`, the form this app's tool prompt
+    /// asks for: the model writes it after an address of its own, such as `to=tool_call>`.
+    Json,
 }
 
 #[derive(Debug)]
@@ -249,11 +252,19 @@ impl MuseMessages {
                         self.buf.drain(..i + INVOKE.len());
                         self.atem = Atem::Name;
                     }
-                    None => {
-                        keep_tail(&mut self.buf, INVOKE.len());
+                    None if self.buf.trim_start().starts_with('{') => {
+                        self.atem = Atem::Json;
+                        out.push_str("<tool_call>");
+                        out.push_str(&std::mem::take(&mut self.buf));
                         return out;
                     }
+                    // Not yet known what it is: kept, up to a limit, then shown as text.
+                    None => return out,
                 },
+                Atem::Json => {
+                    out.push_str(&std::mem::take(&mut self.buf));
+                    return out;
+                }
                 Atem::Name => {
                     let Some(i) = self.buf.find("\">") else {
                         return out;
@@ -280,10 +291,7 @@ impl MuseMessages {
                             out.push_str("}}</tool_call>");
                             let _ = e;
                         }
-                        _ => {
-                            keep_tail(&mut self.buf, PARAM.len().max(INVOKE_END.len()));
-                            return out;
-                        }
+                        _ => return out,
                     }
                 }
                 Atem::Key => {
@@ -345,6 +353,7 @@ impl MuseMessages {
     fn end_call(&mut self) -> String {
         let out = match self.atem {
             Atem::Done => String::new(),
+            Atem::Json => "</tool_call>".into(),
             Atem::Pre | Atem::Name => std::mem::take(&mut self.buf),
             Atem::Params => "}}</tool_call>".into(),
             Atem::Key | Atem::Value(_) => "</tool_call>".into(),
@@ -382,18 +391,6 @@ fn held(s: &str, term: &str) -> usize {
         .rev()
         .find(|&k| s.ends_with(&term[..k]))
         .unwrap_or(0)
-}
-
-/// Keeps the last `n` bytes of `s` (at a character boundary): what precedes can't be part of
-/// a tag that isn't there yet.
-fn keep_tail(s: &mut String, n: usize) {
-    if s.len() > n {
-        let mut cut = s.len() - n;
-        while !s.is_char_boundary(cut) {
-            cut += 1;
-        }
-        s.drain(..cut);
-    }
 }
 
 /// A name written in an attribute: the template escapes `& " ' < >`.
@@ -665,5 +662,47 @@ mod tests {
         assert_eq!(c.len(), 1, "{ev:?}");
         assert_eq!(c[0].1, json!({}));
         assert!(c[0].0.contains("</tool_call>"), "{:?}", c[0].0);
+    }
+
+    /// Muse Glimmer 1.5 (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`) answering "Make a checklist for
+    /// preparing my house for selling." through this app's tool prompt: the pieces as sampled,
+    /// each marker written `[[M<n>]]` (0 start, 1 message, 2 eom, 3 eot). The turn starts at
+    /// the recipient, because the prompt ended with `<|start|>assistant`.
+    const REAL_JSON_CALL: &str = include_str!("../tests/fixtures/muse-glimmer-json-call.txt");
+
+    fn real(sample: &str) -> Vec<P> {
+        let mut out = vec![];
+        let mut rest = sample;
+        while let Some(i) = rest.find("[[M") {
+            // The capture wrote a newline before each marker, to keep them on lines of their own.
+            let before = rest[..i].strip_suffix('\n').unwrap_or(&rest[..i]);
+            if !before.is_empty() {
+                out.push(P::T(Box::leak(before.to_string().into_boxed_str())));
+            }
+            let n = rest.as_bytes()[i + 3] - b'0';
+            out.push(P::M([Start, Message, Eom, Eot][n as usize]));
+            rest = &rest[i + 6..];
+        }
+        if !rest.is_empty() {
+            out.push(P::T(Box::leak(rest.to_string().into_boxed_str())));
+        }
+        out
+    }
+
+    #[test]
+    fn a_real_turn_with_a_json_call_after_an_address_of_its_own_is_read() {
+        let ev = read(&real(REAL_JSON_CALL));
+        assert!(joined(&ev, true).contains("Should read artifact-checklist guide first."));
+        assert_eq!(
+            joined(&ev, false),
+            "I'll create a house-selling prep checklist for you."
+        );
+        assert_eq!(
+            calls(&ev),
+            vec![(
+                "artifact_guide".into(),
+                json!({"name": "artifact-checklist"})
+            )]
+        );
     }
 }
