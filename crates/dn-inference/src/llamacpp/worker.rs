@@ -359,7 +359,7 @@ impl<'m> Worker<'m> {
             mistral: l
                 .mistral_calls
                 .map(|(calls, args)| (calls, args, MistralCalls::default())),
-            muse: l.muse.map(|ids| (ids, MuseMessages::new(&req.tools))),
+            muse: l.muse.map(|ids| (ids, MuseMessages::new())),
             utf8: Utf8Buf::default(),
             generated: 0,
             reasoning: 0,
