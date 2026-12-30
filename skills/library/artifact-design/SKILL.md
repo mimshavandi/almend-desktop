@@ -12,7 +12,7 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 
 A slide deck, pitch, presentation or slides is never a `react` or `html` page: make a `slides` artifact (`artifact_guide("artifact-slides")`).
 
-**A page is a small app, not a picture.** It does what it looks like it does. A list has checkboxes you can tick, a tracker keeps its entries, a form checks its fields. If the person changes something and it is gone after a reload, the page is not finished: ask for `capabilities: ["storage"]` and save through `window.almend.storage` (values are strings, so use JSON; load on start, save on every change).
+**A page is a small app, not a picture.** It does what it looks like it does. A list has checkboxes you can tick, a tracker keeps its entries, a form checks its fields. If the person changes something and it is gone after a reload, the page is not finished: ask for `capabilities: ["storage"]` and save through `window.almend.storage` (values are strings, so use JSON; load on start, save on every change). A list, table or tracker the person asked for on a topic starts with that content in the page when nothing is saved yet; an empty page with the items only in your reply is wrong.
 
 **Layout.**
 - One clear main action per screen. Make it the strongest button.
