@@ -18,7 +18,7 @@ Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS releas
 ### Fixed
 
 - **Release builds:** the macOS release build checks the self-update signature with the right key and finds the self-updater in the app, so 0.2.1 can be published with signed updates ([#1860](https://github.com/mimshavandi/almend-desktop/pull/1860), [#1864](https://github.com/mimshavandi/almend-desktop/pull/1864)).
-- **Mistral 4 models:** Mistral Small 4 and other Mistral 4 models can now create and edit artifacts (their tool calls were shown as text before) ([#1905](https://github.com/mimshavandi/almend-desktop/pull/1905), [#1906](https://github.com/mimshavandi/almend-desktop/pull/1906)).
+- **Mistral 4 models:** Mistral Small 4 and other Mistral 4 models can now create and edit artifacts (their tool calls were shown as text before, and long artifacts could fail) ([#1905](https://github.com/mimshavandi/almend-desktop/pull/1905), [#1906](https://github.com/mimshavandi/almend-desktop/pull/1906), [#1914](https://github.com/mimshavandi/almend-desktop/pull/1914)).
 - **Windows: the artifact view stays in its place:** when the pane's layout changed while the view was being placed, two position updates could arrive out of order and leave the view over the wrong part of the pane. Updates now go one at a time, in order, and one that failed is sent again at the next change ([#1866](https://github.com/mimshavandi/almend-desktop/pull/1866)).
 
 ## [0.2.0] - 2026-12-29
