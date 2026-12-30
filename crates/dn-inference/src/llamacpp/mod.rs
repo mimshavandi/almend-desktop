@@ -1168,6 +1168,22 @@ fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler
         l.thinks && thinks_at(effort),
         req.temperature,
     );
+    if let Some(p) = s.presence_penalty {
+        if !crate::PRESENCE_PENALTY_RANGE.contains(&p) {
+            return Err(InferenceError::Runtime(format!(
+                "presence penalty {p} is outside {} to {}",
+                crate::PRESENCE_PENALTY_RANGE.start(),
+                crate::PRESENCE_PENALTY_RANGE.end()
+            )));
+        }
+        chain.push(LlamaSampler::penalties(
+            l.model.n_vocab(),
+            crate::PENALTY_WINDOW,
+            1.0,
+            0.0,
+            p,
+        ));
+    }
     if s.temperature <= 0.0 {
         chain.push(LlamaSampler::greedy());
     } else {
@@ -1190,20 +1206,21 @@ fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler
 
 /// What a request samples with: its own temperature with the general filters when it sets
 /// one; otherwise the model's settings from the catalogue (its thinking set when the model
-/// thinks this time), else the general ones (#1364).
+/// thinks this time), else the general ones (#1364). The model's presence penalty stays
+/// either way: it makes the model write less of the same line, whatever the temperature.
 fn sampling(model: Option<ModelSampling>, thinking: bool, temperature: Option<f32>) -> Sampling {
-    if let Some(t) = temperature {
-        return Sampling {
-            temperature: t,
-            ..Sampling::GENERAL
-        };
-    }
-    let Some(m) = model else {
-        return Sampling::GENERAL;
-    };
-    match m.thinking {
+    let own = model.map(|m| match m.thinking {
         Some(t) if thinking => t,
         _ => m.default,
+    });
+    match (temperature, own) {
+        (Some(t), own) => Sampling {
+            temperature: t,
+            presence_penalty: own.and_then(|s| s.presence_penalty),
+            ..Sampling::GENERAL
+        },
+        (None, Some(s)) => s,
+        (None, None) => Sampling::GENERAL,
     }
 }
 
@@ -1385,12 +1402,14 @@ mod tests {
             top_p: Some(0.9),
             top_k: None,
             min_p: None,
+            presence_penalty: None,
         };
         let thinking = Sampling {
             temperature: 0.6,
             top_p: Some(0.95),
             top_k: Some(20),
             min_p: Some(0.0),
+            presence_penalty: None,
         };
         let m = ModelSampling {
             default: own,
@@ -1422,6 +1441,38 @@ mod tests {
                 ..Sampling::GENERAL
             }
         );
+    }
+
+    #[test]
+    fn a_models_presence_penalty_stays_when_a_request_sets_its_own_temperature() {
+        let own = Sampling {
+            presence_penalty: Some(0.5),
+            ..Sampling::GENERAL
+        };
+        let thinking = Sampling {
+            presence_penalty: Some(1.0),
+            ..Sampling::GENERAL
+        };
+        let m = ModelSampling {
+            default: own,
+            thinking: Some(thinking),
+        };
+        // Greedy, as the evals ask: the penalty still applies, the general filters do.
+        assert_eq!(
+            sampling(Some(m), false, Some(0.0)),
+            Sampling {
+                temperature: 0.0,
+                presence_penalty: Some(0.5),
+                ..Sampling::GENERAL
+            }
+        );
+        assert_eq!(
+            sampling(Some(m), true, Some(0.0)).presence_penalty,
+            Some(1.0),
+            "thinking now: its own set's penalty"
+        );
+        assert_eq!(sampling(None, false, Some(0.0)).presence_penalty, None);
+        assert_eq!(sampling(Some(m), false, None).presence_penalty, Some(0.5));
     }
 
     #[cfg(unix)]

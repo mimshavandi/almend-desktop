@@ -73,6 +73,10 @@ pub struct Sampling {
     pub top_k: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f32>,
+    /// Taken off the score of a token already written in this answer, once per token (#1956).
+    /// Only where an evaluation showed it helps; left out: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
 }
 
 /// A model's sampling, and another set while it thinks when its publisher gives one (Qwen3).
@@ -533,6 +537,36 @@ mod tests {
                 "{}",
                 e.id
             );
+        }
+    }
+
+    #[test]
+    fn a_presence_penalty_is_in_range_and_left_out_means_off() {
+        let s: Sampling = serde_json::from_str(r#"{"temperature": 0.7}"#).unwrap();
+        assert_eq!(s.presence_penalty, None);
+        let s: Sampling =
+            serde_json::from_str(r#"{"temperature": 0.7, "presence_penalty": 0.5}"#).unwrap();
+        assert_eq!(s.presence_penalty, Some(0.5));
+        assert!(
+            !serde_json::to_string(&Sampling {
+                presence_penalty: None,
+                ..s
+            })
+            .unwrap()
+            .contains("presence"),
+            "none isn't written"
+        );
+        // What the engine accepts: -2 to 2.
+        for e in &Catalog::builtin().models {
+            for set in e
+                .sampling
+                .iter()
+                .flat_map(|m| [Some(m.default), m.thinking])
+            {
+                if let Some(p) = set.and_then(|s| s.presence_penalty) {
+                    assert!((-2.0..=2.0).contains(&p), "{}: {p}", e.id);
+                }
+            }
         }
     }
 }
