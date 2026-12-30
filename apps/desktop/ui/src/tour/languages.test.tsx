@@ -86,6 +86,7 @@ const GOLDEN: Record<Lang, { welcome: string; step: string; heading: string; pro
   it: { welcome: "Ti diamo il benvenuto in Almend", step: "Passaggio 1 di 10", heading: "Per iniziare", progress: "0 di 4 essenziali completati", back: "Indietro", stopped: /^Tour interrotto\./ },
   ar: { welcome: "مرحبًا بك في Almend", step: "الخطوة ١ من ١٠", heading: "البدء", progress: "٠ من ٤ أساسيات منجزة", back: "رجوع", stopped: /^توقفت الجولة\./ },
   fa: { welcome: "به Almend خوش آمدید", step: "مرحلهٔ ۱ از ۱۰", heading: "شروع کار", progress: "۰ از ۴ مورد اصلی انجام شده", back: "بازگشت", stopped: /^تور متوقف شد\./ },
+  ja: { welcome: "Almendへようこそ", step: "ステップ1/10", heading: "はじめに", progress: "基本項目4件中0件が完了", back: "戻る", stopped: /^ツアーを中断しました。/ },
 };
 
 describe.each(LANGS)("the tour in %s", (lang) => {
