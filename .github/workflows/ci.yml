@@ -100,13 +100,6 @@ jobs:
           done
           exit 1
       - run: cargo fmt --all --check
-      # TEMPORARY (#1983 measurement, removed before merge).
-      - name: "TEMPORARY: disk before the checks"
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          du -sh target 2> /dev/null || true
-          du -sh target/debug/deps target/debug/build target/debug/incremental 2> /dev/null || true
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Windows: have the system save a full dump of any test process that crashes, so a crash
       # that shows only an exit code (#1636) leaves a stack. The failure steps at the end of
@@ -174,47 +167,19 @@ jobs:
             cargo test -p dn-inference --test moe_offload -- --ignored --test-threads=1
       # The app as release builds ship it: default features, so with commercial/ and without the
       # dev fake model.
-      # TEMPORARY (#1983 measurement, removed before merge).
-      - name: "TEMPORARY: disk after the workspace tests"
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          du -sh target 2> /dev/null || true
-          du -sh target/debug/deps target/debug/build target/debug/incremental 2> /dev/null || true
       - run: cargo test -p almend-desktop
       # The free build, with no code from commercial/ (docs/licensing.md).
       - run: cargo clippy -p almend-desktop -p dn --all-targets --no-default-features -- -D warnings
       - run: cargo test -p almend-desktop -p dn --no-default-features
       # With the dev fake model.
-      # TEMPORARY (#1983 measurement, removed before merge).
-      - name: "TEMPORARY: disk before the feature tests"
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          du -sh target 2> /dev/null || true
-          du -sh target/debug/deps target/debug/build target/debug/incremental 2> /dev/null || true
       - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
       - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
       - run: cargo test -p almend-desktop --features updater
       # The Flatpak build (packaging/flatpak): remote MCP servers only.
-      # TEMPORARY (#1983 measurement, removed before merge).
-      - name: "TEMPORARY: disk before the flatpak tests"
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          du -sh target 2> /dev/null || true
-          du -sh target/debug/deps target/debug/build target/debug/incremental 2> /dev/null || true
       - run: cargo test -p almend-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p almend-desktop --features connect-test-key
-      # TEMPORARY (#1983 measurement, removed before merge).
-      - name: "TEMPORARY: disk at the end"
-        if: always() && runner.os == 'Linux'
-        run: |
-          df -h /
-          du -sh target 2> /dev/null || true
-          du -sh target/debug/deps target/debug/build target/debug/incremental 2> /dev/null || true
       # Only when a step of this job failed on Windows: which process crashed and where, from
       # the Application event log, and the dumps themselves (kept for 7 days).
       - name: Windows crash entries from the event log
