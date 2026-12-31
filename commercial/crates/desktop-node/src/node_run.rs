@@ -53,15 +53,22 @@ pub async fn stop(state: &AppState) {
     state.node().run.stop().await;
 }
 
-/// Delete all: stops the Node and refuses any start (the one the app's launch may still have
-/// on its way included) until [`deletion_over`].
-pub async fn block_for_delete(state: &AppState) {
+/// Delete all: stops the Node and its open pairing and refuses any start (the one the app's
+/// launch may still have on its way included) until the returned guard is dropped. The guard
+/// lifts the block however the deletion ends: done, failed, panicked or cancelled.
+pub async fn block_for_delete(state: &Arc<AppState>) -> DeleteGuard {
+    crate::node_own_pair::close(state).await;
     state.node().run.block().await;
+    DeleteGuard(state.clone())
 }
 
-/// The deletion ended, whether or not it removed the role.
-pub fn deletion_over(state: &AppState) {
-    state.node().run.allow();
+/// Keeps the Node from starting while the app's data is being deleted.
+pub struct DeleteGuard(Arc<AppState>);
+
+impl Drop for DeleteGuard {
+    fn drop(&mut self) {
+        self.0.node().run.allow();
+    }
 }
 
 /// When the app opens: starts the Node only if devices are already paired with it. A Node
@@ -101,6 +108,37 @@ mod tests {
         stop(&state).await;
         resume(&state);
         assert!(!is_on(&state).await);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The block Delete all puts on starting the Node is lifted when its guard is dropped,
+    /// however the deletion ends (here: the guard just goes out of scope).
+    #[tokio::test]
+    async fn the_delete_block_is_lifted_when_its_guard_is_dropped() {
+        let base = std::env::temp_dir().join(format!("nr-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        let try_start = |state: Arc<AppState>, dir: PathBuf| async move {
+            state
+                .node()
+                .run
+                .start(
+                    &dir,
+                    std::iter::empty(),
+                    &|k| std::env::var_os(k),
+                    Vec::new(),
+                    &dn_node::addons::NoModels,
+                )
+                .await
+                .unwrap_err()
+        };
+        let dir = base.join("node");
+        let guard = block_for_delete(&state).await;
+        let err = try_start(state.clone(), dir.clone()).await;
+        assert!(err.contains("being deleted"), "{err}");
+        drop(guard);
+        let err = try_start(state.clone(), dir).await;
+        assert!(!err.contains("being deleted"), "{err}");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

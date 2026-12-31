@@ -2044,6 +2044,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)",
         "a paid licence, later": "Your Node
       Ready
@@ -2059,6 +2062,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)",
         "a purchase just restored here": "Your purchase was restored here, so this computer became your Node and your licence is linked to it.
       This computer is now your Node.
@@ -2077,6 +2083,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)",
         "a trial just started here": "Your <plan-short> trial started here, so this computer became your Node and your licence is linked to it.
       This computer is now your Node.
@@ -2094,6 +2103,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)",
         "a trial, later": "Your Node
       Ready
@@ -2108,6 +2120,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)",
       }
     `);
@@ -2194,6 +2209,9 @@ describe("Settings › Devices: this computer's role", () => {
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
+      Pair a new device
+      Add a phone or another computer. You confirm the numbers on both devices.
+      Pair a device
       [aria-label] Notifications (F8)"
     `);
   });

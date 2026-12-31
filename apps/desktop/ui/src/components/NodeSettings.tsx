@@ -361,12 +361,14 @@ export function NodeSettings({
         ? daysLeft(licence.expires_at)
         : null;
     return (
-      <ThisNode
+      <>
+        <ThisNode
         t={t}
         computer={view?.this_computer ?? ""}
         made={made}
         onCloseMade={() => setMade(null)}
         network={role.network}
+        pair={{ onPair: () => setPairingDevice(true), blocked: licenceBlocks(licence), buttonRef: pairDeviceRef }}
         licence={
           trialLeft !== null ? (
             <dd>{t("licence-trial-named", { plan: PLAN_NAME, count: trialLeft, shown: t.num(trialLeft) })}</dd>
@@ -375,6 +377,18 @@ export function NodeSettings({
           )
         }
       />
+        <PairDeviceDialog
+          api={api}
+          open={pairingDevice}
+          onOpenChange={setPairingDevice}
+          returnFocusTo={pairDeviceRef}
+          onPaired={(name) => {
+            setPairingDevice(false);
+            toast({ tone: "success", title: t("pair-added", { name: isolate(name) }) });
+            void refresh();
+          }}
+        />
+      </>
     );
   }
   if (view === null) return noNode(null, null);

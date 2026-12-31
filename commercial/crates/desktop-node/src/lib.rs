@@ -13,6 +13,7 @@ pub mod node_activity;
 pub mod node_activity_run;
 pub mod node_addons;
 pub mod node_connect;
+pub mod node_own_pair;
 pub mod node_pair;
 pub mod node_role;
 pub mod node_run;

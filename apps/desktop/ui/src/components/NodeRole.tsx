@@ -3,7 +3,7 @@
 // when this computer has just become the Node. NodeSettings decides which one to show.
 
 import { Laptop, RefreshCw, ExternalLink } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { PLAN_NAME, PLAN_SHORT } from "../plan";
 import { isMac, isWindows } from "../platform";
 import type { HowNodeMade } from "../nodeMade";
@@ -181,6 +181,7 @@ export function ThisNode({
   onCloseMade,
   licence,
   network,
+  pair,
 }: {
   t: T;
   computer: string;
@@ -190,6 +191,8 @@ export function ThisNode({
   licence: ReactNode;
   /** The Node is listening now. */
   network: boolean;
+  /** Pairing a device from this computer. */
+  pair: { onPair: () => void; blocked: boolean; buttonRef: RefObject<HTMLButtonElement | null> };
 }) {
   return (
     <>
@@ -228,6 +231,15 @@ export function ThisNode({
             <div className="dn-help">{isMac ? t("data-mac-help") : t("data-other-help")}</div>
           </dd>
         </dl>
+      </section>
+      <section className="card" aria-labelledby="node-pair-h">
+        <h2 id="node-pair-h">{t("pair-card-title")}</h2>
+        <p className="dn-help">{pair.blocked ? t("pair-card-blocked") : t("pair-card-help")}</p>
+        <div className="node-actions">
+          <Button ref={pair.buttonRef} variant="primary" disabled={pair.blocked} onClick={pair.onPair}>
+            {t("pair-card-button")}
+          </Button>
+        </div>
       </section>
     </>
   );

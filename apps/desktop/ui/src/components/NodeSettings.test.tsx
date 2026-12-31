@@ -686,6 +686,25 @@ describe("sync", () => {
 });
 
 describe("Settings › Devices: this computer's role", () => {
+  it("on the Node, Pair a device opens the pairing and its code; Pair is off while the licence can't be used", async () => {
+    const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 9 * 86_400 } as const;
+    show(
+      fake(none, {
+        nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }),
+        nodePairStart: async () => ({ link: "almend://pair?x", expires_at: Math.floor(NOW / 1000) + 600, qr: ["10", "01"] }),
+        nodePairProgress: async () => ({ state: "waiting" as const, expires_at: Math.floor(NOW / 1000) + 600 }),
+        nodePairCancel: async () => null,
+      } as Partial<Api>).api,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("pair-card-button") }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    cleanup();
+    const ended = { state: "ended", kind: "trial", licensee: "Jo Rivera", ended_at: Math.floor(NOW / 1000) - 86_400 } as const;
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: ended, network: false }) }).api);
+    const button = await screen.findByRole("button", { name: t("pair-card-button") });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(t("pair-card-blocked"))).toBeTruthy();
+  });
   it("the Network row says off until the Node listens, then on", async () => {
     const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 9 * 86_400 } as const;
     show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);

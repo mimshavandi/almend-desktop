@@ -52,6 +52,8 @@ impl Embedded {
         addons: Vec<Arc<dyn Plugin>>,
         models: &dyn BackgroundModels,
     ) -> Result<(), String> {
+        #[cfg(unix)]
+        check_socket_path(data_dir)?;
         let mut slot = self.slot.lock().await;
         // Checked under the lock a stop takes, so a start that was already past it is stopped
         // by `block` and a later one is refused.
@@ -111,6 +113,27 @@ impl Embedded {
             task.abort();
         }
     }
+}
+
+/// The longest control-socket path the system takes (macOS's `sun_path` is 104 bytes, with the
+/// end mark).
+#[cfg(unix)]
+const SOCKET_PATH_MAX: usize = 103;
+
+/// The Node's control socket lives in its folder, and a socket path has a length limit: a
+/// folder deeper than that says so, instead of the system's "path must be shorter".
+#[cfg(unix)]
+fn check_socket_path(data_dir: &Path) -> Result<(), String> {
+    let path = data_dir.join(crate::control::SOCKET_FILE);
+    let len = path.as_os_str().len();
+    if len > SOCKET_PATH_MAX {
+        return Err(format!(
+            "the Node's folder is too deep for its control socket ({len} characters, at most \
+             {SOCKET_PATH_MAX}): {}. Keep Almend's data in a shorter path (ALMEND_DATA_DIR)",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the Node in `data_dir` has a device paired with it (anything but the Node
@@ -268,5 +291,16 @@ mod tests {
         assert!(e.is_on().await);
         e.stop().await;
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder too deep for the control socket is refused with a reason that names the limit.
+    #[tokio::test]
+    async fn a_folder_too_deep_for_the_control_socket_is_said_before_anything_starts() {
+        let deep = Path::new("/tmp").join("d".repeat(95)).join("node");
+        let e = Embedded::default();
+        let err = start(&e, &deep).await.unwrap_err();
+        assert!(err.contains("too deep"), "{err}");
+        assert!(err.contains("103"), "{err}");
+        assert!(!e.is_on().await);
     }
 }
