@@ -61,9 +61,8 @@ describe("RateLimitedMessage", () => {
   });
 
   it("names the limit from the closed kind only", () => {
-    expect(limitDetail(limit({ kind: "tokens", used: 6000, of: 6000 }), t)).toBe(
-      `Used ${(6000).toLocaleString()} of ${(6000).toLocaleString()} tokens.`,
-    );
+    // English digits and separators, whatever the computer's own locale is.
+    expect(limitDetail(limit({ kind: "tokens", used: 6000, of: 6000 }), t)).toBe("Used 6,000 of 6,000 tokens.");
     expect(limitDetail(limit({ used: null, of: null }), t)).toBe("The request limit is reached.");
     expect(limitDetail(limit({ kind: "unknown" }), t)).toBeNull();
   });
