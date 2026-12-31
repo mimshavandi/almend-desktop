@@ -345,7 +345,7 @@ mod tests {
         );
         assert!(!dir.exists());
         assert_eq!(read(&dir).unwrap(), RoleView::NotActive);
-        std::fs::remove_dir_all(&base).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A licence kept for a failed set-up shows as `Failed` with the cause, survives reading,
@@ -407,7 +407,9 @@ mod tests {
 
         delete_all(&state).unwrap();
         assert_eq!(status(&state).await.unwrap(), RoleView::NotActive);
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A keychain that refuses every write.
@@ -447,7 +449,9 @@ mod tests {
         ));
         settle(&state, Ok(RoleView::NotActive), "kept text".into(), None).unwrap();
         assert!(read_pending(&state).unwrap().is_none());
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// When even the licence can't be kept, the error says so instead of losing it silently.
@@ -463,7 +467,9 @@ mod tests {
             "{}",
             err.message
         );
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn paired(name: &str) -> rusqlite::Connection {
