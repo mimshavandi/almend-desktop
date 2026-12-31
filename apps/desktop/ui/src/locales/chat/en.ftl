@@ -227,8 +227,8 @@ skill-said-chosen = Skill { $name } chosen
 # Chip in the message box showing the chat's skill. { $name } is the skill's name.
 skill-chip = Skill: { $name }
 
-# Added to that chip when the chat's skill no longer exists. The space at the start is on purpose: it follows the name.
-skill-chip-missing = { " · missing" }
+# Chip in the message box when the chat's skill no longer exists (the chip has a dashed border). { $name } is the skill's name.
+skill-chip-missing = Skill: { $name } · missing
 
 # Screen-reader name of the chip's button. { $name } is the skill's name.
 skill-chip-label = Skill: { $name }. Change skill
@@ -242,8 +242,11 @@ skill-remove-label = Remove skill { $name }
 # Description of the chip for screen readers when the chat's skill no longer exists. { $name } is the skill's name.
 skill-missing-help = The skill “{ $name }” chosen for this chat was removed or didn't load. Choose another skill or No skill.
 
-# Description of the chip for screen readers. { $description } is what the skill does, or nothing; then comes this sentence.
-skill-help = { $description } Applies from the next answer. It never skips a tool approval.
+# Description of the chip for screen readers. { $hasDescription } is "yes" when the skill has a description, "no" when it has none; { $description } is that description, as the skill wrote it.
+skill-help = { $hasDescription ->
+    [yes] { $description } Applies from the next answer. It never skips a tool approval.
+   *[no] Applies from the next answer. It never skips a tool approval.
+  }
 
 ### Messages and answers
 
@@ -331,11 +334,293 @@ summary-show = Show summary
 # Explanation under the divider once the summary is shown.
 summary-help = The messages above are kept in full. The model reads this summary instead, so it may miss details from them. Mention a detail again if it matters.
 
-# One line shown in place of a message the app sent to have the model repair an artifact. { $what } names the kind of error, { $n } of { $of } is the attempt.
-fix-auto = Fixing { $what } error ({ $n } of { $of })…
+# One line shown in place of a message the app sent to have the model repair an artifact. { $kind } is what the artifact is (page, app, diagram, image, document or code), { $n } of { $of } is the attempt. Write each kind as a whole sentence.
+fix-auto = { $kind ->
+    [page] Fixing a page error ({ $n } of { $of })…
+    [app] Fixing an app error ({ $n } of { $of })…
+    [diagram] Fixing a diagram error ({ $n } of { $of })…
+    [image] Fixing an image error ({ $n } of { $of })…
+    [document] Fixing a document error ({ $n } of { $of })…
+   *[code] Fixing code error ({ $n } of { $of })…
+  }
 
-# The same line when the person asked for the repair. { $what } names the kind of error.
-fix-asked = Asked to fix { $what } error
+# The same line when the person asked for the repair. { $kind } is what the artifact is, as above.
+fix-asked = { $kind ->
+    [page] Asked to fix a page error
+    [app] Asked to fix an app error
+    [diagram] Asked to fix a diagram error
+    [image] Asked to fix an image error
+    [document] Asked to fix a document error
+   *[code] Asked to fix code error
+  }
 
 # Summary of the folded report of that repair, which the person can open.
 fix-details = Details
+
+### The person's own messages: copying, editing, and the versions an edit keeps
+
+# Screen-reader name and tooltip of a button under a message the person sent: copies its text.
+user-copy = Copy message
+
+# Short message after that text was copied.
+user-copied = Message copied
+
+# Error message when the text could not be copied.
+user-copy-failed = Couldn't copy the message
+
+# Screen-reader name and tooltip of a button under a message the person sent: turns it into a text field. Also the name of that text field.
+user-edit = Edit message
+
+# Why Edit is switched off while the AI model is still writing an answer. Shown as the button's tooltip.
+edit-wait = Wait for the answer to finish
+
+# Why Edit is switched off when the message already has as many versions as can be kept. { $max } is that number.
+edit-full = This message has { $max } versions, the most it can keep. Edit an earlier one, or start a new chat.
+
+# Screen-reader name and tooltip of the arrow that shows the version of the person's message before this one.
+user-version-previous = Previous version
+
+# Screen-reader name and tooltip of the arrow that shows the version of the person's message after this one.
+user-version-next = Next version
+
+# Why the version arrows (of a message or of an answer) are switched off while an answer is being written. Shown as their tooltip.
+arrows-busy = Available when the answer finishes
+
+# Place of the version shown, between the two arrows: "2 of 3". { $index } is the version shown, { $count } how many there are.
+version-place = { $index } of { $count }
+
+# Short label next to the version arrows: the person's message was continued on two devices at the same time, so there are two lines of it.
+fork-label = Continued on two devices
+
+# Tooltip of that label when the chat was continued on two devices. { $devices } is the list of their names.
+fork-note-both = This chat was continued on { $devices } at the same time. Both are kept.
+
+# Tooltip of that label when the chat was continued on more than two devices. { $devices } is the list of their names (it may end in "2 more").
+fork-note-all = This chat was continued on { $devices } at the same time. All are kept.
+
+# The end of that list of device names when there are more than three. { $shown } is how many are left out.
+fork-more = { $shown } more
+
+# Hint under the text field while editing, when versions are on. { $index } is the version of the message being edited.
+edit-hint-versions = The answers after this message stay in version { $index }.
+
+# Hint under the text field while editing, when versions are off: sending replaces everything that came after the message.
+edit-hint-replace = Everything after this message will be replaced.
+
+# Explains why versions are off while editing: one device is not yet up to date. { $name } is that device's name.
+behind-one = Versions turn on once { $name } is updated.
+
+# The same when more than one device is out of date. { $name } is one device's name, { $others } says how many others ("2 other devices").
+behind-many = Versions turn on once { $name } and { $others } are updated.
+
+# How many other devices are out of date. { $count } is the number, { $shown } the same number as text.
+behind-others = { $count ->
+    [one] { $shown } other device
+   *[other] { $shown } other devices
+  }
+
+# Button next to that explanation: removes a device that is out of date from this account. { $name } is the device's name. The "…" means a window follows.
+edit-remove-device = Remove { $name }…
+
+# Button next to that explanation: opens the list of devices. The "…" means a window follows.
+edit-manage-devices = Manage devices…
+
+# Button while editing a message: stops editing and keeps the message as it was.
+edit-cancel = Cancel
+
+# Button while editing a message: sends the edited message.
+edit-send = Send
+
+# Error under the text field when the edited message could not be saved. { $reason } is why, already a sentence.
+edit-save-failed = Couldn't save the edit. { $reason }
+
+### The arrows between versions of an answer
+
+# Screen-reader name of the group of arrows under an answer that has more than one version.
+answer-versions-label = Answer versions
+
+# The same name when the model of the version shown is known. { $model } is the model's name.
+answer-versions-label-from = Answer versions. This one is from { $model }
+
+# Screen-reader name and tooltip of the arrow that shows the answer before this one.
+answer-version-previous = Previous answer
+
+# Screen-reader name and tooltip of the arrow that shows the answer after this one.
+answer-version-next = Next answer
+
+### What sits under an answer: the model's notes, and what it did
+
+# Title of the closed block that holds the AI model's own notes while it worked. Also the screen-reader name of the notes.
+reasoning-title = Reasoning
+
+# Short note beside that title: the notes are the model's own words and the app has not checked them.
+reasoning-note = The model's notes, not checked
+
+# Note inside the open block: the notes were too long and the first part was dropped.
+reasoning-cut = The start of the notes is left out.
+
+# Title of the closed block under a finished answer that lists what the model did (tools it used, files it made).
+did-title = What it did
+
+# Summary of what the model did, first part: how many tools it used. { $count } is the number, { $shown } the same as text.
+did-tools = { $count ->
+    [one] Used { $shown } tool
+   *[other] Used { $shown } tools
+  }
+
+# The same when some of those tools failed. { $failed } is how many.
+did-tools-failed = { $count ->
+    [one] Used { $shown } tool ({ $failed } failed)
+   *[other] Used { $shown } tools ({ $failed } failed)
+  }
+
+# Part of that summary: how many tool calls never ran (the person did not allow them, or the app refused them). { $shown } is the number.
+did-not-run = { $shown } didn't run
+
+# Part of that summary: the answer made a new document. { $title } is its title. The summary starts with a capital letter whichever part comes first.
+did-made = made “{ $title }”
+
+# Part of that summary: the answer changed a document. { $title } is its title, { $version } the number of the new version.
+did-updated = updated “{ $title }” to v{ $version }
+
+# One step in the opened list: the answer made a document. { $title } is its title.
+did-step-made = Made “{ $title }”
+
+# One step in the opened list: the answer changed a document. { $title } is its title, { $version } the number of the new version.
+did-step-updated = Updated “{ $title }” to v{ $version }
+
+# How a tool call ended, after its name and a dot: it worked.
+step-done = done
+
+# How a tool call ended: it failed.
+step-failed = failed
+
+# How a tool call ended: the person did not allow it.
+step-declined = Not approved
+
+# How a tool call ended: the app refused to run it.
+step-refused = Didn't run
+
+# How a tool call ended: the model's answer was cut off while it wrote the call.
+step-cut-off = Cut off
+
+# The end of a step line: a dot after the tool's name, then how it ended. { $status } is one of the messages above.
+step-ended = { " · " }{ $status }
+
+# The same when the call was tried again. { $count } is how many tries there were (two or more), { $shown } the same as text.
+step-ended-tries = { " · " }{ $status } after { $count ->
+    [one] { $shown } try
+   *[other] { $shown } tries
+  }
+
+### While an answer is being written
+
+# Status line while the app shortens earlier messages so they fit what the model can read.
+run-summarising = Summarising earlier messages…
+
+# Status line while a model is loading. { $model } is its name.
+run-loading = Loading { $model }…
+
+# Status line while the AI model thinks before it answers.
+run-thinking = Thinking…
+
+# Status line when nothing has arrived yet from the AI model.
+run-waiting-model = Waiting for the model…
+
+# Status line when the answer needs the person to allow or deny a tool call.
+run-approval = Waiting for your approval…
+
+# Short hint beside that status line: the buttons are further down.
+run-approval-help = Allow or deny it below.
+
+# Hint beside the status line: how long the answer has been going. { $wait } is a length of time such as "42 seconds".
+run-so-far = { $wait } so far
+
+# Hint beside the status line while the model reasons without showing its notes. { $count } is how many characters it has written, { $shown } the same as text. English uses the same words for one and many.
+run-reasoned = { $count ->
+    [one] Reasoned { $shown } characters so far
+   *[other] Reasoned { $shown } characters so far
+  }
+
+# Hint beside the status line when nothing has arrived for a while. { $wait } is a length of time such as "42 seconds".
+run-quiet = No response for { $wait }
+
+# Spoken to screen readers (never shown) every half minute while nothing arrives. { $count } is the number of seconds, { $shown } the same as text. English uses the same words for one and many.
+run-silence = { $count ->
+    [one] No response for { $shown } seconds
+   *[other] No response for { $shown } seconds
+  }
+
+# Status line while the model writes a tool call. { $doing } says what the tool does, for example "Searching the web".
+stream-tool = { $doing }…
+
+# Hint beside that line: how much of the call has been written. { $size } is a size such as "4.2 KB".
+stream-writing = { $size } so far
+
+# The same when nothing new has arrived for a while. { $wait } is a length of time.
+stream-writing-quiet = { $size } so far · nothing new for { $wait }
+
+# Hint beside the "Thinking…" line. { $count } is how many characters the model has written in its notes, { $shown } the same as text. English uses the same words for one and many.
+stream-thinking = { $count ->
+    [one] { $shown } characters so far
+   *[other] { $shown } characters so far
+  }
+
+# The same when nothing new has arrived for a while. { $wait } is a length of time.
+stream-thinking-quiet = { $count ->
+    [one] { $shown } characters so far · nothing new for { $wait }
+   *[other] { $shown } characters so far · nothing new for { $wait }
+  }
+
+# Hint beside the status line when the model has gone quiet. { $wait } is a length of time.
+stream-quiet = Nothing new for { $wait }
+
+# A length of time under a minute. { $count } is the number of seconds, { $shown } the same as text.
+wait-seconds = { $count ->
+    [one] { $shown } second
+   *[other] { $shown } seconds
+  }
+
+# A length of time of a minute or more: "2 min 14 s". { $min } is the minutes and { $sec } the seconds, both as text.
+wait-minutes = { $min } min { $sec } s
+
+# A size under a kilobyte. { $count } is the number of bytes, { $shown } the same as text. English uses the same word for one and many.
+size-bytes = { $count ->
+    [one] { $shown } bytes
+   *[other] { $shown } bytes
+  }
+
+# A size of a kilobyte or more, with one decimal: "4.2 KB". { $kb } is the number as text.
+size-kb = { $kb } KB
+
+### When the provider limits how many requests can be made
+
+# Detail in that note: how much of the limit was used. { $used } of { $of } is the amount; both are numbers as text.
+limit-used-requests = Used { $used } of { $of } requests.
+
+# The same when the limit is counted in tokens (the pieces text is split into for the AI model).
+limit-used-tokens = Used { $used } of { $of } tokens.
+
+# Detail in that note when the amount is not known: the limit on how many requests can be made was reached.
+limit-reached-requests = The request limit is reached.
+
+# The same when the limit is on tokens.
+limit-reached-tokens = The token limit is reached.
+
+# Says when the limit lifts. { $time } is a time of day such as "14:02".
+limit-resets-at = It resets at { $time }.
+
+# Says that the provider did not tell when the limit lifts.
+limit-resets-unknown = It doesn't say when it resets.
+
+# The whole text of that note. { $message } is its first sentence, { $detail } the sentence with the amount (only when { $has } is "yes"), { $reset } the sentence about when it lifts.
+limit-line = { $has ->
+    [yes] { $message } { $detail } { $reset }
+   *[no] { $message } { $reset }
+  }
+
+# Button in that note, when the chat has a different model now: sends the same message again.
+limit-send-again = Send again
+
+# Button in that note, switched off until the limit lifts. { $time } is a time of day such as "14:02".
+limit-retry-at = Retry at { $time }

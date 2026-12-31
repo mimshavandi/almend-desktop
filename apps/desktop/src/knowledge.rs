@@ -1103,6 +1103,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Removing the search model keeps what was already embedded: after the same model is
+    /// downloaded again only what was indexed meanwhile is embedded, and nothing is rebuilt.
+    #[test]
+    fn indexes_stay_valid_while_the_search_model_is_missing_and_after_it_is_back() {
+        let dir = std::env::temp_dir().join(format!("dn-knowledge-gone-{}", Id::new()));
+        let mut st = AppState::in_memory().unwrap();
+        let v2 = format!("local:{DEFAULT_EMBED_MODEL}");
+        let sync = |st: &AppState, name: &str, text: &str| {
+            let db = st.db().unwrap();
+            let files: Vec<SourceFile> = [
+                ("a", "plan.md", "Der Start ist im Mai."),
+                (name, name, text),
+            ]
+            .iter()
+            .filter(|(id, _, _)| *id == "a" || !name.is_empty())
+            .map(|(id, path, t)| SourceFile {
+                file_id: (*id).into(),
+                display_path: (*path).into(),
+                content: t.as_bytes().to_vec(),
+            })
+            .collect();
+            Index::new(&db).sync_source("p", &files, None).unwrap();
+        };
+        sync(&st, "", "");
+        with_downloaded(&mut st, &dir, &[DEFAULT_EMBED_MODEL]);
+        embed_pending_with(&st, &Fake("local:nomic-embed-text-v2-moe-q5_k_m"), None).unwrap();
+        let counts =
+            |st: &AppState| dn_knowledge::embedding_counts(&st.db().unwrap(), &v2).unwrap();
+        assert_eq!(counts(&st), (1, 1));
+        // The model is removed: the stored embeddings stay, and a file added meanwhile is indexed
+        // without one.
+        let _ = std::fs::remove_dir_all(&dir);
+        with_downloaded(&mut st, &dir, &[]);
+        assert!(embed_model_id(&st).unwrap().is_none());
+        sync(&st, "b.md", "Das Ende ist im Juli.");
+        assert_eq!(counts(&st), (1, 2));
+        // The same model is back: only the new chunk waits; the first stays embedded.
+        with_downloaded(&mut st, &dir, &[DEFAULT_EMBED_MODEL]);
+        assert_eq!(
+            status(&st).unwrap().embedding,
+            Some(EmbedProgress { done: 1, total: 2 })
+        );
+        embed_pending_with(&st, &Fake("local:nomic-embed-text-v2-moe-q5_k_m"), None).unwrap();
+        assert_eq!(counts(&st), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_project_chat_without_the_search_model_searches_no_project_file() {
         let st = AppState::in_memory().unwrap();

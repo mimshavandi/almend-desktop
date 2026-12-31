@@ -4,8 +4,9 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Id, MessageVersions } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { ICON } from "./primitives";
-import { ARROWS_BUSY, Action } from "./UserMessage";
+import { Action } from "./UserMessage";
 
 export function AnswerVersions({
   versions,
@@ -26,6 +27,7 @@ export function AnswerVersions({
   /** Shows another version; `via` is the arrow used, for focus. */
   onChoose: (id: Id, via: "previous" | "next") => void;
 }) {
+  const t = useT("chat");
   const previousRef = useRef<HTMLButtonElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -36,24 +38,24 @@ export function AnswerVersions({
   }, [focus, onFocused]);
   const v = versions;
   return (
-    <span className="msg-versions" role="group" aria-label={modelName === undefined ? "Answer versions" : `Answer versions. This one is from ${modelName}`}>
+    <span className="msg-versions" role="group" aria-label={modelName === undefined ? t("answer-versions-label") : t("answer-versions-label-from", { model: modelName })}>
       <Action
         ref={previousRef}
-        label="Previous answer"
+        label={t("answer-version-previous")}
         unavailable={v.previous === null || busy}
-        why={busy ? ARROWS_BUSY : undefined}
+        why={busy ? t("arrows-busy") : undefined}
         onClick={() => v.previous !== null && onChoose(v.previous, "previous")}
       >
         <ChevronLeft {...ICON} aria-hidden="true" />
       </Action>
       <span className="msg-versions-count">
-        {v.index} of {v.count}
+        {t("version-place", { index: t.num(v.index), count: t.num(v.count) })}
       </span>
       <Action
         ref={nextRef}
-        label="Next answer"
+        label={t("answer-version-next")}
         unavailable={v.next === null || busy}
-        why={busy ? ARROWS_BUSY : undefined}
+        why={busy ? t("arrows-busy") : undefined}
         onClick={() => v.next !== null && onChoose(v.next, "next")}
       >
         <ChevronRight {...ICON} aria-hidden="true" />

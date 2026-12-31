@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findHardcoded, usedMessageIds } from "./hardcoded";
+import { findHardcoded, messageCalls, textDeclarations, usedMessageIds } from "./hardcoded";
 
 const find = (source: string) => findHardcoded(source, "x.tsx").map((f) => `${f.where}: ${f.text}`);
 
@@ -56,6 +56,27 @@ describe("finding words written in the code", () => {
     expect(find('const a = (\n  // i18n-ok\n  <b>Almend</b>\n);')).toEqual(["text: Almend"]);
   });
 
+  it("finds one word in the props menus and dialogs read their text from", () => {
+    expect(find('const a = <Menu groupLabel="Skill" triggerNote="Busy" confirmLabel="Delete" help="Okay" />;')).toEqual([
+      "prop groupLabel: Skill",
+      "prop triggerNote: Busy",
+      "prop confirmLabel: Delete",
+      "prop help: Okay",
+    ]);
+    expect(find('const e = { kind: "radio", failure: "Failed", text: "Done" };')).toEqual(["property failure: Failed", "property text: Done"]);
+  });
+
+  it("finds one capitalised word kept in a constant or returned, and not a code", () => {
+    expect(find('const LABEL = "Cancel"; function f() { return "Close"; } const g = () => "Open"; const h = ok ? "Save" : "Skip";')).toEqual([
+      "constant: Cancel",
+      "return: Close",
+      "return: Open",
+      "constant: Save",
+      "constant: Skip",
+    ]);
+    expect(find('const a = "cancel"; const b = "POST"; const c = "new-chat"; const d = "X";')).toEqual([]);
+  });
+
   it("reports the line", () => {
     expect(findHardcoded("const a = 1;\nconst b = <b>Hi there</b>;\n", "x.tsx")[0]?.line).toBe(2);
   });
@@ -66,5 +87,26 @@ describe("finding the messages a file asks for", () => {
     expect(
       usedMessageIds('const a = t("new-chat"); const b = tc(ok ? "saved" : "failed"); const c = t.attr("step", "title"); other("nope"); tab("nope");', "x.ts"),
     ).toEqual(["failed", "new-chat", "saved", "step"]);
+  });
+});
+
+describe("finding which text function asks for what", () => {
+  it("names the function, and says when an id isn't written out in full", () => {
+    const calls = messageCalls('const a = t("one"); const b = tc(id); const c = t(`x-${k}`); const d = t(ok ? "yes" : "no"); t.attr("s", "title");', "x.ts");
+    expect(calls.map((c) => [c.name, c.ids, c.dynamic])).toEqual([
+      ["t", ["one"], false],
+      ["tc", [], true],
+      ["t", ["x-…"], true],
+      ["t", ["yes", "no"], false],
+      ["t", ["s"], false],
+    ]);
+  });
+
+  it("reads which area each text function is declared with", () => {
+    expect(textDeclarations('const t = useT("chat"); const tc = textOf("sidebar", lang); const u = useT(area); const x = other("chat");', "x.tsx").map((d) => [d.name, d.area])).toEqual([
+      ["t", "chat"],
+      ["tc", "sidebar"],
+      ["u", null],
+    ]);
   });
 });
