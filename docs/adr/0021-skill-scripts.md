@@ -212,7 +212,7 @@ The recommended answers were accepted:
 
 ## Amendment A (accepted, owner, 2026-11-29): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
 
-**Status:** Accepted (2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
+**Status:** Accepted (2026-11-29). The answers to Q-A1 to Q-A3 are at the end of this section.
 
 ### Why
 A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
