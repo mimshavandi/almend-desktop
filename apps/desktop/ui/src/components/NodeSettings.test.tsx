@@ -380,7 +380,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     const opened: string[] = [];
     show(
       fake(trial(2), {
-        openLink: async (url: string) => {
+        openTrustedLink: async (url: string) => {
           opened.push(url);
           return true;
         },

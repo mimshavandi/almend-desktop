@@ -214,10 +214,10 @@ export function NodeSettings({
   /** Shows a newer view of the paired Node, keeping what is known about this computer's role. */
   const show = (view: NodeOverview) =>
     setLoad((l) => ({ kind: "ready", view, role: l.kind === "ready" ? l.role : { role: "not_active" } }));
-  // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
+  // The website opens at once (a trusted address, links.rs); nothing is sent by Almend.
   const openPlan = async () => {
     try {
-      await api.openLink(PLAN_URL);
+      if (await api.openTrustedLink(PLAN_URL)) toast({ tone: "info", title: t("link-opened") });
     } catch (e) {
       toast({ tone: "error", title: t("open-page-failed", { reason: errorMessage(e) }) });
     }
