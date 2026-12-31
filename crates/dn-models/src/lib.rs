@@ -9,6 +9,7 @@
 pub mod adapter;
 pub mod adapter_store;
 pub mod cache;
+pub mod cache_remove;
 pub mod catalog;
 pub mod check;
 pub mod compute;

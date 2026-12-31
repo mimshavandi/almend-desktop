@@ -31,8 +31,33 @@ const DIGITS: Partial<Record<Lang, string>> = {
   fa: "۰۱۲۳۴۵۶۷۸۹",
 };
 
-/** A whole number written in the digits the language reads: Arabic-Indic for Arabic, Persian for Persian. */
-export function num(n: number, lang: Lang): string {
+/** The numbering systems of the two languages that don't write 0 to 9 (the same digits as `DIGITS`). */
+const NUMBERING: Partial<Record<Lang, string>> = { ar: "arab", fa: "arabext" };
+
+/** The tag the app formats numbers and lists with. English is British English, as its dates are. */
+export const localeOf = (lang: Lang): string => (lang === "en" ? "en-GB" : lang);
+
+export interface NumOptions {
+  /** Separate the thousands: "1,840". */
+  group?: boolean;
+  /** Digits after the decimal separator: 1 writes 4.2. */
+  decimals?: number;
+}
+
+/**
+ * A number written in the digits the language reads: Arabic-Indic for Arabic, Persian for Persian.
+ * A whole number without separators unless `options` ask for more.
+ */
+export function num(n: number, lang: Lang, options?: NumOptions): string {
+  if (options !== undefined) {
+    const decimals = options.decimals ?? 0;
+    // The numbering system is named, so the digits and separators don't depend on the computer.
+    return new Intl.NumberFormat(`${localeOf(lang)}-u-nu-${NUMBERING[lang] ?? "latn"}`, {
+      useGrouping: options.group === true,
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(n);
+  }
   const digits = DIGITS[lang];
   const s = String(Math.round(n));
   return digits === undefined ? s : s.replace(/\d/g, (d) => digits[Number(d)]!);

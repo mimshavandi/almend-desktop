@@ -122,3 +122,10 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Tests are built with file and line numbers for backtraces, but without the rest of the debug
+# info. With full debug info the Linux CI job's `target` reached 87 GB and filled the
+# runner's disk (#1983). To step through a test in a debugger, set
+# CARGO_PROFILE_TEST_DEBUG=true for that run.
+[profile.test]
+debug = "line-tables-only"

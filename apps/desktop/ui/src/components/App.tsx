@@ -97,7 +97,7 @@ type View =
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
-const MODEL_GONE = ["model_unavailable", "model_source_required"];
+const MODEL_GONE = ["model_unavailable", "model_turned_off", "model_source_required"];
 
 /** Reasoning held back for a frame is shown after this long at the latest. */
 const REASONING_WAIT_MS = 100;

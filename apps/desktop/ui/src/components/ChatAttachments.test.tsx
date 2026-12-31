@@ -1,9 +1,14 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AttachNotes, COPY_HELP, FileChips, MISSING_HELP, fileSize, middleCut, providerHelp } from "./ChatAttachments";
+import { textOf } from "../messages/useT";
+import { AttachNotes, FileChips, fileSize, middleCut, providerHelp } from "./ChatAttachments";
 import { TooltipProvider } from "./primitives";
 
 afterEach(cleanup);
+
+const t = textOf("chat", "en");
+const COPY_HELP = "Almend keeps a copy in this chat. Changes to the original file don't show here.";
+const MISSING_HELP = "This file can't be read any more. Remove it and attach it again.";
 
 const file = {
   id: "f1",
@@ -18,9 +23,9 @@ const file = {
 
 describe("ChatAttachments", () => {
   it("sizes and long names read as designed", () => {
-    expect(fileSize(676)).toBe("676 B");
-    expect(fileSize(2_458)).toBe("2.5 KB");
-    expect(fileSize(2_400_000)).toBe("2.4 MB");
+    expect(fileSize(676, t)).toBe("676 B");
+    expect(fileSize(2_458, t)).toBe("2.5 KB");
+    expect(fileSize(2_400_000, t)).toBe("2.4 MB");
     expect(middleCut("orders.csv")).toBe("orders.csv");
     const cut = middleCut(file.name);
     expect(cut).toHaveLength(28);
@@ -42,7 +47,7 @@ describe("ChatAttachments", () => {
     expect(screen.getByRole("list", { name: "Files in this chat" })).toBeTruthy();
     cleanup();
     chips("Anthropic");
-    expect(screen.getByText(new RegExp(providerHelp("Anthropic", [file]).slice(0, 40)))).toBeTruthy();
+    expect(screen.getByText(new RegExp(providerHelp("Anthropic", [file], t).slice(0, 40)))).toBeTruthy();
     expect(screen.getByText(/A narrow question can show single entries\./)).toBeTruthy();
   });
 
@@ -62,10 +67,10 @@ describe("documents", () => {
   const pdf = { ...file, id: "d1", name: "report.pdf", media_type: "application/pdf" };
 
   it("tell a provider about passages, and a table about computed numbers, each only when attached", () => {
-    expect(providerHelp("Anthropic", [pdf])).toBe(
+    expect(providerHelp("Anthropic", [pdf], t)).toBe(
       "Anthropic gets the passages of the documents that match each question, as text, or the whole text of a short document.",
     );
-    const both = providerHelp("Anthropic", [pdf, file]);
+    const both = providerHelp("Anthropic", [pdf, file], t);
     expect(both).toMatch(/^Anthropic gets what the data tools compute/);
     expect(both).toMatch(/gets the passages of the documents/);
   });
