@@ -116,6 +116,7 @@ function Block({
           </div>
           {c.delta !== undefined && (
             <div className={`ib-kpi-delta ib-trend-${c.trend ?? "flat"}`}>
+              {/* The arrow is a symbol, not a word: it reads the same in every language, and the colour class says the same. */}
               {c.trend === "up" ? "▲ " : c.trend === "down" ? "▼ " : ""}
               {c.delta}
             </div>
@@ -163,8 +164,8 @@ function Block({
         <div className="ib ib-list" data-testid="inline-block-list">
           {c.title !== undefined && <div className="ib-title">{c.title}</div>}
           <Tag>
-            {c.items.map((t, i) => (
-              <li key={i}>{t}</li>
+            {c.items.map((item, i) => (
+              <li key={i}>{item}</li>
             ))}
           </Tag>
         </div>
@@ -403,6 +404,7 @@ function FormBlock({
           <div key={f.name} className="ib-field">
             <label htmlFor={id}>
               {f.label}
+              {/* The asterisk is a symbol for a required field, not a word; the input itself carries `required`. */}
               {f.required === true && " *"}
             </label>
             {sent !== null ? (

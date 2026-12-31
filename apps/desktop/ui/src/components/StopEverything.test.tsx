@@ -3,11 +3,14 @@ import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { StopRunning, StopSummary } from "../ipc/types";
+import { textOf } from "../messages/useT";
 import { TooltipProvider } from "./primitives";
 import { StopEverythingButton, stopsText, summaryToast, useStopEverything } from "./StopEverything";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
+
+const en = textOf("common", "en");
 
 const summary = (over: Partial<StopSummary> = {}): StopSummary => ({
   idle: false,
@@ -25,16 +28,16 @@ const summary = (over: Partial<StopSummary> = {}): StopSummary => ({
 
 describe("what Stop everything says (design StopEverything)", () => {
   it("counts what it would stop", () => {
-    expect(stopsText({ answers: 1, jobs: 2, model_calls: 0 })).toBe("Stops 1 answer and 2 background jobs");
-    expect(stopsText({ answers: 3, jobs: 0, model_calls: 0 })).toBe("Stops 3 answers");
-    expect(stopsText({ answers: 1, jobs: 1, model_calls: 2 })).toBe(
+    expect(stopsText({ answers: 1, jobs: 2, model_calls: 0 }, en)).toBe("Stops 1 answer and 2 background jobs");
+    expect(stopsText({ answers: 3, jobs: 0, model_calls: 0 }, en)).toBe("Stops 3 answers");
+    expect(stopsText({ answers: 1, jobs: 1, model_calls: 2 }, en)).toBe(
       "Stops 1 answer, 1 background job and 2 model requests",
     );
   });
 
   it("says what was stopped and that jobs are paused, with Resume jobs", () => {
     const resume = vi.fn();
-    const t = summaryToast(summary(), resume);
+    const t = summaryToast(summary(), resume, en);
     expect(t.tone).toBe("success");
     expect(t.title).toBe("Stopped 2 answers and paused background jobs.");
     expect(t.action?.label).toBe("Resume jobs");
@@ -43,33 +46,33 @@ describe("what Stop everything says (design StopEverything)", () => {
   });
 
   it("says a job that was stopped, and when only the jobs were", () => {
-    expect(summaryToast(summary({ answers: 0, job_stopped: true }), vi.fn()).title).toBe(
+    expect(summaryToast(summary({ answers: 0, job_stopped: true }), vi.fn(), en).title).toBe(
       "Stopped a background job and paused background jobs.",
     );
   });
 
   it("says nothing was running when it did nothing, with no Resume jobs", () => {
-    const t = summaryToast(summary({ idle: true, answers: 0, jobs_paused: false }), vi.fn());
+    const t = summaryToast(summary({ idle: true, answers: 0, jobs_paused: false }), vi.fn(), en);
     expect(t).toEqual({ tone: "info", title: "Nothing was running." });
   });
 
   it("names what didn't stop: an answer, the jobs here, the Node", () => {
     const resume = vi.fn();
-    const one = summaryToast(summary({ answers_left: 1 }), resume);
+    const one = summaryToast(summary({ answers_left: 1 }), resume, en);
     expect(one.tone).toBe("warning");
     expect(one.title).toContain("One answer didn't stop in time and may still be saved.");
-    const two = summaryToast(summary({ answers: 3, answers_left: 2 }), resume);
+    const two = summaryToast(summary({ answers: 3, answers_left: 2 }), resume, en);
     expect(two.title).toContain("2 answers didn't stop in time and may still be saved.");
-    const node = summaryToast(summary({ node: { state: "no_answer", message: "x" } }), resume);
+    const node = summaryToast(summary({ node: { state: "no_answer", message: "x" } }), resume, en);
     expect(node.title).toContain("Your Node didn't answer, so its jobs are still running.");
-    const jobs = summaryToast(summary({ jobs_paused: false, jobs_error: "No database." }), resume);
+    const jobs = summaryToast(summary({ jobs_paused: false, jobs_error: "No database." }), resume, en);
     expect(jobs.title).toContain("Background jobs weren't paused. No database.");
     expect(jobs.action).toBeUndefined();
   });
 
   it("resumes the Node's jobs too when it paused them", () => {
     const resume = vi.fn();
-    summaryToast(summary({ node: { state: "paused", resumable: true } }), resume).action?.onAction();
+    summaryToast(summary({ node: { state: "paused", resumable: true } }), resume, en).action?.onAction();
     expect(resume).toHaveBeenCalledWith(true, true);
   });
 });
@@ -161,19 +164,20 @@ describe("the Stop everything button", () => {
     const t = summaryToast(
       summary({ jobs_were_paused: true, node: { state: "paused", resumable: false } }),
       vi.fn(),
+      en,
     );
     expect(t.action).toBeUndefined();
   });
 
   it("says a job that hadn't ended in time may still finish, and doesn't call it stopped", () => {
-    const t = summaryToast(summary({ job_left: true, job_stopped: false, answers: 0 }), vi.fn());
+    const t = summaryToast(summary({ job_left: true, job_stopped: false, answers: 0 }), vi.fn(), en);
     expect(t.tone).toBe("warning");
     expect(t.title).toContain("A background job didn't end in time and may still finish.");
     expect(t.title).not.toContain("Stopped a background job");
   });
 
   it("leaves a pause the person set alone: no Resume jobs for it", () => {
-    const t = summaryToast(summary({ jobs_were_paused: true }), vi.fn());
+    const t = summaryToast(summary({ jobs_were_paused: true }), vi.fn(), en);
     expect(t.title).toBe("Stopped 2 answers and background jobs were already paused.");
     expect(t.action).toBeUndefined();
   });

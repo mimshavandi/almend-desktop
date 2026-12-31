@@ -10,66 +10,59 @@ import { CircleStop } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type StopRunning, type StopSummary } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { Button, ICON } from "./primitives";
 import { useToast, type ToastSpec } from "./toast";
 
 export const NOTHING_RUNNING: StopRunning = { answers: 0, jobs: 0, model_calls: 0 };
 
-const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+const answers = (n: number, t: T) => t("stop-count-answers", { count: n, shown: t.num(n, { group: true }) });
+const requests = (n: number, t: T) => t("stop-count-requests", { count: n, shown: t.num(n, { group: true }) });
 
-/** "1 answer and 2 background jobs": the parts that are not zero, joined as a sentence. */
-function join(parts: string[]): string {
-  if (parts.length <= 1) return parts.join("");
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+/** "1 answer and 2 background jobs": the parts that are not zero, as a list. */
+function runningText(r: StopRunning, t: T): string {
+  const parts = [
+    r.answers > 0 ? answers(r.answers, t) : "",
+    r.jobs > 0 ? t("stop-count-jobs", { count: r.jobs, shown: t.num(r.jobs, { group: true }) }) : "",
+    r.model_calls > 0 ? requests(r.model_calls, t) : "",
+  ].filter((p) => p !== "");
+  return t.list(parts);
 }
 
 /** The button's tooltip: what it would stop. */
-export function stopsText(r: StopRunning): string {
-  const parts = [
-    r.answers > 0 ? many(r.answers, "answer", "answers") : "",
-    r.jobs > 0 ? many(r.jobs, "background job", "background jobs") : "",
-    r.model_calls > 0 ? many(r.model_calls, "model request", "model requests") : "",
-  ].filter((p) => p !== "");
-  return `Stops ${join(parts)}`;
+export function stopsText(r: StopRunning, t: T): string {
+  return t("stop-tooltip", { what: runningText(r, t) });
 }
 
 /** What to tell the person once it is over. `resume` gets what Stop everything itself paused. */
-export function summaryToast(s: StopSummary, resume: (here: boolean, node: boolean) => void): ToastSpec {
-  if (s.idle) return { tone: "info", title: "Nothing was running." };
+export function summaryToast(s: StopSummary, resume: (here: boolean, node: boolean) => void, t: T): ToastSpec {
+  if (s.idle) return { tone: "info", title: t("stop-nothing") };
   const stopped = [
-    s.answers > 0 ? many(s.answers, "answer", "answers") : "",
-    s.job_stopped ? "a background job" : "",
-    s.model_calls > 0 ? many(s.model_calls, "model request", "model requests") : "",
+    s.answers > 0 ? answers(s.answers, t) : "",
+    s.job_stopped ? t("stop-one-job") : "",
+    s.model_calls > 0 ? requests(s.model_calls, t) : "",
   ].filter((p) => p !== "");
-  const stoppedText = stopped.length > 0 ? `Stopped ${join(stopped)}` : "";
   // Jobs the person had paused already are not "paused" by this: it says so and leaves them.
-  const pausedText = !s.jobs_paused ? "" : s.jobs_were_paused ? "background jobs were already paused" : "paused background jobs";
-  const done =
-    stoppedText === "" && pausedText === ""
-      ? ""
-      : pausedText === ""
-        ? `${stoppedText}.`
-        : stoppedText === ""
-          ? `${pausedText[0]?.toUpperCase()}${pausedText.slice(1)}.`
-          : `${stoppedText}${stopped.length > 1 ? "," : ""} and ${pausedText}.`;
+  const paused = !s.jobs_paused ? "" : s.jobs_were_paused ? "already" : "paused";
+  const list = stopped.length > 1 ? "-list" : "";
+  const kind = stopped.length === 0 ? paused : paused === "" ? "stopped" : `stopped-${paused}${list}`;
+  const done = kind === "" ? "" : t("stop-done", { kind, stopped: t.list(stopped) });
   const problems: string[] = [];
-  if (s.answers_left > 0)
-    problems.push(
-      s.answers_left === 1
-        ? "One answer didn't stop in time and may still be saved."
-        : `${s.answers_left} answers didn't stop in time and may still be saved.`,
-    );
-  if (s.job_left) problems.push("A background job didn't end in time and may still finish.");
-  if (!s.jobs_paused) problems.push(`Background jobs weren't paused. ${s.jobs_error ?? ""}`.trim());
-  if (s.node.state === "no_answer") problems.push("Your Node didn't answer, so its jobs are still running.");
+  if (s.answers_left > 0) problems.push(t("stop-left-answers", { count: s.answers_left, shown: t.num(s.answers_left, { group: true }) }));
+  if (s.job_left) problems.push(t("stop-left-job"));
+  if (!s.jobs_paused) {
+    const reason = s.jobs_error ?? "";
+    problems.push(t("stop-not-paused", { hasReason: reason === "" ? "no" : "yes", reason }));
+  }
+  if (s.node.state === "no_answer") problems.push(t("stop-node-silent"));
   const nodePaused = s.node.state === "paused" && s.node.resumable;
   // Resume jobs undoes only what this paused, never a pause the person set.
   const here = s.jobs_paused && !s.jobs_were_paused;
   return {
     tone: problems.length === 0 ? "success" : "warning",
-    title: [done, ...problems].filter((t) => t !== "").join(" "),
+    title: [done, ...problems].filter((p) => p !== "").join(" "),
     duration: 10_000,
-    ...(here || nodePaused ? { action: { label: "Resume jobs", onAction: () => resume(here, nodePaused) } } : {}),
+    ...(here || nodePaused ? { action: { label: t("stop-resume"), onAction: () => resume(here, nodePaused) } } : {}),
   };
 }
 
@@ -82,6 +75,7 @@ const SAME_PRESS_MS = 500;
  * runs, for the rest of the page to know (the per-answer announcement waits).
  */
 export function useStopEverything(api: Api, refreshOn: unknown, busy: MutableRefObject<boolean>) {
+  const t = useT("common");
   const toast = useToast();
   const [running, setRunning] = useState<StopRunning>(NOTHING_RUNNING);
   const [stopping, setStopping] = useState(false);
@@ -108,12 +102,12 @@ export function useStopEverything(api: Api, refreshOn: unknown, busy: MutableRef
       try {
         if (here) await api.addonsSetPaused(false);
         if (nodeToo) await api.nodeAddonsSetPaused(false);
-        toast({ tone: "info", title: "Background jobs resumed." });
+        toast({ tone: "info", title: t("stop-resumed") });
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't resume background jobs. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("stop-resume-failed", { reason: errorMessage(e) }) });
       }
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   // On a Mac the menu item and the key can both report one press of ⇧⌘.: the second, within
@@ -127,15 +121,15 @@ export function useStopEverything(api: Api, refreshOn: unknown, busy: MutableRef
     setStopping(true);
     try {
       const s = await api.stopEverything();
-      toast(summaryToast(s, (here, nodeToo) => void resume(here, nodeToo)));
+      toast(summaryToast(s, (here, nodeToo) => void resume(here, nodeToo), t));
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't stop everything. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("stop-failed", { reason: errorMessage(e) }) });
     } finally {
       busy.current = false;
       setStopping(false);
       void refresh();
     }
-  }, [api, refresh, resume, toast]);
+  }, [api, refresh, resume, t, toast]);
 
   return { running, stopping, stop };
 }
@@ -152,6 +146,7 @@ export function StopEverythingButton({
   onStop: () => void;
   shortcut: string;
 }) {
+  const t = useT("common");
   const none = running.answers + running.jobs + running.model_calls === 0;
   // While it stops, the counts drop to nothing: the button stays until it is over.
   if (none && !stopping) return null;
@@ -164,16 +159,16 @@ export function StopEverythingButton({
           icon={<CircleStop {...ICON} aria-hidden="true" />}
           disabled={stopping}
           aria-keyshortcuts={shortcut}
-          aria-label={stopping ? "Stopping…" : "Stop everything"}
+          aria-label={stopping ? t("stop-stopping") : t("stop-everything")}
           onClick={onStop}
           data-testid="stop-everything"
         >
-          <span className="stop-everything-label">{stopping ? "Stopping…" : "Stop everything"}</span>
+          <span className="stop-everything-label">{stopping ? t("stop-stopping") : t("stop-everything")}</span>
         </Button>
       </RTooltip.Trigger>
       <RTooltip.Portal>
         <RTooltip.Content className="dn-tooltip" sideOffset={6}>
-          {stopping ? "Stopping…" : stopsText(running)}
+          {stopping ? t("stop-stopping") : stopsText(running, t)}
           <kbd>{shortcut}</kbd>
         </RTooltip.Content>
       </RTooltip.Portal>
