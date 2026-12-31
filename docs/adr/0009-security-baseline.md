@@ -18,7 +18,7 @@ The predecessor codebase (Almend) carries history and delivery practices we do n
 
 ## Addendum: a secret found in a call or a file asks the person (#1244, 2026-12-20)
 
-The owner decided (2026-12-19) that a secret found in tool arguments or results asks the person before it goes anywhere, and that the search index skips such a file and says so instead of masking it.
+Decided (2026-12-19): a secret found in tool arguments or results asks the person before it goes anywhere, and the search index skips such a file and says so instead of masking it.
 
 - **Detection.** The rules of the activity list's redaction (`dn_tools::redact`: 36 Gitleaks token rules, our URL-password, `Authorization`/`Bearer` and `name=value` patterns, and argument names such as `password`). No new library. Arguments use the token shapes plus a few clearly secret keys (below). Results, error text and files use only the token shapes, a password in a URL and `Authorization`/`Bearer` values: ordinary text such as `token: string`, `max_tokens: 1000` or a `next_page_token` field is not a hit. They are scanned whole (no size cut). A value that can't be scanned (a pattern at its limit, or over 16 MiB) counts as a hit: it asks, never guesses.
 - **Arguments.** A hit makes the call ask, whatever its tool's risk, policy and grants say, also for a read, also from a job. Only Allow once or Deny; "Allow 8 hours" is not accepted.
