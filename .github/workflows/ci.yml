@@ -36,6 +36,9 @@ jobs:
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz | tar xz gitleaks
           ./gitleaks git --redact --verbose --config .gitleaks.toml --log-opts="HEAD^1..HEAD^2" .
   rust:
+    # A hung step must not hold a machine for GitHub's default of six hours. The slowest leg
+    # (Windows) takes about 70 minutes with a warm cache and longer with a cold one.
+    timeout-minutes: 150
     env:
       # No test may open the real OS keychain (dn-secrets panics if one does, #298).
       ALMEND_TEST_KEYCHAIN_ONLY: "1"
