@@ -267,9 +267,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const onAnswerable = useCallback(
     (open: boolean) => {
       // An answerable notice is on screen. When it goes (Not now, a newer version), held calls
-      // are let go: they ask again and are refused.
+      // are let go: they ask again and are refused. After Keep or Allow the notice goes too,
+      // and then they wait for the new render like any answer.
       canPrompt.current = open;
-      if (!open) wake();
+      if (!open) wakeOnceOpen(opening.current, wake);
     },
     [wake],
   );
