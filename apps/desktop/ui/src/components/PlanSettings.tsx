@@ -246,7 +246,8 @@ export function PlanSettings({ api }: { api: Api }) {
   const manage = async () => {
     setProblem(null);
     try {
-      await open(await api.planSubscriptionPage());
+      await api.planOpenSubscriptionPage();
+      toast({ tone: "info", title: "Opened in your browser" });
     } catch (e) {
       setProblem(errorMessage(e));
     }

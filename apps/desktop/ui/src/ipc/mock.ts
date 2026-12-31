@@ -1869,7 +1869,10 @@ export function createMockApi(): Api {
       if (planView.subscription !== null) planView = { ...planView, subscription: { ...planView.subscription, checked_at: planNow() } };
       return planView;
     },
-    planSubscriptionPage: async () => "https://customer-portal.example/mock",
+    planOpenSubscriptionPage: async () => {
+      console.info("mock: would open the subscription page");
+      return null;
+    },
     planReminderShown: async (key) => {
       planView = { ...planView, reminders_shown: [...planView.reminders_shown, key] };
       return null;

@@ -2821,12 +2821,14 @@ async fn confirm_and_open(app: &tauri::AppHandle, u: url::Url) -> IpcResult<bool
     Ok(true)
 }
 
-fn open_in_browser(app: &tauri::AppHandle, u: &url::Url) -> IpcResult<()> {
+/// Hands a checked address to the system browser. The error isn't logged: it can quote the
+/// address, and a subscription page's address carries a sign-in token.
+pub(crate) fn open_in_browser(app: &tauri::AppHandle, u: &url::Url) -> IpcResult<()> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(u.as_str(), None::<&str>)
-        .map_err(|e| {
-            tracing::warn!("could not open the browser: {e}");
+        .map_err(|_| {
+            tracing::warn!("could not open the browser");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })
 }

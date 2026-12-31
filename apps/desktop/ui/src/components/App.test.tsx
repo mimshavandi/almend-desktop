@@ -787,7 +787,7 @@ function fakeApi() {
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },
-    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planOpenSubscriptionPage: async () => { throw new Error("not in this test"); },
     planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),

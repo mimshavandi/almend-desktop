@@ -70,7 +70,10 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
       view = { ...view, waiting_for_payment: false };
       return false;
     },
-    planSubscriptionPage: async () => "https://portal.example/s",
+    planOpenSubscriptionPage: async () => {
+      calls.push(["portal"]);
+      return null;
+    },
     planRefresh: async () => {
       calls.push(["refresh"]);
       return view;
@@ -225,21 +228,24 @@ describe("Settings › Plan (#1486)", () => {
     expect(await screen.findByText("Renews")).toBeTruthy();
     expect(screen.getByText("Almend Pro")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
-    await waitFor(() => expect(calls).toContainEqual(["open", "https://portal.example/s"]));
+    await waitFor(() => expect(calls).toContainEqual(["portal"]));
   });
 
-  it("Manage subscription opens the portal with no confirmation and says so in a toast (#2033)", async () => {
+  it("Manage subscription opens the page from the backend, with no confirmation and no address on the page (#2033)", async () => {
     const end = now() + 300 * DAY;
-    const confirmed: string[] = [];
+    const opened: string[] = [];
     const { api, calls } = fakeApi(
       active(
         { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
         { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
       ),
       {
-        planSubscriptionPage: async () => "https://customer-portal.paddle.com/cpl_01?token=pga_secret",
         openLink: async (url: string) => {
-          confirmed.push(url);
+          opened.push(url);
+          return true;
+        },
+        openTrustedLink: async (url: string) => {
+          opened.push(url);
           return true;
         },
       },
@@ -247,9 +253,24 @@ describe("Settings › Plan (#1486)", () => {
     show(api);
     fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
     expect(await screen.findByText("Opened in your browser")).toBeTruthy();
-    expect(calls).toContainEqual(["open", "https://customer-portal.paddle.com/cpl_01?token=pga_secret"]);
-    expect(confirmed).toEqual([]);
-    expect(document.body.textContent).not.toContain("pga_secret");
+    expect(calls).toContainEqual(["portal"]);
+    expect(opened).toEqual([]);
+  });
+
+  it("a subscription page that can't be opened says why, with no address", async () => {
+    const end = now() + 300 * DAY;
+    const { api } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+        { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
+      ),
+      { planOpenSubscriptionPage: async () => Promise.reject({ code: "unavailable", message: "Couldn't open your browser." }) },
+    );
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
+    expect(await screen.findByText(/Couldn't open your browser\./)).toBeTruthy();
+    expect(screen.queryByText("Opened in your browser")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/https?:/);
   });
 
   it("in the grace days a renewal not yet seen asks to Check now", async () => {

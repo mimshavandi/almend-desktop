@@ -9,8 +9,10 @@
 //!
 //! The app's own buttons use `open_trusted_link`: an address on [`TRUSTED_HOSTS`] (exact
 //! `https` and host, no port) opens at once; any other asks as `open_link` does. The list is
-//! fixed here; content and settings can't add to it. The webview has no opener permission of
-//! its own.
+//! fixed here; content and settings can't add to it. The subscription page isn't on it: it is
+//! trusted by its source, opened by `plan_open_subscription_page` with the address the licence
+//! service gives, which never reaches the webview. The webview has no opener permission of its
+//! own.
 
 use url::Url;
 
@@ -52,13 +54,8 @@ pub fn check_link(raw: &str) -> Result<Url, Refused> {
     Ok(u)
 }
 
-/// The hosts the app's own buttons open without asking: almend.ai, and the payment
-/// provider's customer portal (live and test). Matched exactly, never by suffix.
-pub const TRUSTED_HOSTS: &[&str] = &[
-    "almend.ai",
-    "customer-portal.paddle.com",
-    "sandbox-customer-portal.paddle.com",
-];
+/// The hosts the app's own buttons open without asking. Matched exactly, never by suffix.
+pub const TRUSTED_HOSTS: &[&str] = &["almend.ai"];
 
 /// Whether a checked link may open without asking: `https`, a host on [`TRUSTED_HOSTS`]
 /// exactly, and no port other than the default.
@@ -195,14 +192,9 @@ mod tests {
         let t = confirm_text(&check_link(&tricky).unwrap());
         assert!(t.lines().any(|l| l == "Site: https://evil.com"), "{t}");
         assert!(!t.contains("apple.com"), "{t}");
-        let portal =
-            "https://customer-portal.paddle.com/cpl_01?token=pga_secret&action=overview#plan";
+        let portal = "https://pay.example/cpl_01?token=pga_secret&action=overview#plan";
         let t = confirm_text(&check_link(portal).unwrap());
-        assert!(
-            t.lines()
-                .any(|l| l == "Site: https://customer-portal.paddle.com"),
-            "{t}"
-        );
+        assert!(t.lines().any(|l| l == "Site: https://pay.example"), "{t}");
         for hidden in [
             "?token",
             "token=",
@@ -223,13 +215,13 @@ mod tests {
 
     #[test]
     fn a_link_in_an_answer_always_asks_and_an_app_button_asks_off_the_list() {
-        let portal = check_link("https://customer-portal.paddle.com/cpl_01?token=x").unwrap();
-        assert!(opens_without_asking(Caller::AppButton, &portal));
-        assert!(!opens_without_asking(Caller::Content, &portal));
-        let site = check_link("https://almend.ai/").unwrap();
+        let site = check_link("https://almend.ai/buy?claim=0123").unwrap();
+        assert!(opens_without_asking(Caller::AppButton, &site));
         assert!(!opens_without_asking(Caller::Content, &site));
-        let other = check_link("https://customer-portal.paddle.com.evil.test/").unwrap();
+        let other = check_link("https://almend.ai.evil.test/").unwrap();
         assert!(!opens_without_asking(Caller::AppButton, &other));
+        let elsewhere = check_link("https://pay.example/cpl_01?token=x").unwrap();
+        assert!(!opens_without_asking(Caller::AppButton, &elsewhere));
     }
 
     #[test]
@@ -239,24 +231,22 @@ mod tests {
             "https://almend.ai/buy?claim=0123",
             "https://ALMEND.ai/",
             "https://almend.ai:443/",
-            "https://customer-portal.paddle.com/cpl_01?token=x",
-            "https://sandbox-customer-portal.paddle.com/cpl_01",
         ] {
             assert!(is_trusted(&check_link(ok).unwrap()), "{ok}");
         }
         for look_alike in [
-            "https://customer-portal.paddle.com.evil.test/",
-            "https://evil-customer-portal.paddle.com/",
-            "https://paddle.com/",
-            "https://www.almend.ai/",
-            "https://evilalmend.ai/",
             "https://almend.ai.evil.test/",
+            "https://evil-almend.ai/",
+            "https://evilalmend.ai/",
+            "https://www.almend.ai/",
+            "https://licence.almend.ai/",
             "https://almend.ai./",
             "https://xn--lmend-6qa.ai/",
             "http://almend.ai/",
             "https://almend.ai:8443/",
             "https://evil.test/https://almend.ai/",
-            "https://evil.test/?u=https://customer-portal.paddle.com",
+            "https://evil.test/?u=https://almend.ai",
+            "https://pay.example/",
         ] {
             assert!(
                 !is_trusted(&check_link(look_alike).unwrap()),

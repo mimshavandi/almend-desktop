@@ -387,7 +387,7 @@ interface Commands {
   plan_enter_licence: { args: { licence: string }; ret: PlanView };
   plan_restore: { args: { email: string; code: string }; ret: PlanView };
   plan_refresh: { args: Record<string, never>; ret: PlanView };
-  plan_subscription_page: { args: Record<string, never>; ret: string };
+  plan_open_subscription_page: { args: Record<string, never>; ret: null };
   plan_reminder_shown: { args: { key: string }; ret: null };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   node_pair_start: { args: Record<string, never>; ret: PairOffer };
@@ -668,7 +668,7 @@ export const api = {
   openLink: (url: string) => call("open_link", { url }),
   /**
    * Opens an address from one of the app's own buttons: at once when the backend trusts its host
-   * (almend.ai, the payment provider's customer portal), otherwise after the same confirmation.
+   * (almend.ai), otherwise after the same confirmation.
    */
   openTrustedLink: (url: string) => call("open_trusted_link", { url }),
   listConversations: () => call("list_conversations", {}),
@@ -859,7 +859,8 @@ export const api = {
   planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
   planRefresh: () => call("plan_refresh", {}),
   /** The payment provider's subscription page, to open in the browser. */
-  planSubscriptionPage: () => call("plan_subscription_page", {}),
+  /** Opens the subscription page in the browser; the backend gets its address and never returns it. */
+  planOpenSubscriptionPage: () => call("plan_open_subscription_page", {}),
   planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
   /** Starts joining the Node in a `dn node pair` link; returns the check numbers. */
   nodeJoinBegin: (link: string) => call("node_join_begin", { link }),

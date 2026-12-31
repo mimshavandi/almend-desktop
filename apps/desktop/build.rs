@@ -188,7 +188,7 @@ const COMMANDS: &[&str] = &[
     "plan_enter_licence",
     "plan_restore",
     "plan_refresh",
-    "plan_subscription_page",
+    "plan_open_subscription_page",
     "plan_reminder_shown",
     "set_provider_key",
     "add_remote_server",

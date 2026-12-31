@@ -812,7 +812,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             node_commands::plan_enter_licence,
             node_commands::plan_restore,
             node_commands::plan_refresh,
-            node_commands::plan_subscription_page,
+            node_commands::plan_open_subscription_page,
             node_commands::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
