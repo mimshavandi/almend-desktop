@@ -8,6 +8,7 @@ Start with [CONTRIBUTING.md](../../CONTRIBUTING.md) for how to work (branches, c
 | [Crate map](crate-map.md) | Each crate in a line or two, and what it depends on |
 | [Adding a provider, a tool or an artifact type](extending.md) | The files each change touches, in order |
 | [Testing guide](testing.md) | Which suites exist, how to run them, and what CI runs |
+| [Moving a screen's text into a catalogue](translating-screens.md) | The steps and the CI ratchet that keep a translated screen from getting hard-coded words again |
 
 Elsewhere:
 

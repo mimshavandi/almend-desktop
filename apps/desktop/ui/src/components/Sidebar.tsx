@@ -2,7 +2,8 @@ import { Folder, FolderOpen, LayoutTemplate, MessageSquarePlus, MoreHorizontal, 
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
-import { chatMenuEntries, INCOGNITO_NO_PIN, TITLE_MAX, titleError } from "./chatMenu";
+import { useT } from "../messages/useT";
+import { chatMenuEntries, TITLE_MAX, titleError } from "./chatMenu";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, InlineMessage, Skeleton } from "./primitives";
 import { GettingStarted } from "../tour/GettingStarted";
@@ -57,6 +58,7 @@ interface Props {
 }
 
 export function Sidebar(p: Props) {
+  const t = useT("sidebar");
   // The pinned projects, by name: only those, so the list matches its heading.
   const shownProjects = p.projects
     .filter((x) => p.pinnedProjects.includes(x.id))
@@ -70,7 +72,7 @@ export function Sidebar(p: Props) {
     if (id === null) return;
     refocus.current = null;
     const c = p.conversations.find((x) => x.id === id);
-    if (c !== undefined) setPinNote(`${p.pinnedChats.includes(id) ? "Pinned" : "Unpinned"} ${c.title}`);
+    if (c !== undefined) setPinNote(t(p.pinnedChats.includes(id) ? "pinned-said" : "unpinned-said", { title: c.title }));
     document.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)?.focus();
   }, [p.pinnedChats]); // eslint-disable-line react-hooks/exhaustive-deps
   const togglePinChat = async (c: Conversation) => {
@@ -88,7 +90,7 @@ export function Sidebar(p: Props) {
   const projectsCurrent =
     p.projectsOpen || (p.activeProject !== null && (p.activeProject === "new" || !p.pinnedProjects.includes(p.activeProject)));
   return (
-    <nav className="sidebar" aria-label="Chats">
+    <nav className="sidebar" aria-label={t("sidebar-label")}>
       <button
         type="button"
         className="nav nav-new"
@@ -97,13 +99,13 @@ export function Sidebar(p: Props) {
         data-testid="new-chat"
       >
         <MessageSquarePlus {...ICON} aria-hidden="true" />
-        New chat
+        {t("new-chat")}
         <kbd>{mod}N</kbd>
       </button>
 
       <button type="button" className="nav" onClick={p.onNewIncognito} data-testid="new-incognito-chat">
         <VenetianMask {...ICON} aria-hidden="true" />
-        Incognito chat
+        {t("incognito-chat")}
       </button>
 
       <button
@@ -115,7 +117,7 @@ export function Sidebar(p: Props) {
         data-testid="open-search"
       >
         <Search {...ICON} aria-hidden="true" />
-        Search
+        {t("search")}
         <kbd>{mod}K</kbd>
       </button>
 
@@ -128,7 +130,7 @@ export function Sidebar(p: Props) {
         data-tour="projects"
       >
         <FolderOpen {...ICON} aria-hidden="true" />
-        Projects
+        {t("projects")}
       </button>
 
       <button
@@ -139,7 +141,7 @@ export function Sidebar(p: Props) {
         data-testid="open-artifacts"
       >
         <LayoutTemplate {...ICON} aria-hidden="true" />
-        Artifacts
+        {t("artifacts")}
       </button>
 
       <span className="dn-visually-hidden" role="status">
@@ -149,18 +151,18 @@ export function Sidebar(p: Props) {
         {pinnedShown && (
           <>
             <h2 className="group" id="pinned-h">
-              Pinned
+              {t("pinned-heading")}
             </h2>
             {p.projectsState.kind === "error" && (
               <InlineMessage
                 tone="error"
                 action={
                   <Button size="sm" onClick={p.onRetryProjects}>
-                    Retry
+                    {t("retry")}
                   </Button>
                 }
               >
-                Couldn't load projects. {p.projectsState.message}
+                {t("projects-load-failed", { reason: p.projectsState.message })}
               </InlineMessage>
             )}
             {shownProjects.length + shownChats.length > 0 && (
@@ -206,10 +208,10 @@ export function Sidebar(p: Props) {
         )}
 
         <h2 className="group" id="recent-h">
-          Recent
+          {t("recent-heading")}
         </h2>
         {p.state.kind === "loading" && (
-          <ul className="conv-list" aria-busy="true" aria-label="Loading chats">
+          <ul className="conv-list" aria-busy="true" aria-label={t("chats-loading")}>
             {[70, 55, 80, 45].map((w) => (
               <li key={w} className="conv conv-skeleton">
                 <Skeleton width={`${w}%`} />
@@ -222,15 +224,15 @@ export function Sidebar(p: Props) {
             tone="error"
             action={
               <Button size="sm" onClick={p.onRetry}>
-                Retry
+                {t("retry")}
               </Button>
             }
           >
-            Couldn't load chats. {p.state.message}
+            {t("chats-load-failed", { reason: p.state.message })}
           </InlineMessage>
         )}
         {p.state.kind === "ready" && p.conversations.length === 0 && (
-          <EmptyState title="No chats yet">Your conversations stay on this computer.</EmptyState>
+          <EmptyState title={t("no-chats-title")}>{t("no-chats-text")}</EmptyState>
         )}
         {p.state.kind === "ready" && p.conversations.length > 0 && recent.length > 0 && (
           <ul className="conv-list" aria-labelledby="recent-h">
@@ -257,7 +259,7 @@ export function Sidebar(p: Props) {
         {(p.addonViews ?? []).length > 0 && (
           <>
             <h2 className="group" id="addon-views-h">
-              Add-ons
+              {t("addons-heading")}
             </h2>
             <ul className="conv-list" aria-labelledby="addon-views-h">
               {(p.addonViews ?? []).map((v) => {
@@ -270,7 +272,7 @@ export function Sidebar(p: Props) {
                       data-testid="addon-view-item"
                       aria-current={active ? "page" : undefined}
                       onClick={() => p.onOpenAddonView?.(v.addon, v.view)}
-                      title={`${v.title}, from ${v.addon_name}`}
+                      title={t("addon-view-tip", { title: v.title, addon: v.addon_name })}
                     >
                       {v.title}
                       <span className="dn-help"> · {v.addon_name}</span>
@@ -295,7 +297,7 @@ export function Sidebar(p: Props) {
           aria-keyshortcuts={`${mod},`}
         >
           <Settings {...ICON} aria-hidden="true" />
-          Settings
+          {t("settings")}
           <kbd>{mod},</kbd>
         </button>
       </div>
@@ -332,6 +334,8 @@ function ChatRow({
   onRename: (c: Conversation, title: string) => Promise<void>;
   onNewProject?: ((c: Conversation) => void) | undefined;
 }) {
+  const t = useT("sidebar");
+  const tc = useT("chat");
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(c.title);
   const [error, setError] = useState<string | null>(null);
@@ -352,20 +356,20 @@ function ChatRow({
   };
 
   const save = async () => {
-    const t = draft.trim();
-    if (t === c.title) return stop();
-    const invalid = titleError(t);
+    const name = draft.trim();
+    if (name === c.title) return stop();
+    const invalid = titleError(name, tc);
     if (invalid !== null) {
       setError(invalid);
       return;
     }
     setSaving(true);
     try {
-      await onRename(c, t);
+      await onRename(c, name);
       stop();
     } catch (e) {
       // The text stays, so nothing typed is lost.
-      setError(`Couldn't rename the chat. ${errorMessage(e)}`);
+      setError(tc("rename-failed-reason", { reason: errorMessage(e) }));
     } finally {
       setSaving(false);
     }
@@ -383,7 +387,7 @@ function ChatRow({
         >
           <input
             ref={inputRef}
-            aria-label="Chat name"
+            aria-label={tc("chat-name-label")}
             value={draft}
             maxLength={TITLE_MAX + 1}
             disabled={saving}
@@ -429,18 +433,18 @@ function ChatRow({
         {c.incognito && (
           <>
             <VenetianMask {...ICON} aria-hidden="true" className="conv-incognito" />
-            <span className="dn-visually-hidden">Incognito chat: </span>
+            <span className="dn-visually-hidden">{t("incognito-prefix")}</span>
           </>
         )}
         <span className="conv-title">{c.title}</span>
         {projectName !== null && <span className="conv-tag">· {projectName}</span>}
       </button>
       <DropdownMenu
-        label={`More actions for “${c.title}”`}
+        label={tc("chat-actions-label", { title: c.title })}
         triggerClassName="conv-menu"
         testId="conversation-menu"
         trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
-        entries={chatMenuEntries({
+        entries={chatMenuEntries(tc, {
           projects,
           projectId: c.project_id,
           onRename: () => {
@@ -453,7 +457,7 @@ function ChatRow({
           onExport: () => onExport(c),
           onDelete: () => onDelete(c),
           incognito: c.incognito,
-          pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },
+          pin: { pinned, onToggle: () => onTogglePin(c) },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
         })}
