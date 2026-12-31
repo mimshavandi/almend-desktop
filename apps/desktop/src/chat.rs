@@ -2583,6 +2583,7 @@ mod tests {
         // what the answer writes, is reached part way through the quote.
         send(&st, conv.id, "word ".repeat(1_600), sink).unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
 
         let evs = events.lock().unwrap().clone();
         // Not an error: the answer is complete and the event says why it stopped.
@@ -2637,6 +2638,7 @@ mod tests {
         let started = send(&st, conv.id, "Hello there".into(), sink).unwrap();
         assert_eq!(started.title.as_deref(), Some("Hello there"));
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
 
         let evs = events.lock().unwrap().clone();
         let streamed: String = evs
@@ -2966,6 +2968,7 @@ mod tests {
         wait_for_event(&events, |e| matches!(e, ChatEvent::ModelLoading { .. })).await;
         gate.open();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         let seen = events.lock().unwrap().clone();
         let at = |f: fn(&ChatEvent) -> bool| seen.iter().position(f);
         let loading =
@@ -4965,6 +4968,7 @@ mod tests {
             .expect("the database is held")
             .unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(
             events
                 .lock()
@@ -6151,6 +6155,7 @@ mod tests {
             .unwrap()
             .unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Error { .. })).await;
         {
             let db = st.db().unwrap();
             let msgs = store::list_messages(&db, conv.id).unwrap();
