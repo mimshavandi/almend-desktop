@@ -1,7 +1,9 @@
 // Words for add-on permissions, schedules and job runs (design system: AddonConsent and
-// AddonsSettings). The consent dialog and the add-on's page use the same labels.
+// AddonsSettings). The consent dialog and the add-on's page use the same labels. The words are in
+// the `addons` catalogue; each function takes the `t` of the screen that asks.
 
 import type { AddonPermission, AddonPermissionView, JobDayUsage, JobRun, JobSchedule, MissedRunRule } from "../ipc/types";
+import type { T } from "../messages/useT";
 
 export const PERMISSION_ORDER: AddonPermission[] = [
   "chats.read",
@@ -14,58 +16,56 @@ export const PERMISSION_ORDER: AddonPermission[] = [
   "models",
 ];
 
-export function permissionLabel(p: AddonPermission): string {
+/** The arguments of a message that picks its form by a count: the number, and the number as text. */
+export const counted = (t: T, n: number) => ({ count: n, shown: t.num(n, { group: true }) });
+
+export function permissionLabel(t: T, p: AddonPermission): string {
   switch (p) {
     case "chats.read":
-      return "Read your chats";
+      return t("addons-perm-chats-read");
     case "memory":
-      return "Remember things between chats";
+      return t("addons-perm-memory");
     case "knowledge.search":
-      return "Search your project files";
+      return t("addons-perm-knowledge");
     case "tools.call":
-      return "Use other tools";
+      return t("addons-perm-tools");
     case "notify":
-      return "Show notifications";
+      return t("addons-perm-notify");
     case "network":
-      return "Send data to the internet";
+      return t("addons-perm-network");
     case "jobs":
-      return "Run background jobs";
+      return t("addons-perm-jobs");
     case "models":
-      return "Use your models";
+      return t("addons-perm-models");
   }
 }
 
-/** The help under a permission, naming exactly what it reads or does. */
-export function permissionHelp(v: AddonPermissionView): string {
+/**
+ * The help under a permission, naming exactly what it reads or does. `node` is the paired Node's
+ * name when the choice is for that Node: the models text then says "on ‹Node›" for "on this computer".
+ * Its English is word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks the
+ * catalogue).
+ */
+export function permissionHelp(t: T, v: AddonPermissionView, node?: string): string {
   switch (v.permission) {
     case "chats.read":
-      return "Its messages and titles, in the chats you choose.";
+      return t("addons-help-chats-read");
     case "memory":
-      return "You can see and delete everything it remembers in Settings › Add-ons.";
+      return t("addons-help-memory");
     case "knowledge.search":
-      return "Only in the projects you choose.";
+      return t("addons-help-knowledge");
     case "tools.call":
-      return `These tools, which still ask you before they change anything: ${v.tools.join(", ")}`;
+      return t("addons-help-tools", { tools: v.tools.join(", ") });
     case "notify":
-      return "Through your system's notifications.";
+      return t("addons-help-notify");
     case "network":
-      return `Only to ${v.hosts.join(", ")}. What it sends there leaves this computer, and Delete all local data can't remove it.`;
+      return t("addons-help-network", { hosts: v.hosts.join(", ") });
     case "jobs":
-      return "Each job stays off until you turn it on. Jobs never approve anything on their own.";
+      return t("addons-help-jobs");
     case "models":
-      return MODELS_HELP;
+      return node === undefined ? t("addons-help-models") : t("addons-help-models-node", { node });
   }
 }
-
-/** The help under "Local models only" when it's off, before the question naming both providers is answered. */
-export const CLOUD_HELP_CHAT =
-  "Uses your Chat model wherever it runs. Background jobs use only models on this computer until you allow more.";
-/** The same, after it is answered. */
-export const CLOUD_HELP_BOTH = "Uses your Chat and Background models wherever they run.";
-
-/** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
-export const MODELS_HELP =
-  "Can use your Chat and Background models. It may send what it reads to them. With “Local models only” on, it uses only models on this computer.";
 
 export function sortPermissions(v: AddonPermissionView[]): AddonPermissionView[] {
   return [...v].sort((a, b) => PERMISSION_ORDER.indexOf(a.permission) - PERMISSION_ORDER.indexOf(b.permission));
@@ -73,12 +73,11 @@ export function sortPermissions(v: AddonPermissionView[]): AddonPermissionView[]
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-export function scheduleText(s: JobSchedule): string {
-  if (s.kind === "daily_at") return `Every day at ${pad(s.hour)}:${pad(s.minute)}`;
+export function scheduleText(t: T, s: JobSchedule): string {
+  if (s.kind === "daily_at") return t("addons-schedule-daily", { time: `${pad(s.hour)}:${pad(s.minute)}` });
   const h = s.secs / 3600;
-  if (Number.isInteger(h)) return h === 1 ? "Every hour" : `Every ${h} hours`;
-  const m = Math.round(s.secs / 60);
-  return m === 1 ? "Every minute" : `Every ${m} minutes`;
+  if (Number.isInteger(h)) return t("addons-schedule-hours", counted(t, h));
+  return t("addons-schedule-minutes", counted(t, Math.round(s.secs / 60)));
 }
 
 /** Local time of a Unix time, as 07:00 today, or a short date before that. */
@@ -91,18 +90,18 @@ export function timeText(unix: number, now: number = Date.now() / 1000): string 
 }
 
 /** "Tokens: 3,100 today · 18,400 in the last 7 days", or the sentence for a quiet week. */
-export function tokensText(usage: JobDayUsage[]): string | null {
+export function tokensText(t: T, usage: JobDayUsage[]): string | null {
   const [first] = usage;
   if (first === undefined) return null;
   const week = usage.reduce((n, d) => n + d.tokens, 0);
-  if (week === 0) return "No tokens used in the last 7 days";
-  return `Tokens: ${first.tokens.toLocaleString()} today · ${week.toLocaleString()} in the last 7 days`;
+  if (week === 0) return t("addons-tokens-none");
+  return t("addons-tokens-today", { today: t.num(first.tokens, { group: true }), week: t.num(week, { group: true }) });
 }
 
 /** A day of the usage table, "Today", "Yesterday" or the date. `day` counts from 1970-01-01. */
-export function dayText(day: number, today: number): string {
-  if (day === today) return "Today";
-  if (day === today - 1) return "Yesterday";
+export function dayText(t: T, day: number, today: number): string {
+  if (day === today) return t("addons-day-today");
+  if (day === today - 1) return t("addons-day-yesterday");
   return new Date(day * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
@@ -111,57 +110,58 @@ export function isOverBudget(r: JobRun): boolean {
   return r.outcome === "skipped" && r.error !== null;
 }
 
-export function hoursText(secs: number): string {
+export function hoursText(t: T, secs: number): string {
   const h = Math.round(secs / 3600);
-  if (h >= 1) return h === 1 ? "within 1 hour" : `within ${h} hours`;
-  return `within ${Math.max(1, Math.round(secs / 60))} minutes`;
+  if (h >= 1) return t("addons-within-hours", counted(t, h));
+  return t("addons-within-minutes", counted(t, Math.max(1, Math.round(secs / 60))));
 }
 
 export type RuleChoice = "catch_up_once" | "ask" | "skip";
 
-export function ruleLabel(r: MissedRunRule): string {
+export function ruleLabel(t: T, r: MissedRunRule): string {
   switch (r.rule) {
     case "catch_up_once":
-      return `Run once, if still useful (${hoursText(r.fresh_for_secs)})`;
+      return t("addons-rule-catch-up", { within: hoursText(t, r.fresh_for_secs) });
     case "ask":
-      return "Ask me";
+      return t("addons-rule-ask");
     case "skip":
-      return "Skip";
+      return t("addons-rule-skip");
   }
 }
 
 /** One line for the latest run, as the design's status line says it. */
-export function runText(r: JobRun): string {
+export function runText(t: T, r: JobRun): string {
   switch (r.outcome) {
     case "running":
-      return r.late ? `Missed at ${timeText(r.scheduled_for)} · Running late now` : "Running now";
+      return r.late ? t("addons-run-late-running", { missed: timeText(r.scheduled_for) }) : t("addons-run-running");
     case "succeeded":
       return r.late
-        ? `Missed at ${timeText(r.scheduled_for)} · Ran late at ${timeText(r.started_at)}`
-        : `Last ran ${timeText(r.started_at)}`;
+        ? t("addons-run-late-ran", { missed: timeText(r.scheduled_for), ran: timeText(r.started_at) })
+        : t("addons-run-ran", { ran: timeText(r.started_at) });
     case "skipped":
-      if (r.error !== null) return `Skipped ${timeText(r.scheduled_for)}: ${r.error}`;
+      if (r.error !== null) return t("addons-run-skipped-reason", { when: timeText(r.scheduled_for), reason: r.error });
       return r.not_fresh
-        ? `Skipped ${timeText(r.scheduled_for)}: it was no longer useful by the time Almend was open`
-        : `Skipped ${timeText(r.scheduled_for)}`;
+        ? t("addons-run-skipped-stale", { when: timeText(r.scheduled_for) })
+        : t("addons-run-skipped", { when: timeText(r.scheduled_for) });
     case "failed":
-      return `Last run failed at ${timeText(r.started_at)}${r.error === null ? "" : `: ${r.error}`}`;
+      return r.error === null
+        ? t("addons-run-failed", { when: timeText(r.started_at) })
+        : t("addons-run-failed-reason", { when: timeText(r.started_at), reason: r.error });
     case "timed_out":
-      return `Last run at ${timeText(r.started_at)} took too long and was stopped`;
+      return t("addons-run-timed-out", { when: timeText(r.started_at) });
     case "cancelled":
-      return `Last run at ${timeText(r.started_at)} was stopped`;
+      return t("addons-run-cancelled", { when: timeText(r.started_at) });
     case "interrupted":
-      return `Last run at ${timeText(r.started_at)} was interrupted when Almend closed`;
+      return t("addons-run-interrupted", { when: timeText(r.started_at) });
   }
 }
 
 /** The help under "Read what ‹service› returns on ‹Node›" (design AddonServerGrant). */
-export function nodeOriginHelp(addon: string, service: string, node: string): string {
-  return `${addon} can read what ${service}'s tools return when its jobs on ${node} use them. Each call still asks you first. What it keeps from it is removed when you take this away or disconnect ${service} from ${node}.`;
+export function nodeOriginHelp(t: T, addon: string, service: string, node: string): string {
+  return t("addons-origin-help-node", { addon, service, node });
 }
 
 /** The help under "Read what ‹service› returns" (ADR-0022 Amendment A, design AddonConsent). */
-export function originHelp(addon: string, service: string, granted: boolean): string {
-  const base = `${addon} can read what ${service}'s tools return and what came from ${service} in your chats. What it keeps from it follows Google's rules: it's removed after 30 days, and when you disconnect ${service} or take this away. It goes to a cloud model only if you've allowed that for ${service}.`;
-  return granted ? `${base} Turning this off removes what it kept from ${service}.` : base;
+export function originHelp(t: T, addon: string, service: string, granted: boolean): string {
+  return t(granted ? "addons-origin-help-granted" : "addons-origin-help", { addon, service });
 }
