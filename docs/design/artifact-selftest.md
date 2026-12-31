@@ -26,9 +26,9 @@ One read-only tool, available wherever `artifact_view` is. Input: `id` (and `pat
 
 Rules:
 
-- **The details are not muted.** The test frame is the same sandboxed frame, but its errors reach the app through the frame's own error hook before WebKit hides them, so the message and line are kept. (Spike needed on WKWebView; see Questions.)
+- **The details are not muted.** The test webview loads the page as its top-level document without the CSP `sandbox` directive, because WebKit hides the message and line of every error raised inside an iframe or under that directive. A spike on macOS showed the details are kept this way. What replaces the directive is in the ADR's threat model, and the tool's PR must pass a hard gate there.
 - **It tests what the person would see**, with the same base stylesheet, tokens and bridge, but the bridge answers every request ("ask the model", storage, files) with a fixed "not available while testing" and the page's permission asks are not shown. A page that waits for a permission is reported `needs` with the capability, not as an error.
-- **It is the same code that draws the pane**, in a hidden webview of the kind Windows already uses for artifacts (no capability, token-checked routes). No new sandbox, no network, no new dependency.
+- **A hidden webview of the kind Windows already uses for artifacts** (no capability), with a non-persistent store, no network and no bridge. A hidden page's `requestAnimationFrame` stops after one frame, so the test webview (only that one) replaces it with a 16 ms timer so a game loop runs. A test lasts at most 8 seconds. No new dependency.
 - **Types:** `html`, `react`, `svg`, `mermaid` (a diagram that does not parse is an error). `markdown`, `doc`, `sheet` and `slides` are checked when written and have nothing to run: the tool says "nothing to run".
 - A test is cheap and not counted against any limit except the loop's own (below).
 
@@ -87,7 +87,7 @@ The decision and its threat model are in the ADR (Amendment H). In short: `artif
 
 1. The pane's automatic repair for HTML and Mermaid is removed.
 2. Up to 3 fix rounds per artifact per turn.
-3. The hidden webview on macOS is settled by a spike first. One approach ships: if the spike shows a hidden webview cannot run the page, a 1×1 px off-screen frame becomes the only way, and no second path is kept beside it.
+3. A hidden webview, settled by a spike on macOS: it runs the page. The 1×1 px off-screen frame is not needed and is not built. Running the page without the CSP `sandbox` directive in that webview is a change to a security control; it is decided explicitly, with the threat model in the ADR.
 4. The result line shows under every reply that makes or changes an artifact.
 
 ## Build order

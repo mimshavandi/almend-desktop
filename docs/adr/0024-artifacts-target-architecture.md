@@ -1286,7 +1286,23 @@ Screens for each step are in the Design System entry **SlidesEditor** (the deck 
 3. **The app writes the result line** under every reply that makes or changes an artifact: tested and passed, not working yet (with the first error and Ask to fix), or not tested. The model's wording is never trusted over it.
 4. **Ask to fix stays only as the last resort,** after the rounds fail, or for a page the person edited or opened from an earlier chat.
 5. **The validator refuses a fix that changes the page's shape** (`artifact_update`, `artifact_rewrite`): an HTML page that is only script, a change of type, a React page without a default export, and a fix that removes more than 60% of the lines.
-6. **Whether the webview can be hidden** on macOS is settled by a spike first. One way ships; no second path is kept beside it.
+6. **The webview is hidden; no off-screen fallback.** A spike on macOS showed that a hidden webview runs the page and its timers, and that the page must be the top-level document, without the CSP `sandbox` directive, for an error to keep its message and line (the threat model below says what that changes).
 
-**Threat model.** The test frame has the same CSP, no capability and no network as the pane's frame; its bridge answers nothing. A page now runs once without anyone watching, in the same frame and with the same refusals as when it is shown. What it reports is untrusted text and goes to the model inside the existing ARTIFACT_REPORT block.
+**Threat model.**
 
+*What changes.* In the pane, an artifact runs in an iframe whose CSP carries `sandbox allow-scripts`. That directive gives the page an opaque origin, so it cannot touch the app's origin, storage or routes, cannot navigate the window, open popups or submit forms, and cannot use plugins or downloads. A spike on macOS (WKWebView) showed that the directive also hides every script error's message and line ("Script error."), and so does any iframe. A test that returns "no details" is no test, so the test webview loads the page as its **top-level document, without the `sandbox` directive**. This is a weaker control than the pane's, for the length of one test, and it is the one decision in this amendment that changes a security control.
+
+*What replaces it.* All of these, each with a test:
+1. **A label no capability names** (ADR-0012's design): Tauri's ACL refuses every call from the test webview, so the IPC scripts that Tauri injects into every webview cannot reach a command.
+2. **A non-persistent data store** and a one-off origin per test where the platform allows a custom host; the store is wiped when the test ends. Nothing a page writes survives, and no test sees another's.
+3. **No network:** `default-src 'none'` stays (no `connect-src`, no images, frames, media or fonts from anywhere), with `form-action 'none'` and `base-uri 'none'`.
+4. **No bridge:** the test host answers no request from the page; the page's `postMessage` has nowhere to go but the host's own error collector.
+5. **Navigation and new windows refused** by the webview's navigation and new-window handlers.
+6. **A kill and a timeout:** one test lasts at most 8 seconds, then the webview is destroyed, whatever the page is doing. Only one test runs at a time.
+7. **No person input:** the page gets no clicks or keys; it runs as it would on load.
+
+*What a hostile artifact could still reach.* Its own page and its own temporary store; CPU and memory for up to 8 seconds; the text it prints to the console, which goes to the model inside the ARTIFACT_REPORT block as untrusted data (a page can try to talk the model into something, as it can today through the pane's fix report). It cannot reach the app's data, the keychain, files, other windows, the network or any Tauri command, if the six controls above hold. Two things the CSP does not govern in every engine are checked by tests before the tool ships: WebRTC and DNS prefetch (no outbound connection may be seen), and `window.open` (no window may appear).
+
+*The rAF shim is test-only.* A hidden page's `requestAnimationFrame` stops after one frame, so the test webview replaces it with a 16 ms timer so a game loop runs and its errors show. The shim is injected only into the test webview and never into a page that a person sees.
+
+*Hard gate for the tool's PR.* The spike used a plain WKWebView. Before `artifact_test` is merged, its PR must repeat the spike inside Tauri's own (child) webview on macOS, and on Windows and Linux CI: (a) an error in a top-level page keeps its message and line; (b) a hidden or zero-size webview runs the page; (c) a call to any Tauri command from the test page is refused; (d) no outbound connection and no new window can be made from the page; (e) the store is empty at the start of each test. If any of these fails, the PR does not merge and this amendment is reopened.
