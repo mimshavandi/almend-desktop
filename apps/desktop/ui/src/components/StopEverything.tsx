@@ -51,7 +51,7 @@ export function summaryToast(s: StopSummary, resume: (here: boolean, node: boole
   if (s.answers_left > 0) problems.push(t("stop-left-answers", { count: s.answers_left, shown: t.num(s.answers_left, { group: true }) }));
   if (s.job_left) problems.push(t("stop-left-job"));
   if (!s.jobs_paused) {
-    const reason = s.jobs_error ?? "";
+    const reason = (s.jobs_error ?? "").trim();
     problems.push(t("stop-not-paused", { hasReason: reason === "" ? "no" : "yes", reason }));
   }
   if (s.node.state === "no_answer") problems.push(t("stop-node-silent"));
