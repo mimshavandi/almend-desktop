@@ -3796,7 +3796,10 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let catalog = Catalog::builtin();
         let (had, never) = (NOT_OFFERED[0], NOT_OFFERED[1]);
-        assert!(NOT_OFFERED.iter().all(|id| catalog.get(id).is_some()), "listed ids exist");
+        assert!(
+            NOT_OFFERED.iter().all(|id| catalog.get(id).is_some()),
+            "listed ids exist"
+        );
         let e = catalog.get(had).unwrap();
         let f = std::fs::File::create(dir.0.join(&e.file)).unwrap();
         f.set_len(e.size).unwrap();
