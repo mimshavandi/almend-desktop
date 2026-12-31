@@ -43,6 +43,7 @@ const CONVERTED: Record<string, Names> = {
   "components/AnswerLimit.tsx": { t: "limits" },
   "components/ContextSize.tsx": { t: "limits" },
   "components/ToolCards.tsx": { t: "tools" },
+  "components/SandboxPermission.tsx": { t: "sandbox" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
