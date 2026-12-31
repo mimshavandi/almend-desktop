@@ -76,8 +76,12 @@ for (const file of ["SKILL.md", "SKILL.local.md"]) {
       });
       await show(page, { kind: "react" }, code);
       const f = frame(page);
+      // The seed items, read from the template's own SEED array.
+      const seed = /const SEED[^=]*=\s*\[([\s\S]*?)\n\];/.exec(code)?.[1] ?? "";
+      const texts = [...seed.matchAll(/text:\s*"([^"]+)"/g)].map((m) => m[1] ?? "");
+      expect(texts).toHaveLength(3);
       await expect(f.getByTestId("progress")).toHaveText("0 of 3 done");
-      await expect(f.getByRole("checkbox", { name: "First item for this request" })).toBeVisible();
+      for (const t of texts) await expect(f.getByRole("checkbox", { name: t })).toBeVisible();
     });
 
     test("stored text is text, and wrong stored data starts an empty list", async ({ page }) => {
