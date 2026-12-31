@@ -2562,7 +2562,7 @@ export function createMockApi(): Api {
     previewCacheRemoval: async (id) => {
       const r = localRows.find((x) => x.id === id);
       if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
-      return { folder: `~/.cache/huggingface/hub/models--${r.repo.replace("/", "--")}`, freed: r.size, shared_kept: 0 };
+      return { token: `plan-${id}`, files: [r.name], folder: `~/.cache/huggingface/hub/models--${r.repo.replace("/", "--")}`, freed: r.size, shared_kept: 0 };
     },
     deleteCacheLocalModel: async (id) => {
       const r = localRows.find((x) => x.id === id);

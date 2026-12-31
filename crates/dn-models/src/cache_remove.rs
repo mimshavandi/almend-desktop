@@ -38,6 +38,8 @@ pub struct Removal {
     pub freed: u64,
     /// Blobs kept because another revision or repo uses them.
     pub shared_kept: usize,
+    /// The model's files (paths in the repository), for the dialog.
+    pub files: Vec<String>,
     snapshot: PathBuf,
     /// The model's own entries in its snapshot.
     links: Vec<PathBuf>,
@@ -236,6 +238,7 @@ pub fn plan(cache_dir: &Path, m: &CachedModel) -> Result<Removal, Refused> {
         folder,
         freed,
         shared_kept: shared.len(),
+        files: m.variant.files.iter().map(|f| f.path.clone()).collect(),
         snapshot,
         links,
         hops,

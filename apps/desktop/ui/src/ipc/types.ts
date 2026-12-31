@@ -2324,6 +2324,10 @@ export interface HiddenLocalModel {
 
 /** What deleting a cache model's files would do. */
 export interface CacheRemovalPreview {
+  /** One-time token: `deleteCacheLocalModel` removes exactly this plan, once, within minutes. */
+  token: string;
+  /** The model's files. */
+  files: string[];
   folder: string;
   /** Bytes freed; a file another revision or repository of the cache uses stays. */
   freed: number;

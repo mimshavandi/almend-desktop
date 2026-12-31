@@ -43,7 +43,7 @@ function fake(over: { tasks?: string[]; loaded?: boolean; deleteError?: string }
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), rows),
     listHiddenLocalModels: async () => hidden,
     localModelUse: async () => ({ loaded: over.loaded ?? false, tasks: over.tasks ?? [] }),
-    previewCacheRemoval: async () => ({ folder: "/cache/models--org--Tiny", freed: 2_000_000_000, shared_kept: 1 }),
+    previewCacheRemoval: async () => ({ token: "t1", files: ["Tiny-Q8_0.gguf"], folder: "/cache/models--org--Tiny", freed: 2_000_000_000, shared_kept: 1 }),
     removeLocalModel: async () => {
       calls.push("remove");
       return null;
@@ -62,8 +62,8 @@ function fake(over: { tasks?: string[]; loaded?: boolean; deleteError?: string }
       act(() => sink?.({ type: "changed", row: cacheRow }));
       return null;
     },
-    deleteCacheLocalModel: async (id: string) => {
-      calls.push(`delete ${id}`);
+    deleteCacheLocalModel: async (id: string, token: string) => {
+      calls.push(`delete ${id} ${token}`);
       if (over.deleteError !== undefined) throw { code: "model_unavailable", message: over.deleteError };
       rows = [];
       act(() => sink?.({ type: "removed", id }));
@@ -129,6 +129,7 @@ describe("Hugging Face cache model: the bin (#1965)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete the file too…" }));
     const alert = await screen.findByRole("alertdialog");
     expect(alert.textContent).toContain("/cache/models--org--Tiny");
+    expect(alert.textContent).toContain("Tiny-Q8_0.gguf");
     expect(alert.textContent).toContain("2.0 GB");
     expect(alert.textContent).toContain("Other programs that use this cache lose the model too");
     expect(alert.textContent).toContain("One file is kept because another model in the cache uses it");
@@ -148,7 +149,8 @@ describe("Hugging Face cache model: the bin (#1965)", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Delete from the cache" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Delete from the cache" }));
     await screen.findByText("Tiny-Q8_0 deleted from the cache (2.0 GB freed)");
-    expect(calls).toEqual(["delete hfcache/org/Tiny/Tiny-Q8_0"]);
+    // The deletion carries the token of the plan that was shown.
+    expect(calls).toEqual(["delete hfcache/org/Tiny/Tiny-Q8_0 t1"]);
   });
 
   it("a failed delete says exactly what failed and stays open", async () => {

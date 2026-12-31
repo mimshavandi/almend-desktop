@@ -830,7 +830,7 @@ function fakeApi() {
     stopUsingLocalModel: async () => "k",
     listHiddenLocalModels: async () => [],
     useLocalModelAgain: async () => null,
-    previewCacheRemoval: async () => ({ folder: "/cache/models--o--n", freed: 1, shared_kept: 0 }),
+    previewCacheRemoval: async () => ({ token: "t", files: ["m.gguf"], folder: "/cache/models--o--n", freed: 1, shared_kept: 0 }),
     deleteCacheLocalModel: async () => ({ freed: 1, removed: 1 }),
     cancelDownload: async () => null,
     checkModelTools: async () => ({ kind: "chat", tool_support: "supported", source: "checked", label: "Chat · Tools" }),

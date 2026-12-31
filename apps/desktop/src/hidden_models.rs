@@ -67,6 +67,19 @@ impl Hidden {
         })
     }
 
+    /// Forgets the entries whose key isn't in `found` (their model left the cache).
+    pub fn retain_found(
+        &mut self,
+        found: &std::collections::HashSet<String>,
+    ) -> std::io::Result<()> {
+        let before = self.items.clone();
+        self.items.retain(|k, _| found.contains(k));
+        if self.items.len() == before.len() {
+            return Ok(());
+        }
+        self.write().inspect_err(|_| self.items = before)
+    }
+
     pub fn remove(&mut self, key: &str) -> std::io::Result<bool> {
         let Some(before) = self.items.remove(key) else {
             return Ok(false);
@@ -114,6 +127,19 @@ mod tests {
         assert!(h.remove("org/m|m-q4.gguf").unwrap());
         assert!(!Hidden::open(Some(p.clone())).contains("org/m|m-q4.gguf"));
         assert!(!h.remove("org/m|m-q4.gguf").unwrap(), "already used again");
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn entries_for_models_that_left_the_cache_are_forgotten() {
+        let p = file("prune");
+        let mut h = Hidden::open(Some(p.clone()));
+        h.insert(m("a")).unwrap();
+        h.insert(m("b")).unwrap();
+        h.retain_found(&["a".to_string()].into_iter().collect())
+            .unwrap();
+        let again = Hidden::open(Some(p.clone()));
+        assert!(again.contains("a") && !again.contains("b"));
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 

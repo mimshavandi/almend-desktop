@@ -2198,7 +2198,8 @@ pub async fn use_local_model_again(state: AppStateRef<'_>, key: String) -> IpcRe
         .map_err(crate::agent::model_error)
 }
 
-/// What deleting a cache model's files would do: the folder and the space freed.
+/// What deleting a cache model's files would do: the files, the folder, the space freed, and a
+/// one-time token that `delete_cache_local_model` needs.
 #[tauri::command]
 pub async fn preview_cache_removal(
     state: AppStateRef<'_>,
@@ -2213,16 +2214,18 @@ pub async fn preview_cache_removal(
     .await
 }
 
-/// "Delete the file too": deletes a Hugging Face cache model's own files (ADR-0027). Only
-/// this explicit call deletes; nothing is deleted when anything about the files is unexpected.
+/// "Delete the file too": deletes a Hugging Face cache model's own files (ADR-0027), exactly
+/// the plan `preview_cache_removal` showed (its one-time `token`; refused when the token is
+/// unknown, used, expired or the files changed). Only this explicit call deletes; nothing is deleted when anything about the files is unexpected.
 /// Tasks that used the model ask for a choice. Says what was freed, or exactly what failed.
 #[tauri::command]
 pub async fn delete_cache_local_model(
     state: AppStateRef<'_>,
     model_id: String,
+    token: String,
 ) -> IpcResult<crate::local::CacheDeleted> {
     let local = local(&state)?;
-    let result = local.delete_cache_model(&model_id).await;
+    let result = local.delete_cache_model(&model_id, &token).await;
     if !local.is_external(&model_id) {
         let id = model_id.clone();
         if let Err(e) = blocking(&state, move |s| clear_model_slots(s, &id).map(|_| ())).await {

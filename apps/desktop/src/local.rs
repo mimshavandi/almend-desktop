@@ -236,9 +236,23 @@ pub struct BlockedView {
     pub listed: String,
 }
 
+/// How long a shown deletion can be confirmed.
+const CACHE_PLAN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A deletion that was shown to the person and waits for their confirmation.
+struct PendingRemoval {
+    model: String,
+    plan: dn_models::cache_remove::Removal,
+    expires: Instant,
+}
+
 /// What deleting a Hugging Face cache model will do (the dialog).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CacheRemovalView {
+    /// One-time token: the deletion takes it, and removes exactly this plan.
+    pub token: String,
+    /// The model's files.
+    pub files: Vec<String>,
     /// The model's folder in the cache.
     pub folder: String,
     /// Bytes freed; a file another revision or repo of the cache uses isn't counted.
@@ -556,6 +570,9 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// them the last scan found, for the list where they can be used again.
     hidden: Mutex<crate::hidden_models::Hidden>,
     hidden_found: Mutex<Vec<crate::hidden_models::HiddenModel>>,
+    /// Deletions the person has been shown (one-time token → plan): a cache model's files are
+    /// deleted only by exactly such a plan, confirmed within [`CACHE_PLAN_TTL`].
+    cache_plans: Mutex<HashMap<String, PendingRemoval>>,
     /// Results of the model check (#421), kept in the models folder so a model is hashed
     /// once, and again only when it changes.
     checks: Arc<dn_models::check::CheckCache>,
@@ -1120,6 +1137,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             probes: Mutex::new(crate::tool_probe::Store::default()),
             hidden: Mutex::new(crate::hidden_models::Hidden::default()),
             hidden_found: Mutex::new(Vec::new()),
+            cache_plans: Mutex::new(HashMap::new()),
             checks,
             check_online: false,
             compute: Mutex::new(None),
@@ -1244,8 +1262,19 @@ impl<B: InferenceBackend> LocalModels<B> {
         let (stopped, cached_x): (Vec<External>, Vec<External>) = cache_models(&cached)
             .into_iter()
             .partition(|x| lock(&self.hidden).contains(&hide_key(x)));
+        // A model that left the cache is forgotten (only when the cache folder is there: an
+        // unplugged drive doesn't clear the person's choices).
+        if self.hf_cache.as_deref().is_some_and(|c| c.is_dir()) {
+            let found: std::collections::HashSet<String> = stopped.iter().map(hide_key).collect();
+            if let Err(e) = lock(&self.hidden).retain_found(&found) {
+                tracing::warn!("hidden-models.json: {e}");
+            }
+        }
+        // One entry per file, though the cache may hold it under several revisions.
+        let mut listed = std::collections::HashSet::new();
         *lock(&self.hidden_found) = stopped
             .iter()
+            .filter(|x| listed.insert(hide_key(x)))
             .map(|x| crate::hidden_models::HiddenModel {
                 key: hide_key(x),
                 name: x.entry.name.clone(),
@@ -2101,18 +2130,54 @@ impl<B: InferenceBackend> LocalModels<B> {
                 recovery: vec![],
             }
         })?;
-        Ok(CacheRemovalView {
+        let view_of = |token: String| CacheRemovalView {
+            token,
+            files: plan.files.clone(),
             folder: plan.folder.display().to_string(),
             freed: plan.freed,
             shared_kept: plan.shared_kept as u32,
-        })
+        };
+        let token = dn_core::Id::new().to_string();
+        let view = view_of(token.clone());
+        let mut pending = lock(&self.cache_plans);
+        let now = Instant::now();
+        // Expired plans, and any earlier plan for this model, are dropped.
+        pending.retain(|_, p| p.expires > now && p.model != id);
+        pending.insert(
+            token,
+            PendingRemoval {
+                model: id.to_string(),
+                plan,
+                expires: now + CACHE_PLAN_TTL,
+            },
+        );
+        Ok(view)
     }
 
     /// Deletes a Hugging Face cache model's files, after the person confirmed it. Checked
     /// again here ([`dn_models::cache_remove::plan`]); refused with nothing deleted on
     /// anything unexpected, or while a reply is using the model. A failure part-way says what
     /// was already deleted.
-    pub async fn delete_cache_model(&self, id: &str) -> Result<CacheDeleted, CoreError> {
+    pub async fn delete_cache_model(
+        &self,
+        id: &str,
+        token: &str,
+    ) -> Result<CacheDeleted, CoreError> {
+        let refuse = |why: &str| CoreError::ModelUnavailable {
+            user_message: format!("{why} Nothing was deleted."),
+            developer_message: format!("{id}: delete refused: {why}"),
+            recovery: vec![],
+        };
+        // One time only: the token is spent whatever happens next.
+        let shown = lock(&self.cache_plans)
+            .remove(token)
+            .ok_or_else(|| refuse("This deletion wasn't confirmed, or was already used."))?;
+        if shown.model != id {
+            return Err(refuse("This deletion was shown for another model."));
+        }
+        if shown.expires <= Instant::now() {
+            return Err(refuse("The confirmation timed out. Open the dialog again."));
+        }
         let x = self.cache_external(id)?;
         let cache = self
             .hf_cache
@@ -2129,9 +2194,12 @@ impl<B: InferenceBackend> LocalModels<B> {
                 recovery: vec![],
             }
         })?;
+        if plan != shown.plan {
+            return Err(refuse("The files changed since they were shown."));
+        }
         let _files = self.model_lock(id).lock_owned().await;
         self.release(id, &x.entry.name).await?;
-        let result = plan.execute();
+        let result = shown.plan.execute();
         lock(&self.traits).remove(id);
         if let Err(err) = lock(&self.probes).remove(id) {
             tracing::warn!("tool-probes.json: {err}");
@@ -5525,7 +5593,7 @@ mod tests {
                 .exists(),
             "a preview deletes nothing"
         );
-        let done = lm.delete_cache_model(id).await.unwrap();
+        let done = lm.delete_cache_model(id, &view.token).await.unwrap();
         assert_eq!(done.freed, 7);
         let repo = cache.0.join("models--org--Tiny-GGUF");
         assert!(!repo.join("blobs").join("2".repeat(64)).exists());
@@ -5541,12 +5609,220 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cache_model_is_deleted_only_by_a_plan_that_was_shown() {
+        let (_d, _rec, mut lm) = two_ready_models();
+        let cache = cache_with_two_variants();
+        lm.hf_cache = Some(cache.0.clone());
+        lm.refresh_externals();
+        let id = "hfcache/org/Tiny-GGUF/Tiny-Q8_0";
+        let blob = cache
+            .0
+            .join("models--org--Tiny-GGUF/blobs")
+            .join("2".repeat(64));
+        // No preview, no token: nothing is deleted.
+        assert!(lm.delete_cache_model(id, "").await.is_err());
+        assert!(lm.delete_cache_model(id, "guess").await.is_err());
+        assert!(blob.exists());
+        // A token shown for one model doesn't delete another, and is spent by the try.
+        let view = lm.cache_removal_preview(id).unwrap();
+        assert_eq!(view.files, ["Tiny-Q8_0.gguf"]);
+        assert!(
+            lm.delete_cache_model("hfcache/org/Tiny-GGUF/Tiny-Q4_K_M", &view.token)
+                .await
+                .is_err()
+        );
+        assert!(
+            lm.delete_cache_model(id, &view.token).await.is_err(),
+            "spent"
+        );
+        assert!(blob.exists());
+        // Expired.
+        let view = lm.cache_removal_preview(id).unwrap();
+        lock(&lm.cache_plans).get_mut(&view.token).unwrap().expires = Instant::now();
+        assert!(lm.delete_cache_model(id, &view.token).await.is_err());
+        assert!(blob.exists());
+        // The files changed after they were shown (a second link to the blob appears).
+        let view = lm.cache_removal_preview(id).unwrap();
+        let other = cache
+            .0
+            .join("models--org--Tiny-GGUF/snapshots")
+            .join("f".repeat(40));
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&blob, other.join("Tiny-Q8_0.gguf")).unwrap();
+        let err = lm.delete_cache_model(id, &view.token).await.unwrap_err();
+        assert!(
+            format!("{err:?}").contains("changed since they were shown"),
+            "{err:?}"
+        );
+        assert!(blob.exists());
+        // A fresh preview of the new state deletes (the shared blob now stays).
+        let view = lm.cache_removal_preview(id).unwrap();
+        assert_eq!(view.shared_kept, 1);
+        lm.delete_cache_model(id, &view.token).await.unwrap();
+        assert!(blob.exists(), "another revision still uses it");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_in_two_revisions_is_listed_and_stopped_once() {
+        let (_d, _rec, mut lm) = two_ready_models();
+        let cache = cache_with_two_variants();
+        let repo = cache.0.join("models--org--Tiny-GGUF");
+        let snap2 = repo.join("snapshots").join("d".repeat(40));
+        std::fs::create_dir_all(&snap2).unwrap();
+        std::os::unix::fs::symlink(
+            repo.join("blobs").join("2".repeat(64)),
+            snap2.join("Tiny-Q8_0.gguf"),
+        )
+        .unwrap();
+        lm.hf_cache = Some(cache.0.clone());
+        lm.refresh_externals();
+        let id = "hfcache/org/Tiny-GGUF/Tiny-Q8_0";
+        assert_eq!(lm.rows().iter().filter(|r| r.id == id).count(), 1);
+        lm.stop_using(id).await.unwrap();
+        assert_eq!(lm.hidden_models().len(), 1, "once, not once per revision");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hidden_model_that_left_the_cache_is_forgotten() {
+        let (_d, _rec, mut lm) = two_ready_models();
+        let cache = cache_with_two_variants();
+        lm.hf_cache = Some(cache.0.clone());
+        lm.refresh_externals();
+        lm.stop_using("hfcache/org/Tiny-GGUF/Tiny-Q8_0")
+            .await
+            .unwrap();
+        assert_eq!(lm.hidden_models().len(), 1);
+        // Deleted outside Almend: the next scan forgets the choice.
+        std::fs::remove_dir_all(cache.0.join("models--org--Tiny-GGUF/snapshots")).unwrap();
+        lm.refresh_externals();
+        assert!(lm.hidden_models().is_empty());
+        assert!(!lock(&lm.hidden).contains("org/tiny-gguf|tiny-q8_0.gguf"));
+    }
+
+    /// A real run against a cache made by the Hugging Face tools (`hf download`, two revisions
+    /// of one file, so one blob is shared): `ALMEND_REAL_HF_CACHE=<temp cache> cargo test -p
+    /// almend-desktop real_hugging_face_cache -- --ignored --nocapture`. Deletes from that
+    /// cache; never point it at a cache you want to keep.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs ALMEND_REAL_HF_CACHE: a throwaway cache made with `hf download`"]
+    async fn real_hugging_face_cache() {
+        fn tree(dir: &Path, depth: usize) {
+            let mut es: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+            es.sort_by_key(|e| e.file_name());
+            for e in es {
+                let m = std::fs::symlink_metadata(e.path()).unwrap();
+                let kind = if m.file_type().is_symlink() {
+                    format!(
+                        "link -> {}",
+                        std::fs::read_link(e.path()).unwrap().display()
+                    )
+                } else if m.is_dir() {
+                    "dir".into()
+                } else {
+                    format!("file {} bytes", m.len())
+                };
+                println!(
+                    "{}{} ({kind})",
+                    "  ".repeat(depth),
+                    e.file_name().to_string_lossy()
+                );
+                if m.is_dir() && !m.file_type().is_symlink() {
+                    tree(&e.path(), depth + 1);
+                }
+            }
+        }
+        let cache = std::path::PathBuf::from(std::env::var("ALMEND_REAL_HF_CACHE").unwrap());
+        let (_d, _rec, mut lm) = two_ready_models();
+        lm.hf_cache = Some(cache.clone());
+        lm.refresh_externals();
+        let ids = |lm: &LocalModels<_>| -> Vec<String> {
+            lm.rows()
+                .into_iter()
+                .filter(|r| r.origin == ModelOrigin::HfCache)
+                .map(|r| r.id)
+                .collect()
+        };
+        println!("== scan: {:?}", ids(&lm));
+        tree(&cache, 0);
+        let id = ids(&lm).first().cloned().expect("a cache model");
+        let key = lm.stop_using(&id).await.unwrap();
+        println!(
+            "== stopped using {id}: listed now {:?}, hidden {:?}",
+            ids(&lm),
+            lm.hidden_models().len()
+        );
+        lm.use_again(&key).unwrap();
+        println!("== used again: listed {:?}", ids(&lm));
+        let view = lm.cache_removal_preview(&id).unwrap();
+        println!(
+            "== preview 1: files {:?} freed {} kept-shared {}",
+            view.files, view.freed, view.shared_kept
+        );
+        let done = lm.delete_cache_model(&id, &view.token).await.unwrap();
+        println!(
+            "== deleted 1: freed {} removed {}",
+            done.freed, done.removed
+        );
+        tree(&cache, 0);
+        println!("== listed after: {:?}", ids(&lm));
+        let id2 = ids(&lm)
+            .first()
+            .cloned()
+            .expect("the other revision is still listed");
+        let view = lm.cache_removal_preview(&id2).unwrap();
+        println!(
+            "== preview 2: freed {} kept-shared {}",
+            view.freed, view.shared_kept
+        );
+        let done = lm.delete_cache_model(&id2, &view.token).await.unwrap();
+        println!(
+            "== deleted 2: freed {} removed {}",
+            done.freed, done.removed
+        );
+        tree(&cache, 0);
+        println!("== listed after: {:?}", ids(&lm));
+    }
+
+    /// Only the app's own window (`main`) may call the cache commands. Add-ons and web
+    /// artifacts run in other webviews, which have no capability at all.
+    #[test]
+    fn only_the_main_webview_may_delete_from_the_cache() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(files.len(), 1, "one capability file: {files:?}");
+        let cap: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(cap["webviews"], serde_json::json!(["main"]));
+        assert!(cap.get("windows").is_none() && cap.get("remote").is_none());
+        let perms: Vec<&str> = cap["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        for p in [
+            "allow-delete-cache-local-model",
+            "allow-preview-cache-removal",
+        ] {
+            assert!(perms.contains(&p), "{p}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn stopping_use_and_cache_deletion_are_refused_for_other_models() {
         let (_d, _rec, lm) = two_ready_models();
         // A catalogue model Almend downloaded isn't a cache model: the usual "Remove" is its way.
         assert!(lm.stop_using("a").await.is_err());
-        assert!(lm.delete_cache_model("a").await.is_err());
+        assert!(lm.delete_cache_model("a", "no-token").await.is_err());
         assert!(lm.cache_removal_preview("a").is_err());
         assert!(lm.stop_using("no-such-model").await.is_err());
     }

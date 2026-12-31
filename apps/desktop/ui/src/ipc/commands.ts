@@ -475,7 +475,7 @@ interface Commands {
   list_hidden_local_models: { args: Record<string, never>; ret: HiddenLocalModel[] };
   use_local_model_again: { args: { key: string }; ret: null };
   preview_cache_removal: { args: { modelId: string }; ret: CacheRemovalPreview };
-  delete_cache_local_model: { args: { modelId: string }; ret: CacheDeleted };
+  delete_cache_local_model: { args: { modelId: string; token: string }; ret: CacheDeleted };
   cancel_download: { args: { modelId: string }; ret: null };
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
@@ -978,10 +978,11 @@ export const api = {
   /** What deleting a cache model's files would do: its folder and the space freed. */
   previewCacheRemoval: (modelId: string) => call("preview_cache_removal", { modelId }),
   /**
-   * "Delete the file too": deletes a cache model's own files, only on this explicit call.
+   * "Delete the file too": deletes a cache model's own files, only on this explicit call and
+   * only the plan `previewCacheRemoval` returned (its `token`, used once).
    * Refused with nothing deleted when anything about the files is unexpected.
    */
-  deleteCacheLocalModel: (modelId: string) => call("delete_cache_local_model", { modelId }),
+  deleteCacheLocalModel: (modelId: string, token: string) => call("delete_cache_local_model", { modelId, token }),
   /** Cancels a catalogue download and deletes its partial file (#176). */
   cancelDownload: (modelId: string) => call("cancel_download", { modelId }),
   /**

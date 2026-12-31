@@ -68,11 +68,25 @@ export function CacheModelDialog({
       setBusy(null);
     }
   };
+  // The confirmation shows a fresh plan: the app deletes exactly what it shows, once.
+  const startDelete = async () => {
+    setBusy("delete");
+    setError(null);
+    try {
+      setPreview(await api.previewCacheRemoval(row.id));
+      setConfirming(true);
+    } catch (e) {
+      setPreviewError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
   const remove = async () => {
     setBusy("delete");
     setError(null);
     try {
-      onDeleted(await api.deleteCacheLocalModel(row.id));
+      if (preview === null) throw new Error("Nothing to delete is shown.");
+      onDeleted(await api.deleteCacheLocalModel(row.id, preview.token));
     } catch (e) {
       // Nothing, or only part, was deleted: the message says which.
       setError(errorMessage(e));
@@ -106,8 +120,8 @@ export function CacheModelDialog({
           <section aria-labelledby="cache-stop-h">
             <h3 id="cache-stop-h">Stop using in Almend</h3>
             <p className="dn-help">
-              The file stays in your cache, and other programs keep it. Almend stops listing it and offering it for chat.
-              You can use it again from "Stopped using".
+              The file stays in your cache, and other programs keep it. Almend stops listing it and offering it for chat,
+              and this includes newer versions of the same file. You can use it again from "Stopped using".
             </p>
             <Button variant="primary" loading={busy === "stop"} disabled={busy !== null} onClick={() => void stop()}>
               Stop using in Almend
@@ -124,10 +138,7 @@ export function CacheModelDialog({
             <Button
               variant="danger"
               disabled={busy !== null || preview === null}
-              onClick={() => {
-                setError(null);
-                setConfirming(true);
-              }}
+              onClick={() => void startDelete()}
             >
               Delete the file too…
             </Button>
@@ -158,6 +169,8 @@ export function CacheModelDialog({
         {preview !== null && (
           <p>
             <code>{preview.folder}</code>
+            <br />
+            {preview.files.join(", ")}
           </p>
         )}
         <p>Other programs that use this cache lose the model too. You can download it again later.</p>
