@@ -95,9 +95,7 @@ pub fn plan(cache_dir: &Path, m: &CachedModel) -> Result<Removal, Refused> {
     let snapshots = folder.join("snapshots");
     let snapshot = snapshots.join(&m.revision);
     if !real_dir(&folder) || !real_dir(&snapshots) || !real_dir(&snapshot) {
-        return refuse(
-            "The model's folder in the cache isn't where it was found. Nothing was deleted.",
-        );
+        return refuse("The model's folder in the cache isn't where it was found.");
     }
     let repo_blobs = std::fs::canonicalize(folder.join("blobs"))
         .ok()
@@ -139,7 +137,7 @@ pub fn plan(cache_dir: &Path, m: &CachedModel) -> Result<Removal, Refused> {
             let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
             if !target.starts_with(&root) || !(in_repo || in_store) || !target.is_file() {
                 return refuse(format!(
-                    "`{}` points outside the cache's blob folders. Nothing was deleted.",
+                    "`{}` points outside the cache's blob folders.",
                     f.path
                 ));
             }
