@@ -181,3 +181,15 @@ The question: does a presence penalty (a flat amount off the score of every toke
 - **Predicted (before the run):** on table- and list-heavy cases, 0.5 raises the score of at least one model by 5 or more points of the case pass rate over 0; 1.0 does no better than 0.5 and loses points on the code, JSON and tool-call cases, because it discourages reusing the same syntax tokens. Tool calls under the grammar should not change (the grammar leaves one choice). A value is kept for a model only where its scores rise and no suite regresses. This is a guess, not a measurement.
 - **Observed:** not measured yet (the unit tests only check that the setting reaches the sampler; no model was run).
 - **Result:** open · #1956.
+
+### Which open-weight model to start a screen's translation draft from
+Seen on: Qwen3-30B-A3B-Instruct-2507 (Q4_K_M), Mistral Small 3.2 24B Instruct 2506 (Q4_K_M) · First logged: 2026-12-31
+
+`apps/desktop/scripts/i18n-draft.mjs` asks a model on this computer for one message at a time and accepts an answer only if its message has the English's placeables, selects and plural forms. The question is which model to start from, per language, before a person corrects the draft. Both are Apache-2.0 on their model cards. This is not a per-model setting of the app: no catalogue entry changes.
+
+#### 2026-12-31 · Qwen3-30B-A3B-Instruct-2507 and Mistral Small 3.2 24B Q4_K_M · draft the first-run tour in seven languages, each checked by the other
+- **Change:** none in the repository. A measurement script outside it drafts the tour's `en.ftl` into de, fr, es, it, ar, fa and ja with `i18n-draft.mjs` (temperature 0, up to three tries), counts the requests, translates each accepted message back to English with the other model, and compares word overlap with the English.
+- **Why:** to choose the model a draft starts from, and to see how large the back-translation drift is before the checker step is built into the tool.
+- **Predicted (before the run):** Qwen3 gets at least 90 % of the messages through on the first try in de, fr, es and it, and at least 75 % in ar, fa and ja; Mistral Small gets at least 90 % in fr, de, es and it and at most 75 % in ar, fa and ja. Both use 1.3 requests or fewer per message in the European languages. The glossary terms of each guide appear in at least 85 % of the messages that contain the English term, for both. Qwen3 drafts a language in at most half the time Mistral takes (3 B active parameters against 24 B). Back-translation keeps 60 % or more of the English words in most European messages, less in ar, fa and ja.
+- **Observed:** not measured yet.
+- **Result:** open.
