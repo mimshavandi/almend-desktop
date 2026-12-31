@@ -6615,3 +6615,110 @@ describe("the rest of the app's toasts", () => {
     expect(await screen.findByText("“An artifact” couldn't be loaded. It can't be read.")).toBeTruthy();
   });
 });
+
+describe("the chat follows what is written (#2050)", () => {
+  const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
+  const VIEW = 400;
+
+  /**
+   * jsdom has no layout: the list is as high as its text asks for (a tool card counts as 600), the view is 400 high, and
+   * a position (set by the app or by the test) is kept as it is.
+   */
+  function layout(list: HTMLElement) {
+    let top = 0;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 300 + (list.textContent ?? "").length * 3 + list.querySelectorAll('[data-testid="tool-call-card"]').length * 600 });
+    Object.defineProperty(list, "clientHeight", { configurable: true, get: () => VIEW });
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = v;
+      },
+    });
+    return {
+      /** The scroll position that shows the last line. */
+      bottom: () => list.scrollHeight - VIEW,
+      at: () => top,
+      /** The person scrolls to `v`. */
+      scrollTo: (v: number) => {
+        top = v;
+        fireEvent.scroll(list);
+      },
+    };
+  }
+
+  async function started() {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    let written = 0;
+    /** The model writes `n` more characters. */
+    const write = (n: number) => {
+      act(() => emit({ type: "text_delta", message_id: "id-3", offset: written, text: "x".repeat(n) }));
+      written += n;
+    };
+    const finish = async () => {
+      const answer = [...msgs.values()][0]!.at(-1)!;
+      answer.content = [{ type: "text", text: "x".repeat(written) }];
+      answer.status = "complete";
+      act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage }));
+      await act(async () => {});
+    };
+    return { view, write, finish, box };
+  }
+
+  it("keeps showing the last line while a long piece arrives at once", async () => {
+    const { view, write } = await started();
+    view.scrollTo(Math.max(0, view.bottom()));
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(900);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("stops following when the person scrolls up to read, and follows again at the bottom", async () => {
+    const { view, write } = await started();
+    write(600);
+    view.scrollTo(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    view.scrollTo(view.bottom() - 20);
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("jumps to the last line when a message is sent, even from far up", async () => {
+    const { view, write, finish, box } = await started();
+    write(900);
+    await finish();
+    view.scrollTo(0);
+    fireEvent.change(box, { target: { value: "and then?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getAllByTestId("message-user")).toHaveLength(2));
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("follows a tool card that is added during the turn, unless the person has scrolled up", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    view.scrollTo(Math.max(0, view.bottom()));
+    const before = view.bottom();
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: { title: "x".repeat(400) } }));
+    expect(view.bottom()).toBeGreaterThan(before);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    view.scrollTo(0);
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c2", name: "artifact_create", arguments: { title: "y".repeat(400) } }));
+    expect(view.at()).toBe(0);
+  });
+});

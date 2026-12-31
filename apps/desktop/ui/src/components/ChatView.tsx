@@ -1,5 +1,5 @@
 import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   toolFailureOf,
@@ -316,6 +316,10 @@ interface ToolResult {
 
 const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("example-checklist")];
 
+/** How far from the last line the view may be and still count as "at the bottom" (CSS pixels). */
+const NEAR_BOTTOM_PX = 80;
+const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+
 export function ChatView(p: Props) {
   const t = useT("chat");
   const connectRef = useRef<HTMLButtonElement>(null);
@@ -428,13 +432,23 @@ export function ChatView(p: Props) {
     };
   };
 
-  // Follow the stream while the reader is near the bottom.
-  useEffect(() => {
+  // Follow what is written: the view stays on the last line while the reader is at or near the
+  // bottom, so new text, tool cards and approvals are in sight. Whether the reader is near the
+  // bottom is read when they scroll (and when a chat opens), never after new content has made
+  // the list taller: a long piece arriving at once would otherwise look like "scrolled away".
+  // Scrolling up stops it; coming back to the bottom, or sending a message, starts it again. The
+  // position is set directly, never animated, so reduced motion needs nothing more, and focus
+  // stays where it is.
+  const following = useRef(true);
+  useLayoutEffect(() => {
     const el = listRef.current;
-    if (el === null) return;
-    if (p.state.messages.length === 0) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
-  }, [p.state.messages]);
+    if (el !== null) following.current = nearBottom(el);
+  }, [p.state.conversationId, p.loading]);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el === null || !following.current || p.state.messages.length === 0) return;
+    el.scrollTop = el.scrollHeight;
+  });
 
   // Opened from Search at a message: scroll it a third of the way down with its neighbours
   // around it, highlight it and mark the words. It stays until the person clicks, scrolls, presses
@@ -454,6 +468,7 @@ export function ChatView(p: Props) {
     }
     const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTop = Math.max(0, top - list.clientHeight / 3);
+    following.current = nearBottom(list);
     const memory = found.from === "memory";
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
@@ -495,11 +510,15 @@ export function ChatView(p: Props) {
 
   // The first-run card is the first thing to read: show it from its top.
   useEffect(() => {
-    if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
+    if (!startCard || listRef.current === null) return;
+    listRef.current.scrollTop = 0;
+    following.current = nearBottom(listRef.current);
   }, [startCard]);
 
   const submit = async (text = draft.trim()) => {
     if (text === "" || streaming || sending || !p.ready) return;
+    // The message and the answer that follows are what the person wants to see.
+    following.current = true;
     setSending(true);
     setDraft("");
     const ok = await p.onSend(text);
@@ -529,7 +548,14 @@ export function ChatView(p: Props) {
 
   return (
     <section className="chat" aria-label={t("conversation-label")}>
-      <div className="messages" ref={listRef} data-testid="messages">
+      <div
+        className="messages"
+        ref={listRef}
+        data-testid="messages"
+        onScroll={(e) => {
+          following.current = nearBottom(e.currentTarget);
+        }}
+      >
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
