@@ -612,7 +612,7 @@ mod tests {
         let st = crate::test_host::in_memory();
         keep(&st);
         let (service, _) = fake_service((200, r#"{"state":"pending"}"#)).await;
-        assert_eq!(stop(&st, &service).await.unwrap(), false);
+        assert!(!stop(&st, &service).await.unwrap());
         assert!(!kept(&st));
     }
 
@@ -669,7 +669,7 @@ mod tests {
             .set(&claim_id(), &Secret::new("not json".to_owned()))
             .unwrap();
         let service = no_service().await;
-        assert_eq!(stop(&st, &service).await.unwrap(), false);
+        assert!(!stop(&st, &service).await.unwrap());
         assert!(!kept(&st));
     }
 }
