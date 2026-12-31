@@ -131,6 +131,9 @@ jobs:
       # the self-hosted Mac, whose login keychain belongs to a person.
       - name: OS keychain
         if: runner.environment != 'self-hosted'
+        # A keychain that asks a question nobody can answer must fail here, not hold the job
+        # for hours.
+        timeout-minutes: 15
         shell: bash
         run: |
           svc=ai.almend.app.test
@@ -141,6 +144,8 @@ jobs:
               # -A: any app may read it, so the test binary meets no access prompt.
               security add-generic-password -U -A -s "$svc" -a "$acct" -w "$val"
               cargo test -p dn-secrets -- --ignored
+              # The test leaves this entry alone on macOS: see the test.
+              security delete-generic-password -s "$svc" -a "$acct" > /dev/null
               ;;
             Windows)
               cmdkey "/generic:$acct.$svc" "/user:$acct" "/pass:$val"

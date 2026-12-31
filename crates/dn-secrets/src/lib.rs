@@ -602,7 +602,8 @@ mod tests {
     }
 
     /// A key saved before #1892, in the format `keyring` 3 used, is still found. CI saves it
-    /// first with the OS's own tool ("OS keychain" step in ci.yml); this reads and deletes it.
+    /// first with the OS's own tool ("OS keychain" step in ci.yml); this reads it, and deletes
+    /// it where that needs nobody's answer.
     #[test]
     #[ignore = "uses the real OS keychain; CI saves the entry first"]
     fn a_key_saved_in_the_keyring_3_format_is_found() {
@@ -610,6 +611,10 @@ mod tests {
         let id = SecretId::provider("keyring3-check");
         let found = store.get(&id).unwrap().expect("the entry CI saved");
         assert_eq!(found.expose(), "saved-by-keyring-3-format");
+        // On macOS the entry belongs to the `security` tool that saved it. Deleting another
+        // program's entry makes the system ask the person at the screen, and CI has nobody
+        // there: the step then waits for ever. CI deletes it with the same tool instead.
+        #[cfg(not(target_os = "macos"))]
         assert!(store.delete(&id).unwrap());
     }
 }
