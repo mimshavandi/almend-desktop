@@ -150,3 +150,34 @@ The model writes a call as `[TOOL_CALLS]name[ARGS]{json}`. Both markers are cont
 - **Predicted (before the run):** not written before the run. Only form 1 is changed; forms 2 and 3 should still be refused. Not yet measured on the real model (the GPU was in use).
 - **Observed:** unit test with the real form-1 call. Real-model result: pending.
 - **Result:** open · measure on the failed pilot ids.
+
+#### 2026-12-30 · Mistral Small 4 UD-Q4_K_M · unreadable calls are a model limit, not temperature, escaping or the prompt
+- **Change:** none to the model's settings. Findings only; the app change is #1935 (the model is told why a call didn't run and writes it again, up to twice).
+- **Why:** after #1914 and #1916, a re-run of 78 failed pilot cases (`--model-sampling --reasoning off`, temperature 0.7 as no catalogue entry exists) still ended 46 in "could not be read" (doc 24 of 33, markdown 10 of 15, checklist 7 of 17, app 5 of 11, chart 0 of 2; 0 passes among docs). Raw output of 8 of them: 20 valid `[TOOL_CALLS]name[ARGS]{json}` calls and 1 valid `<tool_call>` call; 4 failed calls were JSON that stops early (the `]}` of a `files` list missing, a doc ending `}]`, a tag-form call ending `"}`) or has one slip in nested blocks (`{"type": "text": "…"}`). No bare `[TOOL_CALLS]`, no call to a name that isn't a tool, no bad escapes in the 22 calls. Qwen3-235B on the same 200 cases and prompt: 0 unreadable.
+- **Predicted (before the run):** temperature is the cause (Mistral recommends about 0.15, the app used 0.7); at 0.15 unreadable doc calls should fall from about 70% to under 20%.
+- **Observed:** the 6 doc cases that failed at 0.7, one run each at `--temperature 0.15`: 5 of 6 still ended "could not be read" and the sixth made no artifact. 3 checklist cases that failed unreadable at 0.7: none ended unreadable at 0.15, none passed.
+- **Result:** hypothesis refuted. No catalogue sampling entry. Mistral Small 4 at this quantization can't reliably write the long nested `artifact_create` JSON that `doc` needs; claim no more than "its tool calls are read, but doc artifacts mostly fail" until the retry (#1935) has been measured.
+
+### Muse Glimmer writes addressed messages the app shows as text, with its reasoning mixed into the answer
+Seen on: Muse Glimmer 1.5 · First logged: 2026-12-30
+
+The model writes `<|start|>assistant to=RECIPIENT<|message|>…<|eom|>` (more follows) or `<|eot|>` (the turn ends): `to=self` is reasoning, `commentary` and `user` are text, a tool's name is a call. Its template has no `<|channel|>`, so the app read it as tag-format text and showed the markers, with the reasoning ahead of the answer.
+
+#### 2026-12-30 · Muse Glimmer 1.5 INT4 (Q4_K) · read the messages by marker id
+- **Change:** `crates/dn-inference/src/muse_messages.rs` and its use in the llama.cpp worker: the four markers (by token id) become `<think>…</think>` around `to=self` messages and `<tool_call>` tags around a call's JSON; the tag parser reads the rest.
+- **Why:** reasoning counted as reasoning, text as text, calls as calls, without a second parser (as #1905 did for Mistral 4).
+- **Predicted (before the run):** a one-sentence prompt should print only the answer, with the reasoning counted as reasoning; `p2-0147-checklist` should make an artifact (the model followed the app's `<tool_call>` prompt in the one early run, before any reader: a JSON call after `to=tool_call>`, which the reader had dropped).
+- **Observed:** `dn eval artifacts --cases <the case> --repeats 2 --max-tokens 6000`: run 1 pass (`artifact_guide`, `artifact_create`; reasoning 185 characters, then the text), run 2 ended in the middle of the artifact call at the 6000-token limit and nothing ran. The call is written in two shapes (JSON after `to=tool_call>` with no `<|message|>`, and `<tool_call>` tags after `to=artifact_create<|message|>`); both are read. The model never wrote its native `<atem:…>` call, as the app's tool prompt asks for the tag form. One case, 2 runs; not a gate.
+- **Result:** open · tests from the real turns (`crates/dn-inference/tests/fixtures/muse-glimmer-checklist-turns.txt`).
+
+### Local models repeat the same line or row in lists and tables
+Seen on: not measured yet (the base local models in the catalogue) · First logged: 2026-12-30
+
+The question: does a presence penalty (a flat amount off the score of every token already written in this answer, once per token) make a local model write fewer repeated lines, without costing the cases that need repeated syntax (table pipes, list markers, JSON keys, code)? The catalogue's `presence_penalty` (#1956) and `dn eval … --presence-penalty` set it per model; the window is the last 256 written tokens.
+
+#### 2026-12-30 · base local models · presence penalty 0, 0.5 and 1.0 on the artifact, tool-call and table/list cases
+- **Change:** `Sampling.presence_penalty` in the catalogue and the engine; `--presence-penalty` on `dn eval` for a model loaded in-process. No catalogue entry sets it yet.
+- **Why:** maintainers asked to test whether a presence penalty helps list- and table-heavy answers of the base local models. Whether it does, and at which value, has not been measured.
+- **Predicted (before the run):** on table- and list-heavy cases, 0.5 raises the score of at least one model by 5 or more points of the case pass rate over 0; 1.0 does no better than 0.5 and loses points on the code, JSON and tool-call cases, because it discourages reusing the same syntax tokens. Tool calls under the grammar should not change (the grammar leaves one choice). A value is kept for a model only where its scores rise and no suite regresses. This is a guess, not a measurement.
+- **Observed:** not measured yet (the unit tests only check that the setting reaches the sampler; no model was run).
+- **Result:** open · #1956.

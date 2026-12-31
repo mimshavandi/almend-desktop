@@ -44,8 +44,18 @@ calamine = { version = "0.39", default-features = false }
 encoding_rs = "0.8"
 # No remote/file $ref resolution: schemas are bundled.
 jsonschema = { version = "0.63", default-features = false }
-# Pure-Rust backends only (no libdbus/openssl): Keychain, Credential Manager, Secret Service via zbus.
-keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+# OS keychain (#1892): keyring-core plus one store per OS. Pure-Rust backends only (no
+# libdbus/openssl): Keychain, Credential Manager, Secret Service via zbus 5.
+keyring-core = "1.1"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain", "protected"] }
+# Test only (dn-secrets, macOS): saves a Keychain entry the way keyring 3 did. The Keychain
+# store above already depends on it.
+security-framework = "3.7"
+windows-native-keyring-store = "1.1"
+zbus-secret-service-keyring-store = "1.0.1"
+# async-io, not tokio: turning on zbus 5's `tokio` feature would switch every zbus 5 user
+# (the Tauri plugins too) to zbus's tokio runtime.
+secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
 dn-core = { path = "crates/dn-core", version = "0.2.1" }
@@ -112,3 +122,10 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Tests are built with file and line numbers for backtraces, but without the rest of the debug
+# info. With full debug info the Linux CI job's `target` reached 87 GB and filled the
+# runner's disk (#1983). To step through a test in a debugger, set
+# CARGO_PROFILE_TEST_DEBUG=true for that run.
+[profile.test]
+debug = "line-tables-only"

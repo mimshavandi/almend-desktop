@@ -158,6 +158,10 @@ struct Loaded {
     /// tokens' ids. Recognised by id only, so text the model writes as ordinary tokens never
     /// starts a call (#1904).
     mistral_calls: Option<(LlamaToken, LlamaToken)>,
+    /// For a model that addresses its messages (`<|start|>assistant to=self<|message|>…`, Muse
+    /// Glimmer): the ids of `<|start|>`, `<|message|>`, `<|eom|>` and `<|eot|>`, recognised by
+    /// id only, as for [`Self::harmony_markers`].
+    muse: Option<[LlamaToken; 4]>,
     /// Every spelling of a control or user-defined token, for tokenizing content (see
     /// [`tokenize_content`]).
     special_spellings: SpecialSpellings,
@@ -596,6 +600,15 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
     } else {
         None
     };
+    let muse = if source.as_deref().is_some_and(|t| {
+        t.contains(crate::muse_messages::EOM)
+            && t.contains(crate::muse_messages::EOT)
+            && t.contains("<atem:function_calls>")
+    }) {
+        muse_ids(&vocab)
+    } else {
+        None
+    };
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
         None => Err(InferenceError::NoChatTemplate),
@@ -636,6 +649,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         harmony,
         harmony_markers,
         mistral_calls,
+        muse,
         special_spellings,
         prefix_reuse,
         swa_window,
@@ -679,6 +693,19 @@ fn mistral_call_ids(
         one(crate::mistral_calls::CALLS)?,
         one(crate::mistral_calls::ARGS)?,
     ))
+}
+
+/// The ids of Muse's four message markers when each is one token of the vocabulary; `None`
+/// otherwise (the template mentions them, but the model can't write them as markers). Like
+/// gpt-oss's, they are not flagged as control tokens, so they are known by id: only the model
+/// sampling that very token produces one, and `tokenize_content` never makes one from text.
+fn muse_ids(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>) -> Option<[LlamaToken; 4]> {
+    let one = |m: &str| match vocab.tokenize(m.as_bytes(), false, true)[..] {
+        [t] => Some(t),
+        _ => None,
+    };
+    let [a, b, c, d] = crate::muse_messages::MARKERS;
+    Some([one(a)?, one(b)?, one(c)?, one(d)?])
 }
 
 /// The request's adapter must be one loaded with this model, at a strength in range.
@@ -1141,6 +1168,22 @@ fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler
         l.thinks && thinks_at(effort),
         req.temperature,
     );
+    if let Some(p) = s.presence_penalty {
+        if !crate::PRESENCE_PENALTY_RANGE.contains(&p) {
+            return Err(InferenceError::Runtime(format!(
+                "presence penalty {p} is outside {} to {}",
+                crate::PRESENCE_PENALTY_RANGE.start(),
+                crate::PRESENCE_PENALTY_RANGE.end()
+            )));
+        }
+        chain.push(LlamaSampler::penalties(
+            l.model.n_vocab(),
+            crate::PENALTY_WINDOW,
+            1.0,
+            0.0,
+            p,
+        ));
+    }
     if s.temperature <= 0.0 {
         chain.push(LlamaSampler::greedy());
     } else {
@@ -1163,20 +1206,21 @@ fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler
 
 /// What a request samples with: its own temperature with the general filters when it sets
 /// one; otherwise the model's settings from the catalogue (its thinking set when the model
-/// thinks this time), else the general ones (#1364).
+/// thinks this time), else the general ones (#1364). The model's presence penalty stays
+/// either way: it makes the model write less of the same line, whatever the temperature.
 fn sampling(model: Option<ModelSampling>, thinking: bool, temperature: Option<f32>) -> Sampling {
-    if let Some(t) = temperature {
-        return Sampling {
-            temperature: t,
-            ..Sampling::GENERAL
-        };
-    }
-    let Some(m) = model else {
-        return Sampling::GENERAL;
-    };
-    match m.thinking {
+    let own = model.map(|m| match m.thinking {
         Some(t) if thinking => t,
         _ => m.default,
+    });
+    match (temperature, own) {
+        (Some(t), own) => Sampling {
+            temperature: t,
+            presence_penalty: own.and_then(|s| s.presence_penalty),
+            ..Sampling::GENERAL
+        },
+        (None, Some(s)) => s,
+        (None, None) => Sampling::GENERAL,
     }
 }
 
@@ -1358,12 +1402,14 @@ mod tests {
             top_p: Some(0.9),
             top_k: None,
             min_p: None,
+            presence_penalty: None,
         };
         let thinking = Sampling {
             temperature: 0.6,
             top_p: Some(0.95),
             top_k: Some(20),
             min_p: Some(0.0),
+            presence_penalty: None,
         };
         let m = ModelSampling {
             default: own,
@@ -1395,6 +1441,38 @@ mod tests {
                 ..Sampling::GENERAL
             }
         );
+    }
+
+    #[test]
+    fn a_models_presence_penalty_stays_when_a_request_sets_its_own_temperature() {
+        let own = Sampling {
+            presence_penalty: Some(0.5),
+            ..Sampling::GENERAL
+        };
+        let thinking = Sampling {
+            presence_penalty: Some(1.0),
+            ..Sampling::GENERAL
+        };
+        let m = ModelSampling {
+            default: own,
+            thinking: Some(thinking),
+        };
+        // Greedy, as the evals ask: the penalty still applies, the general filters do.
+        assert_eq!(
+            sampling(Some(m), false, Some(0.0)),
+            Sampling {
+                temperature: 0.0,
+                presence_penalty: Some(0.5),
+                ..Sampling::GENERAL
+            }
+        );
+        assert_eq!(
+            sampling(Some(m), true, Some(0.0)).presence_penalty,
+            Some(1.0),
+            "thinking now: its own set's penalty"
+        );
+        assert_eq!(sampling(None, false, Some(0.0)).presence_penalty, None);
+        assert_eq!(sampling(Some(m), false, None).presence_penalty, Some(0.5));
     }
 
     #[cfg(unix)]

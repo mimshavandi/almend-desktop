@@ -521,6 +521,7 @@ pub async fn judge_case(
             text,
             result,
             error,
+            ..
         } = turn(model, &cfg, history).await;
         j.judge_runs.push(result);
         if let Some(e) = error {
@@ -648,6 +649,7 @@ async fn ask_pair(
             text,
             result,
             error,
+            ..
         } = turn(model, &cfg, history).await;
         runs.push(result);
         if let Some(e) = error {

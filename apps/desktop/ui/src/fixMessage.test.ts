@@ -9,11 +9,11 @@ const MANUAL = `Artifact a1 (version 2, an app) reported problems while running.
 
 describe("parseFixMessage", () => {
   it("reads an automatic repair", () => {
-    expect(parseFixMessage(AUTO)).toMatchObject({ artifactId: "a1", version: 2, what: "a diagram", auto: { n: 1, of: 2 } });
+    expect(parseFixMessage(AUTO)).toMatchObject({ artifactId: "a1", version: 2, kind: "diagram", auto: { n: 1, of: 2 } });
     expect(parseFixMessage(AUTO)?.report.startsWith("<<<ARTIFACT_REPORT")).toBe(true);
   });
   it("reads a manual one", () => {
-    expect(parseFixMessage(MANUAL)).toMatchObject({ what: "an app", auto: null });
+    expect(parseFixMessage(MANUAL)).toMatchObject({ kind: "app", auto: null });
   });
   it("needs the report to close the message, as the app writes it", () => {
     expect(parseFixMessage(`${AUTO} and a few words after`)).toBeNull();

@@ -2,8 +2,11 @@
 // compared with English, the source, message by message.
 //
 // - Syntax: a line Fluent can't read is an error. (The runtime parser skips such a line silently.)
-// - Complete: every language has a catalogue for every area, with every message and attribute
-//   English has, and none it hasn't.
+// - Complete: every language an area lists (`AREA_LANGS`) has a catalogue for it, with every
+//   message and attribute English has, and none it hasn't; a catalogue for a language the area
+//   doesn't list is an error too, so a draft can't sit in the tree unchecked.
+// - Commented: in the areas that require it, every English message has a `#` comment for the
+//   translator.
 // - Placeholders: the same variables and the same references to other messages as English, so
 //   a translation can't drop a number, a name or a control's name, or invent one.
 // - Plurals: where English picks a plural form, so does the translation, with the forms the
@@ -20,7 +23,7 @@
 
 import { lineOffset, parse, type Expression, type Message, type Pattern, type Term } from "@fluent/syntax";
 import { LANGS, type Lang } from "../i18n";
-import { AREAS, catalogueSource, type Area } from "./index";
+import { AREA_LANGS, AREAS, catalogueSource, type Area } from "./index";
 
 export interface Problem {
   area: Area;
@@ -31,7 +34,20 @@ export interface Problem {
 }
 
 /** The HTML an area's text may carry. */
-const TAGS: Record<Area, ReadonlySet<string>> = { tour: new Set(["strong"]) };
+const TAGS: Record<Area, ReadonlySet<string>> = {
+  tour: new Set(["strong"]),
+  sidebar: new Set(),
+  chat: new Set(),
+  common: new Set(),
+  dictation: new Set(),
+  plan: new Set(),
+};
+
+/**
+ * The areas whose English messages each carry a comment for the translator (who sees it, where, how
+ * long it may be, what a placeholder is). The tour was written before this rule.
+ */
+const COMMENTED: ReadonlySet<Area> = new Set<Area>(["sidebar", "chat", "common", "dictation", "plan"]);
 
 const CATEGORIES: ReadonlySet<string> = new Set(["zero", "one", "two", "few", "many", "other"]);
 const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"'{}]+/g;
@@ -60,7 +76,7 @@ interface Parsed {
   problems: { where: string; problem: string }[];
 }
 
-function parseCatalogue(source: string, area: Area): Parsed {
+function parseCatalogue(source: string, area: Area, needsComment = false): Parsed {
   const out: Parsed = { units: new Map(), defined: new Set(), plurals: [], problems: [] };
   const allowed = TAGS[area];
   const resource = parse(source, { withSpans: true });
@@ -157,6 +173,9 @@ function parseCatalogue(source: string, area: Area): Parsed {
   const entry = (kind: "" | "-", node: Message | Term) => {
     const id = `${kind}${node.id.name}`;
     out.defined.add(id);
+    if (needsComment && kind === "" && (node.comment === null || node.comment.content.trim() === "")) {
+      out.problems.push({ where: id, problem: "has no comment for the translator (a line starting with # just above it)" });
+    }
     if (node.value === null && node.attributes.length === 0) return;
     if (node.value !== null) scanPattern(unit(id), id, node.value);
     for (const a of node.attributes) scanPattern(unit(`${id}.${a.id.name}`), `${id}.${a.id.name}`, a.value);
@@ -201,12 +220,12 @@ export function requiredPluralCategories(lang: Lang): string[] {
  * Fluent text; a language missing from it is a problem (the gate: no language is listed without
  * its catalogue).
  */
-export function checkArea(area: Area, sources: Partial<Record<Lang, string>>, langs: readonly Lang[] = LANGS): Problem[] {
+export function checkArea(area: Area, sources: Partial<Record<Lang, string>>, langs: readonly Lang[] = AREA_LANGS[area]): Problem[] {
   const problems: Problem[] = [];
   const add = (lang: Lang, where: string, problem: string) => problems.push({ area, lang, where, problem });
   const en = sources.en;
   if (en === undefined) return [{ area, lang: "en", where: `locales/${area}/en.ftl`, problem: "is missing: English is the source" }];
-  const source = parseCatalogue(en, area);
+  const source = parseCatalogue(en, area, COMMENTED.has(area));
   for (const p of source.problems) add("en", p.where, p.problem);
 
   for (const lang of langs) {
@@ -257,8 +276,18 @@ export function checkCatalogues(): Problem[] {
       const s = catalogueSource(area, lang);
       if (s !== undefined) sources[lang] = s;
     }
-    return checkArea(area, sources);
+    return [...checkArea(area, sources), ...unlistedCatalogues(area, sources)];
   });
+}
+
+/**
+ * A catalogue for a language the area doesn't list is a draft: it ships only once the area lists it
+ * and the checks pass, so it can't sit unchecked in the tree.
+ */
+export function unlistedCatalogues(area: Area, sources: Partial<Record<Lang, string>>): Problem[] {
+  return LANGS.filter((l) => sources[l] !== undefined && !AREA_LANGS[area].includes(l)).map(
+    (lang): Problem => ({ area, lang, where: `locales/${area}/${lang}.ftl`, problem: "exists but AREA_LANGS doesn't list it: list it, or remove the file" }),
+  );
 }
 
 /** One line for a failing test: `tour/ar.ftl: step-tools.text uses {…} where English uses {…}`. */

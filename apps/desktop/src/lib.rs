@@ -20,6 +20,8 @@ pub mod blocks;
 pub mod chat;
 pub mod chat_export;
 pub mod chat_files;
+#[cfg(test)]
+mod chat_invariants;
 pub mod chat_profile;
 pub mod chat_search;
 pub mod chat_thinking;
@@ -41,6 +43,7 @@ pub mod fake;
 pub mod file_out;
 #[cfg(not(feature = "commercial"))]
 mod free_build;
+pub mod hidden_models;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -775,6 +778,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::model_context,
             commands::set_model_context_size,
             commands::set_native_web_search,
+            commands::set_models_on,
+            commands::model_uses,
             commands::search_removed,
             commands::search_removed_in,
             commands::put_back_removed,
@@ -887,6 +892,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::pause_download,
             commands::remove_local_model,
             commands::undo_remove_local_model,
+            commands::local_model_use,
+            commands::stop_using_local_model,
+            commands::list_hidden_local_models,
+            commands::use_local_model_again,
+            commands::preview_cache_removal,
+            commands::delete_cache_local_model,
             commands::cancel_download,
             commands::check_model_tools,
             updates::check_for_update,

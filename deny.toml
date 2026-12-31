@@ -7,16 +7,10 @@ yanked = "deny"
 # RUSTSEC-2026-0724 (zbus, 2026-12-26): a D-Bus message with an unknown header field stops
 # zbus reading the connection. Linux only; a same-user process can stop Almend's session-bus
 # connection (keychain, portal, single instance) until restart; nothing is read or changed.
-# Fixed only in zbus 6.9.0, which keyring 3.6.3, secret-service 4.0.0, tauri-plugin-opener and
+# Fixed only in zbus 6.9.0, which secret-service 5.2.0, tauri-plugin-opener and
 # tauri-plugin-single-instance don't accept yet. Temporary: remove with #1775.
-# RUSTSEC-2026-0740 (zbus) and RUSTSEC-2026-0741 (zvariant), 2026-12-29: one D-Bus message
-# can panic, drop the connection or use up memory. The 5.x copies are fixed (zbus 5.19.2,
-# zvariant 5.15.2). The 4.x copies come only from keyring 3 (Linux Secret Service), which has
-# no fixed release; the keyring 4 upgrade removes them. Temporary, expires 2027-01-31.
 ignore = [
     { id = "RUSTSEC-2026-0724", reason = "no zbus fix our dependencies accept yet; Linux same-user DoS only; tracked in #1775" },
-    { id = "RUSTSEC-2026-0740", reason = "zbus 4.x via keyring 3 (Linux Secret Service only); removed by the keyring 4 upgrade; temporary, tracked in #1892, expires 2027-01-31" },
-    { id = "RUSTSEC-2026-0741", reason = "zvariant 4.x via keyring 3 (Linux Secret Service only); removed by the keyring 4 upgrade; temporary, tracked in #1892, expires 2027-01-31" },
 ]
 
 [licenses]

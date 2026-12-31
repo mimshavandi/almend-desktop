@@ -246,15 +246,57 @@ impl KeyringStore {
         Self { service }
     }
 
-    fn entry(&self, id: &SecretId) -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(&self.service, &id.account()).map_err(|e| map_err(id, e))
+    fn entry(&self, id: &SecretId) -> Result<keyring_core::Entry, SecretError> {
+        let store = platform_store().map_err(|e| map_err(id, e))?;
+        keyring_core::Entry::new_in_store(&store, &self.service, &id.account())
+            .map_err(|e| map_err(id, e))
     }
 }
 
-fn map_err(id: &SecretId, e: keyring::Error) -> SecretError {
+/// The OS keychain's store, opened for each call, so a keychain that isn't ready yet (no
+/// session bus at login) works on the next call. Each store names and encodes entries as
+/// `keyring` 3 did, so keys saved before #1892 are found.
+#[cfg(target_os = "macos")]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    let store: Arc<keyring_core::CredentialStore> =
+        apple_native_keyring_store::keychain::Store::new()?;
+    Ok(store)
+}
+
+#[cfg(target_os = "ios")]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    let store: Arc<keyring_core::CredentialStore> =
+        apple_native_keyring_store::protected::Store::new()?;
+    Ok(store)
+}
+
+#[cfg(target_os = "windows")]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    let store: Arc<keyring_core::CredentialStore> = windows_native_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    let store: Arc<keyring_core::CredentialStore> =
+        zbus_secret_service_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+#[cfg(any(target_os = "android", not(any(unix, target_os = "windows"))))]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    Err(keyring_core::Error::NotSupportedByStore(
+        "no OS keychain on this platform".to_string(),
+    ))
+}
+
+fn map_err(id: &SecretId, e: keyring_core::Error) -> SecretError {
     match e {
-        keyring::Error::PlatformFailure(_) => SecretError::Unavailable(e.to_string()),
-        keyring::Error::NoStorageAccess(_) => SecretError::Denied(e.to_string()),
+        keyring_core::Error::PlatformFailure(_) => SecretError::Unavailable(e.to_string()),
+        keyring_core::Error::NoStorageAccess(_) => SecretError::Denied(e.to_string()),
         // `keyring` error texts describe the failure, not the stored value.
         other => SecretError::Backend {
             id: id.account(),
@@ -280,7 +322,7 @@ impl SecretStore for KeyringStore {
         check(id, None)?;
         off_runtime(|| match self.entry(id)?.get_password() {
             Ok(v) => Ok(Some(Secret::new(v))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(map_err(id, e)),
         })
     }
@@ -298,7 +340,7 @@ impl SecretStore for KeyringStore {
         check(id, None)?;
         off_runtime(|| match self.entry(id)?.delete_credential() {
             Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(keyring_core::Error::NoEntry) => Ok(false),
             Err(e) => Err(map_err(id, e)),
         })
     }
@@ -557,5 +599,78 @@ mod tests {
     #[ignore = "uses the real OS keychain"]
     fn keyring_store_roundtrip() {
         roundtrip(&KeyringStore::new("ai.almend.app.test"));
+    }
+
+    /// A key saved before #1892, in the format `keyring` 3 used, is still found. CI saves it
+    /// first with the OS's own tool ("OS keychain" step in ci.yml); this reads and deletes it.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    #[ignore = "uses the real OS keychain; CI saves the entry first"]
+    fn a_key_saved_in_the_keyring_3_format_is_found() {
+        let store = KeyringStore::new("ai.almend.app.test");
+        let id = SecretId::provider("keyring3-check");
+        let found = store.get(&id).unwrap().expect("the entry CI saved");
+        assert_eq!(found.expose(), "saved-by-keyring-3-format");
+        assert!(store.delete(&id).unwrap());
+    }
+
+    /// The same on macOS, where the test saves the entry itself, with the call `keyring` 3
+    /// made (a generic password in the user's default keychain, by service and account).
+    /// macOS asks the person at the screen before a program reads an entry that another
+    /// program saved, so an entry from the `security` tool would make this wait for ever.
+    ///
+    /// It touches one entry only, under a service name no other run or program uses, and
+    /// deletes it also when a check fails.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "uses the real OS keychain"]
+    fn a_key_saved_in_the_keyring_3_format_is_found() {
+        use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+        use security_framework::os::macos::passwords::find_generic_password;
+
+        struct Saved {
+            keychain: SecKeychain,
+            service: String,
+            account: String,
+        }
+        impl Drop for Saved {
+            fn drop(&mut self) {
+                let keychains = [self.keychain.clone()];
+                if let Ok((_, item)) =
+                    find_generic_password(Some(&keychains), &self.service, &self.account)
+                {
+                    item.delete();
+                }
+            }
+        }
+
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let service = format!(
+            "ai.almend.app.keyring3-{}-{}.test",
+            std::process::id(),
+            since.as_nanos()
+        );
+        let id = SecretId::provider("keyring3-check");
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).unwrap();
+        // The guard is made before the entry, so a failed save or check still cleans up.
+        let saved = Saved {
+            keychain,
+            service: service.clone(),
+            account: id.account(),
+        };
+        saved
+            .keychain
+            .set_generic_password(&service, &saved.account, b"saved-by-keyring-3-format")
+            .unwrap();
+
+        let store = KeyringStore::new(service);
+        let found = store.get(&id).unwrap().expect("the entry saved above");
+        assert_eq!(found.expose(), "saved-by-keyring-3-format");
+        // The new store can delete an entry of the old format too.
+        assert!(store.delete(&id).unwrap());
+        assert!(store.get(&id).unwrap().is_none());
+        drop(saved);
     }
 }

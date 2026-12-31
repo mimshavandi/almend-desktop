@@ -1577,6 +1577,7 @@ fn start(
                             result: result.clone(),
                             final_text: String::new(),
                             stop_note: None,
+                            call_retries: 0,
                         };
                         (Ok(outcome), CallLog::default(), result)
                     }
@@ -1827,6 +1828,9 @@ fn on_agent_event(
                 summary: summary(&output.content),
             })
         }
+        // A call the model writes again isn't shown; a turn that runs out of tries fails with
+        // its reason, as before.
+        AgentEvent::ToolCallRefused { .. } => {}
         AgentEvent::WebSearched { .. } => {
             // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
             if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {
@@ -4430,6 +4434,99 @@ mod tests {
                 .len(),
             6
         );
+    }
+
+    /// Writes an unreadable tool call first, then (told why) answers.
+    struct UnreadableThenAnswer;
+
+    impl ChatModel for UnreadableThenAnswer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            let told = req
+                .messages
+                .iter()
+                .any(|m| m.role == Role::User && format!("{:?}", m.content).contains("Not run:"));
+            let events: Vec<Result<StreamEvent, CoreError>> = if told {
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Here it is.".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            } else {
+                vec![
+                    Ok(StreamEvent::ToolCallRefused {
+                        reason: dn_core::chat::ToolCallRefusal::Unreadable,
+                        bytes: 30,
+                        stopped_at: Some(30),
+                        tool: None,
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            };
+            Box::pin(Iter(events.into_iter()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retried_tool_call_leaves_no_row_in_the_persons_voice_and_the_run_finishes() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(
+            "local:scripted".parse().unwrap(),
+            Arc::new(UnreadableThenAnswer),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "make it".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 0..POLLS {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Done { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+        // The person's message, then the answer: no "Not run: …" row.
+        assert_eq!(roles, [Role::User, Role::Assistant]);
+        assert_eq!(msgs[1].text(), "Here it is.");
+        assert!(msgs.iter().all(|m| m.status == MessageStatus::Complete));
+        let evs = events.lock().unwrap().clone();
+        assert!(matches!(
+            evs.last(),
+            Some(ChatEvent::Done {
+                stop: "completed",
+                ..
+            })
+        ));
+        assert!(!evs.iter().any(|e| matches!(e, ChatEvent::Error { .. })));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -7201,6 +7298,76 @@ mod tests {
             "invalid_input"
         );
         assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+    }
+
+    /// #1964: a chat whose model was turned off is refused at send, edit-and-resend and
+    /// Retry, with its own code, writes nothing and keeps its model; it can't be chosen
+    /// again; and the Background slot naming it is refused too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turned_off_model_is_refused_everywhere_and_never_swapped() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        set_model(&st, conv.id, "byok:openai:gpt").unwrap();
+        let (_e, s) = sink();
+        let first = send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let mut settings = st.settings().unwrap();
+        settings.models_off.insert("byok:openai:gpt".into());
+        settings
+            .slots
+            .insert("fast".into(), "byok:openai:gpt".into());
+        st.save_settings(&settings).unwrap();
+        let written = count(&st, conv.id);
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "again".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_turned_off", "{e:?}");
+        assert!(e.message.contains("turned off"), "{}", e.message);
+        let q = first.user_message.unwrap().id;
+        let (_e, s) = sink();
+        assert_eq!(
+            edit(&st, conv.id, q, "edited".into(), s).unwrap_err().code,
+            "model_turned_off"
+        );
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, None, s).unwrap_err().code,
+            "model_turned_off"
+        );
+        // Retry with this model chosen for one answer is refused the same way.
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, Some("byok:openai:gpt"), s)
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        assert_eq!(count(&st, conv.id), written);
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("byok:openai:gpt"));
+        let other = st.create_conversation().unwrap();
+        assert_eq!(
+            set_model(&st, other.id, "byok:openai:gpt")
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        let keys = crate::models::provider_keys(&st.keys);
+        let bg = st
+            .agent
+            .resolve_background_model(&st.settings().unwrap(), &st.models, &keys)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(bg.code, "model_turned_off");
+        // Turned on again, the same chat answers with the same model.
+        let mut settings = st.settings().unwrap();
+        settings.models_off.clear();
+        st.save_settings(&settings).unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "back".into(), s).unwrap();
+        assert_eq!(
+            t.assistant_message.model.as_deref(),
+            Some("byok:openai:gpt")
+        );
+        wait_idle(&st, conv.id).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

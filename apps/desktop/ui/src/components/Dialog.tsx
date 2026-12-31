@@ -1,6 +1,7 @@
 import * as RDialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
+import { useT } from "../messages/useT";
 import { ICON, IconButton } from "./primitives";
 
 /**
@@ -39,6 +40,7 @@ export function Dialog({
   focusFirst?: RefObject<HTMLElement | null>;
   testId?: string;
 }) {
+  const t = useT("common");
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -79,7 +81,7 @@ export function Dialog({
           <div className="dn-dialog-head">
             <RDialog.Title className="dn-dialog-title">{title}</RDialog.Title>
             <RDialog.Close asChild>
-              <IconButton label="Close">
+              <IconButton label={t("dialog-close")}>
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
             </RDialog.Close>

@@ -603,6 +603,9 @@ export function createMockApi(): Api {
   ];
   const timersDl = new Map<string, number>();
   const emitRow = (r: LocalModelRow) => localSink?.({ type: "changed", row: { ...r } });
+  const emitRemoved = (id: string) => localSink?.({ type: "removed", id });
+  /** Cache models the person stopped using (the mock keeps them in memory). */
+  const hiddenRows: LocalModelRow[] = [];
   const deleted = new Set<string>();
   const removedKeys = new Set<string>();
   // OpenAI-compatible servers: an Ollama-like server on localhost has two models.
@@ -1796,6 +1799,16 @@ export function createMockApi(): Api {
       else contextSizes[ref] = tokens;
       return contextSizes[ref] !== undefined ? { tokens: contextSizes[ref], source: "user" } : { tokens: null, source: null };
     },
+    setModelsOn: async (refs, on) => {
+      const set = new Set(settings.models_off ?? []);
+      for (const r of refs) {
+        if (on) set.delete(r);
+        else set.add(r);
+      }
+      settings = { ...settings, models_off: [...set] };
+      return null;
+    },
+    modelUses: async () => ({}),
     setNativeWebSearch: async (ref, on) => {
       const set = new Set(settings.native_web_search ?? []);
       if (on) set.add(ref);
@@ -1839,7 +1852,7 @@ export function createMockApi(): Api {
     },
     planCancelPayment: async () => {
       planView = { ...planView, waiting_for_payment: false };
-      return null;
+      return false;
     },
     planEnterLicence: async () => {
       throw { code: "node_licence", message: "That licence can't be used: the licence isn't valid. Nothing was changed." };
@@ -2528,6 +2541,45 @@ export function createMockApi(): Api {
         }, 12_000),
       });
       return null;
+    },
+    // A Hugging Face cache model (#1965): stop using it (hidden, undoable) or delete its files.
+    localModelUse: async (id) => ({
+      loaded: false,
+      tasks: Object.entries(settings.slots)
+        .filter(([, m]) => m === `local:${id}`)
+        .map(([slot]) => (slot === "chat" ? "New chats" : "Background jobs")),
+    }),
+    stopUsingLocalModel: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      const i = localRows.indexOf(r);
+      localRows.splice(i, 1);
+      hiddenRows.push(r);
+      emitRemoved(id);
+      return `${r.repo}|${r.name}`.toLowerCase();
+    },
+    listHiddenLocalModels: async () => hiddenRows.map((r) => ({ key: `${r.repo}|${r.name}`.toLowerCase(), name: r.name, repo: r.repo, size: r.size })),
+    useLocalModelAgain: async (key) => {
+      const i = hiddenRows.findIndex((r) => `${r.repo}|${r.name}`.toLowerCase() === key);
+      const r = hiddenRows[i];
+      if (r !== undefined) {
+        hiddenRows.splice(i, 1);
+        localRows.push(r);
+        emitRow(r);
+      }
+      return null;
+    },
+    previewCacheRemoval: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      return { token: `plan-${id}`, files: [r.name], folder: `~/.cache/huggingface/hub/models--${r.repo.replace("/", "--")}`, freed: r.size, shared_kept: 0 };
+    },
+    deleteCacheLocalModel: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      localRows.splice(localRows.indexOf(r), 1);
+      emitRemoved(id);
+      return { freed: r.size, removed: 1 };
     },
     undoRemoveLocalModel: async (id) => {
       const r = localRows.find((x) => x.id === id);

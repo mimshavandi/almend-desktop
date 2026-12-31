@@ -2,21 +2,37 @@
 // `locales/<area>/<lang>.ftl`; English is the source and every other language is translated from
 // it. An area's text is read through `messages(area, lang)`.
 //
-// Nothing here falls back: a language with no catalogue for an area, a message the catalogue
-// doesn't have and a message that can't be formatted are all errors that name the message. What
-// ships is decided by the checks in `check.ts` (every language has every message), not by a
-// fallback at run time.
+// Nothing here falls back: a language the area doesn't list, a message the catalogue doesn't have
+// and a message that can't be formatted are all errors that name the message. What ships is
+// decided by `AREA_LANGS` and the checks in `check.ts` (every listed language has every message).
+// The one place English stands in is `useT`: the person's language is the computer's, so a screen
+// whose area doesn't list it yet is shown in English, as the rest of the app is.
 //
 // Numbers the person reads are passed as text already written in the language's digits (`num()`
 // in `i18n.ts`), so Arabic and Persian digits don't depend on the platform's number formatting.
 // A message that picks a plural form is given a real number.
 
 import { FluentBundle, FluentResource, type FluentVariable, type Message } from "@fluent/bundle";
-import type { Lang } from "../i18n";
+import { LANGS, type Lang } from "../i18n";
 
 /** The parts of the app whose text is in Fluent. The rest is still in the code. */
-export const AREAS = ["tour"] as const;
+export const AREAS = ["tour", "sidebar", "chat", "common", "dictation", "plan"] as const;
 export type Area = (typeof AREAS)[number];
+
+/**
+ * The languages each area has text in. English is the source and always there; another language is
+ * listed when its catalogue has every message and passes `check.ts` (ADR-0048 f). A screen reads its
+ * area through `useT`, which shows English for a language the area doesn't list yet, so a computer
+ * set to German shows the sidebar in English until `sidebar` lists `de`.
+ */
+export const AREA_LANGS: Record<Area, readonly Lang[]> = {
+  tour: LANGS,
+  sidebar: ["en"],
+  chat: ["en"],
+  common: ["en"],
+  dictation: ["en"],
+  plan: ["en"],
+};
 
 export type Args = Record<string, FluentVariable>;
 
@@ -47,6 +63,7 @@ export function messages(area: Area, lang: Lang): Messages {
 }
 
 function build(area: Area, lang: Lang): Messages {
+  if (!AREA_LANGS[area].includes(lang)) throw new Error(`The ${area} text is not in ${lang} yet: AREA_LANGS doesn't list it`);
   const source = catalogueSource(area, lang);
   if (source === undefined) throw new Error(`There is no ${area} text in ${lang}: locales/${area}/${lang}.ftl is missing`);
   return fromSource(lang, source, `${area}/${lang}.ftl`);

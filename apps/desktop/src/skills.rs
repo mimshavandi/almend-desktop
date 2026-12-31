@@ -725,6 +725,27 @@ mod tests {
         assert!(fix.contains("artifact_rewrite") && fix.contains("150"));
     }
 
+    /// Asking to write, draft or jot down a standalone piece to keep or send is a request for an
+    /// artifact, as much as "make" is; a question or an explanation still gets a chat answer.
+    #[test]
+    fn the_design_rule_counts_write_draft_and_jot_down_as_requests_for_an_artifact() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for short in [false, true] {
+            let text = lib.guide("artifact-design", short).unwrap();
+            for word in [
+                "write", "draft", "jot down", "note", "letter", "report", "plan",
+            ] {
+                assert!(text.contains(word), "{word} (short={short})");
+            }
+            assert!(
+                text.contains("A question"),
+                "questions stay chat answers (short={short})"
+            );
+            assert!(text.contains("can you make images?"), "short={short}");
+        }
+    }
+
     /// The checklist template starts from the items the brief asks for when nothing is saved, so
     /// the page holds the list and not only the reply; a saved list (even an empty one) wins.
     #[test]

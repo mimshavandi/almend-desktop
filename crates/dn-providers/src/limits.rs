@@ -249,7 +249,7 @@ async fn server(inner: &Inner, model_id: &str) -> Option<ModelLimits> {
         rb
     };
     let n = match inner.cfg.server_family {
-        ServerFamily::LlamaCpp => {
+        ServerFamily::LlamaCpp | ServerFamily::Strata => {
             let v = json(get(url(&root, &["props"])?)).await?;
             v["default_generation_settings"]["n_ctx"]
                 .as_u64()

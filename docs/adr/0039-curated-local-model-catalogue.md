@@ -1,6 +1,6 @@
 # ADR-0039: Local models come from a curated, tested catalogue; every other model comes by connection
 
-**Status:** Accepted (2026-12-24) · **Date:** 2026-12-24 · **Deciders:** maintainers · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **Amended by:** Amendment 1 below (Accepted, 2026-12-30; reverses §3's "no signed catalogue file" and §4's "never mirror") · **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
+**Status:** Accepted (2026-12-24) · **Date:** 2026-12-24 · **Deciders:** maintainers · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **Amended by:** Amendment 2 below (Proposed, 2026-12-30), Amendment 1 below (Accepted, 2026-12-30; reverses §3's "no signed catalogue file" and §4's "never mirror") · **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
 
 The maintainers approved this note on 2026-12-24, with the thresholds of §1, the grace release of §7, no signed catalogue file for v1 (§3) and Huge starting at 96 GB (§6) as written below. Screens are not drawn here; they go to the Design System for the maintainers' review before any interface is built (§8).
 
@@ -219,3 +219,59 @@ The maintainer creates the Hugging Face organisation and a public repository, an
 ### A1.11 Build plan
 
 Issues, filed with this amendment, each one pull request: the list format, parser and verification with the key, `build.rs` check and test key; the fetch, the stored last good list, the setting and the privacy text; the Models page's source, age and error states; the CI check of a list against its mirror and the signing and upload scripts with the release-document steps; and the maintainer's one-time setup (organisation, repository, token, key), which is not a code task. The amendment is accepted, so they can start.
+
+## Amendment 2 (Proposed, 2026-12-30): a size above Huge, with Mistral Small 4 at Q8_0
+
+**Status:** Proposed (2026-12-30) · **Deciders:** maintainers · **Issue:** #1947 · **Keeps:** §1 (the gate), §5 (the licence check), §7 (everything else by connection) · **Changes:** §6 (the grid gets a fifth size and Huge gets an upper edge)
+
+### A2.1 Why
+
+Mistral Small 4 (119B parameters, about 6B used per token) was run at two precisions through the same app, the same prompts, the same sampling and no call retry: 14 case-runs (8 artifact cases and 6 document cases, one run each).
+
+| | Q4_K_M (73.8 GB) | Q8_0 (126.5 GB) |
+|---|---|---|
+| Turns that ended on a tool call that could not be read | 10 of 14 | 3 of 14 |
+| Cases passed | 2 of 14 | 5 of 14 |
+
+The evidence compares two files, Q4_K_M and Q8_0, neither of them the IQ4_XS file Huge's gate runs on (§6), so it says nothing about IQ4_XS. One run per case is noisy, and Q8_0 does not remove the failures (the call retry of #1935 still matters; some Q8_0 runs fail a content check instead). But the weights are the only difference, and the settings were checked first: same context, an unquantised (f16) KV cache, no stop strings, and a lower temperature did not help. Long documents are where Q4_K_M fails most. Q8_0 does not fit Huge's budget (§6), so the better file has no cell.
+
+### A2.2 Decision
+
+- **A fifth size, "Giant", for 256 GB and up.** Huge becomes 96 GB up to (not including) 256 GB. Nothing else in §6 changes: a cell holds one default model, a model that fails the gate leaves its cell empty, and a size's file budget is the app's own fit rule applied to the smallest computer of the band.
+- **Mistral Small 4 appears in both.** Huge keeps the entry of §6 (IQ4_XS, because Q4_K_M, 68.7 GiB, is over Huge's file budget of about 64 GiB); Giant's recommended Mistral entry is Q8_0. Both are pinned by revision and SHA-256 (§3) and both pass the gate (§1) on a computer of their band before they are listed. A computer of the Giant size is offered Q8_0. Q4_K_M is the smaller choice only on 192 GB-class computers, which are in Huge but have room for it (budget 144 GiB, Ready up to about 115 GiB of need).
+- **A model-card note** on both entries: long documents are more reliable at Q8_0 than at Q4_K_M, measured as above.
+
+### A2.3 The arithmetic: why 256 GB
+
+The fit rule (`dn fit`, `crates/dn-models/src/fit.rs`): on unified memory above 36 GiB the GPU budget is `B = RAM × 3/4` (or the Metal working-set limit when llama.cpp reports it); `r = need / B`; a model shows **Ready** at `r ≤ 0.80` and **Caution** at `r ≤ 0.95`.
+
+- Weights `W`: the four Q8_0 shards are 7,875,616 + 49,907,902,432 + 49,897,984,704 + 26,659,236,320 = 126,472,999,072 bytes = **117.79 GiB**.
+- KV cache: the model stores 20,736 elements per token across its layers, 41,472 bytes per token at f16: **0.63 GiB at 16,384 tokens** (the context of the runs above), **1.27 GiB at 32,768**.
+- Runtime overhead and the prompt cache the app reserves: 0.57 GiB and 2.00 GiB.
+- `need` = 117.79 + 0.63 + 0.57 + 2.00 = **121.0 GiB at 16,384 tokens** (121.6 GiB at 32,768).
+
+| Memory | `B = RAM × 3/4` | `r` at 16,384 tokens | Status |
+|---|---|---|---|
+| 192 GiB | 144 GiB | 0.84 | Caution |
+| 256 GiB | 192 GiB | 0.63 | **Ready** |
+| 512 GiB | 384 GiB | 0.32 | Ready |
+
+`Ready` needs `B ≥ 121.0 / 0.80 = 151` GiB, so RAM of at least 202 GiB: the next size sold above 192 GB is 256 GB. A 192 GB computer runs it ("fits; little room for other apps") but the app would show Caution, and §6 says a cell's model shows Ready on the smallest computer of its band. So Giant starts at **256 GB**, with a file budget of about **150 GiB** (256 × 3/4 × 0.80 = 153.6 GiB, rounded down). A 192 GB computer is in Huge and keeps Huge's entry (IQ4_XS, §6; Q4_K_M also fits it); it may still add the Q8_0 file by hand (Caution) once the add-a-model path of Amendment 1 allows it.
+
+The same budget makes Qwen3 235B-A22B at Q4_K_M (about 142 GB, 132 GiB) a Giant model; §6 already said it needs a 256 GB computer. Its gate run belongs to the Giant size and is not part of this amendment.
+
+### A2.4 What this does not do
+
+- It lists nothing by itself: the Q8_0 entry, its SHA-256s and its gate run are the catalogue row, a separate change after this note is accepted.
+- It does not change the fit rule or any threshold.
+- It does not claim Q8_0 solves unreadable calls: 3 of 14 still ended that way.
+
+### A2.5 Consequences
+
+- Giant is a small audience (a 256 GB or larger Mac), and its file is 126.5 GB to download: the screen shows the size before the download starts.
+- One more column in the grid and in the screens of §8.
+- `dn fit` on a split GGUF given as a local path reads only the first shard's header today and reports zero weight bytes, so it would call Q8_0 Ready on any machine. The numbers above were computed by hand from the shard sizes. This is #1948 and has to be fixed before the app offers the file.
+
+### A2.6 Revisit
+
+After the gate run of the Giant entry: the lower edge (256 GB) and whether Q6_K, which is smaller, gets the same pass rate.

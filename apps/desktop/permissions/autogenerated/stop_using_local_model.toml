@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-using-local-model"
+description = "Enables the stop_using_local_model command without any pre-configured scope."
+commands.allow = ["stop_using_local_model"]
+
+[[permission]]
+identifier = "deny-stop-using-local-model"
+description = "Denies the stop_using_local_model command without any pre-configured scope."
+commands.deny = ["stop_using_local_model"]
