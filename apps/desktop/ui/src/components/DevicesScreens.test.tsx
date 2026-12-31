@@ -2040,7 +2040,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It listens only while Almend is open, and only once devices are paired with it.
+      It listens only while Almend is open, and only once devices are paired with it or while you pair one.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2058,7 +2058,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It listens only while Almend is open, and only once devices are paired with it.
+      It listens only while Almend is open, and only once devices are paired with it or while you pair one.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2079,7 +2079,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It listens only while Almend is open, and only once devices are paired with it.
+      It listens only while Almend is open, and only once devices are paired with it or while you pair one.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2099,7 +2099,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> trial, 14 days left
       Network
       Off. Nothing is listening yet.
-      It listens only while Almend is open, and only once devices are paired with it.
+      It listens only while Almend is open, and only once devices are paired with it or while you pair one.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2116,7 +2116,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> trial, 9 days left
       Network
       Off. Nothing is listening yet.
-      It listens only while Almend is open, and only once devices are paired with it.
+      It listens only while Almend is open, and only once devices are paired with it or while you pair one.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.

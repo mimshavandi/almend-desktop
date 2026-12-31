@@ -30,6 +30,8 @@ pub struct Own {
 struct Open {
     session: PairSession,
     progress: PairProgress,
+    /// The person's yes went to the Node for the current attempt; it isn't sent twice.
+    answered: Option<String>,
 }
 
 fn unavailable(message: impl Into<String>) -> IpcError {
@@ -92,6 +94,11 @@ fn apply(own: &Own, progress: &mut PairProgress, event: PairEvent) {
 /// Opens a pairing on this computer's Node, starting the Node first if it isn't on. Returns
 /// the code. A pairing already open is closed and replaced.
 pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
+    // One pairing step at a time: the lock is held from starting the Node until the code is
+    // out, and by every end path while it stops the Node, so an old close can't stop the
+    // Node under a new pairing.
+    let own = &state.node().own_pair;
+    let mut slot = own.open.lock().await;
     crate::node_run::start(state).await?;
     let dir = state
         .data_dir()
@@ -101,12 +108,16 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
         .map_err(unavailable)?
         .listen
         .port();
-    let own = &state.node().own_pair;
-    let mut slot = own.open.lock().await;
     // Closing the old one first frees the Node's one pairing; the Node may take a moment to
     // notice, so a refusal for an open pairing is tried again a few times.
     *slot = None;
-    let address = address(port)?;
+    let address = match address(port) {
+        Ok(a) => a,
+        Err(e) => {
+            end(state, &mut slot).await;
+            return Err(e);
+        }
+    };
     let mut tries = 0;
     let (session, first) = loop {
         let mut session = dn_node::control::pair_session(&dir, address.clone());
@@ -122,12 +133,21 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     };
     match first {
         Some(PairEvent::Offer { link, expires_at }) => {
-            let qr = qr_rows(&link).map_err(|e| {
-                IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}"))
-            })?;
+            let qr = match qr_rows(&link) {
+                Ok(qr) => qr,
+                Err(e) => {
+                    drop(session);
+                    end(state, &mut slot).await;
+                    return Err(IpcError::new(
+                        "node_pair_qr",
+                        format!("Couldn't draw the code. {e}"),
+                    ));
+                }
+            };
             *slot = Some(Open {
                 session,
                 progress: PairProgress::Waiting { expires_at },
+                answered: None,
             });
             Ok(PairOffer {
                 link,
@@ -135,16 +155,10 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
                 qr,
             })
         }
-        Some(PairEvent::Ended { reason }) => {
-            drop(slot);
-            stop_if_unpaired(state).await;
-            Err(unavailable(reason))
-        }
-        _ => {
-            drop(slot);
-            stop_if_unpaired(state).await;
-            Err(unavailable("The Node couldn't open a pairing. Try again."))
-        }
+        // The Node refused or couldn't be reached: a terminal `dn node pair` may hold it, so
+        // the Node is left as it is.
+        Some(PairEvent::Ended { reason }) => Err(unavailable(reason)),
+        _ => Err(unavailable("The Node couldn't open a pairing. Try again.")),
     }
 }
 
@@ -172,9 +186,7 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
             | PairProgress::Failed { .. }
     );
     if over {
-        *slot = None;
-        drop(slot);
-        stop_if_unpaired(state).await;
+        end(state, &mut slot).await;
     }
     Ok(now)
 }
@@ -199,34 +211,45 @@ pub async fn answer(
     if !current {
         return Ok(open.progress.clone());
     }
-    open.session.answer(accepted).await;
-    if accepted {
-        // The Node's answer: the device is in, or it failed.
-        if let Ok(Some(event)) = tokio::time::timeout(STEP, open.session.events.recv()).await {
-            apply(own, &mut open.progress, event);
-        }
-    } else {
+    if !accepted {
+        open.session.answer(false).await;
         open.progress = PairProgress::Declined;
+        end(state, &mut slot).await;
+        return Ok(PairProgress::Declined);
+    }
+    if open.answered.as_deref() != Some(attempt) {
+        open.session.answer(true).await;
+        open.answered = Some(attempt.to_owned());
+    }
+    // The Node's answer: the device is in, or it failed. A slow Node is still adding the
+    // device: it stays Joining, and the dialog asks again (progress) or closes (cancel).
+    // Only a real end stops anything, so the Node is never cut off in the middle of the add.
+    if let Ok(Some(event)) = tokio::time::timeout(STEP, open.session.events.recv()).await {
+        apply(own, &mut open.progress, event);
     }
     let now = open.progress.clone();
-    if !matches!(now, PairProgress::Paired { .. }) {
-        *slot = None;
-        drop(slot);
-        stop_if_unpaired(state).await;
+    if matches!(
+        now,
+        PairProgress::Failed { .. } | PairProgress::Declined | PairProgress::Expired
+    ) {
+        end(state, &mut slot).await;
     }
     Ok(now)
 }
 
 /// Closing the dialog: the code stops working.
 pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
-    *state.node().own_pair.open.lock().await = None;
-    stop_if_unpaired(state).await;
+    let mut slot = state.node().own_pair.open.lock().await;
+    end(state, &mut slot).await;
     Ok(())
 }
 
-/// A Node with no device paired listens only while a pairing is open (the Network row says
-/// so): when none is, and nobody is paired yet, it stops.
-async fn stop_if_unpaired(state: &Arc<AppState>) {
+/// Ends the pairing in `slot`, and stops the Node when no device is paired with it: a Node
+/// nobody is paired with listens only while a pairing is open (the Network row says so).
+/// The caller holds the lock, so a pairing opened right after can't have its Node stopped
+/// by this one.
+async fn end(state: &Arc<AppState>, slot: &mut Option<Open>) {
+    *slot = None;
     let Some(dir) = state.data_dir().map(|d| d.join("node")) else {
         return;
     };
