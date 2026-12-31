@@ -14,15 +14,15 @@ dn-addons.workspace = true
 dn-connect.workspace = true
 dn-core.workspace = true
 dn-ipc.workspace = true
-dn-jobs = { path = "../../../crates/dn-jobs", version = "0.2.0" }
+dn-jobs = { path = "../../../crates/dn-jobs", version = "0.2.1" }
 dn-node.workspace = true
 dn-plugin-api.workspace = true
-dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client"] }
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.1", features = ["client"] }
 dn-secrets.workspace = true
 dn-store.workspace = true
 dn-sync-engine.workspace = true
 dn-sync.workspace = true
-dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0" }
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.1" }
 qrcode.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -37,8 +37,8 @@ url = "2"
 [dev-dependencies]
 dn-addon-consent = { workspace = true, features = ["test-util"] }
 dn-addons = { workspace = true, features = ["test-util"] }
-dn-relay = { path = "../../../crates/dn-relay", version = "0.2.0", features = ["client", "server"] }
-dn-tools = { path = "../../../crates/dn-tools", version = "0.2.0", features = ["test-seams"] }
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.1", features = ["client", "server"] }
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.1", features = ["test-seams"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "test-util"] }
 
 [lints]

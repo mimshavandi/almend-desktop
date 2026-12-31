@@ -64,6 +64,8 @@ export class ArtifactWebviewFrame implements FrameLike {
   private last = "";
   private readonly stop: () => void;
   private readonly opened: Promise<unknown>;
+  /** The last bounds call; the next one starts when it has finished. */
+  private moving: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly m: Sandbox,
@@ -135,7 +137,16 @@ export class ArtifactWebviewFrame implements FrameLike {
     const key = JSON.stringify(bounds && Object.fromEntries(Object.entries(bounds).map(([k, v]) => [k, Math.round(v * 2) / 2])));
     if (key === this.last) return;
     this.last = key;
-    void this.opened.then(() => api.artifactChildBounds(bounds)).catch(() => {});
+    // One call at a time, in the order the layout changed: the command is async in Rust, so two
+    // calls in flight can finish in either order and leave the child at the older position.
+    this.moving = this.moving
+      .then(() => this.opened)
+      .then(() => (this.dead ? undefined : api.artifactChildBounds(bounds))) // closed meanwhile: don't move or show a child that is going away
+      .catch((e: unknown) => {
+        // Not moved: forget this position so the next layout change sends it again.
+        if (this.last === key) this.last = "";
+        console.error("artifact webview bounds", e);
+      });
   }
 
   private handle(ev: ChildEvent): void {

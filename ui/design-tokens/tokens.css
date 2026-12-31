@@ -1,6 +1,7 @@
 /* GENERATED from tokens.json by scripts/build.mjs — do not edit. ADR-0010. */
 :root {
   --dn-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, Ubuntu, "Noto Sans", sans-serif;
+  --dn-font-sans-ja: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   --dn-font-serif: "Iowan Old Style", "Charter", "Georgia", serif;
   --dn-font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
   --dn-text-xs: 12px;

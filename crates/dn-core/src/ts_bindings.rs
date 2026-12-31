@@ -47,6 +47,7 @@ fn export_all(dir: &Path) {
         DropAction,
         Dropped,
         RunResult,
+        ToolCallRefusal,
         StreamEvent,
         RecoveryAction,
         LimitKind,

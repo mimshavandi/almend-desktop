@@ -204,6 +204,7 @@ impl RunMeter {
             StreamEvent::Done { usage, .. } => self.usage.add(usage),
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::ToolCallRefused { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. }
