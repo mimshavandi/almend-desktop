@@ -64,6 +64,7 @@ fn take(
     name: String,
     secrets: SecretsConfig,
     licence: &str,
+    refresh_token: Option<&str>,
 ) -> IpcResult<RoleView> {
     let a = Activation {
         data_dir: dir,
@@ -79,7 +80,7 @@ fn take(
         .map_err(|e| IpcError::new("node_role", e))?,
         secrets,
     };
-    dn_node::role::activate(&a, licence, &|k| std::env::var_os(k), now())
+    dn_node::role::activate_with(&a, licence, refresh_token, &|k| std::env::var_os(k), now())
         .map_err(|e| IpcError::new("node_licence", e))?;
     read(dir)
 }
@@ -146,6 +147,16 @@ pub(crate) fn refuse_if_paired(db: &rusqlite::Connection) -> IpcResult<()> {
 
 /// Makes this computer the Node when `licence` is an Almend Pro or trial licence in force.
 pub async fn activate(state: &AppState, licence: String) -> IpcResult<RoleView> {
+    activate_with(state, licence, None).await
+}
+
+/// [`activate`] with the refresh token that came with the licence, kept in the same step: if
+/// either can't be kept, this computer is left as it was.
+pub async fn activate_with(
+    state: &AppState,
+    licence: String,
+    refresh_token: Option<String>,
+) -> IpcResult<RoleView> {
     if cfg!(windows) {
         return Err(IpcError::new(
             "node_role",
@@ -156,9 +167,18 @@ pub async fn activate(state: &AppState, licence: String) -> IpcResult<RoleView> 
     let dir = node_dir(state)?;
     let holder = crate::node::keys(state)?.id();
     let name = crate::node::device_name();
-    tokio::task::spawn_blocking(move || take(&dir, holder, name, SecretsConfig::Keychain, &licence))
-        .await
-        .map_err(|e| IpcError::new("node_role", e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        take(
+            &dir,
+            holder,
+            name,
+            SecretsConfig::Keychain,
+            &licence,
+            refresh_token.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| IpcError::new("node_role", e.to_string()))?
 }
 
 #[cfg(test)]
@@ -188,6 +208,7 @@ mod tests {
             "Desk".into(),
             SecretsConfig::InsecurePlaintext,
             "not a licence",
+            None,
         )
         .unwrap_err();
         assert_eq!(err.code, "node_licence");
