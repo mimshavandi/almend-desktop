@@ -777,6 +777,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::model_context,
             commands::set_model_context_size,
             commands::set_native_web_search,
+            commands::set_models_on,
+            commands::model_uses,
             commands::search_removed,
             commands::search_removed_in,
             commands::put_back_removed,

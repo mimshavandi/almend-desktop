@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkArea, checkCatalogues, pluralCategories, requiredPluralCategories, show } from "./check";
+import { checkArea, checkCatalogues, pluralCategories, requiredPluralCategories, show, unlistedCatalogues } from "./check";
 
 const EN = `
 hello = Hello, { $name }.
@@ -152,6 +152,26 @@ describe("the checks on a catalogue", () => {
       "tour/de.ftl: locales/tour/de.ftl is missing: a language is listed only when every message is translated",
     ]);
     expect(checkArea("tour", { de: DE }, ["de"]).map(show)).toEqual(["tour/en.ftl: locales/tour/en.ftl is missing: English is the source"]);
+  });
+
+  it("ask for a comment for the translator on every English message of the areas that need one", () => {
+    const bare = "open = Open\n# The button that opens a file.\nsave = Save\nbox =\n    .title = The box\n";
+    expect(checkArea("chat", { en: bare }, ["en"]).map(show)).toEqual([
+      "chat/en.ftl: open has no comment for the translator (a line starting with # just above it)",
+      "chat/en.ftl: box has no comment for the translator (a line starting with # just above it)",
+    ]);
+    // A group comment (##) is not a message's comment; the tour is not held to the rule.
+    expect(checkArea("chat", { en: "## Group\nopen = Open\n" }, ["en"]).map(show)).toHaveLength(1);
+    expect(checkArea("tour", { en: bare }, ["en"])).toEqual([]);
+    // Only English carries them: a translation needs none.
+    expect(checkArea("chat", { en: "# Opens it.\nopen = Open\n", de: "open = Öffnen\n" }, ["en", "de"])).toEqual([]);
+  });
+
+  it("flag a catalogue for a language the area doesn't list", () => {
+    expect(unlistedCatalogues("chat", { en: "a = b", de: "a = b" }).map(show)).toEqual([
+      "chat/de.ftl: locales/chat/de.ftl exists but AREA_LANGS doesn't list it: list it, or remove the file",
+    ]);
+    expect(unlistedCatalogues("tour", { en: "a = b", de: "a = b" })).toEqual([]);
   });
 
   it("flag a mistake in English itself, once", () => {
