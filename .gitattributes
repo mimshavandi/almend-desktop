@@ -40,3 +40,8 @@ ui/artifact-sandbox/kit/** text eol=lf
 # Guide texts are counted in characters (the short ones have a limit) and read by models: keep LF
 # on a Windows checkout, where CRLF would add a character per line.
 skills/library/**/*.md text eol=lf
+
+# The catalogues of the app's text: LF on every checkout, Windows included, so the test that reads
+# the add-ons catalogue for the consent sentence (and any tool that compares lines) sees the same
+# bytes everywhere. The app's own Fluent reader accepts CRLF too.
+apps/desktop/ui/src/locales/**/*.ftl text eol=lf
