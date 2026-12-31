@@ -613,8 +613,8 @@ limit-resets-at = It resets at { $time }.
 # Says that the provider did not tell when the limit lifts.
 limit-resets-unknown = It doesn't say when it resets.
 
-# The whole text of that note. { $message } is its first sentence, { $detail } the sentence with the amount (only when { $has } is "yes"), { $reset } the sentence about when it lifts.
-limit-line = { $has ->
+# The whole text of that note. { $message } is its first sentence, { $detail } the sentence with the amount (only when { $hasDetail } is "yes"), { $reset } the sentence about when it lifts.
+limit-line = { $hasDetail ->
     [yes] { $message } { $detail } { $reset }
    *[no] { $message } { $reset }
   }
