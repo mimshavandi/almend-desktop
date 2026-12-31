@@ -47,8 +47,8 @@ The app, not the model, says whether the page was tested. Under every reply that
 |---|---|
 | passed | "Tested: runs without errors." (a check icon) |
 | failed after the rounds | "Not working yet: ‹first error, one line›." with **Show details** and **Ask to fix** |
-| never tested | "Not tested." |
-| nothing to run | no line |
+| never tested, or the tool is gated off on this platform | "Not tested." |
+| nothing to run (markdown, doc, sheet, slides) | no line |
 
 If the last test of the latest version did not pass, the pane's error bar says what failed too. The model's wording is never trusted over this line. The guide also says: claim success only after a pass; otherwise say what still fails, in plain words, and which part you could not fix.
 
@@ -67,13 +67,13 @@ Applies to `artifact_update` and `artifact_rewrite` on an existing artifact. The
 - **HTML:** the new text must contain at least one HTML element and must not be only script. Refusal: "This page would be only JavaScript. An html artifact is a page: put the code in a <script> tag inside it. Call artifact_update on the lines you read, or write the whole page."
 - **Type:** an update or rewrite never changes the type. Refusal: "This artifact is html; it cannot become react by a fix. Create a new artifact if you need a different type."
 - **React:** the new text must still export a default component (checked by the same parser the pane uses).
-- **Size:** a fix that drops more than 60% of the old text is refused with the line counts: "This would remove 140 of 180 lines. A fix changes the part that is wrong; to start over, say so and write a new version."
+- **Size:** a fix that drops more than 60% of its lines is refused with the line counts: "This would remove 140 of 180 lines. A fix changes the part that is wrong; to start over, say so and write a new version."
 
 These refusals follow the existing retry rule: one retry, with the message above.
 
 ## ADR-0024 Amendment H
 
-The decision and its threat model are in the ADR (Amendment H). In short: `artifact_test` joins the model's tools, a hidden test webview renders the page on every platform, the loop is bounded at 3 rounds, the app writes the result line, and the validator makes the four refusals above.
+The decision and its threat model are in the ADR (Amendment H). In short: `artifact_test` joins the model's tools, a hidden test webview renders the page (gated on macOS and Linux by the automatic permission-denial check below), the loop is bounded at 3 rounds, the app writes the result line, and the validator makes the four refusals above.
 
 ## Checks before it ships
 
