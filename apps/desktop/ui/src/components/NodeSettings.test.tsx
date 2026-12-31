@@ -4,7 +4,10 @@ import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
 import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PLAN_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
+import { textOf } from "../messages/useT";
 import { ToastProvider } from "./toast";
+
+const t = textOf("devices", "en");
 
 afterEach(cleanup);
 
@@ -553,9 +556,9 @@ describe("Settings › Devices (ADR-0014)", () => {
 describe("time text", () => {
   it("is short and plain", () => {
     const now = new Date(2026, 10, 26, 12, 0).getTime();
-    expect(lastSyncedText(null, now)).toBe("Not synced yet");
-    expect(lastSyncedText(now - 10_000, now)).toBe("Last synced just now");
-    expect(lastSyncedText(now - 2 * 60_000, now)).toBe("Last synced 2 min ago");
+    expect(lastSyncedText(null, now, t)).toBe("Not synced yet");
+    expect(lastSyncedText(now - 10_000, now, t)).toBe("Last synced just now");
+    expect(lastSyncedText(now - 2 * 60_000, now, t)).toBe("Last synced 2 min ago");
     expect(whenText(new Date(2026, 10, 26, 3, 12).getTime(), now)).toMatch(/03:12|3:12/);
     expect(whenText(new Date(2026, 10, 25, 3, 12).getTime(), now)).toMatch(/25/);
   });
@@ -564,11 +567,11 @@ describe("time text", () => {
 describe("sync", () => {
   it("says where sync stands on this device's row", () => {
     const base = paired.sync;
-    expect(thisDeviceSyncText({ ...base, state: "syncing" }, NOW)).toBe("Syncing now");
-    expect(thisDeviceSyncText({ ...base, last_synced_at: NOW - 2 * 60_000 }, NOW)).toBe(
+    expect(thisDeviceSyncText({ ...base, state: "syncing" }, NOW, t)).toBe("Syncing now");
+    expect(thisDeviceSyncText({ ...base, last_synced_at: NOW - 2 * 60_000 }, NOW, t)).toBe(
       "Up to date · synced 2 min ago",
     );
-    expect(thisDeviceSyncText({ ...base, state: "retrying" }, NOW)).toBe("Trying again soon");
+    expect(thisDeviceSyncText({ ...base, state: "retrying" }, NOW, t)).toBe("Trying again soon");
   });
 
   it("shows a failure that will be tried again, without a button", async () => {

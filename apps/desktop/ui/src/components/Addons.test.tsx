@@ -6,10 +6,12 @@ import type { AddonConsentRequest, NodeShown } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { AddonsPage, cloudQuestionBody } from "./Addons";
 import { allowedFromText } from "./NodeAddons";
-import { scheduleText, runText, tokensText } from "./addonText";
 import { textOf } from "../messages/useT";
+import { scheduleText, runText, tokensText } from "./addonText";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
+
+const td = textOf("devices", "en");
 
 afterEach(cleanup);
 
@@ -702,11 +704,11 @@ describe("Settings › Add-ons › On ‹Node›", () => {
   it("names who allowed it, and says when that device was removed", () => {
     const base = { device: "Work laptop", removed: false, at: 1_796_000_000 };
     const row = (from: typeof base | null) => ({ allowed_from: from }) as Parameters<typeof allowedFromText>[0];
-    expect(allowedFromText(row(base))).toMatch(/^Allowed from Work laptop on /);
-    expect(allowedFromText(row({ ...base, removed: true }))).toBe(
+    expect(allowedFromText(row(base), td)).toMatch(/^Allowed from Work laptop on /);
+    expect(allowedFromText(row({ ...base, removed: true }), td)).toBe(
       "Allowed from Work laptop, which was removed. This no longer counts.",
     );
-    expect(allowedFromText(row(null))).toBeNull();
+    expect(allowedFromText(row(null), td)).toBeNull();
   });
 });
 
