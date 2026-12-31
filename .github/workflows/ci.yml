@@ -338,7 +338,8 @@ jobs:
   # the dev fake model. macOS has no WKWebView WebDriver; see apps/desktop/e2e/README.md.
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # TEMPORARY (#1895, remove before merge): 30 instead of 20, for the three e2e rounds below.
+    timeout-minutes: 30
     env:
       TAURI_DRIVER_VERSION: 2.0.6
     steps:
@@ -425,7 +426,12 @@ jobs:
             timeout 15 secret-tool clear almend-e2e check
             bash "$RUNNER_TEMP/watchdog.sh" &
             trap "kill $! 2> /dev/null || true" EXIT
-            xvfb-run -a npm test
+            # TEMPORARY (#1895, remove before merge): up to three runs, stopping at the first
+            # failure, because the hang is intermittent.
+            for round in 1 2 3; do
+              echo "e2e round $round"
+              xvfb-run -a npm test
+            done
           '
 
   # Windows (WebView2 + msedgedriver): runs the same specs as `e2e`, including the axe check,
