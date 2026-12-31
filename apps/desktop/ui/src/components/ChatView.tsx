@@ -970,8 +970,7 @@ export function ComposerPlus({
             label={t(missing ? "skill-chip-label-missing" : "skill-chip-label", { name: chosen?.label ?? skill })}
             trigger={
               <>
-                {t("skill-chip", { name: chosen?.label ?? skill })}
-                {missing && <span className="composer-chip-note">{t("skill-chip-missing")}</span>}
+                {t(missing ? "skill-chip-missing" : "skill-chip", { name: chosen?.label ?? skill })}
               </>
             }
             textTrigger
@@ -1004,7 +1003,7 @@ export function ComposerPlus({
           <span id="composer-skill-d" className="dn-visually-hidden">
             {missing
               ? t("skill-missing-help", { name: skill })
-              : t("skill-help", { description: chosen?.description ?? "" })}
+              : t("skill-help", { has: chosen?.description ? "yes" : "no", description: chosen?.description ?? "" })}
           </span>
         </span>
       )}
@@ -1267,6 +1266,7 @@ export function Message({
             status={c.call.status}
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            // i18n-ok: a failure code the card reads, not text
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
             afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
@@ -1571,8 +1571,8 @@ function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
   const t = useT("chat");
   const label =
     fix.auto !== null
-      ? t("fix-auto", { what: fix.what, n: t.num(fix.auto.n), of: t.num(fix.auto.of) })
-      : t("fix-asked", { what: fix.what });
+      ? t("fix-auto", { kind: fix.kind, n: t.num(fix.auto.n), of: t.num(fix.auto.of) })
+      : t("fix-asked", { kind: fix.kind });
   return (
     <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
