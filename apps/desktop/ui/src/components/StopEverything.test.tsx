@@ -67,6 +67,13 @@ describe("what Stop everything says (design StopEverything)", () => {
     expect(node.title).toContain("Your Node didn't answer, so its jobs are still running.");
     const jobs = summaryToast(summary({ jobs_paused: false, jobs_error: "No database." }), resume, en);
     expect(jobs.title).toContain("Background jobs weren't paused. No database.");
+    // A reason with spaces at its edges loses them; one of only spaces counts as none.
+    const padded = summaryToast(summary({ jobs_paused: false, jobs_error: "  No database.  " }), resume, en);
+    expect(padded.title).toContain("Background jobs weren't paused. No database.");
+    expect(padded.title).not.toContain("  ");
+    const blank = summaryToast(summary({ jobs_paused: false, jobs_error: "   " }), resume, en);
+    expect(blank.title).toContain("Background jobs weren't paused.");
+    expect(blank.title).not.toMatch(/paused\.\s+\S/);
     expect(jobs.action).toBeUndefined();
   });
 
