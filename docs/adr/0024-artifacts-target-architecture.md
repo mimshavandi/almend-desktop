@@ -1,8 +1,8 @@
 # ADR-0024: Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps
 
-**Status:** Accepted (2026-11-30: "All as you recommended"); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
+**Status:** Accepted (2026-11-30); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
 
-The five points below were decided in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed approval here; the answers are at the end.
+The five points below were decided in chat (2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed approval here; the answers are at the end.
 
 ## Context
 
@@ -271,7 +271,7 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 - **Harder:** the library set is ours to update and vet; every capability adds host code, UI and tests; the per-artifact grants need careful design so they stay readable.
 - **Revisit:** the compiler choice, if very large artifacts are slow; the library list each half year (a library nobody uses goes).
 
-## The owner's answers (2026-11-30, "All as you recommended")
+## The answers (2026-11-30)
 
 1. **Libraries:** an OK to every row of §3's table (react and react-dom, Tailwind, recharts, lucide-react, d3, three, papaparse, SheetJS Community Edition, mathjs, date-fns, `@almend/ui`), and the 5–10 MB budget. They're listed in `docs/dependencies.md` as approved, and pinned when rollout step 1 adds them.
 2. **Compiler:** **A**, sucrase in the frame, for single and multi-file artifacts. oxc isn't added.
@@ -286,7 +286,7 @@ Also decided: the `.deb` depends on `pkexec` (ADR-0021 Amendment B's consent flo
 
 ## Amendment A (accepted, 2026-12-11): typed documents (Docs, Sheets, Slides, Board) with exports to PDF and Office formats
 
-**Status:** Accepted (2026-12-11: "all as recommended", on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions that need a decision, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
+**Status:** Accepted (2026-12-11, on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions that need a decision, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
 
 ### A.1 Why, and what this is not
 

@@ -3,7 +3,7 @@
 **Status:** Accepted (2026-11-26) · **Date:** 2026-11-25 · **Extends:** [ADR-0004](0004-artifacts-runtime.md), [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #204 · **Threat model it builds on:** [artifact sandbox](../security/artifact-sandbox.md)
 
 ## Context
-Artifacts (ADR-0004) live only in the app today. It was decided that a user can **share an artifact through a link**. That includes **forms that collect responses while the owner's computer is off**.
+Artifacts (ADR-0004) live only in the app today. It was decided that a user can **share an artifact through a link**. That includes **forms that collect responses while your computer is off**.
 
 That needs something on the internet that serves the shared artifact, and something that holds responses until the owner comes back. The second is a mailbox on the **Almend Relay** (ADR-0016), the general encrypted store-and-forward service. This ADR doesn't define its own store. Almend has no server and no account, and the rest of the product is built so Almend can't read user data. This ADR keeps it that way:
 - **The share host stores ciphertext only.**
