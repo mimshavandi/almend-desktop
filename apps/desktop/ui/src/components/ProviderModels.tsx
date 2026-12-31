@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type ModelCatalog, type ModelOption, type ProviderInfo } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -64,6 +64,8 @@ export function ProviderModels({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<{ ref: string | null; message: string } | null>(null);
   const [retrying, setRetrying] = useState(false);
+  // Where focus goes when the turn-off dialog closes: the switch or button that opened it.
+  const returnTo = useRef<HTMLElement | null>(null);
   useEffect(() => {
     let alive = true;
     api.modelUses().then(
@@ -100,6 +102,9 @@ export function ProviderModels({
   const scope = q === "" ? models : shown.flatMap((g) => [...(matches(g.top) ? [g.top] : []), ...g.kids]);
   const switchable = (m: ModelOption) => m.available || m.off === true;
   const target = scope.filter(switchable);
+  // The buttons say how many models they will change, no more.
+  const toOn = target.filter((m) => !m.available);
+  const toOff = target.filter((m) => m.available);
   const onCount = models.filter((m) => m.available).length;
   const count =
     q === ""
@@ -124,7 +129,8 @@ export function ProviderModels({
     }
   };
 
-  const turn = (list: ModelOption[], on: boolean) => {
+  const turn = (list: ModelOption[], on: boolean, from: HTMLElement | null) => {
+    returnTo.current = from;
     const refs = list.map((m) => m.model_ref);
     if (on) return void apply(refs, true);
     const used = list
@@ -176,18 +182,18 @@ export function ProviderModels({
       <Button
         variant="secondary"
         size="sm"
-        disabled={busy || provider.models_listing || !target.some((m) => !m.available)}
-        onClick={() => turn(target.filter((m) => !m.available), true)}
+        disabled={busy || provider.models_listing || toOn.length === 0}
+        onClick={(e) => turn(toOn, true, e.currentTarget)}
       >
-        {q === "" || scope.length === 0 ? "Turn all on" : `Turn on ${scope.length} shown`}
+        {q === "" || toOn.length === 0 ? "Turn all on" : `Turn on ${toOn.length} shown`}
       </Button>
       <Button
         variant="secondary"
         size="sm"
-        disabled={busy || provider.models_listing || !target.some((m) => m.available)}
-        onClick={() => turn(target.filter((m) => m.available), false)}
+        disabled={busy || provider.models_listing || toOff.length === 0}
+        onClick={(e) => turn(toOff, false, e.currentTarget)}
       >
-        {q === "" || scope.length === 0 ? "Turn all off" : `Turn off ${scope.length} shown`}
+        {q === "" || toOff.length === 0 ? "Turn all off" : `Turn off ${toOff.length} shown`}
       </Button>
     </div>
   );
@@ -236,7 +242,7 @@ export function ProviderModels({
                 describedBy={badges.length > 0 ? usesId : undefined}
                 checked={on}
                 disabled={busy}
-                onCheckedChange={(v) => turn([m], v)}
+                onCheckedChange={(v) => turn([m], v, document.querySelector<HTMLElement>(`[aria-label="Use ${CSS.escape(name)}"]`))}
               />
             </div>
           )}
@@ -254,6 +260,7 @@ export function ProviderModels({
               variant="ghost"
               size="sm"
               aria-expanded={group.opened}
+              aria-controls={`${countId}-dated-${m.model_ref}`}
               disabled={q !== ""}
               onClick={() =>
                 setOpen((o) => {
@@ -266,11 +273,16 @@ export function ProviderModels({
             >
               {kids.length === 1 ? "1 dated version" : `${kids.length} dated versions`} · {kids.filter((k) => k.available).length} on
             </Button>
-            {group.opened && (
-              <ul className="provider-models provider-models-dated" aria-label={`Dated versions of ${name}`}>
+            {
+              <ul
+                hidden={!group.opened}
+                id={`${countId}-dated-${m.model_ref}`}
+                className="provider-models provider-models-dated"
+                aria-label={`Dated versions of ${name}`}
+              >
                 {group.kids.map((k) => row(k, true))}
               </ul>
-            )}
+            }
           </>
         )}
       </li>
@@ -319,6 +331,7 @@ export function ProviderModels({
         cancelLabel="Keep on"
         confirmVariant="primary"
         busy={busy}
+        returnFocusTo={returnTo}
         onConfirm={() => pending !== null && void apply(pending.refs, false)}
       >
         {pending !== null && (

@@ -137,6 +137,37 @@ describe("ProviderModels (#1964)", () => {
   });
 });
 
+describe("ProviderModels: counts, groups and focus (#1964)", () => {
+  it("Turn on N shown counts only the models it will turn on", async () => {
+    const { set } = await setup([model("gpt-4.1-mini"), off("o4-mini"), off("o3-mini")]);
+    fireEvent.change(await screen.findByLabelText("Find a model"), { target: { value: "mini" } });
+    const on = screen.getByRole("button", { name: "Turn on 2 shown" });
+    expect(screen.getByRole("button", { name: "Turn off 1 shown" })).toBeTruthy();
+    fireEvent.click(on);
+    await waitFor(() => expect(set).toHaveBeenCalledWith(["byok:openai:o4-mini", "byok:openai:o3-mini"], true));
+  });
+
+  it("the dated versions' button controls their list", async () => {
+    await setup([model("gpt-4.1"), model("gpt-4.1-2025-04-14", { dated_of: "byok:openai:gpt-4.1" })]);
+    const toggle = await screen.findByRole("button", { name: "1 dated version · 1 on" });
+    const list = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(list?.getAttribute("aria-label")).toBe("Dated versions of gpt-4.1");
+    expect(list?.hidden).toBe(true);
+    fireEvent.click(toggle);
+    expect(list?.hidden).toBe(false);
+  });
+
+  it("closing the turn-off dialog puts focus back on the model's switch", async () => {
+    await setup([model("gpt-4.1")], { slots: { chat: "byok:openai:gpt-4.1" } });
+    const sw = await screen.findByRole("switch", { name: "Use gpt-4.1" });
+    fireEvent.click(sw);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep on" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("switch", { name: "Use gpt-4.1" })));
+  });
+});
+
 describe("pickers leave out a model turned off (#1964)", () => {
   it("is not in the chat's menu, except as the chat's own model, marked", async () => {
     const api = createMockApi();

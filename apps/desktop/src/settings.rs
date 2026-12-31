@@ -127,6 +127,10 @@ pub const SLOTS: &[SlotInfo] = &[
     },
 ];
 
+/// The most models kept per provider in [`Settings::models_seen`]: past it, only the models
+/// the provider lists now, those chats or tasks name and those turned off are kept.
+pub const MAX_MODELS_SEEN: usize = 2048;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -211,6 +215,13 @@ pub struct Settings {
     /// only by `set_models_on` and, for newly listed dated versions, by the listing.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub models_off: BTreeSet<String>,
+    /// Each provider's models listed for the person so far (provider id → model ids), so a
+    /// model that's new can be told from one seen before (#1964): only a newly listed dated
+    /// version starts off. It never shrinks on a failed or partial listing, and a model the
+    /// person switched keeps that choice while it's here. At most [`MAX_MODELS_SEEN`] per
+    /// provider; dropped with the provider's key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models_seen: BTreeMap<String, BTreeSet<String>>,
     /// Settings › Voice: dictation (ADR-0026 stage 1).
     pub voice: crate::voice::VoiceSettings,
     /// Where the person said they are, for Gemini's free-tier terms (#854). Asked, never
@@ -365,6 +376,7 @@ impl Settings {
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
         self.models_off = stored.models_off;
+        self.models_seen = stored.models_seen;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
         // own commands; a settings save from the screen never changes them.
         self.connect_tools = stored.connect_tools;

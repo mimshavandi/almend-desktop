@@ -178,9 +178,14 @@ struct Live {
     utf16_len: u32,
 }
 
+/// What Undo of a removed key puts back: the key, the tasks it was the model for, and the
+/// provider's on/off choices (#1964).
+pub type RestoredKey = (Secret, Vec<(String, String)>, crate::commands::ModelChoices);
+
 struct RemovedKey {
     secret: Secret,
     slots: Vec<(String, String)>,
+    choices: crate::commands::ModelChoices,
     at: Instant,
 }
 
@@ -2194,6 +2199,7 @@ impl AppState {
         provider_id: &str,
         secret: Secret,
         slots: Vec<(String, String)>,
+        choices: crate::commands::ModelChoices,
     ) {
         let mut m = lock(&self.removed_keys);
         m.retain(|_, k| k.at.elapsed() < KEY_UNDO_WINDOW);
@@ -2202,6 +2208,7 @@ impl AppState {
             RemovedKey {
                 secret,
                 slots,
+                choices,
                 at: Instant::now(),
             },
         );
@@ -2247,10 +2254,11 @@ impl AppState {
     }
 
     /// The removed key and the slots it was cleared from, if still within the window.
-    pub fn take_removed_key(&self, provider_id: &str) -> Option<(Secret, Vec<(String, String)>)> {
+    pub fn take_removed_key(&self, provider_id: &str) -> Option<RestoredKey> {
         let mut m = lock(&self.removed_keys);
         m.retain(|_, k| k.at.elapsed() < KEY_UNDO_WINDOW);
-        m.remove(provider_id).map(|k| (k.secret, k.slots))
+        m.remove(provider_id)
+            .map(|k| (k.secret, k.slots, k.choices))
     }
 }
 

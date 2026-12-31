@@ -230,10 +230,8 @@ impl ModelRegistry {
         else {
             return None;
         };
-        if self.fixed.contains_key(&model.to_string()) || !keys.saved(provider_id) {
-            return None;
-        }
         let name = provider(provider_id)?.name;
+        // Turned off is checked first: it holds whether or not the key is saved (#1964).
         if self.is_off(&model.to_string()) {
             return Some(NotOffered {
                 note: "Turned off".into(),
@@ -241,7 +239,11 @@ impl ModelRegistry {
                     "{model_id} is turned off. Turn it on in Settings → Models → {name}, or \
                      choose another model."
                 ),
+                turned_off: true,
             });
+        }
+        if self.fixed.contains_key(&model.to_string()) || !keys.saved(provider_id) {
+            return None;
         }
         Some(match self.offer(provider_id, model_id) {
             Offer::Listed => return None,
@@ -250,6 +252,7 @@ impl ModelRegistry {
                 message: format!(
                     "{name} no longer offers {model_id} for your key. Choose another model."
                 ),
+                turned_off: false,
             },
             Offer::Listing => NotOffered {
                 note: format!("Still listing {name}'s models"),
@@ -257,6 +260,7 @@ impl ModelRegistry {
                     "Almend is still listing {name}'s models for your key, so {model_id} can't \
                      be used yet. Try again in a moment, or choose another model."
                 ),
+                turned_off: false,
             },
             Offer::Failed(e) => NotOffered {
                 note: e.clone(),
@@ -264,6 +268,7 @@ impl ModelRegistry {
                     "{e} Until that works, {model_id} can't be used. Retry in Settings → \
                      Models, or choose another model."
                 ),
+                turned_off: false,
             },
         })
     }
@@ -527,6 +532,8 @@ pub enum Offer {
 pub struct NotOffered {
     pub note: String,
     pub message: String,
+    /// The person turned the model off (#1964), rather than the provider not offering it.
+    pub turned_off: bool,
 }
 
 /// How sure the app is that a model makes tool calls (see [`ModelRegistry::tool_support`]).
