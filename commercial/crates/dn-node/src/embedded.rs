@@ -101,6 +101,14 @@ impl Embedded {
             .is_some_and(|r| !r.task.is_finished())
     }
 
+    /// Stops the Node unless a device is paired with it: a Node nobody is paired with listens
+    /// only while a pairing is open. When the device list can't be read it stops too.
+    pub async fn stop_unless_paired(&self, data_dir: &Path) {
+        if !has_paired_devices(data_dir).unwrap_or(false) {
+            self.stop().await;
+        }
+    }
+
     /// Stops the Node and waits for it to let go of its port, its control socket and its
     /// database. Does nothing when none runs.
     pub async fn stop(&self) {
@@ -222,6 +230,19 @@ mod tests {
         // Stopping right after starting doesn't wait out the limit (a lost stop signal did).
         assert!(t1.elapsed() < STOP_WAIT / 2, "{:?}", t1.elapsed());
         e.stop().await;
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// With nobody paired, ending a pairing stops the Node; once a device is paired it stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_nobody_is_paired_with_stops_when_its_pairing_ends() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        e.stop_unless_paired(&dir).await;
+        assert!(!e.is_on().await);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

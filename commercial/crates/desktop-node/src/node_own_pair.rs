@@ -36,20 +36,30 @@ fn unavailable(message: impl Into<String>) -> IpcError {
     IpcError::new("node_pair_unavailable", message)
 }
 
-/// This computer's address on the local network, as the other device reaches it. Asks the
-/// system which address leaves for a private network address; nothing is sent.
-fn lan_ip() -> Result<IpAddr, String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    socket.connect("10.255.255.255:9").map_err(|e| e.to_string())?;
-    let ip = socket.local_addr().map_err(|e| e.to_string())?.ip();
-    if ip.is_unspecified() || ip.is_loopback() {
-        return Err("no address".into());
-    }
-    Ok(ip)
+/// Addresses a device on the local network could use to reach this computer, from the
+/// system's choice of source address for a few private destinations (nothing is sent).
+fn lan_candidates() -> Vec<IpAddr> {
+    ["192.168.255.255", "10.255.255.255", "172.31.255.255"]
+        .into_iter()
+        .filter_map(|target| {
+            let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+            socket.connect((target, 9)).ok()?;
+            Some(socket.local_addr().ok()?.ip())
+        })
+        .collect()
+}
+
+/// The first private (RFC 1918) address of the candidates. A tunnel's or a public address
+/// is never put in a pairing link: the Node answers the local network only.
+fn pick_lan(candidates: impl IntoIterator<Item = IpAddr>) -> Option<IpAddr> {
+    candidates.into_iter().find(|ip| match ip {
+        IpAddr::V4(v4) => v4.is_private() && dn_node::config::is_local_network(*ip),
+        IpAddr::V6(_) => false,
+    })
 }
 
 fn address(port: u16) -> IpcResult<String> {
-    let ip = lan_ip().map_err(|_| {
+    let ip = pick_lan(lan_candidates()).ok_or_else(|| {
         unavailable(
             "This computer isn't on a network, so another device can't reach it. Connect to \
              your network, then try again.",
@@ -93,13 +103,23 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
         .port();
     let own = &state.node().own_pair;
     let mut slot = own.open.lock().await;
-    // Closing the old one first frees the Node's one pairing.
+    // Closing the old one first frees the Node's one pairing; the Node may take a moment to
+    // notice, so a refusal for an open pairing is tried again a few times.
     *slot = None;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut session = dn_node::control::pair_session(&dir, address(port)?);
-    let first = tokio::time::timeout(STEP, session.events.recv())
-        .await
-        .map_err(|_| unavailable("The Node didn't answer. Try again."))?;
+    let address = address(port)?;
+    let mut tries = 0;
+    let (session, first) = loop {
+        let mut session = dn_node::control::pair_session(&dir, address.clone());
+        let first = tokio::time::timeout(STEP, session.events.recv())
+            .await
+            .map_err(|_| unavailable("The Node didn't answer. Try again."))?;
+        tries += 1;
+        let busy = matches!(&first, Some(PairEvent::Ended { reason }) if reason == dn_node::control::PAIRING_OPEN);
+        if !busy || tries >= 10 {
+            break (session, first);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     match first {
         Some(PairEvent::Offer { link, expires_at }) => {
             let qr = qr_rows(&link).map_err(|e| {
@@ -115,8 +135,16 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
                 qr,
             })
         }
-        Some(PairEvent::Ended { reason }) => Err(unavailable(reason)),
-        _ => Err(unavailable("The Node couldn't open a pairing. Try again.")),
+        Some(PairEvent::Ended { reason }) => {
+            drop(slot);
+            stop_if_unpaired(state).await;
+            Err(unavailable(reason))
+        }
+        _ => {
+            drop(slot);
+            stop_if_unpaired(state).await;
+            Err(unavailable("The Node couldn't open a pairing. Try again."))
+        }
     }
 }
 
@@ -135,7 +163,20 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
             open.progress = PairProgress::Expired;
         }
     }
-    Ok(open.progress.clone())
+    let now = open.progress.clone();
+    let over = matches!(
+        now,
+        PairProgress::Expired
+            | PairProgress::Declined
+            | PairProgress::Locked
+            | PairProgress::Failed { .. }
+    );
+    if over {
+        *slot = None;
+        drop(slot);
+        stop_if_unpaired(state).await;
+    }
+    Ok(now)
 }
 
 /// "They match" or "They don't match" for the attempt and numbers the person was shown; any
@@ -159,21 +200,37 @@ pub async fn answer(
         return Ok(open.progress.clone());
     }
     open.session.answer(accepted).await;
-    if !accepted {
+    if accepted {
+        // The Node's answer: the device is in, or it failed.
+        if let Ok(Some(event)) = tokio::time::timeout(STEP, open.session.events.recv()).await {
+            apply(own, &mut open.progress, event);
+        }
+    } else {
         open.progress = PairProgress::Declined;
-        return Ok(open.progress.clone());
     }
-    // The Node's answer: the device is in, or it failed.
-    if let Ok(Some(event)) = tokio::time::timeout(STEP, open.session.events.recv()).await {
-        apply(own, &mut open.progress, event);
+    let now = open.progress.clone();
+    if !matches!(now, PairProgress::Paired { .. }) {
+        *slot = None;
+        drop(slot);
+        stop_if_unpaired(state).await;
     }
-    Ok(open.progress.clone())
+    Ok(now)
 }
 
 /// Closing the dialog: the code stops working.
 pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
     *state.node().own_pair.open.lock().await = None;
+    stop_if_unpaired(state).await;
     Ok(())
+}
+
+/// A Node with no device paired listens only while a pairing is open (the Network row says
+/// so): when none is, and nobody is paired yet, it stops.
+async fn stop_if_unpaired(state: &Arc<AppState>) {
+    let Some(dir) = state.data_dir().map(|d| d.join("node")) else {
+        return;
+    };
+    state.node().run.stop_unless_paired(&dir).await;
 }
 
 /// Stops anything open (Delete all, the Node going away).
@@ -237,5 +294,26 @@ mod tests {
                 message: "boom".into()
             }
         );
+    }
+
+    /// Only a private (RFC 1918) address goes in a link: not a tunnel's carrier-grade or a
+    /// public one, not loopback, link-local or IPv6.
+    #[test]
+    fn only_a_private_address_goes_in_the_link() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(pick_lan([ip("192.168.1.20")]), Some(ip("192.168.1.20")));
+        assert_eq!(
+            pick_lan([
+                ip("100.64.0.9"),
+                ip("203.0.113.5"),
+                ip("127.0.0.1"),
+                ip("169.254.1.1"),
+                ip("fd00::1"),
+                ip("172.20.0.4")
+            ]),
+            Some(ip("172.20.0.4"))
+        );
+        assert_eq!(pick_lan([ip("203.0.113.5"), ip("100.64.0.9")]), None);
+        assert_eq!(pick_lan([]), None);
     }
 }
