@@ -24,11 +24,13 @@
 #   every update signature matches the updater key), merges latest.json and SHA256SUMS.txt
 #   with what is published (scripts/release/add-platforms.mjs: nothing published changes,
 #   except the SHA256SUMS.txt line of latest.json when latest.json is replaced), writes the
-#   notes and uploads all of it as a workflow artifact. Nothing public changes.
+#   new notes (the published body without release-macos.yml's "Before Publish" checklist, the
+#   rest byte for byte, then a section for the added platforms; the run summary shows the
+#   diff) and uploads all of it as a workflow artifact. Nothing public changes.
 # - `attach` runs in the Environment `release`, so it waits for the maintainer's approval: that
 #   is the go to publish. It checks that the tag still names the built commit and that the
-#   release is what `stage` saw, uploads the new files (never replacing one), then replaces
-#   SHA256SUMS.txt and latest.json, adds the notes section, and checks that every other asset
+#   release (its assets and notes) is what `stage` saw, uploads the new files (never replacing one), then replaces
+#   SHA256SUMS.txt and latest.json, replaces the notes, and checks that every other asset
 #   is unchanged.
 #
 # Every build gets `secrets: inherit` for the updater's private key (GitHub gives a job in a
@@ -212,8 +214,9 @@ jobs:
           # What is published now: the two manifests, the notes, and every asset's id, name,
           # size and digest (attach checks the release is still this before changing it).
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p latest.json -p SHA256SUMS.txt -D stage/published
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > stage/published/notes.md
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | [.id, .name, .size, .digest] | @tsv' | sort > stage/published/assets.tsv
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          node scripts/release/add-platforms.mjs published-body release.json > stage/published/notes.md
+          jq -r '.assets[] | [.id, .name, .size, .digest] | @tsv' release.json | sort > stage/published/assets.tsv
           win=""
           if [ "$WINDOWS" = true ]; then
             [ "$WIN_MODE" = unsigned ] || { echo "::error::the Windows build is '$WIN_MODE', not unsigned"; exit 1; }
@@ -243,10 +246,12 @@ jobs:
           else
             node scripts/release/add-platforms.mjs merge-sums stage/published/SHA256SUMS.txt added.sums > stage/SHA256SUMS.txt
           fi
+          # The new body: the published one without release-macos.yml's "Before Publish"
+          # checklist (if it is still there), the rest byte for byte, then the added section.
           notes=(--version "$VERSION" --commit "$SHORT")
           [ -n "$win" ] && notes+=(--windows "$win")
           [ "$LINUX" = true ] && notes+=(--linux)
-          { cat stage/published/notes.md; printf '\n'; node scripts/release/add-platforms.mjs notes "${notes[@]}"; } > stage/notes.md
+          node scripts/release/add-platforms.mjs notes release.json "${notes[@]}" > stage/notes.md
           mv dist/* stage/files/
           {
             echo "## $TAG: Windows and Linux staged (nothing published)"
@@ -266,10 +271,10 @@ jobs:
             echo '```diff'
             diff -u stage/published/SHA256SUMS.txt stage/SHA256SUMS.txt || true
             echo '```'
-            echo "### Notes section added"
-            echo
-            diff <(cat stage/published/notes.md) stage/notes.md | sed -n 's/^> //p' || true
-            echo
+            echo "### Release notes (published → staged)"
+            echo '```diff'
+            diff -u stage/published/notes.md stage/notes.md | tr -d '\r' || true
+            echo '```'
             echo "### Smoke tests"
             echo '```'
             cat smoke/*.txt
@@ -313,8 +318,10 @@ jobs:
           # The tag still names the commit that was built, and the release is what stage saw.
           [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$SHA" ] \
             || { echo "::error::$TAG no longer points at $SHA, the commit this run built"; exit 1; }
-          assets > before.tsv
-          cmp -s before.tsv add/stage/published/assets.tsv \
+          gh api "repos/$R/releases/tags/$TAG" > release.json
+          jq -r '.assets[] | [.id, .name, .size, .digest] | @tsv' release.json | sort > before.tsv
+          node scripts/release/add-platforms.mjs published-body release.json > body.md
+          cmp -s before.tsv add/stage/published/assets.tsv && cmp -s body.md add/stage/published/notes.md \
             || { echo "::error::the release of $TAG changed since this run staged it"; diff add/stage/published/assets.tsv before.tsv || true; exit 1; }
           # New files first, so latest.json never lists a file that isn't there. Without
           # --clobber, a name that exists fails instead of replacing it.

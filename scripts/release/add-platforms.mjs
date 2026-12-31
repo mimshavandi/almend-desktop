@@ -6,8 +6,15 @@
 //   node scripts/release/add-platforms.mjs merge-latest <published latest.json> <added latest.json>
 //   node scripts/release/add-platforms.mjs merge-sums <published SHA256SUMS.txt> <added sums> [<new latest.json>]
 //   node scripts/release/add-platforms.mjs pe-unsigned <file.exe>
-//   node scripts/release/add-platforms.mjs notes --version 0.2.1 --commit c2349a1 \
+//   node scripts/release/add-platforms.mjs published-body <release.json>
+//   node scripts/release/add-platforms.mjs notes <release.json> --version 0.2.1 --commit c2349a1 \
 //     [--windows <installer name>] [--linux]
+//
+// `notes` prints the release's new body: the published body, without the "Before Publish"
+// checklist release-macos.yml puts at the end of a draft (if it is still there), then the
+// section for the added platforms. The rest of the published body is kept byte for byte.
+// <release.json> is the GitHub API's release object (`gh api repos/<repo>/releases/tags/<tag>`),
+// read exactly as served.
 //
 // The merges never change what is published: every published platform, the version, the notes
 // and the date stay as they are (the merged file without the added platforms is the published
@@ -109,6 +116,32 @@ export function peSignatureSize(buf) {
   return buf.readUInt32LE(entry + 4);
 }
 
+// Lines end in \n, or in \r\n once the body was edited on GitHub's web page.
+const CHECKLIST =
+  /\r?\n---\r?\n\r?\n\*\*Before Publish \(remove this list when done\):\*\*\r?\n\r?\n(?:- \[[ xX]\] [^\r\n]*\r?\n)*- \[[ xX]\] [^\r\n]*(?:\r?\n)?$/;
+
+/**
+ * The body without release-macos.yml's "Before Publish" checklist at its end; the rest is kept
+ * byte for byte. A body without it is returned as it is; one that names it in another form fails.
+ */
+export function stripChecklist(body) {
+  const m = CHECKLIST.exec(body);
+  if (m !== null) return { body: body.slice(0, m.index), removed: true };
+  if (body.includes("Before Publish")) throw new Error("notes: the body has a \"Before Publish\" list that isn't the one release-macos.yml writes at its end; edit it by hand");
+  return { body, removed: false };
+}
+
+/**
+ * The release's new body: the published one without the checklist, then the added section,
+ * written with the body's own line ends.
+ */
+export function releaseBody(published, section) {
+  const { body } = stripChecklist(published);
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const base = body === "" || body.endsWith("\n") ? body : `${body}${eol}`;
+  return `${base}${eol}${section.replace(/\r?\n/g, eol)}`;
+}
+
 /** The notes section for the platforms added to a release. */
 export function notesSection({ version, commit, windows, linux }) {
   if (!windows && !linux) throw new Error("notes: no platform");
@@ -142,6 +175,13 @@ function arg(argv, name) {
   return v;
 }
 
+/** The `body` of a GitHub API release object, exactly as served. */
+function releaseJsonBody(path) {
+  const body = JSON.parse(readFileSync(path, "utf8")).body;
+  if (typeof body !== "string") throw new Error(`${path}: the release has no body`);
+  return body;
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === "merge-latest" && rest.length === 2) {
@@ -153,13 +193,16 @@ function main(argv) {
     const size = peSignatureSize(readFileSync(rest[0]));
     if (size !== 0) throw new Error(`${rest[0]} carries an Authenticode signature (${size} bytes): it isn't the unsigned build`);
     console.log(`${rest[0]}: no Authenticode signature`);
-  } else if (cmd === "notes") {
+  } else if (cmd === "published-body" && rest.length === 1) {
+    process.stdout.write(releaseJsonBody(rest[0]));
+  } else if (cmd === "notes" && rest[0] !== undefined && !rest[0].startsWith("--")) {
     const version = arg(rest, "--version");
     const commit = arg(rest, "--commit");
     if (!version || !commit) throw new Error("notes: --version and --commit are required");
-    process.stdout.write(notesSection({ version, commit, windows: arg(rest, "--windows"), linux: rest.includes("--linux") }));
+    const section = notesSection({ version, commit, windows: arg(rest, "--windows"), linux: rest.includes("--linux") });
+    process.stdout.write(releaseBody(releaseJsonBody(rest[0]), section));
   } else {
-    throw new Error("usage: merge-latest <published> <added> | merge-sums <published> <added> [<new latest.json>] | pe-unsigned <file> | notes --version V --commit C [--windows NAME] [--linux]");
+    throw new Error("usage: merge-latest <published> <added> | merge-sums <published> <added> [<new latest.json>] | pe-unsigned <file> | published-body <release.json> | notes <release.json> --version V --commit C [--windows NAME] [--linux]");
   }
 }
 

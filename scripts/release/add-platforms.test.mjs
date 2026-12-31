@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mergeLatest, mergeSums, notesSection, peSignatureSize } from "./add-platforms.mjs";
+import { mergeLatest, mergeSums, notesSection, peSignatureSize, releaseBody, stripChecklist } from "./add-platforms.mjs";
 
 const json = (o) => `${JSON.stringify(o, null, 2)}\n`;
 const mac = {
@@ -89,6 +89,29 @@ test("a file that isn't PE is refused, not called unsigned", () => {
   b.writeUInt32LE(0, 0x80);
   assert.throws(() => peSignatureSize(b), /no PE signature/);
   assert.throws(() => peSignatureSize(pe({ magic: 0x107 })), /magic/);
+});
+
+const NOTES = "Intro.\n\n### Fixed\n\n- **A:** b ([#1](https://example.test/1)).\n";
+const LIST =
+  "\n---\n\n**Before Publish (remove this list when done):**\n\n- [ ] Dictation's first use.\n- [ ] The run summary says \"x\".\n- [ ] The assets.\n";
+
+test("the Before Publish checklist is removed and the rest of the body kept byte for byte", () => {
+  assert.deepEqual(stripChecklist(NOTES + LIST), { body: NOTES, removed: true });
+  assert.deepEqual(stripChecklist(NOTES + LIST.trimEnd()), { body: NOTES, removed: true });
+  assert.deepEqual(stripChecklist(NOTES), { body: NOTES, removed: false });
+  assert.equal(releaseBody(NOTES + LIST, "### Linux\n"), `${NOTES}\n### Linux\n`);
+  assert.equal(releaseBody(NOTES.trimEnd(), "### Linux\n"), `${NOTES}\n### Linux\n`);
+});
+
+test("a body with \\r\\n line ends (edited on GitHub) loses only the checklist and keeps its line ends", () => {
+  const crlf = (s) => s.replace(/\n/g, "\r\n");
+  assert.deepEqual(stripChecklist(crlf(NOTES + LIST)), { body: crlf(NOTES), removed: true });
+  assert.equal(releaseBody(crlf(NOTES + LIST), "### Linux\n\nText.\n"), crlf(`${NOTES}\n### Linux\n\nText.\n`));
+});
+
+test("a Before Publish list in another form, or not at the end, is refused, not guessed at", () => {
+  assert.throws(() => stripChecklist(NOTES + LIST + "\nMore text.\n"), /edit it by hand/);
+  assert.throws(() => stripChecklist(`${NOTES}\n**Before Publish:**\n\n- [ ] x\n`), /edit it by hand/);
 });
 
 test("the notes say Windows is unsigned, what SmartScreen shows, and how updates work", () => {
