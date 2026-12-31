@@ -7300,6 +7300,76 @@ mod tests {
         assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
     }
 
+    /// #1964: a chat whose model was turned off is refused at send, edit-and-resend and
+    /// Retry, with its own code, writes nothing and keeps its model; it can't be chosen
+    /// again; and the Background slot naming it is refused too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turned_off_model_is_refused_everywhere_and_never_swapped() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        set_model(&st, conv.id, "byok:openai:gpt").unwrap();
+        let (_e, s) = sink();
+        let first = send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let mut settings = st.settings().unwrap();
+        settings.models_off.insert("byok:openai:gpt".into());
+        settings
+            .slots
+            .insert("fast".into(), "byok:openai:gpt".into());
+        st.save_settings(&settings).unwrap();
+        let written = count(&st, conv.id);
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "again".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_turned_off", "{e:?}");
+        assert!(e.message.contains("turned off"), "{}", e.message);
+        let q = first.user_message.unwrap().id;
+        let (_e, s) = sink();
+        assert_eq!(
+            edit(&st, conv.id, q, "edited".into(), s).unwrap_err().code,
+            "model_turned_off"
+        );
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, None, s).unwrap_err().code,
+            "model_turned_off"
+        );
+        // Retry with this model chosen for one answer is refused the same way.
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, Some("byok:openai:gpt"), s)
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        assert_eq!(count(&st, conv.id), written);
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("byok:openai:gpt"));
+        let other = st.create_conversation().unwrap();
+        assert_eq!(
+            set_model(&st, other.id, "byok:openai:gpt")
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        let keys = crate::models::provider_keys(&st.keys);
+        let bg = st
+            .agent
+            .resolve_background_model(&st.settings().unwrap(), &st.models, &keys)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(bg.code, "model_turned_off");
+        // Turned on again, the same chat answers with the same model.
+        let mut settings = st.settings().unwrap();
+        settings.models_off.clear();
+        st.save_settings(&settings).unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "back".into(), s).unwrap();
+        assert_eq!(
+            t.assistant_message.model.as_deref(),
+            Some("byok:openai:gpt")
+        );
+        wait_idle(&st, conv.id).await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_chat_whose_model_is_gone_says_so_and_writes_nothing() {
         let st = two_models(0);

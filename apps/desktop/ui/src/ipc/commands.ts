@@ -362,6 +362,8 @@ interface Commands {
   model_context: { args: { modelRef: string }; ret: ModelContext };
   set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
   set_native_web_search: { args: { modelRef: string; on: boolean }; ret: null };
+  set_models_on: { args: { modelRefs: string[]; on: boolean }; ret: null };
+  model_uses: { args: Record<string, never>; ret: Record<string, number> };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -820,6 +822,8 @@ export const api = {
   setModelContextSize: (modelRef: string, tokens: number | null) =>
     call("set_model_context_size", { modelRef, tokens }),
   setNativeWebSearch: (modelRef: string, on: boolean) => call("set_native_web_search", { modelRef, on }),
+  setModelsOn: (modelRefs: string[], on: boolean) => call("set_models_on", { modelRefs, on }),
+  modelUses: () => call("model_uses", {}),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
