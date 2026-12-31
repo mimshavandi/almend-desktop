@@ -16,6 +16,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 code, pre, kbd { font-family: var(--dn-font-mono); font-size: 0.92em; }
+/* Japanese text: the system's Japanese faces first (Hiragino on macOS, Yu Gothic or Meiryo on Windows), then Noto Sans CJK JP, which the Linux packages recommend. Code keeps the monospace face. */
+:lang(ja):not(code, pre, kbd) { font-family: var(--dn-font-sans-ja); }
 :focus { outline: none; }
 :focus-visible {
   outline: 2px solid var(--dn-color-focus);

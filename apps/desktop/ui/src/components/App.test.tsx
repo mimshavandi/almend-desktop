@@ -233,7 +233,7 @@ function fakeApi() {
       card_url: "https://huggingface.co/org/tiny",
       notes: "",
       state: { state: "not_downloaded" },
-      fit: { status: "caution", estimated: true, reason: "Fits, with little memory left for other apps.", suggested_quant: null },
+      fit: { status: "caution", estimated: true, reason: "Fits, with little memory left for other apps.", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false },
       traits: null,
       remove_blocked: null,
     },
@@ -305,9 +305,11 @@ function fakeApi() {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
-    knowledgeStatus: async () => ({ offer: "ask", model: null, embedding: null }),
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
+    knowledgeStatus: async () => ({ setup: false, model: null, embedding: null }),
     titlebarDoubleClick: async () => null,
-    knowledgeOffer: async () => null,
+    knowledgeDownload: async () => null,
+    knowledgeSkipSetup: async () => null,
     blockCheck: async () => ({ component: null, problems: [] }),
     listBlockSends: async () => [],
     sendBlockAction: async () => { throw new Error("not used"); },
@@ -375,6 +377,13 @@ function fakeApi() {
       reports.push([kind, messageId ?? null]);
       return null;
     },
+    performanceMachine: async () => ({ chip: "", cores_logical: 8, cores_physical: 8, memory_bytes: 16 * 2 ** 30, unified_memory: false, system: "", disk_free_bytes: null }),
+    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
+    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
+    performanceStop: async () => null,
+    performanceLoadedModels: async () => [],
+    performanceGpus: async () => [],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,
@@ -499,6 +508,9 @@ function fakeApi() {
       throw { code: "invalid", message: "not in this test" };
     },
     keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemorySource: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
     dismissMemory: async () => {
@@ -705,6 +717,12 @@ function fakeApi() {
       const sk = chatSkills.get(cid);
       return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
+    sendRepairMessage: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
+    saveArtifactRepair: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
@@ -733,6 +751,7 @@ function fakeApi() {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tourState,
     setTour: async (t) => {
       tourState = t;
@@ -760,7 +779,7 @@ function fakeApi() {
     planStartTrial: async () => { throw new Error("not in this test"); },
     planBuy: async () => { throw new Error("not in this test"); },
     planCheckPayment: async () => false,
-    planCancelPayment: async () => null,
+    planCancelPayment: async () => false,
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },
@@ -775,6 +794,8 @@ function fakeApi() {
     checkRemoteServer: async () => ({ state: "connected", models: 0 }) as const,
     modelContext: async () => ({ tokens: 200000, source: "published" }) as const,
     setNativeWebSearch: async () => null,
+    setModelsOn: async () => null,
+    modelUses: async () => ({}),
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
@@ -807,6 +828,12 @@ function fakeApi() {
     },
     removeLocalModel: async () => null,
     undoRemoveLocalModel: async () => null,
+    localModelUse: async () => ({ loaded: false, tasks: [] }),
+    stopUsingLocalModel: async () => "k",
+    listHiddenLocalModels: async () => [],
+    useLocalModelAgain: async () => null,
+    previewCacheRemoval: async () => ({ token: "t", files: ["m.gguf"], folder: "/cache/models--o--n", freed: 1, shared_kept: 0 }),
+    deleteCacheLocalModel: async () => ({ freed: 1, removed: 1 }),
     cancelDownload: async () => null,
     checkModelTools: async () => ({ kind: "chat", tool_support: "supported", source: "checked", label: "Chat · Tools" }),
     ...noAddons,
@@ -854,6 +881,7 @@ function fakeApi() {
     },
     deleteArtifact: async () => null,
     restoreArtifact: async () => null,
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async () => ({ status: "cancelled", made_safe: false }),
     getArtifact: async (_cid, aid) => {
       const a = artifacts.find((x) => x.id === aid);
@@ -959,7 +987,7 @@ describe("App", () => {
     act(() => {
       emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
       emit({ type: "text_delta", message_id: assistantId, offset: 0, text: "Made it." });
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const card = await screen.findByTestId("artifact-card");
     expect(card.textContent).toContain("Fake artifact");
@@ -1179,7 +1207,7 @@ describe("App", () => {
     });
     expect((await screen.findByText("there")).tagName).toBe("STRONG");
     act(() => {
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
@@ -1201,7 +1229,7 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
     act(() => {
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
@@ -1213,7 +1241,7 @@ describe("App", () => {
 
   it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
     const { api, emit, msgs } = fakeApi();
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
     render(<App api={api} />);
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
     const box = screen.getByLabelText("Message");
@@ -1416,7 +1444,7 @@ describe("App", () => {
     await screen.findByRole("button", { name: "Stop answer" });
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const answer = await screen.findByTestId("message-assistant");
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
@@ -1456,7 +1484,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "an answer" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     // Wait until the chat has settled (the list reloads after the answer ends).
     await waitFor(() => expect(screen.getByRole("button", { name: "private question" })).toBeTruthy());
@@ -1485,6 +1513,7 @@ describe("App", () => {
         card_url: "https://huggingface.co/org/Tiny-GGUF",
         selected: "Tiny-Q8_0",
         fit_unknown: false,
+        params_b: null,
         traits: null,
         variants: [
           { name: "Tiny-Q4_K_M", quant: "Q4_K_M", total_size: 1e9, parts: 1, verifiable: true, fit: null, downloaded: null, progress: null },
@@ -1588,7 +1617,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Where?" })).toBeTruthy());
     const before = window.location.href;
@@ -2137,7 +2166,7 @@ describe("App", () => {
     });
   });
 
-  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
   it("shows the turn at once and says Loading <model>, then Thinking; the message box's stop works at each stage", async () => {
     const { api, emit } = fakeApi();
@@ -2399,7 +2428,7 @@ describe("App", () => {
   });
 
   describe("Retry keeps the answer before it, and Retry with another model", () => {
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
     /** Opens the arrow's menu the way a keyboard does. */
     async function openRetryMenu() {
@@ -2872,34 +2901,6 @@ describe("App", () => {
     expect(deletes).toBe(1);
   });
 
-  it("the Project search slot is a picker like Chat; while empty it says search uses keywords", async () => {
-    const { api } = fakeApi();
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "embed", label: "Project search", description: "Finds passages by meaning.", capability: "embedding" as const };
-      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, slots: [...c.slots, slot], models: [...c.models, v2] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    const picker = await screen.findByRole("combobox", { name: "Project search" });
-    expect(picker.textContent).toContain("Not set");
-    expect(screen.getByText("No model chosen: project files are searched by keywords.")).toBeTruthy();
-    // No separate offer or card: the model is downloaded and chosen like any other.
-    expect(screen.queryByText(/Recommended:/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Project search" })).toBeNull();
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Nomic Embed Text v2 MoE · Q5_K_M" }));
-    await waitFor(() => expect(screen.queryByText("No model chosen: project files are searched by keywords.")).toBeNull());
-    expect((await api.getSettings()).slots["embed"]).toBe("local:nomic-embed-text-v2-moe-q5_k_m");
-    // One line in the select; the full name is its tooltip and stays in the text.
-    const chosen = screen.getByRole("combobox", { name: "Project search" });
-    expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
-    expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
-  });
-
   it("Settings › Models sets the thinking level for new chats from the levels of the New chats model (#1548)", async () => {
     const { api } = fakeApi();
     const list = api.listModels;
@@ -2931,42 +2932,11 @@ describe("App", () => {
     const { api } = fakeApi();
     render(<App api={api} />);
     await openSettings("Models");
-    await screen.findByText("Model for each task");
+    await screen.findByRole("tab", { name: "On this device" });
     expect(screen.queryByRole("combobox", { name: "Thinking level for new chats" })).toBeNull();
-  });
-
-  it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {
-    const { api } = fakeApi();
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, slot] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    const picker = await screen.findByRole("combobox", { name: "Background" });
-    expect(picker.textContent).toContain("Not set");
-    expect(screen.getByText("No model chosen: background jobs that need one wait and say why.")).toBeTruthy();
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /dev-fake|Dev/i }));
-    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBeTruthy());
-    expect(screen.queryByText("No model chosen: background jobs that need one wait and say why.")).toBeNull();
-  });
-
-  it("a Background model that is gone shows a warning in its row", async () => {
-    const { api } = fakeApi();
-    await api.updateSettings({ slots: { chat: "local:dev-fake", fast: "local:deleted-model" }, telemetry_enabled: false, ai_notice_seen: true });
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, slot] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    expect(await screen.findByText(/deleted-model isn.t available any more\. Choose another; background jobs wait until then\./)).toBeTruthy();
+    // The pickers for tasks are gone from Settings: each task's model is chosen in a chat's model menu.
+    expect(screen.queryByText("Model for each task")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
   });
 
   it("recommended catalogue models carry a Recommended chip, from the catalogue's flag", async () => {
@@ -2994,68 +2964,11 @@ describe("App", () => {
     expect(screen.getByLabelText("Message").getAttribute("placeholder")).toBe("Choose a model for Chat to start chatting");
     const buttons = screen.getAllByRole("button", { name: "Choose a model" });
     expect(buttons).toHaveLength(2);
+    // The choice is made in the chat's own model menu, not in Settings.
     fireEvent.click(buttons[0]!);
-    const chat = await screen.findByRole("combobox", { name: "Chat" });
-    expect(chat.textContent).toContain("Not set");
+    expect(await screen.findByRole("menu", { name: "Model for this chat" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
     expect(document.body.textContent).not.toContain("automatically");
-  });
-
-  it("'Set as default' sets the task's model, confirms it, and the row says it's the default", async () => {
-    const f = fakeApi();
-    const { api } = f;
-    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
-    f.localRows[0]!.state = { state: "ready" };
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    // One task suits it here (the fake has one chat slot): a button that names the task.
-    const use = await screen.findByRole("button", { name: "Use for new chats (Tiny Model)" });
-    expect(use.textContent).toBe("Use for new chats");
-    fireEvent.click(use);
-    expect(await screen.findByText("New chats will use Tiny Model")).toBeTruthy();
-    expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
-    expect(await screen.findByText("Default for new chats")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Use for new chats (Tiny Model)" })).toBeNull();
-    // A provider's models, once its key is saved, have it too.
-    fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    // Its models open in a dialog from the row's Models icon.
-    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" }));
-    await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
-  });
-
-  it("a provider's model, with Chat and Background both open, has one Default for… menu", async () => {
-    const f = fakeApi();
-    const { api } = f;
-    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
-    const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
-    expect(trigger.textContent).toBe("Default for…");
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: "Enter" });
-    const items = await screen.findAllByRole("menuitem");
-    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
-    fireEvent.click(items[1]!);
-    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBe("byok:openai:gpt-5"));
-    // Chat is still open: the row now has a button that names it.
-    expect(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" })).toBeTruthy();
-    expect(screen.getByText("Default for Background")).toBeTruthy();
   });
 
   // Provider rows (#1138): one row per model, the warning once per provider, the menu named for what it does.
@@ -3078,8 +2991,6 @@ describe("App", () => {
       const c = await list();
       return {
         ...c,
-        // Chat and Background both open, so each usable model has the menu.
-        slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
         models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
         providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const, models_error: null, models_listing: false }],
       };
@@ -3095,17 +3006,17 @@ describe("App", () => {
     expect(screen.getAllByText(new RegExp(`^${note}`.replace(/\./g, "\\.")))).toHaveLength(1);
     expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
     expect(screen.getByText("Models that search the web.")).toBeTruthy();
-    // Each usable model has its own switch and a Default for… menu, and the label is in its row.
+    // Each usable model has its own switch, and the label is in its row.
     const a = within(rows[0]!);
     const sw = await a.findByRole("switch", { name: "Search the web with Claude A" });
-    expect(a.getByRole("button", { name: "Default for… (Claude A)" })).toBeTruthy();
     expect(await within(rows[1]!).findByRole("switch", { name: "Search the web with Claude B" })).toBeTruthy();
     // The switch is in the model's row, not inside its name column.
     expect(sw.closest(".model-row-name")).toBeNull();
     expect(sw.closest("[data-testid=provider-model]")).toBe(rows[0]);
-    // A model that isn't usable has no switch and no menu.
+    // A model that isn't usable has no switch.
     expect(within(rows[2]!).queryByRole("switch")).toBeNull();
-    expect(within(rows[2]!).queryByRole("button", { name: /^Default for/ })).toBeNull();
+    // The rows have no "default" control: the task of a model is chosen in a chat's model menu.
+    expect(within(rows[0]!).queryByRole("button", { name: /default|Use for/i })).toBeNull();
     // No reminder while off; one line once on, tied to the switch.
     expect(screen.queryByText(/unchecked/)).toBeNull();
     fireEvent.click(sw);
@@ -3119,8 +3030,7 @@ describe("App", () => {
     const { api } = fakeApi();
     render(<App api={api} />);
     await openSettings("Models");
-    expect(await screen.findByText("Model for each task")).toBeTruthy();
-    expect(screen.getByLabelText("Chat")).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "On this device" })).toBeTruthy();
     // On this device is the first tab; the models folder is shown there.
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("Downloaded models are stored in /tmp/models")).toBeTruthy();
@@ -3380,15 +3290,15 @@ describe("App", () => {
       expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
     });
 
-    it("an id the earlier version saved for the Chat slot and this one doesn't list blocks nothing, and Settings says so", async () => {
+    it("an id the earlier version saved for the Chat slot and this one doesn't list blocks nothing, and Settings has no picker to show it in", async () => {
       const OLD = "local:hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M";
       await open([row("local:qwen3-30b-a3b-q4_k_m", "Qwen3 30B A3B", true), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], OLD, CLOUD);
       await waitFor(() => expect(composer().disabled).toBe(false));
       expect(screen.queryByText(/No model connected/)).toBeNull();
       await openSettings("Models");
-      const slot = await screen.findByRole("combobox", { name: "Chat" });
-      expect(slot.textContent).toContain("Model not found");
-      expect(slot.textContent).not.toContain("Not set");
+      // "Model not found" is said in a chat's own model menu, for that chat's model (ModelTasks, #1667).
+      await screen.findByRole("tab", { name: "On this device" });
+      expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
     });
 
     it("local model only: no notice, and the composer is on", async () => {
@@ -4450,7 +4360,7 @@ describe("Projects", () => {
     projects.push(proj("p1", "Thesis"));
     convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    const inProject = await within(screen.getByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ });
+    const inProject = await within(await screen.findByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ });
     expect(inProject.textContent).toBe("In project· Thesis");
     expect(screen.getByRole("button", { name: "Loose" }).textContent).toBe("Loose");
   });
@@ -4482,7 +4392,7 @@ describe("Projects", () => {
     projects.push(proj("p1", "Thesis"));
     convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    expect(await within(screen.getByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ })).toBeTruthy();
+    expect(await within(await screen.findByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ })).toBeTruthy();
     await openProject("Thesis");
     await openProjectSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
@@ -5458,7 +5368,7 @@ describe("No silent fallbacks (#141)", () => {
     api.listMessages = async () => fail();
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
@@ -5492,10 +5402,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "Plan", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Activity", "Performance", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -5504,6 +5414,27 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+  });
+
+  it("leaves out Devices and Plan in a build without the paid features", async () => {
+    const { api } = fakeApi();
+    api.buildFeatures = async () => ({ paid: false });
+    render(<App api={api} />);
+    await openSettings("General");
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await waitFor(() =>
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "General",
+        "Models",
+        "Voice",
+        "Tools",
+        "Activity",
+        "Performance",
+        "Skills",
+        "Memory",
+        "About",
+      ]),
+    );
   });
 
   it("shows Add-ons only in a build with add-ons", async () => {
@@ -5532,6 +5463,8 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Voice",
         "Tools",
+        "Activity",
+        "Performance",
         "Skills",
         "Memory",
         "Devices",
@@ -5758,5 +5691,136 @@ describe("KeychainNotice (#200)", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
     expect(checkKeys).toHaveBeenCalledTimes(1);
     expect(onCatalog).toHaveBeenCalledWith(answered);
+  });
+});
+
+describe("Search opens a message (#1718)", () => {
+  const chord = (key: string) => fireEvent.keyDown(window, { key, metaKey: true, ctrlKey: true });
+  const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+    id,
+    conversation_id: "c1",
+    role,
+    content: [{ type: "text", text }],
+    tool_calls: [],
+    tool_call_id: null,
+    model: null,
+    status: "complete",
+    finish_reason: null,
+    error: null,
+    created_at: 0,
+    updated_at: 0,
+  });
+  const hit = (message_id: string) => ({
+    conversation_id: "c1",
+    message_id,
+    chat_title: "Garden plan",
+    project: null,
+    from_person: true,
+    snippet: "Which tomato varieties?",
+    at: 0,
+  });
+
+  async function openFromSearch(messageId: string) {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "Cherry tomato.")]);
+    api.searchMessages = async () => ({ messages: [hit(messageId)], files: [], meanings: false });
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    chord("k");
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+  }
+  const marked = () => [...document.querySelectorAll('[data-found="true"]')].map((e) => e.getAttribute("data-message-id"));
+
+  it("opens the chat with that message highlighted and a pill; Esc clears both", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("Found by search: tomato");
+    expect(screen.getByText("Showing the message found by search")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("opens from a memory's Why at its message, marked more quietly, with its own pill (ADR-0046)", async () => {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
+    const memory = {
+      id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, source_check: "found" as const, created_by: "model:m@memory-extract-v3",
+      valid_from: 0, updated_at: 0,
+      source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
+    };
+    api.getMemory = async () => ({ enabled: true, remember_automatically: false, from_paid_models: false, scopes: [{ scope: "account", label: "Everywhere" }] });
+    api.listMemories = async () => ({ items: [memory], total: 1 });
+    api.listPendingMemories = async () => [];
+    api.listWaitingMap = async () => ({ links: [], merges: [] });
+    api.listMemoryEntities = async () => [];
+    api.memoryWhy = async () => ({ memory, sources: [memory.source], versions: [] });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Why Almend remembers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open in chat/ }));
+    await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
+    expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+    // Settings has gone, so focus is on the message (#1789).
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[data-found="memory"]')).toBeNull());
+    // Clearing the highlight leaves focus where it was, not on the page.
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("keys that belong to an open menu or dialog don't clear it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(marked()).toEqual(["m2"]);
+    } finally {
+      menu.remove();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("the pill's × clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("scrolling in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.wheel(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("a click in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.pointerDown(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("says so, and opens the chat as usual, when the message is no longer in it", async () => {
+    await openFromSearch("gone");
+    expect(await screen.findByText("That message is no longer in the chat")).toBeTruthy();
+    expect(marked()).toEqual([]);
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+    expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Garden plan");
   });
 });

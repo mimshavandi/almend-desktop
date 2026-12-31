@@ -1,5 +1,5 @@
 // Remove with Undo and Cancel download on the On this device rows (#176).
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { DownloadState, LocalModelEvent, LocalModelRow } from "../ipc/types";
@@ -27,7 +27,7 @@ function row(state: DownloadState, over: Partial<LocalModelRow> = {}): LocalMode
     card_url: "https://huggingface.co/Qwen/Qwen3-8B-GGUF",
     notes: "",
     state,
-    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null },
+    fit: { status: "ready", estimated: false, reason: "Fits.", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false },
     traits: null,
     remove_blocked: null,
     ...over,
@@ -45,6 +45,7 @@ function fake(initial: LocalModelRow) {
   };
   const api = {
     modelCheckResult: async () => null,
+    listHiddenLocalModels: async () => [],
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), [current]),
     removeLocalModel: async (id: string) => {
@@ -94,7 +95,7 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await screen.findByText("Qwen3 8B removed (5.0 GB)");
     expect(calls).toEqual(["remove qwen3-8b"]);
     expect(changed).toBe(1);
-    // The row says so and offers Undo too; Remove and Set as default are gone meanwhile.
+    // The row says so and offers Undo too; Remove is gone meanwhile.
     expect(await screen.findByText("Removed. The file is deleted in a few seconds.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Remove Qwen3 8B/ })).toBeNull();
     // The toast's Undo (the row's is "Undo removing Qwen3 8B").
@@ -236,6 +237,141 @@ describe("On this device: the download controls are icon buttons on the progress
     expect(screen.queryByTestId("dl-strip")).toBeNull();
   });
 
+  it("the built-in search model is a plain row: what it is for, no Recommended chip, Download only while it is missing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, recommended: false });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByText("Recommended")).toBeNull();
+    // Download on the row (the notice at the top has its own).
+    const inRow = within(screen.getByTestId("local-model-row"));
+    expect(inRow.getByRole("button", { name: "Download" }).textContent).toBe("Download");
+    expect(inRow.queryByRole("button", { name: "Download model" })).toBeNull();
+  });
+
+  it("the built-in search model after the download has no Download or Retry", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Download|Retry)/ })).toBeNull();
+  });
+
+  it("the search model is named by its job, with the model's name second", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Search model")).toBeTruthy();
+    expect(screen.getByText("Nomic Embed Text v2 MoE · 371 MB")).toBeTruthy();
+  });
+
+  it("removing the search model asks first, lists what stops working and how to get it back", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Search model (371 MB)" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("Project files are no longer searched");
+    expect(dialog.textContent).toContain("only the words you type");
+    expect(dialog.textContent).toContain("Add-ons that embed text stop working");
+    expect(dialog.textContent).toContain("doesn't download it again by itself");
+    expect(dialog.textContent).toContain("use Download on the Search model");
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls).toEqual([]);
+  });
+
+  it("confirming removes the search model", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Search model (371 MB)" }));
+    await screen.findByRole("alertdialog");
+    await waitFor(() => expect((screen.getByRole("button", { name: "Remove search model" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Remove search model" }));
+    await waitFor(() => expect(calls).toEqual(["remove qwen3-8b"]));
+  });
+
+  it("a missing search model is shown at the top with Download and what it is for", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("search project files and chats by meaning");
+    fireEvent.click(within(top).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("a failed download shows the reason and a retry, and the retry downloads again", async () => {
+    const r = row(
+      { state: "failed", message: "The download didn't match its checksum.", done: 10, total: 370_828_256 },
+      { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 },
+    );
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("couldn't be downloaded");
+    expect(top.textContent).toContain("The download didn't match its checksum.");
+    expect(within(top).queryByRole("button", { name: "Download" })).toBeNull();
+    fireEvent.click(within(top).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("the notice says existing search data stays and nothing is rebuilt", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("keep their search data");
+    expect(top.textContent).toContain("nothing is rebuilt");
+  });
+
+  it("a second Download click while the first is starting does nothing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api, calls } = fake(r);
+    let release: () => void = () => {};
+    (api as unknown as { downloadModel: (id: string) => Promise<null> }).downloadModel = (id) => {
+      calls.push(`download ${id}`);
+      return new Promise((res) => (release = () => res(null)));
+    };
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    const btn = within(top).getByRole("button", { name: "Download" });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(calls).toEqual(["download qwen3-8b"]);
+    await act(async () => release());
+  });
+
+  it("the notice is hidden while the model is being removed, and gone once it is back", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api, send } = fake(r);
+    ui(api, r);
+    await screen.findByTestId("search-model-missing");
+    send({ ...r, removing: true });
+    await waitFor(() => expect(screen.queryByTestId("search-model-missing")).toBeNull());
+    send({ ...r, removing: false });
+    await screen.findByTestId("search-model-missing");
+    send({ ...r, state: { state: "ready" } });
+    await waitFor(() => expect(screen.queryByTestId("search-model-missing")).toBeNull());
+  });
+
+  it("the Remove button on the search model row is named Search model too", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByRole("button", { name: "Remove Search model (371 MB)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Nomic Embed Text v2 MoE/ })).toBeNull();
+  });
+
+  it("no notice about the search model while it is there", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    await screen.findByText("Search model");
+    expect(screen.queryByTestId("search-model-missing")).toBeNull();
+  });
+
   it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
     const r = row({ state: "not_downloaded" });
     const { api } = fake(r);
@@ -351,7 +487,7 @@ describe("On this device: Almend's list of blocked models (#1248)", () => {
 
 describe("On this device: best fit first (#1049)", () => {
   const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
-    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
+    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false }, ...over });
   const ids = (rows: LocalModelRow[]) => bestFitFirst(rows).map((r) => r.id);
 
   it("puts the small model after the larger ones that fit, and what won't fit last", () => {
@@ -383,7 +519,7 @@ describe("On this device: best fit first (#1049)", () => {
   });
 
   it("ranks an estimated fit like a measured one", () => {
-    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null } });
+    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false } });
     expect(ids([m("measured-small", 1_000, "ready"), est("estimated-big", 9_000)])).toEqual(["estimated-big", "measured-small"]);
   });
 
@@ -399,7 +535,7 @@ describe("On this device: best fit first (#1049)", () => {
 
 describe("On this device: the fit sentence (#1049)", () => {
   const sentence = "Fits this computer with room to spare.";
-  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null });
+  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false });
 
   it("shows a Fits badge and keeps the sentence for screen readers only", async () => {
     const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("ready", sentence) });
@@ -416,5 +552,56 @@ describe("On this device: the fit sentence (#1049)", () => {
     ui(api, r);
     expect(await screen.findByText("Tight fit")).toBeTruthy();
     expect(screen.getByText(reason).className).toBe("dn-help");
+  });
+});
+
+describe("On this device: how a file differs from the other copies of its model (#1726)", () => {
+  const copy = (id: string, quant: string, size: number) =>
+    row({ state: "ready" }, { id, name: "Qwen3 30B A3B", quant, size, params_b: 30.5, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 21e9, n_ctx: 4096, split: false } });
+
+  it("says Best quality for the larger copy and what the smaller one saves, with the details behind an ⓘ button", async () => {
+    const rows = [copy("q4", "Q4_K_M", 18.6e9), copy("iq4", "IQ4_XS", 16.5e9), row({ state: "ready" }, { id: "solo", name: "Gemma 3 4B", quant: "Q4_K_M", size: 3e9, params_b: 4 })];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("Best quality · 18.6 GB")).toBeTruthy();
+    expect(screen.getByText("Smaller · uses about 2 GB less memory · 16.5 GB")).toBeTruthy();
+    // A model with one copy has nothing to compare: its size only.
+    expect(screen.getByText("3.0 GB")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Best quality" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About this file: Gemma 3 4B" })).toBeTruthy();
+    // The format is in the details, not in the name.
+    fireEvent.click(screen.getByRole("button", { name: "About this file: Qwen3 30B A3B, Smaller" }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("GGUF · IQ4_XS (4-bit, extra small)");
+  });
+  it("compares only the copies that are on this computer: a model still to download or being removed is not one of them", async () => {
+    const rows = [
+      copy("q4", "Q4_K_M", 18.6e9),
+      copy("iq4", "IQ4_XS", 16.5e9),
+      { ...copy("q8", "Q8_0", 32e9), state: { state: "not_downloaded" } as DownloadState },
+    ];
+    const { api } = fake(rows[0]!);
+    (api as unknown as { watchLocalModels: () => Promise<LocalModelRow[]> }).watchLocalModels = async () => rows;
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <LocalModelsCard api={api} initial={rows} onReady={() => {}} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("Best quality · 18.6 GB");
+    const buttons = screen.getAllByRole("button", { name: /^About this file: Qwen3 30B A3B/ });
+    // The Q8_0 (not downloaded) is not compared: no label, and nothing claims it is about the same size as a copy here.
+    const q8 = buttons.find((b) => b.getAttribute("aria-label") === "About this file: Qwen3 30B A3B")!;
+    fireEvent.click(q8);
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of this model here");
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain("copy of the same model");
   });
 });

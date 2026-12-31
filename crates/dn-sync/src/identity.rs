@@ -235,7 +235,7 @@ impl DeviceKeys {
     }
 
     /// The X25519 private key's bytes, for opening HPKE-wrapped group keys. Zeroized on drop.
-    pub(crate) fn agreement_secret(&self) -> Result<Zeroizing<[u8; 32]>> {
+    pub fn agreement_secret(&self) -> Result<Zeroizing<[u8; 32]>> {
         let bin: Curve25519SeedBin<'static> = self
             .agreement
             .as_be_bytes()
@@ -305,7 +305,7 @@ impl DeviceKeys {
     /// Two first calls in this process can't both create: the check and the save run under
     /// one lock. (The OS keychain has no create-if-absent, so this holds within one process,
     /// which is the only one that opens this store.)
-    pub(crate) fn load_or_create_at(store: &dyn SecretStore, id: &SecretId) -> Result<Self> {
+    pub fn load_or_create_at(store: &dyn SecretStore, id: &SecretId) -> Result<Self> {
         static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _held = CREATING
             .lock()

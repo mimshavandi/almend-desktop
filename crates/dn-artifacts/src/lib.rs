@@ -11,12 +11,15 @@ pub mod context;
 pub mod design;
 pub mod doc;
 pub mod error;
+pub mod file_out;
 pub mod files;
 pub mod guidance;
 mod matching;
 pub mod model_use;
 pub mod protocol;
+pub mod save_name;
 pub mod sites;
+pub mod slides;
 pub mod storage;
 pub mod store;
 

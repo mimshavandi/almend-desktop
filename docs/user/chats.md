@@ -47,6 +47,7 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 
 - **New chat:** select **New chat** in the sidebar or press ⌘N (Ctrl+N).
 - **Open a chat:** select it in the sidebar, or select **Search** (⌘K, Ctrl+K) and type part of its name.
+- **Find something that was said:** **Search** also looks in the text of your chats and your projects' files, on your computer. Choose a message and its chat opens scrolled to it, highlighted, with a **Found by search** note; click, scroll or press Esc to clear it. Incognito chats, deleted chats and tool results are never searched, and it works whether or not memory is on. If the search model is installed (see [Better search](projects.md#better-search)) it also finds close meanings.
 - **Chats in a project** get the project's instructions. See [Projects](projects.md).
 - **The top bar** shows the open chat's project (if it's in one), then its name. Select the project to open its home page.
 - **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:

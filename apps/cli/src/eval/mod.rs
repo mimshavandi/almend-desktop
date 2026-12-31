@@ -39,6 +39,7 @@ mod references;
 mod roles;
 mod roles_run;
 mod speed;
+mod stream_log;
 mod tools;
 
 use crate::LoadArgs;
@@ -145,6 +146,10 @@ pub struct ModelArgs {
     /// Environment variable holding the API key (for `--endpoint` or `--provider`).
     #[arg(long)]
     api_key_env: Option<String>,
+    /// Presence penalty for a model loaded in-process (-2 to 2), instead of the catalogue's
+    /// (#1956). Applies to every request, thinking or not.
+    #[arg(long, allow_negative_numbers = true)]
+    presence_penalty: Option<f32>,
     #[command(flatten)]
     load: LoadArgs,
 }
@@ -259,6 +264,9 @@ impl ModelArgs {
         if self.api_key_env.is_some() && self.endpoint.is_none() && self.provider.is_none() {
             return Err("--api-key-env needs --endpoint or --provider".into());
         }
+        if self.presence_penalty.is_some() && !self.is_local() {
+            return Err("--presence-penalty needs a model loaded in-process".into());
+        }
         if let Some(p) = self.provider {
             let var = self
                 .api_key_env
@@ -311,6 +319,9 @@ impl ModelArgs {
         // The catalogue's sampling for this file, as the app loads it (#1364): used by a
         // request that sets no temperature.
         opts.sampling = catalog_sampling(&path);
+        if let Some(p) = self.presence_penalty {
+            opts.sampling = Some(with_presence_penalty(opts.sampling, p)?);
+        }
         checked.confirm_load(&mut opts)?;
         let t0 = Instant::now();
         let chat = LoadedModel::load(
@@ -338,6 +349,33 @@ impl ModelArgs {
     }
 }
 
+/// `sampling` with the presence penalty `p` on its every set (the general settings when the
+/// model has none), for `--presence-penalty`.
+fn with_presence_penalty(
+    sampling: Option<dn_inference::ModelSampling>,
+    p: f32,
+) -> Result<dn_inference::ModelSampling, String> {
+    if !dn_inference::PRESENCE_PENALTY_RANGE.contains(&p) {
+        return Err(format!(
+            "--presence-penalty {p} is outside {} to {}",
+            dn_inference::PRESENCE_PENALTY_RANGE.start(),
+            dn_inference::PRESENCE_PENALTY_RANGE.end()
+        ));
+    }
+    let m = sampling.unwrap_or(dn_inference::ModelSampling {
+        default: dn_inference::Sampling::GENERAL,
+        thinking: None,
+    });
+    let with = |s: dn_inference::Sampling| dn_inference::Sampling {
+        presence_penalty: Some(p),
+        ..s
+    };
+    Ok(dn_inference::ModelSampling {
+        default: with(m.default),
+        thinking: m.thinking.map(with),
+    })
+}
+
 /// The catalogue's sampling for the file at `path`, matched by file name.
 fn catalog_sampling(path: &Path) -> Option<dn_inference::ModelSampling> {
     let file = path.file_name()?.to_str()?;
@@ -351,6 +389,7 @@ fn catalog_sampling(path: &Path) -> Option<dn_inference::ModelSampling> {
         top_p: s.top_p,
         top_k: s.top_k,
         min_p: s.min_p,
+        presence_penalty: s.presence_penalty,
     };
     Some(dn_inference::ModelSampling {
         default: one(m.default),
@@ -365,6 +404,9 @@ pub struct Turn {
     pub result: RunResult,
     /// The run's error, when it failed (the suite goes on with the next case).
     pub error: Option<String>,
+    /// How many times the model was asked to write a tool call again (see
+    /// `StreamEvent::ToolCallRefused`), counted whether or not the run ended well.
+    pub call_retries: u32,
 }
 
 /// Loop settings for eval runs: deterministic, no thinking, one model call (no tools yet).
@@ -402,7 +444,11 @@ pub async fn turn_with_messages(
     history: Vec<ChatMessage>,
 ) -> (Turn, Vec<ChatMessage>) {
     let mut meter = RunMeter::start(dn_core::Id::new(), cfg.caller.clone(), cfg.model.clone());
+    let mut call_retries = 0u32;
     let r = run_loop(model, tools, cfg, history, &CancelToken::new(), &mut |e| {
+        if let dn_agent::AgentEvent::ToolCallRefused { retrying: true, .. } = &e {
+            call_retries += 1;
+        }
         dn_agent::observe_event(&mut meter, &e)
     })
     .await;
@@ -412,6 +458,7 @@ pub async fn turn_with_messages(
                 text: o.final_text,
                 result: o.result,
                 error: None,
+                call_retries,
             },
             o.messages,
         ),
@@ -420,6 +467,7 @@ pub async fn turn_with_messages(
                 text: String::new(),
                 result: meter.finish(StopReason::Failed),
                 error: Some(e.to_string()),
+                call_retries,
             },
             Vec::new(),
         ),
@@ -495,6 +543,26 @@ pub fn in_git_work_tree(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presence_penalty_flag_goes_on_every_set_and_is_range_checked() {
+        let m = dn_inference::ModelSampling {
+            default: dn_inference::Sampling::GENERAL,
+            thinking: Some(dn_inference::Sampling {
+                temperature: 0.6,
+                ..dn_inference::Sampling::GENERAL
+            }),
+        };
+        let out = with_presence_penalty(Some(m), 0.5).unwrap();
+        assert_eq!(out.default.presence_penalty, Some(0.5));
+        assert_eq!(out.thinking.unwrap().presence_penalty, Some(0.5));
+        assert_eq!(out.thinking.unwrap().temperature, 0.6, "the rest stays");
+        let none = with_presence_penalty(None, 1.0).unwrap();
+        assert_eq!(none.default.presence_penalty, Some(1.0));
+        assert_eq!(none.thinking, None);
+        assert!(with_presence_penalty(None, 2.5).is_err());
+        assert!(with_presence_penalty(None, f32::NAN).is_err());
+    }
 
     #[test]
     fn percentiles_by_nearest_rank() {

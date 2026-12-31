@@ -46,14 +46,14 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
+import { configureFiles } from "./FileCard";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
-import { ChatView, type ArtifactCardInfo } from "./ChatView";
+import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
@@ -65,6 +65,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { usePlanReminder } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -75,6 +76,7 @@ import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { StartActions } from "./StartGate";
+import { noteAnswerSpeed } from "../state/speed";
 
 type View =
   | { kind: "chat" }
@@ -95,7 +97,7 @@ type View =
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
-const MODEL_GONE = ["model_unavailable", "model_source_required"];
+const MODEL_GONE = ["model_unavailable", "model_turned_off", "model_source_required"];
 
 /** Reasoning held back for a frame is shown after this long at the latest. */
 const REASONING_WAIT_MS = 100;
@@ -111,6 +113,7 @@ export function App({
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   configureBlocks(api.blockCheck);
+  configureFiles(api.downloadFile);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -334,6 +337,12 @@ function Shell({
   const [artifactProblems, setArtifactProblems] = useState<Record<Id, string>>({});
   const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // Search opened a chat at a message (#1718): the chat shows it highlighted until dismissed.
+  const [foundMessage, setFoundMessage] = useState<Found | null>(null);
+  // Leaving the chat view ends it: coming back shows the chat as it is.
+  useEffect(() => {
+    if (view.kind !== "chat") setFoundMessage(null);
+  }, [view.kind]);
   // The artifact tabs that are open, per chat, in the order they were opened (this session only).
   const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
   const tabsByChatRef = useRef(tabsByChat);
@@ -369,6 +378,7 @@ function Shell({
     if (approvals.length > 0) approvalWas.current = true;
     else if (approvalWas.current) setApprovalSeen(true);
   }, [approvals.length]);
+  const paidFeatures = useHasPaidFeatures(api);
   const tourFacts: Facts = {
     ...downloadFacts(catalog),
     hasModel: hasChatModel(catalog),
@@ -378,6 +388,7 @@ function Shell({
     artifactOpened,
     approvalSeen,
     hasDictation: true,
+    hasNode: paidFeatures,
   };
   const showForTour = (id: ItemId) => {
     switch (id) {
@@ -720,6 +731,8 @@ function Shell({
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
+      // Opening a chat any way but from a found message shows it as it is.
+      setFoundMessage(null);
       void refreshUnknowns(id);
       openIdRef.current = id;
       setOpenArtifact(null);
@@ -915,6 +928,7 @@ function Shell({
         return;
       }
       dispatch({ kind: "event", event, at: Date.now() });
+      if (event.type === "done") noteAnswerSpeed(event.usage);
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -1114,6 +1128,58 @@ function Shell({
       catalog,
       devFake,
     ],
+  );
+
+  // The answer of each artifact's repair turn in flight, so the version a repair saves points at it.
+  // Per artifact, so two pages never share one.
+  const repairAnswers = useRef(new Map<Id, Id>());
+  /**
+   * One model turn for the app's repair of lines of a page, in the artifact's own chat (not whichever
+   * chat is open now): the request is built by the app from the stored page, the turn has no tools
+   * and none of the chat. Resolves with the answer's text when it finished, `null` when it did not,
+   * and does not start when the person has left that chat.
+   */
+  const askRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined): Promise<string | null> => {
+      if (openIdRef.current !== conversationId) return null;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      repairAnswers.current.delete(aid);
+      let acc = "";
+      let settle: (v: string | null) => void = () => {};
+      const answer = new Promise<string | null>((r) => (settle = r));
+      const wrapped = (ev: ChatEvent) => {
+        onEvent(ev);
+        if (ev.type === "text_delta") acc += ev.text;
+        else if (ev.type === "done") settle(ev.finish_reason === "stop" && ev.stop !== "length" ? acc : null);
+        else if (ev.type === "error") settle(null);
+      };
+      try {
+        const turn = await api.sendRepairMessage(conversationId, aid, base, from, to, error, last ?? null, wrapped);
+        repairAnswers.current.set(aid, turn.assistant_message.id);
+        dispatch({ kind: "turn_started", conversationId, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return null;
+      }
+      return answer;
+    },
+    [api, onEvent, refreshConversations, noteAnswerSkill],
+  );
+
+  /** The app's repair, saved in the artifact's own chat as a new version if the page is still at `base`; throws when it is not, or when the person has left that chat. */
+  const saveRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
+      if (openIdRef.current !== conversationId) throw new Error("You left the chat, so the repair was dropped.");
+      const d = await api.saveArtifactRepair(conversationId, aid, base, from, to, oldText, newText, repairAnswers.current.get(aid) ?? null);
+      setArtifactDetails((all) => ({ ...all, [d.id]: d }));
+      setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
+    },
+    [api],
   );
 
   /** A click on an inline block: the engine sends the message built from the stored block. */
@@ -1784,18 +1850,23 @@ function Shell({
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
-  const setNewChatsModel = async (ref: string, name: string) => {
+  const setTaskModel = async (slot: "chat" | "fast", ref: string, done: string, failed: string) => {
     try {
       // Start from the stored settings, not this render's copy (another screen may have saved).
       const current = await api.getSettings();
-      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      await api.updateSettings({ ...current, slots: { ...current.slots, [slot]: ref } });
       // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
       setCatalog(await api.listModels());
-      toast({ tone: "success", title: `New chats will use ${name}` });
+      toast({ tone: "success", title: done });
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
+      toast({ tone: "error", title: `${failed} ${errorMessage(e)}` });
     }
   };
+  const setNewChatsModel = (ref: string) =>
+    setTaskModel("chat", ref, "Now used for new chats", "Couldn't change the model for new chats.");
+  // "Use for background jobs" in the chat's model picker (ModelTasks, #1667).
+  const setBackgroundModel = (ref: string) =>
+    setTaskModel("fast", ref, "Now used for background jobs", "Couldn't change the model for background jobs.");
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
   // open when the dialog last rendered).
   pickModelRef.current = pickModel;
@@ -1913,7 +1984,6 @@ function Shell({
               onTogglePin={() => {
                 if (activeConversation !== undefined) void togglePinChat(activeConversation);
               }}
-              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1933,12 +2003,14 @@ function Shell({
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
+                backgroundModel={catalog?.settings.slots["fast"] || null}
                 streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
-                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
+                onSetDefault={(ref) => void setNewChatsModel(ref)}
+                onSetBackground={(ref) => void setBackgroundModel(ref)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
@@ -2006,8 +2078,13 @@ function Shell({
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
+        searchMessages={api.searchMessages}
         // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
         onOpenChat={(id) => void open(id)}
+        onOpenMessage={(chat, message, query) => {
+          void open(chat);
+          setFoundMessage({ chat, message, query });
+        }}
         onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
@@ -2161,6 +2238,12 @@ function Shell({
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
+            found={foundMessage}
+            onFoundClear={() => setFoundMessage(null)}
+            onFoundGone={() => {
+              setFoundMessage(null);
+              toast({ tone: "info", title: "That message is no longer in the chat" });
+            }}
             loading={loadingMessages}
             ready={chatReady}
             catalog={catalog}
@@ -2352,6 +2435,10 @@ function Shell({
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            onOpenMemorySource={(chat, message, quote) => {
+              void open(chat);
+              setFoundMessage({ chat, message, query: quote, from: "memory" });
+            }}
             settingsViews={addonViews.filter((v) => v.placement === "settings")}
             renderAddonView={(v) => (
               <AddonView
@@ -2384,6 +2471,8 @@ function Shell({
           focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          askRepair={askRepair}
+          saveRepair={saveRepair}
           busy={chat.awaiting || chat.streamingId !== null}
           chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}

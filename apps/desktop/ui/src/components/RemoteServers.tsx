@@ -14,7 +14,6 @@ import {
 import { Dialog } from "./Dialog";
 import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Switch, TextField } from "./primitives";
 import { ContextSize } from "./ContextSize";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine, usePresets } from "./FreePlans";
 
@@ -151,7 +150,7 @@ export function RemoteServersCard({
         {servers.length > 0 && addButton}
       </div>
       <p className="dn-help">
-        Ollama, LM Studio, llama.cpp, vLLM or any server with an OpenAI-compatible API. Servers on this computer or your
+        Ollama, LM Studio, llama.cpp, vLLM, Strata or any server with an OpenAI-compatible API. Servers on this computer or your
         local network can use http://; any other server needs https://. Messages in chats that use a server's models are sent
         to that server.
       </p>
@@ -673,9 +672,6 @@ function ModelRow({
           {size}
         </div>
         <CloudBadge model={m} />
-        <span className="row-actions">
-          <SetDefault modelRef={m.model_ref} name={m.id} />
-        </span>
       </div>
     );
   }
@@ -696,9 +692,6 @@ function ModelRow({
       ) : (
         <Badge tone="neutral">No tool calls</Badge>
       )}
-      <span className="row-actions">
-        <SetDefault modelRef={m.model_ref} name={m.id} />
-      </span>
     </div>
   );
 }
@@ -797,7 +790,7 @@ function AddServerForm({
         autoFocus
         data-testid="server-url"
         error={error}
-        help="Ollama: http://localhost:11434 · LM Studio: http://localhost:1234 · /v1 is added if the address has no path."
+        help="Ollama: http://localhost:11434 · LM Studio: http://localhost:1234 · Strata: http://127.0.0.1:8080 · /v1 is added if the address has no path."
         onChange={(e) => {
           setUrl(e.target.value);
           if (error !== null) setError(null);

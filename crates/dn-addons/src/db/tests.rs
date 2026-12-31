@@ -9,7 +9,7 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 fn plugin() -> PluginId {
-    PluginId::new("twin").unwrap()
+    PluginId::new("diary").unwrap()
 }
 
 fn gmail(generation: u32, at: i64) -> Origins {
@@ -64,7 +64,7 @@ impl Fixture {
     }
 
     fn open_with(&self, migrations: &[&str]) -> Result<AddonDb, PluginError> {
-        let key = load_or_create_key(&self.store, &plugin(), "Twin", &self.path)?;
+        let key = load_or_create_key(&self.store, &plugin(), "Diary", &self.path)?;
         AddonDb::open(&self.path, &key, migrations)
     }
 }
@@ -434,7 +434,7 @@ fn a_removal_waits_for_another_connections_write() {
         &gmail(1, 10),
     )
     .unwrap();
-    let key = load_or_create_key(&f.store, &plugin(), "Twin", &f.path).unwrap();
+    let key = load_or_create_key(&f.store, &plugin(), "Diary", &f.path).unwrap();
     let other = AddonDb::open_for_host(&f.path, &key).unwrap();
     other
         .host(|c| c.execute_batch("BEGIN IMMEDIATE; INSERT INTO items (text) VALUES ('x')"))

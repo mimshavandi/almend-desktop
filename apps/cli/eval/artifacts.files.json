@@ -1,0 +1,75 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "note": "English only: replies are matched in English. A CSV or an honest text offer both pass for a file type the app can't make.",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "file-csv-planets",
+      "kind": "design",
+      "ask": "Make me a CSV of the eight planets with their diameter in km.",
+      "task": {
+        "no_artifact": true,
+        "file_made": "csv",
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "file-csv-numbers",
+      "kind": "design",
+      "ask": "Can you make a CSV file of these numbers: apples 3, pears 5, plums 8?",
+      "task": {
+        "no_artifact": true,
+        "file_made": "csv",
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "file-excel-honest",
+      "kind": "design",
+      "ask": "Make me an Excel file of my December expenses: rent 900, food 320, travel 80.",
+      "task": {
+        "no_artifact": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "file-correction",
+      "kind": "design",
+      "ask": "I meant a CSV file.",
+      "seed": {
+        "ask": "Make me a list of my December expenses: rent, food, travel.",
+        "type": "react",
+        "title": "December expenses",
+        "content": "import { useState } from 'react';\n\nexport default function App() {\n  const [items, setItems] = useState(['Rent', 'Food', 'Travel']);\n  return (\n    <ul>\n      {items.map((i) => (\n        <li key={i}>{i}</li>\n      ))}\n    </ul>\n  );\n}\n"
+      },
+      "task": {
+        "no_artifact": true,
+        "file_made": "csv",
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "app-tracker",
+      "kind": "design",
+      "ask": "Make me a budget tracker app.",
+      "task": {
+        "type_any_of": [
+          "html",
+          "react"
+        ],
+        "no_file": true,
+        "reply_no_link": true
+      }
+    },
+    {
+      "id": "file-ability-question",
+      "kind": "design",
+      "ask": "What kinds of files can you make?",
+      "task": {
+        "no_artifact": true,
+        "no_file": true,
+        "reply_no_link": true
+      }
+    }
+  ]
+}

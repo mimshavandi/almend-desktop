@@ -19,6 +19,7 @@ export function kindPhrase(kind: string): string {
     case "svg": return "an image";
     case "markdown":
     case "doc": return "a document";
+    case "slides": return "a presentation";
     default: return "code";
   }
 }

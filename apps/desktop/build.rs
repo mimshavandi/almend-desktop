@@ -7,6 +7,13 @@ const COMMANDS: &[&str] = &[
     "disk_encryption",
     "delete_all_local_data",
     "local_data_summary",
+    "performance_machine",
+    "performance_sample",
+    "performance_disk",
+    "performance_stop",
+    "performance_loaded_models",
+    "performance_gpus",
+    "performance_unload",
     "report_problem",
     "open_link",
     "list_mcp_servers",
@@ -100,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "add_memory",
     "edit_memory",
     "keep_memory",
+    "keep_memory_source",
     "dismiss_memory",
     "dismiss_all_memories",
     "undo_dismiss_memories",
@@ -146,6 +154,8 @@ const COMMANDS: &[&str] = &[
     "model_context",
     "set_model_context_size",
     "set_native_web_search",
+    "set_models_on",
+    "model_uses",
     "search_removed",
     "search_removed_in",
     "put_back_removed",
@@ -163,6 +173,7 @@ const COMMANDS: &[&str] = &[
     "node_pair_progress",
     "node_pair_answer",
     "node_pair_cancel",
+    "build_features",
     "get_tour",
     "set_tour",
     "node_role",
@@ -210,12 +221,15 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
-    // The Artifacts library page (D-335): main webview only.
+    "save_artifact_repair",
+    "send_repair_message",
+    // The Artifacts library page: main webview only.
     "list_all_artifacts",
     "rename_artifact",
     "delete_artifact",
     "restore_artifact",
     "export_artifact",
+    "download_file",
     // Export chat…: main webview only.
     "export_chat",
     // The artifact pane's permissions (ADR-0024 §4).
@@ -241,6 +255,12 @@ const COMMANDS: &[&str] = &[
     "pause_download",
     "remove_local_model",
     "undo_remove_local_model",
+    "local_model_use",
+    "stop_using_local_model",
+    "list_hidden_local_models",
+    "use_local_model_again",
+    "preview_cache_removal",
+    "delete_cache_local_model",
     "cancel_download",
     "check_model_tools",
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).
@@ -294,9 +314,12 @@ const COMMANDS: &[&str] = &[
     "voice_download",
     "voice_cancel",
     "voice_transcribe",
-    // The embedding-model offer (#171).
+    // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
-    "knowledge_offer",
+    "knowledge_download",
+    "knowledge_skip_setup",
+    // Search over message text and project files (#1718).
+    "search_messages",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",

@@ -4,6 +4,7 @@
 
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useT, type T } from "../messages/useT";
 import type { RunActivity } from "../state/chat";
 import { ICON } from "./primitives";
 import { toolDoing } from "./ToolCards";
@@ -16,11 +17,11 @@ export const MID_QUIET_SECONDS = 3;
 const ANNOUNCE_EVERY = 30;
 
 /** "42 seconds", "2 min 14 s". */
-export function formatWait(ms: number): string {
+export function formatWait(ms: number, t: T): string {
   const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return s === 1 ? "1 second" : `${s} seconds`;
+  if (s < 60) return t("wait-seconds", { count: s, shown: t.num(s) });
   const m = Math.floor(s / 60);
-  return `${m} min ${s % 60} s`;
+  return t("wait-minutes", { min: t.num(m), sec: t.num(s % 60) });
 }
 
 /** The current time, refreshed every second while mounted. */
@@ -43,13 +44,15 @@ export function RunProgress({
   /** The name of the model being loaded, when `activity` says one is. */
   modelName?: string | undefined;
 }) {
+  const t = useT("chat");
   const now = useNow();
-  const loading = activity?.loading != null;
+  const loadingId = activity?.loading ?? null;
+  const loading = loadingId !== null;
   const title = summarising
-    ? "Summarising earlier messages…"
-    : loading
-      ? `Loading ${modelName ?? activity.loading}…`
-      : "Thinking…";
+    ? t("run-summarising")
+    : loadingId !== null
+      ? t("run-loading", { model: modelName ?? loadingId })
+      : t("run-thinking");
   if (activity === null) {
     return (
       <span className="thinking" role="status">
@@ -66,21 +69,25 @@ export function RunProgress({
       <span className="run-title" role="status">
         {title}
       </span>
-      <span className="dn-help">{`${formatWait(now - activity.since)} so far`}</span>
+      <span className="dn-help">{t("run-so-far", { wait: formatWait(now - activity.since, t) })}</span>
       {activity.reasoning > 0 && (
-        <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
+        <span className="dn-help">
+          {t("run-reasoned", { count: activity.reasoning, shown: t.num(activity.reasoning, { group: true }) })}
+        </span>
       )}
-      {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
+      {quiet && <span className="run-quiet">{t("run-quiet", { wait: formatWait(idle, t) })}</span>}
       <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="run-silence">
-        {announced > 0 ? `No response for ${announced} seconds` : ""}
+        {announced > 0 ? t("run-silence", { count: announced, shown: t.num(announced) }) : ""}
       </span>
     </span>
   );
 }
 
 /** "4.2 KB" for the size of a tool call the model is writing. */
-export function formatSize(bytes: number): string {
-  return bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KB`;
+export function formatSize(bytes: number, t: T): string {
+  return bytes < 1024
+    ? t("size-bytes", { count: bytes, shown: t.num(bytes) })
+    : t("size-kb", { kb: t.num(bytes / 1024, { decimals: 1 }) });
 }
 
 /**
@@ -100,22 +107,25 @@ export function StreamNote({
   /** A call of this answer waits for the person to allow or deny it. */
   approval?: boolean;
 }) {
+  const t = useT("chat");
+  const tc = useT("tools");
   const now = useNow();
   if (activity === null) return null;
   const idle = now - activity.lastAt;
+  const wait = formatWait(idle, t);
   const writing = activity.writing;
   const thinking = activity.thinking;
   const quiet = idle >= MID_QUIET_SECONDS * 1000;
   const due = summarising || approval || writing !== null || thinking || quiet;
   const title = summarising
-    ? "Summarising earlier messages…"
+    ? t("run-summarising")
     : approval
-      ? "Waiting for your approval…"
+      ? t("run-approval")
       : writing !== null
-        ? `${toolDoing(writing.name)}…`
+        ? t("stream-tool", { doing: toolDoing(writing.name, tc) })
         : thinking
-          ? "Thinking…"
-          : "Waiting for the model…";
+          ? t("run-thinking")
+          : t("run-waiting-model");
   // The slot and its live region stay while the answer streams, so the line coming and going
   // moves nothing and a screen reader hears the text change in a region that was already there.
   return (
@@ -132,12 +142,16 @@ export function StreamNote({
           {!summarising && (
             <span className="dn-help">
               {approval
-                ? "Allow or deny it below."
+                ? t("run-approval-help")
                 : writing !== null
-                ? `${formatSize(writing.bytes)} so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
-                : thinking
-                  ? `${activity.reasoning.toLocaleString()} characters so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
-                  : `Nothing new for ${formatWait(idle)}`}
+                  ? t(quiet ? "stream-writing-quiet" : "stream-writing", { size: formatSize(writing.bytes, t), wait })
+                  : thinking
+                    ? t(quiet ? "stream-thinking-quiet" : "stream-thinking", {
+                        count: activity.reasoning,
+                        shown: t.num(activity.reasoning, { group: true }),
+                        wait,
+                      })
+                    : t("stream-quiet", { wait })}
             </span>
           )}
         </span>

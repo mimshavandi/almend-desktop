@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-performance-loaded-models"
+description = "Enables the performance_loaded_models command without any pre-configured scope."
+commands.allow = ["performance_loaded_models"]
+
+[[permission]]
+identifier = "deny-performance-loaded-models"
+description = "Denies the performance_loaded_models command without any pre-configured scope."
+commands.deny = ["performance_loaded_models"]

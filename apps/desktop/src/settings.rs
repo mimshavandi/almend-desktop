@@ -118,21 +118,18 @@ pub const SLOTS: &[SlotInfo] = &[
         shown: true,
     },
     SlotInfo {
-        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
+        // The saved id stays `fast` (ModelTasks, #1667).
         slot_id: "fast",
-        label: "Background",
+        label: "Background jobs",
         description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
         shown: true,
     },
-    SlotInfo {
-        slot_id: "embed",
-        label: "Project search",
-        description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.",
-        capability: Capability::Embedding,
-        shown: true,
-    },
 ];
+
+/// The most models kept per provider in [`Settings::models_seen`]: past it, only the models
+/// the provider lists now, those chats or tasks name and those turned off are kept.
+pub const MAX_MODELS_SEEN: usize = 2048;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -213,6 +210,18 @@ pub struct Settings {
     /// query goes to the provider; set only by `set_native_web_search`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub native_web_search: BTreeSet<String>,
+    /// Provider models (refs) the person turned off (#1964): not offered anywhere a model is
+    /// chosen, and refused if a chat or task still names one. Everything else is on; set
+    /// only by `set_models_on` and, for newly listed dated versions, by the listing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub models_off: BTreeSet<String>,
+    /// Each provider's models listed for the person so far (provider id → model ids), so a
+    /// model that's new can be told from one seen before (#1964): only a newly listed dated
+    /// version starts off. It never shrinks on a failed or partial listing, and a model the
+    /// person switched keeps that choice while it's here. At most [`MAX_MODELS_SEEN`] per
+    /// provider; dropped with the provider's key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models_seen: BTreeMap<String, BTreeSet<String>>,
     /// Settings › Voice: dictation (ADR-0026 stage 1).
     pub voice: crate::voice::VoiceSettings,
     /// Where the person said they are, for Gemini's free-tier terms (#854). Asked, never
@@ -366,6 +375,8 @@ impl Settings {
         self.provider_models = stored.provider_models;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
+        self.models_off = stored.models_off;
+        self.models_seen = stored.models_seen;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
         // own commands; a settings save from the screen never changes them.
         self.connect_tools = stored.connect_tools;
@@ -414,7 +425,14 @@ pub fn load(conn: &Connection) -> Result<Settings> {
         .optional()?;
     match raw {
         None => Ok(Settings::default()),
-        Some(s) => Ok(serde_json::from_str(&s)?),
+        Some(s) => {
+            let mut s: Settings = serde_json::from_str(&s)?;
+            // Project search has no slot any more (one built-in model, #1667): a saved value is
+            // never read, and must not fail the next save as an unknown slot.
+            s.slots.remove("embed");
+            s.slots_filled.remove("embed");
+            Ok(s)
+        }
     }
 }
 
@@ -562,11 +580,25 @@ mod tests {
         assert!(!s.slots.contains_key("chat"));
         // A slot the user set is recorded, so clearing it later also keeps it empty.
         let mut t = Settings::default();
-        t.slots.insert("embed".into(), "local:e".into());
-        assert!(t.fill_slot("embed", None));
-        t.slots.remove("embed");
-        assert!(!t.fill_slot("embed", Some("local:f".into())));
-        assert!(!t.slots.contains_key("embed"));
+        t.slots.insert("fast".into(), "local:e".into());
+        assert!(t.fill_slot("fast", None));
+        t.slots.remove("fast");
+        assert!(!t.fill_slot("fast", Some("local:f".into())));
+        assert!(!t.slots.contains_key("fast"));
+    }
+
+    #[test]
+    fn a_saved_project_search_slot_is_dropped_on_load_and_never_blocks_a_save() {
+        let c = db();
+        c.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('settings', ?1, 0)",
+            [r#"{"slots":{"chat":"local:a","embed":"local:old"},"slots_filled":["chat","embed"]}"#],
+        )
+        .unwrap();
+        let s = load(&c).unwrap();
+        assert_eq!(s.slots.keys().collect::<Vec<_>>(), ["chat"]);
+        assert!(!s.slots_filled.contains("embed"));
+        save(&c, &s).unwrap();
     }
 
     #[test]

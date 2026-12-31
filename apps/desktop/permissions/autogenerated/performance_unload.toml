@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-performance-unload"
+description = "Enables the performance_unload command without any pre-configured scope."
+commands.allow = ["performance_unload"]
+
+[[permission]]
+identifier = "deny-performance-unload"
+description = "Denies the performance_unload command without any pre-configured scope."
+commands.deny = ["performance_unload"]

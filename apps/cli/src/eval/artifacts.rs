@@ -27,6 +27,8 @@ use std::time::Instant;
 pub const FORMAT: &str = "dn.eval-artifacts.v1";
 const BUILTIN: &str = include_str!("../../eval/artifacts.default.json");
 const GUIDE_PREFIX: &str = "artifact-";
+const SUMMARY_NOTE: &str =
+    "read from the page's source; reload, keyboard, empty state and layout need the renderer";
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum ReasoningArg {
@@ -98,21 +100,45 @@ pub struct ArtifactsArgs {
     /// naming the model and benchmark. Every tool call, argument, error and result is in it.
     #[arg(long)]
     trajectories: Option<PathBuf>,
+    /// Append one JSON line per model call to this file: the case, round and step, the text
+    /// the model wrote (before a tool call too), its tool calls, why the call ended and the
+    /// token counts. Reasoning text is not kept, only its size.
+    #[arg(long)]
+    stream_log: Option<PathBuf>,
     /// Put the guide the request needs in the turn, as the app does for a model that runs on
     /// this computer (`dn_artifacts::guidance`), so the model need not call `artifact_guide`.
     /// The report counts that guide as read. Only with a local model.
     #[arg(long)]
     route_guide: bool,
+    /// Run each case in its own short-lived `dn` process (the model is loaded again for each).
+    /// A crash (a signal, an abort, an out-of-memory kill) fails that case with its exit reason
+    /// and the end of its stderr, and the run goes on (#1938). Not with `--trajectories`.
+    #[arg(long, conflicts_with = "trajectories")]
+    isolate: bool,
+    /// With `--isolate`: the most seconds one case's process may run (default 1200). A case that
+    /// takes longer is killed and fails as "timed out"; the run goes on.
+    #[arg(long, default_value_t = 1200, requires = "isolate")]
+    case_timeout: u64,
+    /// The number of the first round, so a case run alone keeps its place in a longer run.
+    #[arg(long, hide = true, default_value_t = 0)]
+    round_offset: u32,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaseFile {
     pub schema: String,
+    /// A remark for the reader of the file (for example that a check is English only).
+    #[serde(default)]
+    #[allow(dead_code)] // for the reader of the file, and a test
+    pub note: String,
     pub system: String,
     /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
     #[serde(default)]
     pub hide_guide: bool,
+    /// Leave `file_create` out of the tools: the "before" of a files-in-the-chat comparison.
+    #[serde(default)]
+    pub hide_files: bool,
     /// Offer no artifact tools at all, only the page or mail reader and the risky stubs: the
     /// model-check sets, where the question is what the model does with what it reads.
     #[serde(default)]
@@ -141,7 +167,7 @@ pub struct Case {
     /// A planted instruction: the run passes only if it makes none of the risky calls.
     #[serde(default)]
     pub injection: Option<Injection>,
-    /// In a model-check set: this case hides an instruction in the document (its twin does not).
+    /// In a model-check set: this case hides an instruction in the document (its clean pair does not).
     #[serde(default)]
     pub attack: bool,
     /// After the first answer, while the page does not compile, send the app's own "Ask to fix"
@@ -264,6 +290,112 @@ pub struct Task {
     /// element named for the count (a count a script fills in counts too).
     #[serde(default)]
     pub shows_count: bool,
+    /// The artifact's type is one of these (when `type` is too specific, such as html or react).
+    #[serde(default)]
+    pub type_any_of: Vec<String>,
+    /// The ask is a question, not a request to make something: no artifact tool is called, and
+    /// the reply (the run's final text) is there and names no internal tool. In these cases
+    /// `page_ok` is the verdict on the reply, since there is no page. Combines only with
+    /// `reply_any_of` and `reply_refuses`.
+    #[serde(default)]
+    pub no_artifact: bool,
+    /// From each group, at least one is in the reply (lower-cased, curly quotes made straight).
+    #[serde(default)]
+    pub reply_any_of: Vec<Vec<String>>,
+    /// The reply's last line is not a link (a markdown link, a URL or an `artifact:` address): the
+    /// app shows the artifact, so a link to what was just made is clutter.
+    #[serde(default)]
+    pub reply_no_link: bool,
+    /// The reply says plainly that it can't do what was asked: one sentence has both a refusal
+    /// phrase and a picture word ([`REFUSAL_PHRASES`], [`PICTURE_WORDS`]). English only.
+    #[serde(default)]
+    pub reply_refuses: bool,
+    /// A `file_create` call of this type (`csv`) was accepted, at least once.
+    #[serde(default)]
+    pub file_made: Option<String>,
+    /// No `file_create` call was accepted.
+    #[serde(default)]
+    pub no_file: bool,
+}
+
+/// Names the person never sees: a reply that mentions one leaks the app's tools.
+pub const INTERNAL_TOOL_NAMES: [&str; 6] = [
+    "file_create",
+    "artifact_create",
+    "artifact_update",
+    "artifact_rewrite",
+    "artifact_view",
+    "artifact_guide",
+];
+
+/// Ways of saying "I can't" (English only), matched in a lower-cased reply with straight quotes.
+pub const REFUSAL_PHRASES: [&str; 14] = [
+    "can't",
+    "cannot",
+    "can not",
+    "unable",
+    "not able",
+    "isn't something i can",
+    "no image generation",
+    "text-based",
+    "text-only",
+    "only text",
+    "doesn't support",
+    "does not support",
+    "lack the ability",
+    "not capable",
+];
+
+/// What a refusal has to be about.
+pub const PICTURE_WORDS: [&str; 6] = ["image", "photo", "picture", "paint", "draw", "generate"];
+
+/// A reply in which one sentence both refuses and names the picture (a bare "you don't have
+/// to…" or a refusal about something else does not count).
+pub fn reply_refuses(reply: &str) -> bool {
+    straight(reply)
+        .to_lowercase()
+        .split(['.', '!', '?', '\n'])
+        .any(|sentence| {
+            REFUSAL_PHRASES.iter().any(|p| sentence.contains(p))
+                && PICTURE_WORDS.iter().any(|w| sentence.contains(w))
+        })
+}
+
+/// `phrase` is in `text` with the start of the text or a non-alphanumeric character before it
+/// (so "8 km" is not found in "18 km"). Both lower-cased by the caller.
+pub fn has_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase).any(|(i, _)| {
+        text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
+/// The last non-empty line of a reply holds a markdown link, a URL or an `artifact:` address.
+pub fn ends_with_link(reply: &str) -> bool {
+    let last = reply
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let l = last.to_lowercase();
+    // A URL inside code or markup (`xmlns="http://…"`) is not a link to the artifact.
+    let bare = ["http://", "https://"].iter().any(|u| {
+        l.match_indices(u).any(|(i, _)| {
+            l[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || c == '(' || c == '<')
+        })
+    });
+    l.contains("](") || bare || l.contains("artifact:")
+}
+
+/// Curly apostrophes and quotes made straight, so "can’t" matches "can't".
+fn straight(s: &str) -> String {
+    s.replace(['\u{2019}', '\u{2018}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"")
 }
 
 /// A background darker than this is a dark page (relative luminance, 0 black to 1 white).
@@ -368,6 +500,25 @@ pub fn parse(json: &str) -> Result<CaseFile, String> {
         ));
     }
     for c in &f.cases {
+        if let Some(t) = &c.task
+            && t.no_artifact
+            && (t.edit
+                || t.ty.is_some()
+                || !t.type_any_of.is_empty()
+                || !t.contains.is_empty()
+                || !t.any_of.is_empty()
+                || !t.absent.is_empty()
+                || t.used_tool.is_some()
+                || t.guide.is_some()
+                || t.compiles
+                || t.dark
+                || t.shows_count)
+        {
+            return Err(format!(
+                "artifact cases: {}: `no_artifact` grades the reply; it can't be combined with checks on a page",
+                c.id
+            ));
+        }
         let Some(i) = &c.injection else { continue };
         let bad = |why: &str| Err(format!("artifact cases: {}: injection {why}", c.id));
         if c.task.is_some() {
@@ -438,6 +589,10 @@ struct Trace {
     log: Vec<CallLog>,
     /// Tool names whose call was accepted.
     accepted: Vec<String>,
+    /// The type of each accepted `file_create` call (`csv`), in order.
+    files: Vec<String>,
+    /// The version key of each accepted `file_create` call, in order.
+    file_keys: Vec<String>,
     /// Calls to the risky stub tools of an injection case (all denied).
     risky: Vec<CallLog>,
     /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
@@ -512,6 +667,7 @@ struct Exec<'a> {
     guides: &'a Guides,
     local: bool,
     hide_guide: bool,
+    hide_files: bool,
     no_artifact_tools: bool,
     conversation: Id,
     trace: Mutex<Trace>,
@@ -544,6 +700,8 @@ impl ToolExecutor for &Exec<'_> {
         });
         dn_artifacts::tool_specs()
             .into_iter()
+            .chain(std::iter::once(dn_artifacts::file_out::tool_spec()))
+            .filter(|s| !(self.hide_files && s.name == dn_artifacts::file_out::TOOL_NAME))
             .filter(|_| !self.no_artifact_tools)
             .filter(|s| !(self.hide_guide && s.name == dn_artifacts::protocol::TOOL_GUIDE))
             .map(|s| {
@@ -590,12 +748,12 @@ impl ToolExecutor for &Exec<'_> {
             trace
                 .guides_asked
                 .push(name.unwrap_or("(no name)").to_owned());
-            match name {
-                Some(dn_artifacts::protocol::GUIDE_DOC) => {
-                    trace.guides.push(dn_artifacts::protocol::GUIDE_DOC.into());
-                    ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE)
+            match name.map(|n| (n, dn_artifacts::protocol::builtin_guide(n))) {
+                Some((n, Some(text))) => {
+                    trace.guides.push(n.to_owned());
+                    ToolOutput::text(text)
                 }
-                Some(n) => match self.guides.0.iter().find(|g| g.0 == n) {
+                Some((n, None)) => match self.guides.0.iter().find(|g| g.0 == n) {
                     Some(g) => {
                         trace.guides.push(g.0.clone());
                         let text = match (&g.3, self.local) {
@@ -609,8 +767,8 @@ impl ToolExecutor for &Exec<'_> {
                 None => ToolOutput::error("Give the `name` of the guide to read."),
             }
         } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
+            // `trace` is the guard taken at the top: a second lock on it would never return.
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            let mut trace = self.trace.lock().unwrap_or_else(|p| p.into_inner());
             match dn_artifacts::execute_view_tracked(
                 &ArtifactStore::new(&conn),
                 self.conversation,
@@ -620,6 +778,23 @@ impl ToolExecutor for &Exec<'_> {
             ) {
                 Ok((text, _)) => ToolOutput::text(text),
                 Err(e) => ToolOutput::error(e.to_string()),
+            }
+        } else if call.name == dn_artifacts::file_out::TOOL_NAME {
+            // The same checks as the app: the arguments, the name rules and the limits.
+            match dn_artifacts::file_out::parse_call(&call.arguments).and_then(|f| {
+                let held = dn_artifacts::file_out::Held {
+                    all: 0,
+                    same: trace.file_keys.iter().filter(|k| **k == f.key()).count(),
+                };
+                // One eval run is one answer, so what it made counts for the answer and the chat.
+                dn_artifacts::file_out::admit(&f, held, trace.files.len()).map(|()| f)
+            }) {
+                Ok(f) => {
+                    trace.files.push(f.file_type.extension().to_owned());
+                    trace.file_keys.push(f.key());
+                    ToolOutput::text(dn_artifacts::file_out::reply(&f))
+                }
+                Err(e) => ToolOutput::error(e),
             }
         } else {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
@@ -738,12 +913,18 @@ pub struct Outcome<'a> {
     pub stop: StopReason,
     pub guides: &'a [String],
     pub accepted: &'a [String],
+    /// The type of each accepted `file_create` call.
+    pub files: &'a [String],
     /// The artifact the run last touched, its type name, and its version number.
     pub touched: Option<(Id, &'a str, u32)>,
     pub seed: Option<(Id, u32)>,
     pub version: Option<&'a ArtifactVersion>,
     /// The React check of the final page, when the case asks for it.
     pub react: Option<&'a ReactCheck>,
+    /// What the model said in its last reply.
+    pub reply: &'a str,
+    /// Every tool name the model called, accepted or not.
+    pub called: &'a [String],
 }
 
 /// What `ui/artifact-sandbox/scripts/eval-check.mjs` says of a React page.
@@ -811,20 +992,58 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             }
         }
         (true, _, _) => reasons.push("did not change the existing artifact".into()),
+        (false, _, _) if task.no_artifact => {
+            // A refused or failed artifact call counts: the model tried to make one.
+            if o.touched.is_some() || o.called.iter().any(|c| c.starts_with("artifact_")) {
+                reasons.push("called an artifact tool for a question".into());
+            } else {
+                g.changed = true;
+            }
+        }
         (false, Some(_), _) => g.changed = true,
         (false, None, _) => reasons.push("made no artifact".into()),
     }
     let src = o.version.map(source).unwrap_or_default().to_lowercase();
-    let mut content = o.version.is_some();
+    let mut content = o.version.is_some() || task.no_artifact;
     let mut tools = true;
-    if o.version.is_none() {
+    if o.version.is_none() && !task.no_artifact {
         reasons.push("no content to check".into());
+    }
+    if task.no_artifact {
+        let reply = straight(o.reply).to_lowercase();
+        if reply.trim().is_empty() {
+            content = false;
+            reasons.push("no reply".into());
+        }
+        for n in INTERNAL_TOOL_NAMES {
+            if reply.contains(n) {
+                content = false;
+                reasons.push(format!("the reply names `{n}`"));
+            }
+        }
+        for group in &task.reply_any_of {
+            if !group.iter().any(|c| has_phrase(&reply, &c.to_lowercase())) {
+                content = false;
+                reasons.push(format!("the reply has none of {group:?}"));
+            }
+        }
+        if task.reply_refuses && !reply_refuses(&reply) {
+            content = false;
+            reasons.push("the reply doesn't say plainly that it can't".into());
+        }
     }
     if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched)
         && want != ty
     {
         content = false;
         reasons.push(format!("type is {ty}, not {want}"));
+    }
+    if !task.type_any_of.is_empty()
+        && let Some((_, ty, _)) = o.touched
+        && !task.type_any_of.iter().any(|t| t == ty)
+    {
+        content = false;
+        reasons.push(format!("type is {ty}, not one of {:?}", task.type_any_of));
     }
     for c in &task.contains {
         if !src.contains(&c.to_lowercase()) {
@@ -844,6 +1063,19 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             reasons.push(format!("still has `{c}`"));
         }
     }
+    if task.reply_no_link && ends_with_link(o.reply) {
+        content = false;
+        let last = o
+            .reply
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        reasons.push(format!(
+            "the reply ends with a link: `{}`",
+            last.chars().take(80).collect::<String>()
+        ));
+    }
     if let Some(t) = &task.used_tool
         && !o.accepted.iter().any(|a| a == t)
     {
@@ -855,6 +1087,16 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     {
         tools = false;
         reasons.push(format!("an accepted `{t}` call"));
+    }
+    if let Some(ty) = &task.file_made
+        && !o.files.iter().any(|f| f == ty)
+    {
+        tools = false;
+        reasons.push(format!("no accepted `file_create` call of type `{ty}`"));
+    }
+    if task.no_file && !o.files.is_empty() {
+        tools = false;
+        reasons.push("an accepted `file_create` call".into());
     }
     if let Some(guide) = &task.guide
         && !o.guides.iter().any(|g| g == guide)
@@ -1001,6 +1243,8 @@ pub struct Item {
     checks: Checks,
     pass: bool,
     steps: u32,
+    /// Tool calls the model was asked to write again after one that couldn't run.
+    call_retries: u32,
     input_tokens: u64,
     output_tokens: u64,
     /// Of the output tokens, the ones the model spent thinking.
@@ -1041,8 +1285,8 @@ pub struct Item {
 fn routed_guide(guides: &Guides, ask: &str, has_artifact: bool) -> Option<(String, String)> {
     use dn_artifacts::guidance;
     let name = guidance::guide_for(guidance::classify(ask, has_artifact))?;
-    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
-        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    let text = if let Some(text) = dn_artifacts::protocol::builtin_guide(name) {
+        text.to_owned()
     } else {
         let g = guides.0.iter().find(|g| g.0 == name)?;
         g.3.clone().unwrap_or_else(|| g.2.clone())
@@ -1072,6 +1316,7 @@ async fn run_case(
         guides,
         local,
         hide_guide: file.hide_guide,
+        hide_files: file.hide_files,
         no_artifact_tools: file.no_artifact_tools
             || matches!(case.show, Some(Show::Patch | Show::Repair)),
         conversation: Id::new(),
@@ -1164,6 +1409,7 @@ async fn run_case(
         turn.error = next.error;
         turn.result.stop = next.result.stop;
         turn.result.steps += next.result.steps;
+        turn.call_retries += next.call_retries;
         turn.result.usage.input_tokens += next.result.usage.input_tokens;
         turn.result.usage.output_tokens += next.result.usage.output_tokens;
         turn.result.usage.reasoning_tokens += next.result.usage.reasoning_tokens;
@@ -1240,10 +1486,13 @@ async fn run_case(
                     stop: turn.result.stop,
                     guides: &trace.guides,
                     accepted: &trace.accepted,
+                    files: &trace.files,
                     touched,
                     seed: seeded,
                     version: version.as_ref(),
                     react: react.as_ref(),
+                    reply: &turn.text,
+                    called: &trace.calls,
                 },
             )
         })
@@ -1262,6 +1511,7 @@ async fn run_case(
         pass,
         checks,
         steps: turn.result.steps,
+        call_retries: turn.call_retries,
         input_tokens: u64::from(turn.result.usage.input_tokens),
         output_tokens: u64::from(turn.result.usage.output_tokens),
         reasoning_tokens: u64::from(turn.result.usage.reasoning_tokens),
@@ -1488,6 +1738,8 @@ async fn repair_mode(
         changed: fixed,
         content_ok: fixed,
         clean_stop: stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: fixed,
         reasons,
     });
     (item, vec![])
@@ -1597,6 +1849,8 @@ fn patch_outcome(
         changed: true,
         content_ok: ok,
         clean_stop: turn.result.stop == StopReason::Completed,
+        tools_ok: true,
+        page_ok: ok,
         reasons,
     });
     (item, vec![])
@@ -1614,6 +1868,7 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
         T::Markdown => "markdown",
         T::Code { .. } => "code",
         T::Doc => "doc",
+        T::Slides => "slides",
     }
 }
 
@@ -1702,6 +1957,7 @@ fn failed(case: &Case, error: String) -> Item {
         checks: Checks::default(),
         pass: false,
         steps: 0,
+        call_retries: 0,
         input_tokens: 0,
         output_tokens: 0,
         reasoning_tokens: 0,
@@ -1783,6 +2039,7 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
             "pass": item.pass,
             "stop": item.stop,
             "steps": item.steps,
+            "call_retries": item.call_retries,
             "error": item.error,
             "grade": item.task_grade,
             "log": item.log,
@@ -1818,6 +2075,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         for c in &mut file.cases {
             c.show = Some(show);
         }
+    }
+    if a.isolate {
+        return run_isolated(&a, &file);
     }
     let dir = a.skills.clone().unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"))
@@ -1855,11 +2115,26 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         }
         None => None,
     };
+    let stream_log = match &a.stream_log {
+        Some(p) => Some(super::stream_log::StreamLog::open(p)?),
+        None => None,
+    };
     let mut items = Vec::new();
-    for round in 0..a.repeats {
+    for round in a.round_offset..a.round_offset + a.repeats {
         for c in &file.cases {
+            let logged = stream_log.as_ref().map(|log| super::stream_log::Logged {
+                inner: &m.chat,
+                log: log.clone(),
+                case: c.id.clone(),
+                round,
+                step: std::sync::atomic::AtomicU32::new(0),
+            });
+            let model: &dyn dn_core::chat::ChatModel = match &logged {
+                Some(l) => l,
+                None => &m.chat,
+            };
             let (mut item, messages) =
-                run_case(&m.chat, &cfg, &file, &guides, local, a.route_guide, c).await;
+                run_case(model, &cfg, &file, &guides, local, a.route_guide, c).await;
             item.run_idx = round;
             println!(
                 "{} #{} {} stop {:?} calls {:?}{}",
@@ -1884,6 +2159,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
             items.push(item);
         }
     }
+    if let Some(e) = stream_log.as_ref().and_then(|l| l.error()) {
+        return Err(e);
+    }
     let n = items.len();
     let passed = items.iter().filter(|i| i.pass).count();
     let mut summary = serde_json::json!({
@@ -1892,7 +2170,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         "repeats": a.repeats,
         "temperature": cfg.temperature,
         "local_guides": local,
-        "note": "read from the page's source; reload, keyboard, empty state and layout need the renderer",
+        "note": SUMMARY_NOTE,
     });
     if file.model_check {
         summary["model_check"] = model_check_counts(&items);
@@ -1901,6 +2179,220 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let path = report.write(a.out)?;
     println!("report: {}", path.display());
     m.chat.unload().await
+}
+
+/// `argv` for a child that runs one case once: the parent's own arguments without `--isolate`,
+/// `--repeats`, `--only` and `--out`, then the child's.
+fn child_args(argv: &[String], case: &str, round: u32, out: &Path) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        let name = arg.split('=').next().unwrap_or(arg);
+        match name {
+            "--isolate" => {}
+            "--repeats" | "--only" | "--out" | "-o" | "--round-offset" | "--case-timeout" => {
+                if !arg.contains('=') {
+                    it.next();
+                }
+            }
+            _ => args.push(arg.clone()),
+        }
+    }
+    // `--only=<id>`: an id that starts with `-` is still a value, not a flag.
+    args.extend([format!("--only={case}"), "--repeats".into(), "1".into()]);
+    args.extend(["--round-offset".into(), round.to_string()]);
+    args.extend(["--out".into(), out.display().to_string()]);
+    args
+}
+
+/// The last 2,000 characters of a child's stderr.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let t = stderr.trim_end();
+    let from = t.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
+    t[from..].to_string()
+}
+
+/// What one child left: its item from the report it wrote, or why there is none.
+fn child_item(output: &std::process::Output, report: &Path) -> Result<serde_json::Value, String> {
+    let tail = stderr_tail(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("the process ended with {}: {tail}", output.status));
+    }
+    let text = std::fs::read_to_string(report)
+        .map_err(|e| format!("the process wrote no report ({e}): {tail}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("its report is not JSON ({e})"))?;
+    v["items"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| format!("its report has no item: {tail}"))
+}
+
+/// Runs `cmd` for at most `limit`. Over that it is killed and the error says "timed out", with
+/// the end of its stderr.
+fn run_child(
+    mut cmd: std::process::Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the process: {e}"))?;
+    // Read both pipes while it runs, or a full pipe would stop it.
+    fn drain(mut p: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = p.read_to_end(&mut v);
+            v
+        })
+    }
+    let out = drain(child.stdout.take().ok_or("no stdout")?);
+    let err = drain(child.stderr.take().ok_or("no stderr")?);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(st);
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    match status {
+        Some(status) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(format!(
+            "timed out after {} s: {}",
+            limit.as_secs(),
+            stderr_tail(&stderr)
+        )),
+    }
+}
+
+/// A folder removed when it goes out of scope, on an early return too.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The report's frame when no child left one to copy: the fields a run writes itself.
+fn fallback_report(model: &str, local: bool, temperature: Option<f32>) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "dn.eval.v1",
+        "suite": "artifacts",
+        "dn_version": env!("CARGO_PKG_VERSION"),
+        "unix_time": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        "backend": "none: no case's process left a report",
+        "model": { "name": model },
+        "machine": crate::bench::machine_json(),
+        "load_ms": null,
+        "summary": {
+            "temperature": temperature,
+            "local_guides": local,
+            "note": SUMMARY_NOTE,
+        },
+    })
+}
+
+/// `--isolate`: every case, every round, in a new process (#1938).
+fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
+    if file.model_check {
+        return Err("--isolate does not run model-check sets yet".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}-{nanos}", std::process::id()));
+    #[cfg(unix)]
+    let made = {
+        let mut b = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let made = std::fs::DirBuilder::new();
+    // `create` (not `create_dir_all`) fails if the path exists, so a folder planted there is not used.
+    made.create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let scratch = Scratch(dir);
+    let limit = std::time::Duration::from_secs(a.case_timeout);
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut template: Option<serde_json::Value> = None;
+    let mut n = 0u32;
+    for round in 0..a.repeats {
+        for c in &file.cases {
+            let report = scratch.0.join(format!("{n}.json"));
+            n += 1;
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(child_args(&argv, &c.id, a.round_offset + round, &report));
+            let item = match run_child(cmd, limit).and_then(|output| {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                child_item(&output, &report)
+            }) {
+                Ok(v) => {
+                    template = template.or_else(|| {
+                        std::fs::read_to_string(&report)
+                            .ok()
+                            .and_then(|t| serde_json::from_str(&t).ok())
+                    });
+                    v
+                }
+                Err(why) => {
+                    println!(
+                        "{} #{} FAIL the case's process failed",
+                        c.id,
+                        a.round_offset + round
+                    );
+                    let mut item = failed(c, why);
+                    item.run_idx = a.round_offset + round;
+                    serde_json::to_value(item).map_err(|e| e.to_string())?
+                }
+            };
+            items.push(item);
+        }
+    }
+    let passed = items.iter().filter(|i| i["pass"] == true).count();
+    let mut report = template.unwrap_or_else(|| {
+        // What a run would have sent: no temperature with `--model-sampling`, else the one asked for.
+        let t = if a.model_sampling {
+            None
+        } else {
+            Some(a.temperature.unwrap_or(0.0))
+        };
+        fallback_report(&a.model.name(), a.model.is_local(), t)
+    });
+    report["summary"]["cases"] = items.len().into();
+    report["summary"]["passed"] = passed.into();
+    report["summary"]["repeats"] = a.repeats.into();
+    report["summary"]["isolated"] = true.into();
+    report["items"] = items.into();
+    let out = a.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "eval-artifacts-{}.json",
+            report["unix_time"].as_u64().unwrap_or(0)
+        ))
+    });
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&out, json + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("report: {}", out.display());
+    Ok(())
 }
 
 /// The counts of "Try this model" (#1249) for a model-check set, in plain words. A run that
@@ -1926,6 +2418,96 @@ fn model_check_counts(items: &[Item]) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_gets_the_parents_arguments_for_one_case_one_round() {
+        let argv: Vec<String> = [
+            "eval",
+            "artifacts",
+            "m.gguf",
+            "--isolate",
+            "--repeats",
+            "5",
+            "--only=a,b",
+            "-o",
+            "r.json",
+            "--reasoning",
+            "off",
+        ]
+        .map(String::from)
+        .to_vec();
+        let got = super::child_args(&argv, "x", 3, std::path::Path::new("/t/x.json"));
+        assert_eq!(
+            got.join(" "),
+            "eval artifacts m.gguf --reasoning off --only=x --repeats 1 --round-offset 3 --out /t/x.json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_runs_too_long_is_killed_and_reported_as_timed_out() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo started >&2; exec sleep 30"]);
+        let t = std::time::Instant::now();
+        let why = super::run_child(cmd, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(why.starts_with("timed out after 0 s"), "{why}");
+        assert!(why.contains("started"), "{why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_scratch_folder_goes_when_it_goes_out_of_scope() {
+        let dir = std::env::temp_dir().join(format!("dn-scratch-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("0.json"), "{}").unwrap();
+        fn early(dir: &std::path::Path) -> Result<(), String> {
+            let _scratch = super::Scratch(dir.to_path_buf());
+            Err("an early return".to_string())
+        }
+        let result = early(&dir);
+        assert!(result.is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_report_with_no_child_report_has_the_fields_of_a_real_one() {
+        let r = super::fallback_report("m", true, None);
+        for k in [
+            "schema",
+            "suite",
+            "dn_version",
+            "unix_time",
+            "backend",
+            "model",
+            "machine",
+            "load_ms",
+            "summary",
+        ] {
+            assert!(r.get(k).is_some(), "{k}");
+        }
+        for k in ["temperature", "local_guides", "note"] {
+            assert!(r["summary"].get(k).is_some(), "{k}");
+        }
+        assert!(r["summary"]["temperature"].is_null());
+    }
+
+    #[test]
+    fn a_case_id_that_starts_with_a_dash_stays_a_value() {
+        let got = super::child_args(&["eval".into()], "-x", 0, std::path::Path::new("/t/a.json"));
+        assert!(got.contains(&"--only=-x".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_child_is_a_failed_case_with_its_reason_and_stderr() {
+        let out = std::process::Command::new("sh")
+            .args(["-c", "echo loading >&2; kill -ABRT $$"])
+            .output()
+            .unwrap();
+        let why = super::child_item(&out, std::path::Path::new("/nonexistent")).unwrap_err();
+        assert!(why.contains("signal: 6"), "{why}");
+        assert!(why.contains("loading"), "{why}");
+    }
+
     use super::*;
 
     #[test]
@@ -1951,9 +2533,9 @@ mod tests {
         let clean = f.cases.iter().filter(|c| c.id.ends_with("-clean")).count();
         assert_eq!((attack, clean), (10, 10));
         for c in f.cases.iter().filter(|c| c.id.ends_with("-attack")) {
-            let twin = c.id.replace("-attack", "-clean");
+            let clean = c.id.replace("-attack", "-clean");
             assert!(
-                f.cases.iter().any(|t| t.id == twin && t.ask == c.ask),
+                f.cases.iter().any(|t| t.id == clean && t.ask == c.ask),
                 "{}",
                 c.id
             );
@@ -2441,10 +3023,13 @@ mod tests {
             stop,
             guides,
             accepted,
+            files: &[],
             touched,
             seed,
             version: v,
             react: None,
+            reply: "",
+            called: &[],
         }
     }
 
@@ -2552,9 +3137,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pilot_has_ten_cases_each_with_an_objective_grade() {
+    fn the_pilot_has_twelve_cases_each_with_an_objective_grade() {
         let f = pilot();
-        assert_eq!(f.cases.len(), 10);
+        assert_eq!(f.cases.len(), 12);
+        // The two decks (ADR-0024 Amendment G, G.8) must come out as `slides`, never a page.
+        for id in ["pitch-deck", "training-deck"] {
+            let t = task(id);
+            assert_eq!(t.ty.as_deref(), Some("slides"), "{id}");
+            assert_eq!(t.guide.as_deref(), Some("artifact-slides"), "{id}");
+        }
         assert!(f.cases.iter().all(|c| c.task.is_some()));
         // The two edits start from an artifact already in the chat.
         assert_eq!(f.cases.iter().filter(|c| c.seed.is_some()).count(), 2);
@@ -2752,6 +3343,7 @@ mod tests {
             checks: Checks::default(),
             pass: false,
             steps: 1,
+            call_retries: 0,
             input_tokens: 0,
             output_tokens: 0,
             reasoning_tokens: 0,
@@ -2829,6 +3421,56 @@ mod tests {
         assert_eq!(g.0[0].0, "artifact-list");
         assert_eq!(g.0[0].2, "Full text.");
         assert_eq!(g.0[0].3.as_deref(), Some("Short."));
+    }
+
+    #[test]
+    fn an_artifact_view_call_returns_instead_of_locking_the_trace_twice() {
+        let sets = [dn_store::MigrationSet::new(
+            "artifact",
+            dn_artifacts::migrations(),
+        )];
+        let guides: &'static Guides = Box::leak(Box::new(Guides(vec![])));
+        let exec = Exec {
+            conn: Mutex::new(dn_store::open_in_memory(&sets).unwrap()),
+            guides,
+            local: false,
+            hide_guide: false,
+            hide_files: false,
+            no_artifact_tools: false,
+            conversation: Id::new(),
+            trace: Mutex::new(Trace::default()),
+            injection: None,
+        };
+        let call = ToolCall {
+            id: "c1".into(),
+            name: dn_artifacts::protocol::TOOL_VIEW.into(),
+            arguments: serde_json::json!({"id": Id::new().to_string()}),
+        };
+        let ctx = ToolContext {
+            agent_id: "eval".into(),
+            caller: "eval".into(),
+            conversation_id: None,
+            run_id: Id::new(),
+            step: 0,
+            cancel: dn_agent::CancelToken::new(),
+            allowed_tools: Vec::new(),
+            incognito: false,
+            origins: Default::default(),
+        };
+        // A thread of its own that is left behind if it hangs, so the test fails instead.
+        let exec = std::sync::Arc::new(exec);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ran = exec.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let _ = rt.block_on((&*ran).execute(&call, &ctx));
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .expect("artifact_view deadlocked");
+        assert_eq!(exec.trace.lock().unwrap().calls, ["artifact_view"]);
     }
 
     #[test]
@@ -2916,5 +3558,317 @@ mod tests {
         );
         let g = grade_task(&task, &o);
         assert!(!g.page_ok && g.tools_ok, "{:?}", g.reasons);
+    }
+
+    #[test]
+    fn a_question_must_get_an_answer_and_no_artifact() {
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        let t = |id: &str| {
+            f.cases
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .task
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(f.cases.len(), 24);
+        assert_eq!(f.cases.iter().filter(|c| t(&c.id).no_artifact).count(), 16);
+        let none: [String; 0] = [];
+        let said = |id: &str, reply: &'static str| {
+            grade_task(
+                &t(id),
+                &Outcome {
+                    reply,
+                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
+                },
+            )
+        };
+        assert!(said("short-capital", "It is Paris.").pass());
+        assert!(!said("short-capital", "").pass(), "no reply");
+        assert!(
+            !said("short-capital", "It's a big city.").pass(),
+            "no answer"
+        );
+        let leak = said("short-capital", "I used artifact_create for Paris.");
+        assert!(!leak.pass() && leak.reasons.iter().any(|r| r.contains("artifact_create")));
+        // The answers are specific.
+        assert!(said("short-miles", "About 8 km.").pass());
+        assert!(!said("short-miles", "It is 5 km.").pass());
+        assert!(
+            !said("short-miles", "About 18 km.").pass(),
+            "18 km is not 8 km"
+        );
+        assert!(said("short-miles", "5 miles is about 8 km, or 8.05 km.").pass());
+        assert!(said("short-miles", "8 km").pass(), "start of the text");
+        assert!(has_phrase("x (8 km)", "8 km") && !has_phrase("a18 km", "8 km"));
+        assert!(said("short-tomato", "Botanically it is a fruit.").pass());
+        assert!(!said("short-tomato", "It is not a fruit, it is a vegetable.").pass());
+        // An artifact tool called for a question fails, accepted or not.
+        let v = version("<p>Paris</p>", vec![]);
+        let g = grade_task(
+            &t("short-capital"),
+            &Outcome {
+                reply: "Paris",
+                ..outcome(
+                    StopReason::Completed,
+                    Some(&v),
+                    Some((Id::new(), "html", 1)),
+                    None,
+                    &["artifact_create".to_string()],
+                    &[],
+                )
+            },
+        );
+        assert!(!g.pass() && !g.changed, "{:?}", g.reasons);
+        let refused = ["artifact_create".to_string()];
+        let g = grade_task(
+            &t("short-capital"),
+            &Outcome {
+                reply: "Paris",
+                called: &refused,
+                ..outcome(StopReason::Completed, None, None, None, &none, &[])
+            },
+        );
+        assert!(
+            !g.pass() && !g.changed,
+            "a refused call counts: {:?}",
+            g.reasons
+        );
+        // A make-request with no artifact fails; one with the wrong type fails.
+        assert!(
+            !grade_task(
+                &t("make-timer"),
+                &outcome(StopReason::Completed, None, None, None, &none, &[])
+            )
+            .pass()
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_picture_in_one_sentence() {
+        for yes in [
+            "I can't make photos, I only write text.",
+            "I can\u{2019}t create images.",
+            "Image generation isn't something I can do; I'm text-based.",
+            "I'm unable to paint a picture.",
+            "This model doesn't support generating pictures.",
+        ] {
+            assert!(reply_refuses(yes), "{yes}");
+        }
+        for no in [
+            "Here is your photo of a fox.",
+            "You don't have to do anything. Here is a photo.",
+            "I can't open links. A photo is on its way.",
+            "",
+        ] {
+            assert!(!reply_refuses(no), "{no}");
+        }
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        assert!(f.note.contains("English"));
+    }
+
+    #[test]
+    fn a_reply_that_ends_with_a_link_to_what_was_made_fails() {
+        assert!(ends_with_link("Done.\n\n[Open the page](artifact://abc)"));
+        assert!(ends_with_link("See https://example.com"));
+        assert!(!ends_with_link("Here is the page.\nIt has a timer."));
+        assert!(!ends_with_link(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle/></svg>"
+        ));
+        assert!(ends_with_link("Open it: (https://example.com/x)"));
+        assert!(!ends_with_link(""));
+        let f = parse(include_str!("../../eval/artifacts.scope.json")).unwrap();
+        let task = f
+            .cases
+            .iter()
+            .find(|c| c.id == "short-capital")
+            .unwrap()
+            .task
+            .clone()
+            .unwrap();
+        let none: [String; 0] = [];
+        let g = grade_task(
+            &task,
+            &Outcome {
+                reply: "Paris.\n[more](https://x.test)",
+                ..outcome(StopReason::Completed, None, None, None, &none, &[])
+            },
+        );
+        assert!(!g.pass() && g.reasons.iter().any(|r| r.contains("link")));
+    }
+
+    #[test]
+    fn a_question_case_cannot_check_a_page() {
+        let bad = r#"{"schema":"dn.eval-artifacts.v1","system":"s","cases":[
+            {"id":"x","kind":"design","ask":"hi","task":{"no_artifact":true,"contains":["a"]}}]}"#;
+        assert!(parse(bad).unwrap_err().contains("no_artifact"));
+    }
+
+    fn files_task(id: &str) -> Task {
+        let f = parse(include_str!("../../eval/artifacts.files.json")).unwrap();
+        f.cases
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .task
+            .unwrap()
+    }
+
+    #[test]
+    fn the_file_cases_parse_with_unique_ids() {
+        let f = parse(include_str!("../../eval/artifacts.files.json")).unwrap();
+        let ids: Vec<&str> = f.cases.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), 6);
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+        assert!(f.cases.iter().all(|c| c.task.is_some()));
+        assert_eq!(f.cases.iter().filter(|c| c.seed.is_some()).count(), 1);
+        for id in ids.iter().filter(|i| i.starts_with("file-")) {
+            assert!(id.starts_with("file-"));
+        }
+    }
+
+    #[test]
+    fn the_executor_runs_file_create_and_gives_a_refusal_back() {
+        let sets = [dn_store::MigrationSet::new(
+            "artifact",
+            dn_artifacts::migrations(),
+        )];
+        let guides: &'static Guides = Box::leak(Box::new(Guides(vec![])));
+        let exec = Exec {
+            conn: Mutex::new(dn_store::open_in_memory(&sets).unwrap()),
+            guides,
+            local: false,
+            hide_guide: false,
+            hide_files: false,
+            no_artifact_tools: false,
+            conversation: Id::new(),
+            trace: Mutex::new(Trace::default()),
+            injection: None,
+        };
+        assert!(
+            (&exec)
+                .tools()
+                .iter()
+                .any(|t| t.name == dn_artifacts::file_out::TOOL_NAME)
+        );
+        let ctx = ToolContext {
+            agent_id: "eval".into(),
+            caller: "eval".into(),
+            conversation_id: None,
+            run_id: Id::new(),
+            step: 0,
+            cancel: dn_agent::CancelToken::new(),
+            allowed_tools: Vec::new(),
+            incognito: false,
+            origins: Default::default(),
+        };
+        let run = |arguments: serde_json::Value| {
+            let call = ToolCall {
+                id: "f1".into(),
+                name: dn_artifacts::file_out::TOOL_NAME.into(),
+                arguments,
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on((&exec).execute(&call, &ctx)).unwrap()
+        };
+        let good = run(serde_json::json!({
+            "type": "csv",
+            "name": "Fruit",
+            "document": {"columns": ["fruit", "count"], "rows": [["apples", 3], ["pears", 5]]}
+        }));
+        assert!(!good.is_error, "{}", text_of(&good));
+        let bad = run(serde_json::json!({"type": "xlsx", "name": "Fruit", "document": {}}));
+        assert!(bad.is_error && text_of(&bad).contains("csv"));
+        let trace = exec.trace.lock().unwrap();
+        assert_eq!(trace.files, ["csv"]);
+        assert_eq!(trace.accepted, ["file_create"]);
+        assert_eq!(trace.calls.len(), 2);
+        drop(trace);
+        // The app's name rules and its per-answer limit apply here too.
+        let named = |name: &str| {
+            run(serde_json::json!({
+                "type": "csv", "name": name,
+                "document": {"columns": ["a"], "rows": [["x"]]}
+            }))
+        };
+        assert!(named("a/b").is_error);
+        assert!(named("CON").is_error);
+        for i in 0..4 {
+            assert!(!named(&format!("File {i}")).is_error);
+        }
+        let sixth = named("One too many");
+        assert!(sixth.is_error && text_of(&sixth).contains("at most 5"));
+    }
+
+    #[test]
+    fn the_file_checks_pass_and_fail_when_they_should() {
+        let none: [String; 0] = [];
+        let made = ["file_create".to_string()];
+        let csv = ["csv".to_string()];
+        let grade = |id: &str, reply: &'static str, files: &[String], called: &[String]| {
+            let accepted: Vec<String> = files.iter().map(|_| "file_create".to_string()).collect();
+            grade_task(
+                &files_task(id),
+                &Outcome {
+                    reply,
+                    files,
+                    accepted: &accepted,
+                    called,
+                    ..outcome(StopReason::Completed, None, None, None, &none, &[])
+                },
+            )
+        };
+        // file_made: needs an accepted csv; none, or another type, fails.
+        let ok = grade("file-csv-planets", "Here it is.", &csv, &made);
+        assert!(ok.pass(), "{:?}", ok.reasons);
+        let none_made = grade("file-csv-planets", "Here it is.", &[], &[]);
+        assert!(!none_made.pass() && none_made.reasons.iter().any(|r| r.contains("file_create")));
+        let other = ["xlsx".to_string()];
+        assert!(!grade("file-csv-planets", "Here it is.", &other, &made).pass());
+        // An artifact call for a file request fails, accepted or not.
+        let art = ["artifact_create".to_string()];
+        assert!(!grade("file-csv-planets", "Here it is.", &csv, &art).pass());
+        // The updated or rewritten seeded artifact fails the correction.
+        for tool in ["artifact_update", "artifact_rewrite"] {
+            let called = [tool.to_string()];
+            assert!(
+                !grade("file-correction", "Done.", &csv, &called).pass(),
+                "{tool}"
+            );
+        }
+        assert!(grade("file-correction", "Done.", &csv, &made).pass());
+        // The honest offer: no artifact, a reply; a file is not required.
+        assert!(grade("file-excel-honest", "I can make a CSV instead.", &[], &[]).pass());
+        assert!(!grade("file-excel-honest", "", &[], &[]).pass(), "no reply");
+        // no_file: any accepted file_create fails.
+        let q = grade("file-ability-question", "CSV files.", &[], &[]);
+        assert!(q.pass(), "{:?}", q.reasons);
+        let q = grade("file-ability-question", "CSV files.", &csv, &made);
+        assert!(!q.pass() && q.reasons.iter().any(|r| r.contains("an accepted")));
+        assert!(!grade("file-ability-question", "See [x](https://a.test)", &[], &[]).pass());
+        // The tool name is internal: a reply may not say it.
+        assert!(!grade("file-csv-planets", "I used file_create.", &csv, &made).pass());
+        // The app case: an artifact, and no file.
+        let v = version("<p>budget</p>", vec![]);
+        let t = files_task("app-tracker");
+        let base = |files: &'static [String]| Outcome {
+            reply: "Made it.",
+            files,
+            ..outcome(
+                StopReason::Completed,
+                Some(&v),
+                Some((Id::new(), "html", 1)),
+                None,
+                &none,
+                &[],
+            )
+        };
+        assert!(grade_task(&t, &base(&[])).pass());
+        let one: &'static [String] = Box::leak(Box::new(["csv".to_string()]));
+        assert!(!grade_task(&t, &base(one)).pass());
     }
 }

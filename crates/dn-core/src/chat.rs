@@ -281,6 +281,13 @@ pub struct Usage {
     /// analysis channel). 0 when there was none, or when the backend doesn't report it.
     #[serde(default)]
     pub reasoning_tokens: u32,
+    /// Milliseconds a local model spent reading the prompt it did not already have cached.
+    /// 0 when the backend doesn't report it (providers). ADR-0003 Amendment C.
+    #[serde(default)]
+    pub prompt_ms: u32,
+    /// Milliseconds a local model spent writing the answer, reasoning included; 0 as above.
+    #[serde(default)]
+    pub gen_ms: u32,
     /// The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
     /// say it. `None`: the model has no levels, or the backend doesn't report one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +304,8 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
+        self.prompt_ms = self.prompt_ms.saturating_add(o.prompt_ms);
+        self.gen_ms = self.gen_ms.saturating_add(o.gen_ms);
         // A run's level is the highest any of its calls was sent with (a continuation
         // that couldn't think doesn't lower it).
         self.thinking = self.thinking.max(o.thinking);
@@ -324,6 +333,21 @@ pub enum StreamEvent {
         name: String,
         bytes: u32,
     },
+    /// The model wrote a tool call that can't run, and nothing of it did (ADR-0003 Amendment D).
+    /// The step still ends with `Done`; the agent loop tells the model why and lets it write
+    /// the call again a few times before the turn fails.
+    ToolCallRefused {
+        reason: ToolCallRefusal,
+        /// How many bytes the call was, as written.
+        bytes: u32,
+        /// For an unreadable call: the byte where its JSON stopped making sense, if known.
+        /// Numbers only, so the model can be told where without the call being sent back.
+        stopped_at: Option<u32>,
+        /// The function the call named, when it could be read and is a plain name (letters,
+        /// digits, `_ . -`, up to 64). Unchecked: the agent loop only uses it if it is a tool
+        /// that was offered.
+        tool: Option<String>,
+    },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {
@@ -349,6 +373,55 @@ pub enum StreamEvent {
         finish_reason: FinishReason,
         usage: Usage,
     },
+}
+
+/// Why a tool call the model wrote was not run (ADR-0003 Amendment D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallRefusal {
+    /// The call was written whole but isn't valid: its JSON ended early or didn't parse.
+    Unreadable,
+    /// The answer ended in the middle of the call.
+    CutOff,
+}
+
+impl ToolCallRefusal {
+    /// What the person is told when the turn fails because of it.
+    pub fn plain(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The model wrote a tool call that could not be read, so nothing ran."
+            }
+            Self::CutOff => "The answer ended in the middle of a tool call, so nothing ran.",
+        }
+    }
+
+    /// What the model is told, so it can write the call again: the reason and where it went
+    /// wrong, in numbers. The call itself is not sent back.
+    pub fn for_model(self, bytes: u32, stopped_at: Option<u32>, tool: Option<&str>) -> String {
+        let of = tool.map(|t| format!(" to `{t}`")).unwrap_or_default();
+        match (self, stopped_at) {
+            (Self::Unreadable, Some(at)) if at >= bytes => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read: its JSON \
+                 ended early, with a bracket, brace or string still open, so none of it ran. Write \
+                 the call again, complete and valid."
+            ),
+            (Self::Unreadable, Some(at)) => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read: its JSON \
+                 stopped making sense at byte {at}, so none of it ran. Write the call again, complete \
+                 and valid."
+            ),
+            (Self::Unreadable, None) => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read as JSON, so \
+                 none of it ran. Write the call again, complete and valid."
+            ),
+            (Self::CutOff, _) => format!(
+                "Not run: your last answer ended in the middle of a tool call{of}, after {bytes} \
+                 bytes of it, so none of it ran. Write the call again, complete and valid."
+            ),
+        }
+    }
 }
 
 /// Stream of events for one chat call.
@@ -445,7 +518,14 @@ mod tests {
         let old = r#"{"input_tokens":5,"output_tokens":7,"cached_input_tokens":0,"cache_write_tokens":0,"draft_tokens":0,"draft_accepted_tokens":0,"reasoning_tokens":0}"#;
         let u: super::Usage = serde_json::from_str(old).unwrap();
         assert_eq!(u.thinking, None);
-        assert_eq!(serde_json::to_string(&u).unwrap(), old);
+        assert_eq!((u.prompt_ms, u.gen_ms), (0, 0));
+        assert_eq!(
+            serde_json::to_string(&u).unwrap(),
+            old.replace(
+                r#""reasoning_tokens":0}"#,
+                r#""reasoning_tokens":0,"prompt_ms":0,"gen_ms":0}"#
+            )
+        );
         let with = super::Usage {
             thinking: Some(super::ThinkingLevel::High),
             ..u
@@ -453,6 +533,20 @@ mod tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
         assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn a_run_sums_the_time_its_calls_spent_reading_and_writing() {
+        let call = |p, g| super::Usage {
+            prompt_ms: p,
+            gen_ms: g,
+            ..Default::default()
+        };
+        let mut run = call(100, 2000);
+        run.add(&call(40, 500));
+        assert_eq!((run.prompt_ms, run.gen_ms), (140, 2500));
+        run.add(&call(u32::MAX, u32::MAX));
+        assert_eq!((run.prompt_ms, run.gen_ms), (u32::MAX, u32::MAX));
     }
 
     #[test]
@@ -559,5 +653,34 @@ mod tests {
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "web_citations");
         assert_eq!(serde_json::from_value::<StreamEvent>(v).unwrap(), e);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::ToolCallRefusal::*;
+
+    #[test]
+    fn the_note_to_the_model_says_where_in_numbers_and_never_quotes_the_call() {
+        let early = Unreadable.for_model(900, Some(900), None);
+        assert!(
+            early.contains("900 bytes") && early.contains("ended early"),
+            "{early}"
+        );
+        let mid = Unreadable.for_model(900, Some(412), Some("artifact_create"));
+        assert!(
+            mid.contains("byte 412") && mid.contains("to `artifact_create`"),
+            "{mid}"
+        );
+        let unknown = Unreadable.for_model(900, None, None);
+        assert!(
+            unknown.contains("900 bytes") && !unknown.contains("byte 0"),
+            "{unknown}"
+        );
+        let cut = CutOff.for_model(55, Some(55), Some("artifact_create"));
+        assert!(
+            cut.contains("55 bytes") && cut.contains("middle of a tool call"),
+            "{cut}"
+        );
     }
 }

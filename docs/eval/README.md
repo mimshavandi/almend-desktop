@@ -313,7 +313,7 @@ is the share it had to process again.
 dn eval memory-extract <model> [--endpoint URL --api-key-env VAR] [--cases file.json] [--out report.json]
 ```
 
-Runs the memory extraction pass (dn-memory `extract`) over 40 synthetic, hand-written chats
+Runs the memory extraction pass (dn-memory `extract`) over 42 synthetic, hand-written chats
 (`apps/cli/eval/memory-extract.json`; no real person's data), each against a fresh memory
 database. Each case lists gold facts, the things worth remembering, and traps: facts the chat
 doesn't support for the person. Examples of traps are something only Almend said, a
@@ -327,7 +327,9 @@ Each stored suggestion is scored by plain rules, with no judge:
 - **other:** anything else. These are listed in the report for a hand check.
 
 The report gives precision (matched / stored), recall (gold facts found / gold facts read)
-and the unsupported rate (unsupported / stored). Someone else's content is only read by a
+and the unsupported rate (unsupported / stored). It also gives the quote rate: stored
+suggestions whose quote is kept on exactly one source and found again at its offsets in that
+message (ADR-0046). Someone else's content is only read by a
 local model. With `--endpoint`, the third-party gold facts are left out of recall, and the
 summary says how many. Nothing is sent anywhere except to the model you name.
 

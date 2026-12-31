@@ -14,6 +14,8 @@ import { isSeparateOrigin } from "./origin";
 import { CHANNEL, parseBridgeRequest, parseFrameMessage, type KeyPress } from "./protocol";
 import { runtimesFor } from "./runtimes";
 import { buildDocument, rendererFor, type DocumentOptions } from "./document";
+import { slidesFamilies } from "./slides-html";
+import { slideFontCss } from "./slide-fonts";
 import type { ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import type { ArtifactFile, ArtifactType, SandboxIssue } from "./types";
 
@@ -97,6 +99,8 @@ export async function prepareDocument(
   if (opts.files && opts.files.length > 0) doc.files = opts.files;
   if (opts.theme) doc.theme = opts.theme;
   if (opts.designCss !== undefined) doc.designCss = opts.designCss;
+  // A deck gets its theme's font families, and only those (ADR-0024 G.5a).
+  if (type.kind === "slides") doc.fonts = await slideFontCss(slidesFamilies(content));
   return { html: buildDocument(type, content, runtimes, doc), nonce };
 }
 
@@ -140,8 +144,9 @@ export class ArtifactFrame implements FrameLike {
     const iframe = document.createElement("iframe");
     // Attributes must be set before the frame is inserted (the sandbox applies at navigation).
     iframe.setAttribute("sandbox", SANDBOX);
+    // No permissions, except full screen for the diagram viewer, which is the only page that uses it.
+    iframe.setAttribute("allow", type.kind === "mermaid" || type.kind === "svg" ? "fullscreen" : "");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");
     iframe.setAttribute("data-testid", "artifact-frame");
     // As tall as the area it sits in (the host gives that area a height) and the page scrolls

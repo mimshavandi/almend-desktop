@@ -1,0 +1,1324 @@
+//! The Slides model (ADR-0024 Amendment A, A.2, and Amendment G, G.2): a closed JSON schema,
+//! `almend.slides/1`, and the validator the host runs on every Slides version before it is
+//! stored, whoever wrote it.
+//!
+//! A deck is a theme from a fixed set and a list of slides. Each slide has one of twelve fixed
+//! layouts and only that layout's fields, so a model fills a layout without guessing where text
+//! goes and there is no free positioning.
+//!
+//! As for Docs, the validator parses data, never code, refuses unknown fields and caps every size,
+//! and its findings are typed rules with paths of field names, indices and slide ids: **they never
+//! repeat any other document text**, because a tool result must not carry text into a chat
+//! (ADR-0022 §4). What is stored is the canonical JSON written back from the parsed deck.
+
+use crate::doc::{is_format_char, is_override_char, shape_hint, valid_asset, valid_lang};
+use dn_core::artifact::Author;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+
+/// The schema name and version this build writes and reads.
+pub const SCHEMA: &str = "almend.slides/1";
+/// The fixed themes (G.5), the first being the default the guide suggests.
+pub const THEMES: [&str; 12] = [
+    "paper",
+    "ink",
+    "editorial",
+    "forest",
+    "signal",
+    "mist",
+    "ledger",
+    "bloom",
+    "midnight",
+    "terminal",
+    "clear",
+    "plum",
+];
+/// The fixed layouts (A.2, G.2).
+pub const LAYOUTS: [&str; 12] = [
+    "title",
+    "section",
+    "content",
+    "two-columns",
+    "comparison",
+    "image-left",
+    "image-right",
+    "big-number",
+    "quote",
+    "agenda",
+    "closing",
+    "title-only",
+];
+/// Largest deck JSON (bytes).
+pub const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SLIDES: usize = 100;
+/// Longest deck title and language tag (characters).
+pub const MAX_DECK_TITLE_CHARS: usize = 200;
+pub const MAX_LANG_CHARS: usize = 35;
+pub const MAX_ID_CHARS: usize = 40;
+/// Text caps per field (characters).
+pub const MAX_TITLE_CHARS: usize = 120;
+pub const MAX_SUBTITLE_CHARS: usize = 200;
+pub const MAX_BULLET_CHARS: usize = 200;
+pub const MAX_HEADING_CHARS: usize = 60;
+pub const MAX_AGENDA_ITEM_CHARS: usize = 80;
+pub const MAX_VALUE_CHARS: usize = 16;
+pub const MAX_LABEL_CHARS: usize = 120;
+pub const MAX_QUOTE_CHARS: usize = 300;
+pub const MAX_CELL_CHARS: usize = 80;
+pub const MAX_SERIES_NAME_CHARS: usize = 60;
+pub const MAX_CATEGORY_CHARS: usize = 40;
+pub const MAX_ALT_CHARS: usize = 1_000;
+pub const MAX_NOTES_CHARS: usize = 5_000;
+/// Bullets in one list (a style check); beside a chart, fewer fit.
+pub const MAX_BULLETS: usize = 6;
+pub const MAX_BULLETS_BESIDE_CHART: usize = 4;
+pub const MAX_SUB_BULLETS: usize = 3;
+pub const MAX_AGENDA_ITEMS: usize = 8;
+/// Words of body text on one slide above which a model's write is refused (the guide asks for
+/// about 40; a style check).
+pub const MAX_BODY_WORDS: usize = 50;
+pub const MAX_TABLE_ROWS: usize = 8;
+pub const MAX_TABLE_COLUMNS: usize = 6;
+pub const MAX_CATEGORIES: usize = 24;
+pub const MAX_PIE_CATEGORIES: usize = 12;
+pub const MAX_SERIES: usize = 6;
+pub const MAX_POINTS: usize = 200;
+/// Findings listed in one refusal.
+pub const MAX_FINDINGS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deck {
+    pub schema: String,
+    pub lang: String,
+    pub title: String,
+    pub theme: String,
+    pub slides: Vec<Slide>,
+}
+
+/// One slide: its layout and that layout's fields, and nothing else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "layout", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Slide {
+    Title {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Section {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Content {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bullets: Option<Vec<Bullet>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<Table>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chart: Option<Chart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    TwoColumns {
+        id: String,
+        title: String,
+        left: Column,
+        right: Column,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Comparison {
+        id: String,
+        title: String,
+        left: Column,
+        right: Column,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    ImageLeft {
+        id: String,
+        title: String,
+        image: Image,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bullets: Option<Vec<Bullet>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    ImageRight {
+        id: String,
+        title: String,
+        image: Image,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bullets: Option<Vec<Bullet>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    BigNumber {
+        id: String,
+        value: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Quote {
+        id: String,
+        quote: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Agenda {
+        id: String,
+        title: String,
+        items: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    Closing {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    TitleOnly {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+}
+
+/// A bullet: plain text, or text with one level of bullets under it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Bullet {
+    Text(String),
+    WithSub(BulletWithSub),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulletWithSub {
+    pub text: String,
+    pub sub: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    pub bullets: Vec<Bullet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    /// The image's content hash (64 lowercase hex characters, SHA-256), stored for this artifact.
+    pub asset: String,
+    pub alt: String,
+}
+
+/// The Docs table shape with plain-text cells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub header_rows: u8,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chart {
+    #[serde(rename = "type")]
+    pub kind: ChartKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub alt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
+    pub series: Vec<Series>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartKind {
+    Bar,
+    Line,
+    Pie,
+    Scatter,
+}
+
+/// A data series: `values` (one per category) for bar, line and pie, `points` for scatter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Series {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f64; 2]>>,
+}
+
+/// A rule a deck broke. Each has a stable code and a fixed text, never the deck's own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    TooLarge,
+    NotJson,
+    WrongShape,
+    NewerSchema,
+    UnknownSchema,
+    BadLang,
+    BadDeckTitle,
+    UnknownTheme,
+    NoSlides,
+    TooManySlides,
+    BadId,
+    DuplicateId,
+    EmptyText,
+    TextTooLong,
+    BadText,
+    ContentNeedsOneBody,
+    EmptyList,
+    TooManyBullets,
+    TooManySubBullets,
+    TooManyAgendaItems,
+    TooManyWords,
+    MissingHeading,
+    EmptySlide,
+    BadAsset,
+    BadTable,
+    TableTooLarge,
+    BadChart,
+    ChartTooLarge,
+    BadNumber,
+}
+
+impl Rule {
+    /// The rule's name, stable for tests and the guide.
+    pub fn code(self) -> &'static str {
+        match self {
+            Rule::TooLarge => "too_large",
+            Rule::NotJson => "not_json",
+            Rule::WrongShape => "wrong_shape",
+            Rule::NewerSchema => "newer_schema",
+            Rule::UnknownSchema => "unknown_schema",
+            Rule::BadLang => "bad_lang",
+            Rule::BadDeckTitle => "bad_deck_title",
+            Rule::UnknownTheme => "unknown_theme",
+            Rule::NoSlides => "no_slides",
+            Rule::TooManySlides => "too_many_slides",
+            Rule::BadId => "bad_id",
+            Rule::DuplicateId => "duplicate_id",
+            Rule::EmptyText => "empty_text",
+            Rule::TextTooLong => "text_too_long",
+            Rule::BadText => "bad_text",
+            Rule::ContentNeedsOneBody => "content_needs_one_body",
+            Rule::EmptyList => "empty_list",
+            Rule::TooManyBullets => "too_many_bullets",
+            Rule::TooManySubBullets => "too_many_sub_bullets",
+            Rule::TooManyAgendaItems => "too_many_agenda_items",
+            Rule::TooManyWords => "too_many_words",
+            Rule::MissingHeading => "missing_heading",
+            Rule::EmptySlide => "empty_slide",
+            Rule::BadAsset => "bad_asset",
+            Rule::BadTable => "bad_table",
+            Rule::TableTooLarge => "table_too_large",
+            Rule::BadChart => "bad_chart",
+            Rule::ChartTooLarge => "chart_too_large",
+            Rule::BadNumber => "bad_number",
+        }
+    }
+
+    /// What the rule asks for, in the words a model reads in the tool result.
+    pub fn text(self) -> &'static str {
+        match self {
+            Rule::TooLarge => "a deck is at most 2 MB of JSON",
+            Rule::NotJson => "the deck is not valid JSON",
+            Rule::WrongShape => "the deck doesn't have the `almend.slides/1` shape",
+            Rule::NewerSchema => "this deck uses a newer schema than this app reads",
+            Rule::UnknownSchema => "`schema` must be \"almend.slides/1\"",
+            Rule::BadLang => "`lang` is a language tag such as \"en\" or \"pt-BR\"",
+            Rule::BadDeckTitle => "the deck's title is 1 to 200 characters on one line",
+            Rule::UnknownTheme => {
+                "`theme` is one of paper, ink, editorial, forest, signal, mist, ledger, bloom, \
+                 midnight, terminal, clear, plum"
+            }
+            Rule::NoSlides => "a deck has at least one slide",
+            Rule::TooManySlides => "a deck holds at most 100 slides",
+            Rule::BadId => "a slide's id is 1 to 40 letters, digits, `-` or `_`",
+            Rule::DuplicateId => "every slide's id is different",
+            Rule::EmptyText => "this text is empty",
+            Rule::TextTooLong => "this text is longer than the field allows",
+            Rule::BadText => {
+                "text is plain, without control characters or invisible direction overrides"
+            }
+            Rule::ContentNeedsOneBody => {
+                "a `content` slide holds `bullets`, a `table`, a `chart`, or `bullets` with a \
+                 `chart`"
+            }
+            Rule::EmptyList => "a list has at least one entry",
+            Rule::TooManyBullets => {
+                "at most 6 bullets in a list, or 4 beside a chart: split the slide"
+            }
+            Rule::TooManySubBullets => "a bullet has 1 to 3 bullets under it",
+            Rule::TooManyAgendaItems => "an agenda lists at most 8 items",
+            Rule::TooManyWords => "about 40 words of body text fit on a slide: split it",
+            Rule::MissingHeading => "each column of a `comparison` has a `heading`",
+            Rule::EmptySlide => "a `title-only` slide has a `title` or `notes`",
+            Rule::BadAsset => {
+                "an image's asset is the 64-character SHA-256 hash, in lower case, of a picture \
+                 stored for this artifact"
+            }
+            Rule::BadTable => {
+                "a table has `header_rows` 0 or 1 and every row the same number of cells"
+            }
+            Rule::TableTooLarge => "a slide's table has at most 8 rows and 6 columns",
+            Rule::BadChart => {
+                "bar, line and pie charts have `categories` and one `values` entry per category; \
+                 a pie has one series; scatter has `points` and no `categories`"
+            }
+            Rule::ChartTooLarge => {
+                "a chart has at most 6 series, 24 categories (12 for a pie) and 200 points"
+            }
+            Rule::BadNumber => "chart numbers are finite, and a pie's are 0 or more, not all 0",
+        }
+    }
+}
+
+/// One finding: where, and which rule. The path is made of field names, indices and the slide's
+/// id (which is only letters, digits, `-` and `_`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub path: String,
+    pub rule: Rule,
+    /// For a wrong shape: the parser's hint with every quoted value left out.
+    pub hint: Option<String>,
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.path.is_empty() {
+            write!(f, "{}", self.rule.text())?;
+        } else {
+            write!(f, "`{}`: {}", self.path, self.rule.text())?;
+        }
+        match &self.hint {
+            Some(h) => write!(f, ": {h}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A deck the host accepts, plus the warnings that didn't stop it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    pub deck: Deck,
+    pub warnings: Vec<Finding>,
+}
+
+impl Checked {
+    /// The hash of every image the deck names, in order.
+    pub fn assets(&self) -> Vec<&str> {
+        self.deck
+            .slides
+            .iter()
+            .filter_map(|s| match s {
+                Slide::ImageLeft { image, .. } | Slide::ImageRight { image, .. } => {
+                    Some(image.asset.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The canonical JSON that is stored.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.deck).expect("a Deck always serialises")
+    }
+}
+
+/// A refusal: up to [`MAX_FINDINGS`] errors (more are dropped), no deck text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub errors: Vec<Finding>,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, e) in self.errors.iter().enumerate() {
+            if i > 0 {
+                write!(f, "; ")?;
+            }
+            write!(f, "{e}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Parse and check a deck. The style checks (bullets per list, words per slide) are errors for a
+/// model's write and warnings for a person's, so a person can always save (A.2, G.2); every other
+/// rule is an error for anyone.
+pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
+    let refuse = |rule| Refused {
+        errors: vec![Finding {
+            path: String::new(),
+            rule,
+            hint: None,
+        }],
+    };
+    if bytes.len() > MAX_JSON_BYTES {
+        return Err(refuse(Rule::TooLarge));
+    }
+    // serde's error text can quote deck text, so it is never shown as it is.
+    let deck: Deck = match serde_json::from_slice(bytes) {
+        Ok(d) => d,
+        Err(e) if e.is_syntax() || e.is_eof() => return Err(refuse(Rule::NotJson)),
+        Err(e) => return Err(wrong_shape(bytes, &e)),
+    };
+    let mut cx = Cx {
+        author,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    cx.deck(&deck);
+    if !cx.errors.is_empty() {
+        return Err(Refused { errors: cx.errors });
+    }
+    Ok(Checked {
+        deck,
+        warnings: cx.warnings,
+    })
+}
+
+/// The finding for a deck the parser refused: the first slide that doesn't parse, by its place
+/// and its layout when that is one of ours, with the parser's hint (which, for an unknown field,
+/// lists the fields that layout takes).
+fn wrong_shape(bytes: &[u8], whole: &serde_json::Error) -> Refused {
+    let mut path = String::new();
+    let mut hint = shape_hint(&whole.to_string());
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes)
+        && let Some(slides) = v.get("slides").and_then(|s| s.as_array())
+        && let Some((i, e)) = slides.iter().enumerate().find_map(|(i, s)| {
+            serde_json::from_value::<Slide>(s.clone())
+                .err()
+                .map(|e| (i, e))
+        })
+    {
+        path = format!("slides[{i}]");
+        hint = shape_hint(&e.to_string());
+        let layout = slides[i].get("layout").and_then(|t| t.as_str());
+        if let Some(l) = layout.filter(|l| LAYOUTS.contains(l)) {
+            hint = Some(match hint {
+                Some(h) => format!("a `{l}` slide: {h}"),
+                None => format!("a `{l}` slide"),
+            });
+        }
+    }
+    Refused {
+        errors: vec![Finding {
+            path,
+            rule: Rule::WrongShape,
+            hint,
+        }],
+    }
+}
+
+struct Cx {
+    author: Author,
+    errors: Vec<Finding>,
+    warnings: Vec<Finding>,
+}
+
+impl Cx {
+    fn err(&mut self, path: &str, rule: Rule) {
+        if self.errors.len() < MAX_FINDINGS {
+            self.errors.push(Finding {
+                path: path.to_owned(),
+                rule,
+                hint: None,
+            });
+        }
+    }
+
+    /// A style rule: an error for a model, a warning otherwise.
+    fn style(&mut self, path: &str, rule: Rule) {
+        if self.author == Author::Model {
+            self.err(path, rule);
+        } else if self.warnings.len() < MAX_FINDINGS {
+            self.warnings.push(Finding {
+                path: path.to_owned(),
+                rule,
+                hint: None,
+            });
+        }
+    }
+
+    /// Text on a slide: not empty, within `max` characters, no control characters (a line break
+    /// and a tab only in notes) and no invisible direction overrides.
+    fn text(&mut self, s: &str, path: &str, max: usize) {
+        let notes = max == MAX_NOTES_CHARS;
+        if s.trim().is_empty() {
+            self.err(path, Rule::EmptyText);
+        } else if s.chars().count() > max {
+            self.err(path, Rule::TextTooLong);
+        } else if s.chars().any(|c| {
+            (c.is_control() && !(notes && (c == '\n' || c == '\t'))) || is_override_char(c)
+        }) {
+            self.err(path, Rule::BadText);
+        }
+    }
+
+    fn opt_text(&mut self, s: &Option<String>, path: &str, max: usize) {
+        if let Some(s) = s {
+            self.text(s, path, max);
+        }
+    }
+
+    fn deck(&mut self, d: &Deck) {
+        if d.schema != SCHEMA {
+            let newer = d
+                .schema
+                .strip_prefix("almend.slides/")
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(|n| n > 1);
+            let rule = if newer {
+                Rule::NewerSchema
+            } else {
+                Rule::UnknownSchema
+            };
+            self.err("schema", rule);
+            return;
+        }
+        if !valid_lang(&d.lang) || d.lang.len() > MAX_LANG_CHARS {
+            self.err("lang", Rule::BadLang);
+        }
+        if d.title.trim().is_empty()
+            || d.title.chars().count() > MAX_DECK_TITLE_CHARS
+            || d.title.chars().any(|c| c.is_control() || is_format_char(c))
+        {
+            self.err("title", Rule::BadDeckTitle);
+        }
+        if !THEMES.contains(&d.theme.as_str()) {
+            self.err("theme", Rule::UnknownTheme);
+        }
+        if d.slides.is_empty() {
+            self.err("slides", Rule::NoSlides);
+            return;
+        }
+        if d.slides.len() > MAX_SLIDES {
+            self.err("slides", Rule::TooManySlides);
+            return;
+        }
+        let mut ids = HashSet::new();
+        for (i, s) in d.slides.iter().enumerate() {
+            let id = slide_id(s);
+            let p = if valid_id(id) {
+                format!("slides[{i}] ({id})")
+            } else {
+                self.err(&format!("slides[{i}].id"), Rule::BadId);
+                format!("slides[{i}]")
+            };
+            if valid_id(id) && !ids.insert(id) {
+                self.err(&format!("{p}.id"), Rule::DuplicateId);
+            }
+            self.slide(s, &p);
+        }
+    }
+
+    fn slide(&mut self, s: &Slide, p: &str) {
+        let f = |field: &str| format!("{p}.{field}");
+        let mut words = 0;
+        match s {
+            Slide::Title {
+                title,
+                subtitle,
+                notes,
+                ..
+            }
+            | Slide::Section {
+                title,
+                subtitle,
+                notes,
+                ..
+            }
+            | Slide::Closing {
+                title,
+                subtitle,
+                notes,
+                ..
+            } => {
+                self.text(title, &f("title"), MAX_TITLE_CHARS);
+                self.opt_text(subtitle, &f("subtitle"), MAX_SUBTITLE_CHARS);
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::Content {
+                title,
+                bullets,
+                table,
+                chart,
+                notes,
+                ..
+            } => {
+                self.text(title, &f("title"), MAX_TITLE_CHARS);
+                match (bullets, table, chart) {
+                    (Some(_), None, None)
+                    | (None, Some(_), None)
+                    | (None, None, Some(_))
+                    | (Some(_), None, Some(_)) => {}
+                    _ => self.err(p, Rule::ContentNeedsOneBody),
+                }
+                if let Some(b) = bullets {
+                    let max = if chart.is_some() {
+                        MAX_BULLETS_BESIDE_CHART
+                    } else {
+                        MAX_BULLETS
+                    };
+                    words += self.bullets(b, &f("bullets"), max);
+                }
+                if let Some(t) = table {
+                    self.table(t, &f("table"));
+                }
+                if let Some(c) = chart {
+                    self.chart(c, &f("chart"));
+                }
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::TwoColumns {
+                title,
+                left,
+                right,
+                notes,
+                ..
+            }
+            | Slide::Comparison {
+                title,
+                left,
+                right,
+                notes,
+                ..
+            } => {
+                let comparison = matches!(s, Slide::Comparison { .. });
+                self.text(title, &f("title"), MAX_TITLE_CHARS);
+                for (c, name) in [(left, "left"), (right, "right")] {
+                    match &c.heading {
+                        Some(h) => self.text(h, &f(&format!("{name}.heading")), MAX_HEADING_CHARS),
+                        None if comparison => self.err(&f(name), Rule::MissingHeading),
+                        None => {}
+                    }
+                    words += self.bullets(&c.bullets, &f(&format!("{name}.bullets")), MAX_BULLETS);
+                }
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::ImageLeft {
+                title,
+                image,
+                bullets,
+                notes,
+                ..
+            }
+            | Slide::ImageRight {
+                title,
+                image,
+                bullets,
+                notes,
+                ..
+            } => {
+                self.text(title, &f("title"), MAX_TITLE_CHARS);
+                if !valid_asset(&image.asset) {
+                    self.err(&f("image.asset"), Rule::BadAsset);
+                }
+                self.text(&image.alt, &f("image.alt"), MAX_ALT_CHARS);
+                if let Some(b) = bullets {
+                    words += self.bullets(b, &f("bullets"), MAX_BULLETS);
+                }
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::BigNumber {
+                value,
+                label,
+                source,
+                notes,
+                ..
+            } => {
+                self.text(value, &f("value"), MAX_VALUE_CHARS);
+                self.text(label, &f("label"), MAX_LABEL_CHARS);
+                self.opt_text(source, &f("source"), MAX_LABEL_CHARS);
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::Quote {
+                quote, by, notes, ..
+            } => {
+                self.text(quote, &f("quote"), MAX_QUOTE_CHARS);
+                self.opt_text(by, &f("by"), MAX_LABEL_CHARS);
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::Agenda {
+                title,
+                items,
+                notes,
+                ..
+            } => {
+                self.text(title, &f("title"), MAX_TITLE_CHARS);
+                if items.is_empty() {
+                    self.err(&f("items"), Rule::EmptyList);
+                } else if items.len() > MAX_AGENDA_ITEMS {
+                    self.err(&f("items"), Rule::TooManyAgendaItems);
+                }
+                for (i, it) in items.iter().enumerate() {
+                    self.text(it, &f(&format!("items[{i}]")), MAX_AGENDA_ITEM_CHARS);
+                    words += it.split_whitespace().count();
+                }
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+            Slide::TitleOnly { title, notes, .. } => {
+                if title.is_none() && notes.is_none() {
+                    self.style(p, Rule::EmptySlide);
+                }
+                self.opt_text(title, &f("title"), MAX_TITLE_CHARS);
+                self.opt_text(notes, &f("notes"), MAX_NOTES_CHARS);
+            }
+        }
+        if words > MAX_BODY_WORDS {
+            self.style(p, Rule::TooManyWords);
+        }
+    }
+
+    /// Checks a list of bullets and returns its word count.
+    fn bullets(&mut self, list: &[Bullet], path: &str, max: usize) -> usize {
+        if list.is_empty() {
+            self.err(path, Rule::EmptyList);
+            return 0;
+        }
+        if list.len() > max {
+            self.style(path, Rule::TooManyBullets);
+        }
+        let mut words = 0;
+        for (i, b) in list.iter().enumerate() {
+            let p = format!("{path}[{i}]");
+            match b {
+                Bullet::Text(t) => {
+                    self.text(t, &p, MAX_BULLET_CHARS);
+                    words += t.split_whitespace().count();
+                }
+                Bullet::WithSub(BulletWithSub { text, sub }) => {
+                    self.text(text, &format!("{p}.text"), MAX_BULLET_CHARS);
+                    words += text.split_whitespace().count();
+                    if sub.is_empty() || sub.len() > MAX_SUB_BULLETS {
+                        self.err(&format!("{p}.sub"), Rule::TooManySubBullets);
+                    }
+                    for (j, s) in sub.iter().enumerate() {
+                        self.text(s, &format!("{p}.sub[{j}]"), MAX_BULLET_CHARS);
+                        words += s.split_whitespace().count();
+                    }
+                }
+            }
+        }
+        words
+    }
+
+    fn table(&mut self, t: &Table, path: &str) {
+        let columns = t.rows.first().map_or(0, Vec::len);
+        if t.header_rows > 1
+            || t.rows.is_empty()
+            || columns == 0
+            || t.rows.iter().any(|r| r.len() != columns)
+        {
+            self.err(path, Rule::BadTable);
+            return;
+        }
+        if t.rows.len() > MAX_TABLE_ROWS || columns > MAX_TABLE_COLUMNS {
+            self.err(path, Rule::TableTooLarge);
+            return;
+        }
+        for (r, row) in t.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                // An empty cell is fine in a table; only its size and characters are checked.
+                if !cell.is_empty() {
+                    self.text(cell, &format!("{path}.rows[{r}][{c}]"), MAX_CELL_CHARS);
+                }
+            }
+        }
+    }
+
+    fn chart(&mut self, c: &Chart, path: &str) {
+        self.opt_text(&c.title, &format!("{path}.title"), MAX_TITLE_CHARS);
+        self.text(&c.alt, &format!("{path}.alt"), MAX_ALT_CHARS);
+        if c.series.is_empty() {
+            self.err(&format!("{path}.series"), Rule::BadChart);
+            return;
+        }
+        if c.series.len() > MAX_SERIES {
+            self.err(&format!("{path}.series"), Rule::ChartTooLarge);
+            return;
+        }
+        for (i, s) in c.series.iter().enumerate() {
+            self.text(
+                &s.name,
+                &format!("{path}.series[{i}].name"),
+                MAX_SERIES_NAME_CHARS,
+            );
+        }
+        if c.kind == ChartKind::Scatter {
+            if c.categories.is_some() {
+                self.err(&format!("{path}.categories"), Rule::BadChart);
+            }
+            for (i, s) in c.series.iter().enumerate() {
+                let p = format!("{path}.series[{i}]");
+                match (&s.values, &s.points) {
+                    (None, Some(pts)) if !pts.is_empty() => {
+                        if pts.len() > MAX_POINTS {
+                            self.err(&format!("{p}.points"), Rule::ChartTooLarge);
+                        } else if pts.iter().flatten().any(|v| !v.is_finite()) {
+                            self.err(&format!("{p}.points"), Rule::BadNumber);
+                        }
+                    }
+                    _ => self.err(&p, Rule::BadChart),
+                }
+            }
+            return;
+        }
+        let Some(cats) = &c.categories else {
+            self.err(&format!("{path}.categories"), Rule::BadChart);
+            return;
+        };
+        let pie = c.kind == ChartKind::Pie;
+        let max = if pie {
+            MAX_PIE_CATEGORIES
+        } else {
+            MAX_CATEGORIES
+        };
+        if cats.is_empty() || (pie && c.series.len() != 1) {
+            self.err(path, Rule::BadChart);
+            return;
+        }
+        if cats.len() > max {
+            self.err(&format!("{path}.categories"), Rule::ChartTooLarge);
+            return;
+        }
+        for (i, cat) in cats.iter().enumerate() {
+            self.text(cat, &format!("{path}.categories[{i}]"), MAX_CATEGORY_CHARS);
+        }
+        for (i, s) in c.series.iter().enumerate() {
+            let p = format!("{path}.series[{i}]");
+            match (&s.values, &s.points) {
+                (Some(v), None) if v.len() == cats.len() => {
+                    if v.iter().any(|x| !x.is_finite())
+                        || (pie && (v.iter().any(|x| *x < 0.0) || v.iter().all(|x| *x == 0.0)))
+                    {
+                        self.err(&format!("{p}.values"), Rule::BadNumber);
+                    }
+                }
+                _ => self.err(&p, Rule::BadChart),
+            }
+        }
+    }
+}
+
+fn slide_id(s: &Slide) -> &str {
+    match s {
+        Slide::Title { id, .. }
+        | Slide::Section { id, .. }
+        | Slide::Content { id, .. }
+        | Slide::TwoColumns { id, .. }
+        | Slide::Comparison { id, .. }
+        | Slide::ImageLeft { id, .. }
+        | Slide::ImageRight { id, .. }
+        | Slide::BigNumber { id, .. }
+        | Slide::Quote { id, .. }
+        | Slide::Agenda { id, .. }
+        | Slide::Closing { id, .. }
+        | Slide::TitleOnly { id, .. } => id,
+    }
+}
+
+fn valid_id(s: &str) -> bool {
+    (1..=MAX_ID_CHARS).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// Text that must never come back in a finding.
+    const CANARY: &str = "CANARY-7f3a";
+
+    /// G.2's example deck, one slide of every layout added.
+    fn deck() -> Value {
+        json!({"schema": SCHEMA, "title": "Acme Robotics: seed round", "lang": "en", "theme": "paper",
+         "slides": [
+          {"id": "s1", "layout": "title", "title": "Acme Robotics", "subtitle": "Seed round · December 2026", "notes": "20 minutes,\nthen questions."},
+          {"id": "s2", "layout": "content", "title": "Picking errors cost warehouses 12% of orders",
+           "bullets": ["Every wrong pick is a return and a refund", {"text": "Labour is short everywhere", "sub": ["1.2 million open roles in the EU"]}]},
+          {"id": "s3", "layout": "big-number", "value": "€4.1B", "label": "lost to picking errors in the EU each year", "source": "Sector survey, 2025"},
+          {"id": "s4", "layout": "content", "title": "Revenue grows 3× a year",
+           "chart": {"type": "bar", "title": "Revenue, € thousands", "alt": "Revenue rose from 120 in 2024 to 410 in 2025",
+                     "categories": ["2024", "2025", "2026 (forecast)"], "series": [{"name": "Revenue", "values": [120, 410, 1250]}]}},
+          {"id": "s5", "layout": "two-columns", "title": "Why now",
+           "left": {"heading": "Then", "bullets": ["Fixed robots", "Six-month installs"]},
+           "right": {"bullets": ["Mobile arms", "Live in a week"]}},
+          {"id": "s6", "layout": "quote", "quote": "We cut mis-picks by 80% in the first month.", "by": "Operations lead"},
+          {"id": "s7", "layout": "section", "title": "The plan"},
+          {"id": "s8", "layout": "comparison", "title": "Us and them",
+           "left": {"heading": "Us", "bullets": ["A week"]}, "right": {"heading": "Them", "bullets": ["Six months"]}},
+          {"id": "s9", "layout": "image-right", "title": "The arm", "image": {"asset": "a".repeat(64), "alt": "A robot arm"}},
+          {"id": "s10", "layout": "agenda", "title": "Today", "items": ["Problem", "Product", "Ask"]},
+          {"id": "s11", "layout": "content", "title": "Plans",
+           "table": {"header_rows": 1, "rows": [["Plan", "Sites"], ["Pilot", ""], ["Seed", "40"]]}},
+          {"id": "s12", "layout": "content", "title": "Share", "bullets": ["Most of it is ours"],
+           "chart": {"type": "pie", "alt": "Our share is 60%", "categories": ["Us", "Rest"], "series": [{"name": "Share", "values": [60, 40]}]}},
+          {"id": "s13", "layout": "content", "title": "Speed and size",
+           "chart": {"type": "scatter", "alt": "Bigger sites pick faster", "series": [{"name": "Sites", "points": [[1, 2], [3, 4.5]]}]}},
+          {"id": "s14", "layout": "title-only", "title": "Questions"},
+          {"id": "s16", "layout": "image-left", "title": "The site", "image": {"asset": "b".repeat(64), "alt": "A warehouse"}, "bullets": ["Live in a week"]},
+          {"id": "s15", "layout": "closing", "title": "€2M to reach 40 sites", "subtitle": "hello@acme.example"}]})
+    }
+
+    fn run(v: &Value, author: Author) -> Result<Checked, Refused> {
+        check(v.to_string().as_bytes(), author)
+    }
+
+    fn codes(r: Result<Checked, Refused>) -> Vec<&'static str> {
+        r.expect_err("refused")
+            .errors
+            .iter()
+            .map(|f| f.rule.code())
+            .collect()
+    }
+
+    fn with(slide: Value) -> Value {
+        let mut d = deck();
+        d["slides"] = json!([slide]);
+        d
+    }
+
+    #[test]
+    fn every_layout_is_accepted_and_stored_as_canonical_json() {
+        let ok = run(&deck(), Author::Model).unwrap();
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+        assert_eq!(ok.deck.slides.len(), 16);
+        let names: Vec<String> = deck()["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["layout"].as_str().unwrap().to_owned())
+            .collect();
+        for l in LAYOUTS {
+            assert!(names.iter().any(|n| n == l), "the example lacks {l}");
+        }
+        // The stored JSON reads back the same, and an absent optional field stays absent.
+        let again = check(ok.to_json().as_bytes(), Author::Model).unwrap();
+        assert_eq!(again.deck, ok.deck);
+        assert!(!ok.to_json().contains("null"));
+        assert_eq!(
+            ok.assets(),
+            vec!["a".repeat(64).as_str(), "b".repeat(64).as_str()]
+        );
+    }
+
+    #[test]
+    fn the_deck_fields_are_checked() {
+        for (field, value, code) in [
+            ("schema", json!("almend.slides/2"), "newer_schema"),
+            ("schema", json!("almend.doc/1"), "unknown_schema"),
+            ("lang", json!("english!"), "bad_lang"),
+            ("title", json!(" "), "bad_deck_title"),
+            ("theme", json!("neon"), "unknown_theme"),
+            ("slides", json!([]), "no_slides"),
+        ] {
+            let mut d = deck();
+            d[field] = value;
+            assert_eq!(codes(run(&d, Author::User)), [code], "{field}");
+        }
+        let mut d = deck();
+        d["slides"] = Value::Array(vec![
+            json!({"id": "x", "layout": "section", "title": "T"});
+            101
+        ]);
+        assert_eq!(codes(run(&d, Author::User)), ["too_many_slides"]);
+        for t in THEMES {
+            let mut d = deck();
+            d["theme"] = json!(t);
+            assert!(run(&d, Author::Model).is_ok(), "{t}");
+        }
+    }
+
+    #[test]
+    fn ids_are_plain_and_different() {
+        for bad in ["", "a b", "é", &"x".repeat(41)] {
+            let v = with(json!({"id": bad, "layout": "section", "title": "T"}));
+            assert_eq!(codes(run(&v, Author::User)), ["bad_id"], "{bad:?}");
+        }
+        let mut d = deck();
+        d["slides"] = json!([{"id": "a", "layout": "section", "title": "T"}, {"id": "a", "layout": "section", "title": "U"}]);
+        assert_eq!(codes(run(&d, Author::User)), ["duplicate_id"]);
+    }
+
+    #[test]
+    fn a_layout_takes_only_its_own_fields_and_the_error_lists_them() {
+        let v = with(json!({"id": "s1", "layout": "quote", "quote": CANARY, "chart": {}}));
+        let e = run(&v, Author::Model).unwrap_err();
+        assert_eq!(e.errors[0].rule, Rule::WrongShape);
+        let msg = e.to_string();
+        assert!(
+            msg.contains("slides[0]") && msg.contains("a `quote` slide"),
+            "{msg}"
+        );
+        assert!(msg.contains("`quote`") && msg.contains("`by`"), "{msg}");
+        assert!(!msg.contains(CANARY), "{msg}");
+        // An unknown layout and a missing required field are shape errors too.
+        for s in [
+            json!({"id": "s1", "layout": "hero", "title": CANARY}),
+            json!({"id": "s1", "layout": "content"}),
+            json!({"id": "s1", "layout": "agenda", "title": "T"}),
+        ] {
+            let e = run(&with(s), Author::Model).unwrap_err();
+            assert_eq!(e.errors[0].rule, Rule::WrongShape);
+            assert!(!e.to_string().contains(CANARY));
+        }
+        // Not JSON, and too large.
+        assert_eq!(codes(check(b"{", Author::User)), ["not_json"]);
+        assert_eq!(
+            codes(check(&vec![b' '; MAX_JSON_BYTES + 1], Author::User)),
+            ["too_large"]
+        );
+    }
+
+    #[test]
+    fn a_content_slide_holds_one_body() {
+        let table = json!({"header_rows": 1, "rows": [["a"]]});
+        let chart = json!({"type": "bar", "alt": "A", "categories": ["x"], "series": [{"name": "n", "values": [1]}]});
+        for s in [
+            json!({"id": "s1", "layout": "content", "title": "T"}),
+            json!({"id": "s1", "layout": "content", "title": "T", "table": table, "chart": chart}),
+            json!({"id": "s1", "layout": "content", "title": "T", "bullets": ["a"], "table": table}),
+        ] {
+            assert_eq!(
+                codes(run(&with(s), Author::User)),
+                ["content_needs_one_body"]
+            );
+        }
+    }
+
+    #[test]
+    fn style_checks_refuse_a_model_and_warn_a_person() {
+        let seven: Vec<String> = (0..7).map(|i| format!("Point {i}")).collect();
+        let v = with(json!({"id": "s1", "layout": "content", "title": "T", "bullets": seven}));
+        assert_eq!(codes(run(&v, Author::Model)), ["too_many_bullets"]);
+        let ok = run(&v, Author::User).unwrap();
+        assert_eq!(ok.warnings[0].rule, Rule::TooManyBullets);
+        // Beside a chart, five are too many.
+        let five: Vec<String> = (0..5).map(|i| format!("Point {i}")).collect();
+        let chart = json!({"type": "line", "alt": "A", "categories": ["x"], "series": [{"name": "n", "values": [1]}]});
+        let v = with(
+            json!({"id": "s1", "layout": "content", "title": "T", "bullets": five, "chart": chart}),
+        );
+        assert_eq!(codes(run(&v, Author::Model)), ["too_many_bullets"]);
+        // Words: 51 in three bullets.
+        let long = "word ".repeat(17);
+        let v = with(
+            json!({"id": "s1", "layout": "content", "title": "T", "bullets": [long, long, long]}),
+        );
+        assert_eq!(codes(run(&v, Author::Model)), ["too_many_words"]);
+        assert_eq!(
+            run(&v, Author::User).unwrap().warnings[0].rule,
+            Rule::TooManyWords
+        );
+        // A title-only slide with nothing on it.
+        let v = with(json!({"id": "s1", "layout": "title-only"}));
+        assert_eq!(codes(run(&v, Author::Model)), ["empty_slide"]);
+        assert_eq!(
+            run(&v, Author::User).unwrap().warnings[0].rule,
+            Rule::EmptySlide
+        );
+        let v = with(json!({"id": "s1", "layout": "title-only", "notes": "Pause here"}));
+        assert!(run(&v, Author::Model).is_ok());
+        // Shape and caps are errors for a person too.
+        let v = with(
+            json!({"id": "s1", "layout": "big-number", "value": "12345678901234567", "label": "L"}),
+        );
+        assert_eq!(codes(run(&v, Author::User)), ["text_too_long"]);
+    }
+
+    #[test]
+    fn text_is_plain_and_capped_and_findings_never_repeat_it() {
+        let bad_title = format!("{CANARY}\u{202e}");
+        let v = with(json!({"id": "s1", "layout": "title", "title": bad_title}));
+        let e = run(&v, Author::User).unwrap_err();
+        assert_eq!(e.errors[0].rule, Rule::BadText);
+        assert_eq!(e.errors[0].path, "slides[0] (s1).title");
+        assert!(!e.to_string().contains(CANARY));
+        // A line break is fine in notes only.
+        let v = with(json!({"id": "s1", "layout": "title", "title": "a\nb"}));
+        assert_eq!(codes(run(&v, Author::User)), ["bad_text"]);
+        let v = with(json!({"id": "s1", "layout": "title", "title": "T", "notes": "a\n\tb"}));
+        assert!(run(&v, Author::User).is_ok());
+        let v =
+            with(json!({"id": "s1", "layout": "title", "title": "T", "notes": "n".repeat(5_001)}));
+        assert_eq!(codes(run(&v, Author::User)), ["text_too_long"]);
+        let v = with(json!({"id": "s1", "layout": "quote", "quote": "  "}));
+        assert_eq!(codes(run(&v, Author::User)), ["empty_text"]);
+        // A joiner inside a word (Persian, emoji) is text, not an override.
+        let v = with(json!({"id": "s1", "layout": "title", "title": "می\u{200c}خواهم"}));
+        assert!(run(&v, Author::User).is_ok());
+    }
+
+    #[test]
+    fn lists_columns_and_images_are_checked() {
+        let v = with(json!({"id": "s1", "layout": "content", "title": "T", "bullets": []}));
+        assert_eq!(codes(run(&v, Author::User)), ["empty_list"]);
+        let v = with(
+            json!({"id": "s1", "layout": "content", "title": "T", "bullets": [{"text": "a", "sub": ["1", "2", "3", "4"]}]}),
+        );
+        assert_eq!(codes(run(&v, Author::User)), ["too_many_sub_bullets"]);
+        let v = with(json!({"id": "s1", "layout": "comparison", "title": "T",
+            "left": {"bullets": ["a"]}, "right": {"heading": "R", "bullets": ["b"]}}));
+        assert_eq!(codes(run(&v, Author::User)), ["missing_heading"]);
+        let items: Vec<String> = (0..9).map(|i| format!("Item {i}")).collect();
+        let v = with(json!({"id": "s1", "layout": "agenda", "title": "T", "items": items}));
+        assert_eq!(codes(run(&v, Author::User)), ["too_many_agenda_items"]);
+        let v = with(
+            json!({"id": "s1", "layout": "image-left", "title": "T", "image": {"asset": "A".repeat(64), "alt": "x"}}),
+        );
+        assert_eq!(codes(run(&v, Author::User)), ["bad_asset"]);
+        let v = with(
+            json!({"id": "s1", "layout": "image-left", "title": "T", "image": {"asset": "a".repeat(64), "alt": ""}}),
+        );
+        assert_eq!(codes(run(&v, Author::User)), ["empty_text"]);
+    }
+
+    #[test]
+    fn tables_are_checked() {
+        let t = |table: Value| {
+            with(json!({"id": "s1", "layout": "content", "title": "T", "table": table}))
+        };
+        for bad in [
+            json!({"header_rows": 2, "rows": [["a"], ["b"], ["c"]]}),
+            json!({"header_rows": 1, "rows": []}),
+            json!({"header_rows": 1, "rows": [[]]}),
+            json!({"header_rows": 1, "rows": [["a", "b"], ["c"]]}),
+        ] {
+            assert_eq!(
+                codes(run(&t(bad.clone()), Author::User)),
+                ["bad_table"],
+                "{bad}"
+            );
+        }
+        let nine = vec![vec!["x"]; 9];
+        assert_eq!(
+            codes(run(
+                &t(json!({"header_rows": 1, "rows": nine})),
+                Author::User
+            )),
+            ["table_too_large"]
+        );
+        let wide = vec![vec!["x"; 7]];
+        assert_eq!(
+            codes(run(
+                &t(json!({"header_rows": 0, "rows": wide})),
+                Author::User
+            )),
+            ["table_too_large"]
+        );
+    }
+
+    #[test]
+    fn charts_are_checked() {
+        let c = |chart: Value| {
+            with(json!({"id": "s1", "layout": "content", "title": "T", "chart": chart}))
+        };
+        let s = |values: Value| json!([{"name": "n", "values": values}]);
+        for (bad, code) in [
+            (
+                json!({"type": "bar", "alt": "A", "series": s(json!([1]))}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "bar", "alt": "A", "categories": ["x", "y"], "series": s(json!([1]))}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "bar", "alt": "A", "categories": ["x"], "series": []}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "line", "alt": "A", "categories": ["x"], "series": [{"name": "n", "points": [[1, 2]]}]}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "pie", "alt": "A", "categories": ["x"], "series": [{"name": "a", "values": [1]}, {"name": "b", "values": [1]}]}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "pie", "alt": "A", "categories": ["x"], "series": s(json!([-1]))}),
+                "bad_number",
+            ),
+            (
+                json!({"type": "pie", "alt": "A", "categories": ["x", "y"], "series": s(json!([0, 0]))}),
+                "bad_number",
+            ),
+            (
+                json!({"type": "scatter", "alt": "A", "categories": ["x"], "series": [{"name": "n", "points": [[1, 2]]}]}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "scatter", "alt": "A", "series": [{"name": "n", "points": []}]}),
+                "bad_chart",
+            ),
+            (
+                json!({"type": "bar", "alt": "", "categories": ["x"], "series": s(json!([1]))}),
+                "empty_text",
+            ),
+        ] {
+            assert_eq!(codes(run(&c(bad.clone()), Author::User)), [code], "{bad}");
+        }
+        let cats: Vec<String> = (0..25).map(|i| format!("c{i}")).collect();
+        let vals = vec![1; 25];
+        assert_eq!(
+            codes(run(
+                &c(
+                    json!({"type": "bar", "alt": "A", "categories": cats, "series": s(json!(vals))})
+                ),
+                Author::User
+            )),
+            ["chart_too_large"]
+        );
+        let seven: Vec<Value> = (0..7)
+            .map(|i| json!({"name": format!("s{i}"), "values": [1]}))
+            .collect();
+        assert_eq!(
+            codes(run(
+                &c(json!({"type": "bar", "alt": "A", "categories": ["x"], "series": seven})),
+                Author::User
+            )),
+            ["chart_too_large"]
+        );
+        // A chart's alt text is required by the shape.
+        let e = run(
+            &c(json!({"type": "bar", "categories": ["x"], "series": s(json!([1]))})),
+            Author::User,
+        )
+        .unwrap_err();
+        assert_eq!(e.errors[0].rule, Rule::WrongShape);
+        assert!(e.to_string().contains("`alt`"), "{e}");
+    }
+}

@@ -268,6 +268,7 @@ pub fn type_name(t: &ArtifactType) -> &'static str {
         ArtifactType::Markdown => "Document",
         ArtifactType::Code { .. } => "Code",
         ArtifactType::Doc => "Document",
+        ArtifactType::Slides => "Slides",
     }
 }
 
@@ -335,7 +336,7 @@ pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<
 /// something nothing could use. A document has its own message. Model writes only.
 pub(crate) fn check_capabilities_run(ty: &ArtifactType, caps: &[ArtifactCapability]) -> Result<()> {
     let runs_code = matches!(ty, ArtifactType::Html | ArtifactType::React);
-    if !caps.is_empty() && !runs_code && *ty != ArtifactType::Doc {
+    if !caps.is_empty() && !runs_code && !is_typed(ty) {
         return Err(ArtifactError::CapabilitiesNeedCode);
     }
     Ok(())
@@ -738,20 +739,30 @@ impl<'c> ArtifactStore<'c> {
         let content = normalise_newlines(content);
         let files = normalise_files(files);
         // A Document is checked by the host, as written by whoever the write path says wrote it.
-        let content = if *artifact_type == ArtifactType::Doc {
+        let content = if is_typed(artifact_type) {
             if !files.is_empty() {
-                return Err(ArtifactError::InvalidDoc(
-                    "a document is one `doc`, not `files`".into(),
-                ));
+                return Err(ArtifactError::InvalidDoc(format!(
+                    "{} is one `{}`, not `files`",
+                    typed_noun(artifact_type),
+                    typed_arg(artifact_type)
+                )));
             }
-            // A document has no code, so nothing it could ask the person for would do anything.
+            // A typed artifact has no code, so nothing it could ask the person for would do
+            // anything.
             if !capabilities.is_empty() {
-                return Err(ArtifactError::InvalidDoc(
-                    "a document takes no `capabilities`".into(),
-                ));
+                return Err(ArtifactError::InvalidDoc(format!(
+                    "{} takes no `capabilities`",
+                    typed_noun(artifact_type)
+                )));
             }
             // No picture is stored yet for a new artifact, so none can be named.
-            std::borrow::Cow::Owned(checked_doc(self.conn, None, &content, ctx.author)?)
+            std::borrow::Cow::Owned(checked_typed(
+                self.conn,
+                None,
+                artifact_type,
+                &content,
+                ctx.author,
+            )?)
         } else {
             content
         };
@@ -847,11 +858,13 @@ impl<'c> ArtifactStore<'c> {
             return Err(ArtifactError::EmptyOldStr);
         }
         check_content("new_str", new_str)?;
-        if artifact_type_of(self.conn, id)? == ArtifactType::Doc {
-            return Err(ArtifactError::InvalidDoc(
-                "a document can't be patched by text: give the whole `doc` to artifact_rewrite"
-                    .into(),
-            ));
+        let ty = artifact_type_of(self.conn, id)?;
+        if is_typed(&ty) {
+            return Err(ArtifactError::InvalidDoc(format!(
+                "{} can't be patched by text: give the whole `{}` to artifact_rewrite",
+                typed_noun(&ty),
+                typed_arg(&ty)
+            )));
         }
         let old_str = normalise_newlines(old_str);
         let new_str = normalise_newlines(new_str);
@@ -948,6 +961,90 @@ impl<'c> ArtifactStore<'c> {
         })
     }
 
+    /// The app's repair of one page: lines `from..=to` of the latest version, which must read
+    /// exactly `old_text`, become `new_text`; nothing else is touched, matched or normalised, so
+    /// what is saved is the caller's own splice, byte for byte. Holds only while the latest
+    /// version is still `base` (checked in the same write as the insert): a version that has
+    /// moved is refused and nothing is written. Single-file pages only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_lines_at(
+        &self,
+        base: u32,
+        conversation_id: Id,
+        id: Id,
+        from: usize,
+        to: usize,
+        old_text: &str,
+        new_text: &str,
+        ctx: &OpContext,
+        // Asked inside the write, with the origins of the version being repaired: an `Err` stops
+        // it (a generation revoked while the repair ran is not saved).
+        gate: &dyn Fn(&Origins) -> std::result::Result<(), String>,
+    ) -> Result<Applied> {
+        check_content("new_text", new_text)?;
+        let tx = WriteTx::begin(self.conn)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
+        let latest = latest_version(tx.conn, id)?;
+        if latest.n != base {
+            return Err(ArtifactError::VersionMoved {
+                id,
+                base,
+                latest: latest.n,
+            });
+        }
+        let from_origins = origins_of(tx.conn, id, latest.n)?;
+        gate(&from_origins).map_err(ArtifactError::Blocked)?;
+        let ty = artifact_type_of(tx.conn, id)?;
+        let (target, notes) = Target::of(&latest, None, entry_name(&ty))?;
+        let text = target.text(&latest)?;
+        let lines: Vec<&str> = text.split('\n').collect();
+        if from == 0 || to < from || to > lines.len() || lines[from - 1..to].join("\n") != old_text
+        {
+            return Err(ArtifactError::RegionChanged { id, from, to });
+        }
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&ty, new_text)?;
+        }
+        let new_lines: Vec<&str> = if new_text.is_empty() {
+            vec![]
+        } else {
+            new_text.split('\n').collect()
+        };
+        let content = [&lines[..from - 1], &new_lines[..], &lines[to..]]
+            .concat()
+            .join("\n");
+        if content == text {
+            return Err(ArtifactError::NoChange);
+        }
+        if ctx.author == Author::Model {
+            check_markdown_is_not_json(&ty, &content)?;
+        }
+        let (content, files) = target.replace(&latest, content)?;
+        let version = insert_version(
+            tx.conn,
+            id,
+            latest.n + 1,
+            Body {
+                content: &content,
+                files: &files,
+                capabilities: &latest.capabilities,
+                design: latest.design.as_deref(),
+            },
+            Some(latest.n),
+            ctx,
+            &from_origins,
+        )?;
+        let title = touch(tx.conn, id)?;
+        tx.commit()?;
+        Ok(Applied {
+            artifact_id: id,
+            title,
+            version,
+            notes,
+            changed: None,
+        })
+    }
+
     /// Replace the whole content with a new version, or (multi-file, with `path`) one file's
     /// content, adding the file if it's new.
     pub fn rewrite(
@@ -980,13 +1077,14 @@ impl<'c> ArtifactStore<'c> {
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let ty = artifact_type_of(tx.conn, id)?;
         check_design(&ty, design, ctx.author)?;
-        let content = if ty == ArtifactType::Doc {
+        let content = if is_typed(&ty) {
             if capabilities.is_some_and(|c| !c.is_empty()) {
-                return Err(ArtifactError::InvalidDoc(
-                    "a document takes no `capabilities`".into(),
-                ));
+                return Err(ArtifactError::InvalidDoc(format!(
+                    "{} takes no `capabilities`",
+                    typed_noun(&ty)
+                )));
             }
-            std::borrow::Cow::Owned(checked_doc(tx.conn, Some(id), &content, ctx.author)?)
+            std::borrow::Cow::Owned(checked_typed(tx.conn, Some(id), &ty, &content, ctx.author)?)
         } else {
             content
         };
@@ -1254,7 +1352,7 @@ impl<'c> ArtifactStore<'c> {
         ensure_in_for_model(self.conn, id, conversation_id)?;
         let latest = latest_version(self.conn, id)?;
         let ty = artifact_type_of(self.conn, id)?;
-        if ty == ArtifactType::Doc || failed_updates >= REWRITE_AFTER_FAILED_UPDATES {
+        if is_typed(&ty) || failed_updates >= REWRITE_AFTER_FAILED_UPDATES {
             return Ok(());
         }
         if capabilities.is_some_and(|c| c != latest.capabilities.as_slice()) {
@@ -1629,10 +1727,50 @@ fn excerpt(text: &str) -> String {
 
 /// The stored canonical JSON of a checked document.
 /// Every image it names must already be stored for this artifact (`id`; none for a new one).
-fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author) -> Result<String> {
-    let checked = crate::doc::check(content.as_bytes(), author)
-        .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
-    for hash in checked.assets() {
+/// A typed artifact (ADR-0024 Amendment A): data the host checks and the app draws, with no code.
+pub(crate) fn is_typed(ty: &ArtifactType) -> bool {
+    matches!(ty, ArtifactType::Doc | ArtifactType::Slides)
+}
+
+/// How a typed artifact is named in a refusal, and the tool argument that carries it.
+fn typed_noun(ty: &ArtifactType) -> &'static str {
+    match ty {
+        ArtifactType::Slides => "a deck",
+        _ => "a document",
+    }
+}
+
+fn typed_arg(ty: &ArtifactType) -> &'static str {
+    match ty {
+        ArtifactType::Slides => "deck",
+        _ => "doc",
+    }
+}
+
+/// Checks a typed artifact's JSON as written by `author`, and that every picture it names is
+/// stored for it; returns the canonical JSON to store.
+fn checked_typed(
+    conn: &Connection,
+    id: Option<Id>,
+    ty: &ArtifactType,
+    content: &str,
+    author: Author,
+) -> Result<String> {
+    let (json, assets) = match ty {
+        ArtifactType::Slides => {
+            let c = crate::slides::check(content.as_bytes(), author)
+                .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+            let assets: Vec<String> = c.assets().into_iter().map(str::to_owned).collect();
+            (c.to_json(), assets)
+        }
+        _ => {
+            let c = crate::doc::check(content.as_bytes(), author)
+                .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+            let assets: Vec<String> = c.assets().into_iter().map(str::to_owned).collect();
+            (c.to_json(), assets)
+        }
+    };
+    for hash in &assets {
         let stored = match id {
             Some(id) => conn
                 .query_row(
@@ -1645,12 +1783,17 @@ fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author)
             None => false,
         };
         if !stored {
-            return Err(ArtifactError::InvalidDoc(
-                "an image names a picture that isn't stored for this document".into(),
-            ));
+            return Err(ArtifactError::InvalidDoc(format!(
+                "an image names a picture that isn't stored for this {}",
+                if *ty == ArtifactType::Slides {
+                    "deck"
+                } else {
+                    "document"
+                }
+            )));
         }
     }
-    Ok(checked.to_json())
+    Ok(json)
 }
 
 /// The file name an artifact of one file would have, from its type; `None` when the type has no
@@ -1662,7 +1805,7 @@ fn entry_name(ty: &ArtifactType) -> Option<&'static str> {
         ArtifactType::Svg => Some("index.svg"),
         ArtifactType::Mermaid => Some("index.mmd"),
         ArtifactType::Markdown => Some("index.md"),
-        ArtifactType::Code { .. } | ArtifactType::Doc => None,
+        ArtifactType::Code { .. } | ArtifactType::Doc | ArtifactType::Slides => None,
     }
 }
 
@@ -2882,6 +3025,71 @@ pub(crate) mod tests {
             "<h1>Hello</h1><p>world</p>"
         );
         assert_eq!(store.latest(id).unwrap().n, 2);
+    }
+
+    #[test]
+    fn replace_lines_at_saves_the_callers_splice_only_on_the_version_it_was_made_from() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = create(&store, conv, "a\n  );\nb\n  );\nc");
+        let ctx = OpContext::model(None);
+        // A line that occurs twice is no trouble: the lines are named, not searched for.
+        let a = store
+            .replace_lines_at(1, conv, id, 4, 4, "  );", "  ));", &ctx, &|_| Ok(()))
+            .unwrap();
+        assert_eq!(a.version.n, 2);
+        assert_eq!(a.version.content, "a\n  );\nb\n  ));\nc");
+        // From a version that has moved: refused, and nothing is written.
+        let err = store
+            .replace_lines_at(1, conv, id, 1, 1, "a", "z", &ctx, &|_| Ok(()))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ArtifactError::VersionMoved {
+                    base: 1,
+                    latest: 2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        // Lines that no longer read as expected, or are out of range, are refused.
+        for (f, t, old) in [(1, 1, "x"), (4, 9, "  ));"), (0, 1, "a")] {
+            let e = store
+                .replace_lines_at(2, conv, id, f, t, old, "z", &ctx, &|_| Ok(()))
+                .unwrap_err();
+            assert!(matches!(e, ArtifactError::RegionChanged { .. }), "{e:?}");
+        }
+        // A change that changes nothing is not a version, and deleting lines works.
+        assert!(matches!(
+            store
+                .replace_lines_at(2, conv, id, 1, 1, "a", "a", &ctx, &|_| Ok(()))
+                .unwrap_err(),
+            ArtifactError::NoChange
+        ));
+        let d = store
+            .replace_lines_at(2, conv, id, 2, 3, "  );\nb", "", &ctx, &|_| Ok(()))
+            .unwrap();
+        assert_eq!(d.version.content, "a\n  ));\nc");
+        assert_eq!(store.latest(id).unwrap().n, 3);
+        // The gate is asked inside the write, and a refusal writes nothing.
+        let e = store
+            .replace_lines_at(
+                3,
+                conv,
+                id,
+                1,
+                1,
+                "a",
+                "q",
+                &ctx,
+                &|_| Err("revoked".into()),
+            )
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::Blocked(_)), "{e:?}");
+        assert_eq!(store.latest(id).unwrap().n, 3);
     }
 
     #[test]
