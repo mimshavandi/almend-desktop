@@ -47,6 +47,7 @@ const CONVERTED: Record<string, Names> = {
   "components/ProjectsPage.tsx": { t: "projects" },
   "components/ProjectView.tsx": { t: "projects" },
   "components/ProjectHome.tsx": { t: "projects" },
+  "components/App.tsx": { t: "shell" },
   "components/projectText.ts": { t: "projects" },
 };
 
