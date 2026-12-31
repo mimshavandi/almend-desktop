@@ -519,9 +519,15 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
     const at = messages.indexOf(message);
     const prompt = buildPrompt({ lang, header, message, before: messages.slice(Math.max(0, at - 2), at), after: messages.slice(at + 1, at + 3), guide });
     let problems = [];
+    let rejected = "";
     let text;
     for (let attempt = 0; attempt < tries && text === undefined; attempt++) {
-      const turns = problems.length === 0 ? prompt : [...prompt, { role: "user", content: `That can't be used: ${problems.join("; ")}. Reply again with the one corrected message.` }];
+      // The answer that was turned down goes between the two user turns: a chat template that insists on
+      // user, assistant, user, ... (Mistral's) refuses two user turns in a row, and the model sees what it said.
+      const turns =
+        problems.length === 0
+          ? prompt
+          : [...prompt, { role: "assistant", content: rejected }, { role: "user", content: `That can't be used: ${problems.join("; ")}. Reply again with the one corrected message.` }];
       let answer;
       try {
         answer = await ask(base, model, turns, post);
@@ -530,7 +536,10 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
       }
       const result = validateDraft(message, answer, lang, provenance);
       if (result.text !== undefined) text = result.text;
-      else problems = result.problems;
+      else {
+        problems = result.problems;
+        rejected = answer;
+      }
     }
     if (text === undefined) failed.push({ id: message.id, problems });
     else drafted.set(message.id, text);

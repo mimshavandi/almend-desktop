@@ -49,6 +49,10 @@ const CONVERTED: Record<string, Names> = {
   "components/NodeRole.tsx": { t: "devices" },
   "components/NodeAddons.tsx": { t: "devices" },
   "components/ConnectOnNode.tsx": { t: "devices" },
+  "components/ProjectsPage.tsx": { t: "projects" },
+  "components/ProjectView.tsx": { t: "projects" },
+  "components/ProjectHome.tsx": { t: "projects" },
+  "components/projectText.ts": { t: "projects" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
