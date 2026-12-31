@@ -1826,6 +1826,7 @@ export function createMockApi(): Api {
     planView: async () => planView,
     nodeRole: async () => planView.node,
     nodeRoleRetry: async () => planView.node,
+    nodeRoleDiscard: async () => planView.node,
     planSendCode: async () => {
       await new Promise((r) => setTimeout(r, 300));
       return null;

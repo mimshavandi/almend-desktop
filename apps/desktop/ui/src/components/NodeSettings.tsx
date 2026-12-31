@@ -276,6 +276,19 @@ export function NodeSettings({
     await refresh();
   };
 
+  // The person gives up on the kept licence.
+  const discardRole = async () => {
+    setRetrying(true);
+    try {
+      await api.nodeRoleDiscard();
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    } finally {
+      setRetrying(false);
+    }
+    await refresh();
+  };
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -318,7 +331,7 @@ export function NodeSettings({
         pairRef={pairRef}
         failed={
           role.role === "failed"
-            ? { reason: role.reason, endsAt: role.ends_at, busy: retrying, onRetry: () => void retryRole(), dateOf: dateText }
+            ? { reason: role.reason, endsAt: role.ends_at, busy: retrying, onRetry: () => void retryRole(), onDiscard: () => void discardRole(), dateOf: dateText }
             : null
         }
       >

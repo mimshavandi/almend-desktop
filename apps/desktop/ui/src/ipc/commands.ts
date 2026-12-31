@@ -374,6 +374,7 @@ interface Commands {
   node_overview: { args: Record<string, never>; ret: NodeOverview };
   node_role: { args: Record<string, never>; ret: RoleView };
   node_role_retry: { args: Record<string, never>; ret: RoleView };
+  node_role_discard: { args: Record<string, never>; ret: RoleView };
   node_join_begin: { args: { link: string }; ret: JoinStarted };
   node_join_wait: { args: Record<string, never>; ret: NodeOverview };
   node_join_cancel: { args: Record<string, never>; ret: null };
@@ -846,6 +847,7 @@ export const api = {
   nodeRole: () => call("node_role", {}),
   /** Tries again to make this computer the Node with the licence a failed activation kept. */
   nodeRoleRetry: () => call("node_role_retry", {}),
+  nodeRoleDiscard: () => call("node_role_discard", {}),
   /** Settings › Plan: the plan's state on this computer. */
   planView: () => call("plan_view", {}),
   /** Sends a 6-digit code to the email, for a trial or a restore. */

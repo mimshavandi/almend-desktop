@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
 import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PLAN_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
@@ -686,6 +686,23 @@ describe("sync", () => {
 });
 
 describe("Settings › Devices: this computer's role", () => {
+  it("Discard forgets the kept licence and the page goes back to no Node", async () => {
+    let kept = true;
+    const discard = vi.fn(async () => {
+      kept = false;
+      return { role: "not_active" as const };
+    });
+    show(
+      fake(none, {
+        nodeRole: async () => (kept ? { role: "failed" as const, reason: "x", ends_at: null } : { role: "not_active" as const }),
+        nodeRoleDiscard: discard,
+      }).api,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("role-discard") }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: t("role-discard") })).toBeNull());
+    expect(discard).toHaveBeenCalledTimes(1);
+  });
+
   it("a trial with one day left says \"1 day\", not \"1 days\"", async () => {
     const one = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 3_600 } as const;
     show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: one }) }).api);

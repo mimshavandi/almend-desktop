@@ -608,10 +608,10 @@ this-alone = Not paired with other devices
 free-title = Use Almend on your other devices
 
 # Says what the paid plan adds. { $plan } is the name of the paid plan: do not translate it.
-free-lead = With { $plan }, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+free-lead = With { $plan }, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
 
 # The same, in a build that has no paid features and so doesn't name the plan.
-free-lead-neutral = With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+free-lead-neutral = With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
 
 # Reassures the person that nothing changes until they choose.
 free-help = Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
@@ -648,6 +648,9 @@ failed-details = See the details
 
 # Button that tries again.
 role-retry = Try again
+
+# Button that gives up on the kept licence and forgets it.
+role-discard = Discard
 
 # Notice when trying again failed. { $reason } is the cause, written by the system; it follows after a space.
 role-retry-failed = Couldn't set up the Node. { $reason }
@@ -693,17 +696,17 @@ fact-computer = Computer
 # Name of the line that says where the Node's data is kept.
 fact-data = Your data
 
-# Says the data is stored encrypted, on a Mac.
-data-mac = Stored encrypted on this Mac
+# Says the chats and memory kept for syncing are sealed, on a Mac.
+data-mac = Synced chats and memory are sealed on this Mac
 
 # Says where the keys are, on a Mac.
-data-mac-help = The keys are in the macOS Keychain.
+data-mac-help = Their key is in the macOS Keychain.
 
-# Says the data is stored encrypted, on another kind of computer.
-data-other = Stored encrypted on this computer
+# Says the chats and memory kept for syncing are sealed, on another kind of computer.
+data-other = Synced chats and memory are sealed on this computer
 
 # Says where the keys are, on another kind of computer.
-data-other-help = The keys are in the system keychain.
+data-other-help = Their key is in the system keychain.
 
 # The Node's licence is a trial. { $plan } is the name of the paid plan: do not translate it; { $count } is the days left and { $shown } the same number written for this language.
 licence-trial-named =

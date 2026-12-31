@@ -58,10 +58,10 @@ struct Pending {
 fn read_pending(state: &AppState) -> IpcResult<Option<Pending>> {
     match state.secret_store().get(&pending_id()) {
         Ok(None) => Ok(None),
-        Ok(Some(text)) => serde_json::from_str(text.expose()).map(Some).map_err(|e| {
+        Ok(Some(text)) => serde_json::from_str(text.expose()).map(Some).map_err(|_| {
             IpcError::new(
                 "node_role",
-                format!("the kept licence's record is damaged ({e})"),
+                "the kept licence's record is damaged. Discard it, then start again from Settings › Plan.",
             )
         }),
         Err(e) => Err(IpcError::new(
@@ -162,6 +162,10 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
         .await
         .map_err(|e| IpcError::new("node_role", e.to_string()))??;
     if view != RoleView::NotActive {
+        // A kept licence that outlived a successful set-up (its read failed after the take) is stale.
+        if matches!(view, RoleView::Active { .. }) {
+            forget_pending(state);
+        }
         return Ok(view);
     }
     Ok(match read_pending(state)? {
@@ -234,7 +238,7 @@ pub async fn activate_with(
     let dir = node_dir(state)?;
     let holder = crate::node::keys(state)?.id();
     let name = crate::node::device_name();
-    let (kept_licence, kept_token) = (licence.clone(), refresh_token.clone());
+    let (licence_for_keep, token_for_keep) = (licence.clone(), refresh_token.clone());
     let made = tokio::task::spawn_blocking(move || {
         take(
             &dir,
@@ -247,19 +251,33 @@ pub async fn activate_with(
     })
     .await
     .map_err(|e| IpcError::new("node_role", e.to_string()))?;
+    settle(state, made, licence_for_keep, token_for_keep)
+}
+
+/// What follows an attempt to take the role: a Node clears any kept licence; a failure keeps
+/// the licence for another try, and says so when even that couldn't be done.
+fn settle(
+    state: &AppState,
+    made: IpcResult<RoleView>,
+    licence: String,
+    refresh_token: Option<String>,
+) -> IpcResult<RoleView> {
     match made {
         Ok(view) => {
             forget_pending(state);
             Ok(view)
         }
-        Err(e) => {
+        Err(mut e) => {
             let kept = Pending {
-                licence: kept_licence,
-                refresh_token: kept_token,
+                licence,
+                refresh_token,
                 reason: e.message.clone(),
             };
             if let Err(why) = keep_pending(state, &kept) {
                 tracing::warn!("the licence couldn't be kept for a second try: {why}");
+                e.message.push_str(
+                    " The licence couldn't be kept for another try either, so start again from Settings › Plan.",
+                );
             }
             Err(e)
         }
@@ -267,12 +285,26 @@ pub async fn activate_with(
 }
 
 /// Tries again to make this computer the Node with the licence kept by a failed activation.
-/// Does nothing when none is kept.
+/// Does nothing when none is kept. A kept licence that no longer checks (it ended, or can't
+/// be used) is dropped, and the answer says so: trying again could never work.
 pub async fn retry(state: &AppState) -> IpcResult<RoleView> {
     let Some(p) = read_pending(state)? else {
         return status(state).await;
     };
+    if let Err(why) = dn_node::role::check_licence(&p.licence, now()) {
+        forget_pending(state);
+        return Err(IpcError::new(
+            "node_licence",
+            format!("{why} The kept licence was discarded."),
+        ));
+    }
     activate_with(state, p.licence, p.refresh_token).await
+}
+
+/// Forgets the licence a failed activation kept, when the person chooses to.
+pub async fn discard(state: &AppState) -> IpcResult<RoleView> {
+    forget_pending(state);
+    status(state).await
 }
 
 #[cfg(test)]
@@ -346,15 +378,91 @@ mod tests {
                 ends_at: None
             }
         );
-        // Trying again with a kept licence that no longer checks is refused, and it stays.
-        assert_eq!(retry(&state).await.unwrap_err().code, "node_licence");
+        // Trying again with a kept licence that no longer checks is refused, says it was
+        // discarded, and nothing is kept: trying again could never work.
+        let err = retry(&state).await.unwrap_err();
+        assert_eq!(err.code, "node_licence");
+        assert!(err.message.contains("discarded"), "{}", err.message);
+        assert_eq!(status(&state).await.unwrap(), RoleView::NotActive);
+        keep_pending(
+            &state,
+            &Pending {
+                licence: "kept text".into(),
+                refresh_token: None,
+                reason: "again".into(),
+            },
+        )
+        .unwrap();
+        // Discard forgets it at the person's choice.
+        assert_eq!(discard(&state).await.unwrap(), RoleView::NotActive);
+        keep_pending(
+            &state,
+            &Pending {
+                licence: "kept text".into(),
+                refresh_token: None,
+                reason: "once more".into(),
+            },
+        )
+        .unwrap();
+
+        delete_all(&state).unwrap();
+        assert_eq!(status(&state).await.unwrap(), RoleView::NotActive);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A keychain that refuses every write.
+    struct Refuses;
+    impl dn_secrets::SecretStore for Refuses {
+        fn get(&self, _: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+            Ok(None)
+        }
+        fn set(&self, _: &SecretId, _: &Secret) -> Result<(), dn_secrets::SecretError> {
+            Err(dn_secrets::SecretError::Unavailable("locked".into()))
+        }
+        fn delete(&self, _: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+            Ok(false)
+        }
+    }
+
+    fn failed() -> IpcResult<RoleView> {
+        Err(IpcError::new("node_licence", "The keychain is locked."))
+    }
+
+    /// A failed attempt keeps the licence and its token and shows as Failed; the next success
+    /// clears them; a stale record is cleared when the role reads as active.
+    #[tokio::test]
+    async fn a_failed_attempt_keeps_the_licence_and_a_success_clears_it() {
+        let base = folder("settle");
+        std::fs::create_dir_all(&base).unwrap();
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        let token = "ab".repeat(32);
+        let err = settle(&state, failed(), "kept text".into(), Some(token.clone())).unwrap_err();
+        assert_eq!(err.message, "The keychain is locked.");
+        let kept = read_pending(&state).unwrap().unwrap();
+        assert_eq!(kept.licence, "kept text");
+        assert_eq!(kept.refresh_token.as_deref(), Some(token.as_str()));
         assert!(matches!(
             status(&state).await.unwrap(),
             RoleView::Failed { .. }
         ));
+        settle(&state, Ok(RoleView::NotActive), "kept text".into(), None).unwrap();
+        assert!(read_pending(&state).unwrap().is_none());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
-        delete_all(&state).unwrap();
-        assert_eq!(status(&state).await.unwrap(), RoleView::NotActive);
+    /// When even the licence can't be kept, the error says so instead of losing it silently.
+    #[test]
+    fn an_unkeepable_licence_is_said_not_lost_silently() {
+        let base = folder("unkept");
+        std::fs::create_dir_all(&base).unwrap();
+        let state =
+            crate::test_host::reopen_for_tests(&base.join("app.db"), std::sync::Arc::new(Refuses));
+        let err = settle(&state, failed(), "kept text".into(), None).unwrap_err();
+        assert!(
+            err.message.contains("couldn't be kept for another try"),
+            "{}",
+            err.message
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 

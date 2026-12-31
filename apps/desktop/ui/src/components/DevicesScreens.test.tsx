@@ -180,7 +180,7 @@ describe("Settings › Devices: the page in each state", () => {
       MacBook Pro
       Not paired with other devices
       Use Almend on your other devices
-      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what <plan> includes
       Have a Node on another computer?
@@ -198,7 +198,7 @@ describe("Settings › Devices: the page in each state", () => {
       MacBook Pro
       Not paired with other devices
       Use Almend on your other devices
-      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what <plan> includes
       Have a Node on another computer?
@@ -2039,8 +2039,8 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence
       Licensed to Jo Rivera
       Your data
-      Stored encrypted on this computer
-      The keys are in the system keychain.
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a paid licence, later": "Your Node
       Ready
@@ -2051,8 +2051,8 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Your data
-      Stored encrypted on this computer
-      The keys are in the system keychain.
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a purchase just restored here": "Your purchase was restored here, so this computer became your Node and your licence is linked to it.
       This computer is now your Node.
@@ -2066,8 +2066,8 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Your data
-      Stored encrypted on this computer
-      The keys are in the system keychain.
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a trial just started here": "Your <plan-short> trial started here, so this computer became your Node and your licence is linked to it.
       This computer is now your Node.
@@ -2080,8 +2080,8 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> trial, 14 days left
       Your data
-      Stored encrypted on this computer
-      The keys are in the system keychain.
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a trial, later": "Your Node
       Ready
@@ -2091,8 +2091,8 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> trial, 9 days left
       Your data
-      Stored encrypted on this computer
-      The keys are in the system keychain.
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
       [aria-label] Notifications (F8)",
       }
     `);
@@ -2113,12 +2113,13 @@ describe("Settings › Devices: this computer's role", () => {
       Your licence is kept, but this computer isn't your Node yet.
       The keychain is locked.
       Try again
+      Discard
       See the details
       This computer
       MacBook Pro
       Not paired with other devices
       Use Almend on your other devices
-      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what <plan> includes
       Have a Node on another computer?
@@ -2128,12 +2129,13 @@ describe("Settings › Devices: this computer's role", () => {
         "ends": "Almend couldn't set up the Node, so it set up nothing. Your licence is kept and runs until 14 Jan 2027. Nothing else on this computer changed.
       Your licence is kept, but this computer isn't your Node yet.
       Try again
+      Discard
       See the details
       This computer
       MacBook Pro
       Not paired with other devices
       Use Almend on your other devices
-      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what <plan> includes
       Have a Node on another computer?
@@ -2143,12 +2145,13 @@ describe("Settings › Devices: this computer's role", () => {
         "open": "Almend couldn't set up the Node, so it set up nothing. Nothing else on this computer changed.
       Your licence is kept, but this computer isn't your Node yet.
       Try again
+      Discard
       See the details
       This computer
       MacBook Pro
       Not paired with other devices
       Use Almend on your other devices
-      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what <plan> includes
       Have a Node on another computer?
@@ -2179,7 +2182,7 @@ describe("Settings › Devices: this computer's role", () => {
       This computer
       Not paired with other devices
       Use Almend on your other devices
-      With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+      With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
       Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
       See what a paid plan includes
       [aria-label] Notifications (F8)"

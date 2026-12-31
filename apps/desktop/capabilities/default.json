@@ -126,6 +126,7 @@
     "allow-node-role",
     "allow-node-role-activate",
     "allow-node-role-retry",
+    "allow-node-role-discard",
     "allow-plan-view",
     "allow-plan-send-code",
     "allow-plan-start-trial",

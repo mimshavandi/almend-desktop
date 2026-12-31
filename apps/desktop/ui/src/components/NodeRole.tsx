@@ -54,6 +54,7 @@ function FailedBanner({
   endsAt,
   busy,
   onRetry,
+  onDiscard,
   dateOf,
 }: {
   t: T;
@@ -61,6 +62,7 @@ function FailedBanner({
   endsAt: number | null;
   busy: boolean;
   onRetry: () => void;
+  onDiscard: () => void;
   dateOf: (unixSeconds: number) => string;
 }) {
   const [details, setDetails] = useState(false);
@@ -71,6 +73,9 @@ function FailedBanner({
         <>
           <Button variant="primary" size="sm" loading={busy} onClick={onRetry}>
             {t("role-retry")}
+          </Button>
+          <Button size="sm" disabled={busy} onClick={onDiscard}>
+            {t("role-discard")}
           </Button>
           <Button size="sm" aria-expanded={details} onClick={() => setDetails(!details)}>
             {t("failed-details")}
@@ -108,7 +113,7 @@ export function FreeDevices({
   onSeePlan: () => void;
   onPair: () => void;
   pairRef: React.RefObject<HTMLButtonElement | null>;
-  failed: { reason: string; endsAt: number | null; busy: boolean; onRetry: () => void; dateOf: (s: number) => string } | null;
+  failed: { reason: string; endsAt: number | null; busy: boolean; onRetry: () => void; onDiscard: () => void; dateOf: (s: number) => string } | null;
   /** Anything that goes before the cards (a warning from the last pairing). */
   children?: ReactNode;
 }) {
@@ -121,6 +126,7 @@ export function FreeDevices({
           endsAt={failed.endsAt}
           busy={failed.busy}
           onRetry={failed.onRetry}
+          onDiscard={failed.onDiscard}
           dateOf={failed.dateOf}
         />
       )}

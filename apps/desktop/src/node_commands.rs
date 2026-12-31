@@ -118,6 +118,12 @@ pub async fn node_role_retry(state: AppStateRef<'_>) -> IpcResult<node_role::Rol
     node_role::retry(&host(&state)).await
 }
 
+/// Forgets the licence a failed activation kept, when the person chooses to.
+#[tauri::command]
+pub async fn node_role_discard(state: AppStateRef<'_>) -> IpcResult<node_role::RoleView> {
+    node_role::discard(&host(&state)).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<node::NodeOverview> {

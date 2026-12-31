@@ -803,6 +803,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             node_commands::node_role,
             node_commands::node_role_activate,
             node_commands::node_role_retry,
+            node_commands::node_role_discard,
             node_commands::plan_view,
             node_commands::plan_send_code,
             node_commands::plan_start_trial,

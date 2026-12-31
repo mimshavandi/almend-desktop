@@ -99,6 +99,11 @@ pub async fn node_role_retry(_state: AppStateRef<'_>) -> IpcResult<RoleView> {
 }
 
 #[tauri::command]
+pub async fn node_role_discard(_state: AppStateRef<'_>) -> IpcResult<RoleView> {
+    Err(not_in_this_build())
+}
+
+#[tauri::command]
 pub async fn node_forget(_state: AppStateRef<'_>) -> IpcResult<NotInThisBuild> {
     Err(not_in_this_build())
 }
