@@ -52,6 +52,16 @@ export const LANGUAGE_NAMES = {
  */
 const JOINER_LANGUAGES = new Set(["fa"]);
 
+/**
+ * Characters nobody can see: control and format characters (bidirectional marks, zero-width spaces),
+ * line and paragraph separators, anything Unicode says is ignored when displayed (variation selectors,
+ * the combining grapheme joiner), and the blank letters (Hangul fillers, braille blank).
+ */
+const INVISIBLE = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u3164\uFFA0\u115F\u1160]/u;
+
+/** A text for the terminal with its control characters written out, so a model's reply can't drive the terminal. */
+const shown = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" ? " " : `\\u{${c.codePointAt(0).toString(16)}}`));
+
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 /** The endpoint's base URL, or an error when it isn't a server on this computer. */
@@ -72,7 +82,7 @@ export function loopbackEndpoint(endpoint) {
 
 /** A model name or licence for the file's comments: one short line of plain text. */
 export function plainLine(label, value) {
-  if (typeof value !== "string" || value.trim() === "" || value.length > 100 || /[\p{C}\p{Zl}\p{Zp}]/u.test(value)) {
+  if (typeof value !== "string" || value.trim() === "" || value.length > 100 || INVISIBLE.test(value)) {
     throw new Error(`--${label} must be one short line of plain text (at most 100 characters, no control or invisible characters)`);
   }
   return value.trim();
@@ -202,7 +212,7 @@ function textProblems(english, text, lang) {
   const problems = [];
   const mine = new Set(english.text);
   const odd = [...new Set([...text])].filter(
-    (ch) => /[\p{C}\p{Zl}\p{Zp}]/u.test(ch) && ch !== "\n" && !mine.has(ch) && !(JOINER_LANGUAGES.has(lang) && (ch === "\u200c" || ch === "\u200d")),
+    (ch) => INVISIBLE.test(ch) && ch !== "\n" && !mine.has(ch) && !(JOINER_LANGUAGES.has(lang) && (ch === "\u200c" || ch === "\u200d")),
   );
   if (odd.length > 0) {
     problems.push(
@@ -350,7 +360,7 @@ export function postLocal(url, body) {
 async function ask(endpoint, model, messages, post) {
   const { status, text } = await post(`${endpoint}/chat/completions`, JSON.stringify({ model, messages, temperature: 0, seed: 1, max_tokens: 1200, stream: false }));
   if (status < 200 || status > 299) {
-    throw new Error(`the model server answered ${status}${status >= 300 && status < 400 ? " (a redirect; none is followed)" : ""}: ${text.slice(0, 200)}`);
+    throw new Error(`the model server answered ${status}${status >= 300 && status < 400 ? " (a redirect; none is followed)" : ""}: ${shown(text.slice(0, 200))}`);
   }
   let content;
   try {
@@ -490,7 +500,7 @@ export function resolveOutput({ localesDir, area, lang, out }) {
   }
   const inside = relative(root, dir);
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`--out ${target} is outside ${localesDir}; drafts are written there only`);
-  if (!basename(target).endsWith(".ftl") || basename(target) === "en.ftl") throw new Error(`--out ${target} must be a .ftl file other than en.ftl`);
+  if (!basename(target).toLowerCase().endsWith(".ftl") || basename(target).toLowerCase() === "en.ftl") throw new Error(`--out ${target} must be a .ftl file other than en.ftl`);
   if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error(`--out ${target} is a link; write the file itself`);
   return join(dir, basename(target));
 }
@@ -498,11 +508,14 @@ export function resolveOutput({ localesDir, area, lang, out }) {
 /** Writes the whole file or none of it: to a temporary file next to it, then a rename. */
 export function writeWhole(path, text) {
   const temporary = `${path}.${process.pid}.tmp`;
+  let made = false;
   try {
     writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
+    made = true;
     renameSync(temporary, path);
   } catch (e) {
-    rmSync(temporary, { force: true });
+    // Only a file this call made is removed.
+    if (made) rmSync(temporary, { force: true });
     throw e;
   }
 }
@@ -540,9 +553,9 @@ export async function runCli(argv, { localesDir = LOCALES, repoDir = REPO, log =
     redraft: values.redraft === true,
     ...(post === undefined ? {} : { post }),
   });
-  for (const f of result.failed) log(`  not drafted: ${f.id}: ${f.problems.join("; ")}`);
+  for (const f of result.failed) log(`  not drafted: ${f.id}: ${shown(f.problems.join("; "))}`);
   for (const s of result.stale) {
-    log(`  ${s.reviewed ? "reviewed, but no longer fits the English" : "no longer fits the English (draft it again with --redraft)"}: ${s.id}: ${s.problems.join("; ")}`);
+    log(`  ${s.reviewed ? "reviewed, but no longer fits the English" : "no longer fits the English (draft it again with --redraft)"}: ${s.id}: ${shown(s.problems.join("; "))}`);
   }
   for (const o of result.orphans) log(`  ${o.reviewed ? "reviewed, but no longer in the English (remove it yourself)" : "no longer in the English, dropped"}: ${o.id}`);
   if (result.text === null) {

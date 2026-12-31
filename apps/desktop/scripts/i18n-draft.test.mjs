@@ -261,6 +261,10 @@ test("refuses invisible and bidirectional control characters, and allows the joi
   for (const ch of ["\u202E", "\u202A", "\u2066", "\u200E", "\u200F", "\u200B", "\uFEFF", "\u00AD", "\u0007", "\u2028"]) {
     assert.match(said(message("copied"), `copied = { $name } kopiert${ch} jetzt`), /invisible or control characters/, JSON.stringify(ch));
   }
+  // Blank letters and characters Unicode ignores when displaying.
+  for (const ch of ["\u3164", "\u2800", "\u034F", "\uFE0F", "\uFFA0", "\u115F", "\u1160", "\u2064"]) {
+    assert.match(said(message("copied"), `copied = { $name } kopiert${ch} jetzt`), /invisible or control characters/, JSON.stringify(ch));
+  }
   // The joiners shape words in Persian; nowhere else are they accepted.
   assert.equal(said(message("copied"), "copied = { $name } می\u200Cشود", "fa"), "");
   assert.equal(said(message("copied"), "copied = { $name } \u200D", "fa"), "");
@@ -463,6 +467,8 @@ test("the area and language are allow-listed, and a write stays inside the local
   }
   assert.throws(() => resolveOutput({ localesDir: dir, area: "chat", lang: "de", out: join(dir, "chat", "en.ftl") }), /other than en\.ftl/);
   assert.throws(() => resolveOutput({ localesDir: dir, area: "chat", lang: "de", out: join(dir, "chat", "de.txt") }), /must be a \.ftl file/);
+  // A file system that ignores case would open the English as "EN.ftl".
+  assert.throws(() => resolveOutput({ localesDir: dir, area: "chat", lang: "de", out: join(dir, "chat", "EN.ftl") }), /other than en\.ftl/);
 });
 
 test("a link that leaves the locales folder is refused", () => {
@@ -473,6 +479,15 @@ test("a link that leaves the locales folder is refused", () => {
   writeFileSync(join(outside, "target.ftl"), "x");
   symlinkSync(join(outside, "target.ftl"), join(dir, "chat", "fr.ftl"));
   assert.throws(() => resolveOutput({ localesDir: dir, area: "chat", lang: "fr" }), /is a link/);
+});
+
+test("a temporary file that was already there is not removed by a write that fails on it", () => {
+  const dir = locales();
+  const target = join(dir, "chat", "de.ftl");
+  const other = `${target}.${process.pid}.tmp`;
+  writeFileSync(other, "someone else's");
+  assert.throws(() => writeWhole(target, "x"), /EEXIST/);
+  assert.equal(readFileSync(other, "utf8"), "someone else's");
 });
 
 test("a file is written whole or not at all, and no temporary file is left", () => {
@@ -548,6 +563,17 @@ test("the command writes the file, and a later run leaves what a person read and
     await third.close();
   }
   assert.deepEqual(readdirSync(join(p.localesDir, "chat")).sort(), ["de.ftl", "en.ftl"]);
+});
+
+test("the command shows a model's control characters written out", async () => {
+  const p = project();
+  const s = await server([GOOD["open-files"], "\u001b[2Jcopied = junk {", "\u001b[2Jcopied = junk {", "\u001b[2Jcopied = junk {", GOOD.files]);
+  try {
+    assert.equal(await runCli(args(s.url), p), 1);
+    assert.equal(p.out.join("\n").includes("\u001b"), false);
+  } finally {
+    await s.close();
+  }
 });
 
 test("the command refuses an area, a language or an output it shouldn't write", async () => {
