@@ -733,6 +733,12 @@ mod tests {
         let ui = include_str!("../../ui/src/locales/addons/en.ftl");
         let line = format!("addons-help-models = {CONSENT_TEXT}\n");
         assert!(ui.contains(&line), "the addons catalogue must say {line}");
+        // The same sentence for a paired computer: only where it says "on this computer".
+        let node = format!(
+            "addons-help-models-node = {}\n",
+            CONSENT_TEXT.replace("on this computer", "on { $node }")
+        );
+        assert!(ui.contains(&node), "the addons catalogue must say {node}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
