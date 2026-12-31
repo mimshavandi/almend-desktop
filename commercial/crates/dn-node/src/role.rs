@@ -82,9 +82,18 @@ pub fn activate(
 /// Whether `licence_text` is an Almend Pro or trial licence in force: the same check the Node makes,
 /// against a store nothing is kept in, so a licence that won't do leaves no folder and no file behind.
 pub fn check_licence(licence_text: &str, now: i64) -> Result<(), String> {
+    check_licence_with(licence::trusted(), licence_text, now)
+}
+
+/// [`check_licence`] against these issuing keys.
+fn check_licence_with(
+    keys: &[dn_licence::PublicKey],
+    licence_text: &str,
+    now: i64,
+) -> Result<(), String> {
     licence::add(
         &dn_secrets::MemoryStore::new(),
-        licence::trusted(),
+        keys,
         licence_text,
         now,
         None,
@@ -677,5 +686,21 @@ mod tests {
             now(),
         )
         .unwrap();
+    }
+
+    /// A signed licence that has ended is refused with the reason, and one in force passes.
+    #[test]
+    fn a_signed_licence_that_has_ended_is_refused_and_one_in_force_passes() {
+        let keys = licence::test_key::keys();
+        let now = 2_000_000_000;
+        let ended = licence::test_key::file(
+            dn_licence::Kind::Pro,
+            &[dn_licence::NODE],
+            1_000_000_000,
+            Some(now - 86_400),
+        );
+        let err = check_licence_with(keys, &ended, now).unwrap_err();
+        assert!(!err.is_empty());
+        check_licence_with(keys, &licence::test_key::pro(), now).unwrap();
     }
 }

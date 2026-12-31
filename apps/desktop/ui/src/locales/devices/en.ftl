@@ -696,14 +696,14 @@ fact-computer = Computer
 # Name of the line that says where the Node's data is kept.
 fact-data = Your data
 
-# Says the chats and memory kept for syncing are sealed, on a Mac.
-data-mac = Synced chats and memory are sealed on this Mac
+# Says the chats kept for other devices are sealed, on a Mac.
+data-mac = Chats kept for your other devices are sealed on this Mac
 
 # Says where the keys are, on a Mac.
 data-mac-help = Their key is in the macOS Keychain.
 
-# Says the chats and memory kept for syncing are sealed, on another kind of computer.
-data-other = Synced chats and memory are sealed on this computer
+# Says the chats kept for other devices are sealed, on another kind of computer.
+data-other = Chats kept for your other devices are sealed on this computer
 
 # Says where the keys are, on another kind of computer.
 data-other-help = Their key is in the system keychain.

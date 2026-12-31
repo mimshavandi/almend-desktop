@@ -55,13 +55,17 @@ struct Pending {
     reason: String,
 }
 
+/// The code of the error for a kept record that can't be read: the page shows it as a failed
+/// set-up, so Discard is there.
+const DAMAGED: &str = "node_role_damaged";
+
 fn read_pending(state: &AppState) -> IpcResult<Option<Pending>> {
     match state.secret_store().get(&pending_id()) {
         Ok(None) => Ok(None),
         Ok(Some(text)) => serde_json::from_str(text.expose()).map(Some).map_err(|_| {
             IpcError::new(
-                "node_role",
-                "the kept licence's record is damaged. Discard it, then start again from Settings › Plan.",
+                DAMAGED,
+                "The kept licence's record is damaged. Discard it, then start again from Settings › Plan.",
             )
         }),
         Err(e) => Err(IpcError::new(
@@ -161,19 +165,30 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
     let view = tokio::task::spawn_blocking(move || read(&dir))
         .await
         .map_err(|e| IpcError::new("node_role", e.to_string()))??;
+    with_kept(state, view)
+}
+
+/// `view` as the page shows it: a Node on this computer clears a stale kept licence (its read
+/// failed after the set-up worked); no Node with a kept licence is a failed set-up, and a kept
+/// record that can't be read is one too, so Discard is there.
+fn with_kept(state: &AppState, view: RoleView) -> IpcResult<RoleView> {
     if view != RoleView::NotActive {
-        // A kept licence that outlived a successful set-up (its read failed after the take) is stale.
         if matches!(view, RoleView::Active { .. }) {
             forget_pending(state);
         }
         return Ok(view);
     }
-    Ok(match read_pending(state)? {
-        None => view,
-        Some(p) => RoleView::Failed {
+    Ok(match read_pending(state) {
+        Ok(None) => view,
+        Ok(Some(p)) => RoleView::Failed {
             ends_at: dn_node::licence::expires_at(&p.licence),
             reason: p.reason,
         },
+        Err(e) if e.code == DAMAGED => RoleView::Failed {
+            reason: e.message,
+            ends_at: None,
+        },
+        Err(e) => return Err(e),
     })
 }
 
@@ -463,6 +478,42 @@ mod tests {
             "{}",
             err.message
         );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A kept record that can't be read shows as a failed set-up with the fixed message (so
+    /// the banner and Discard are there), and Discard clears it; a Node clears a stale record.
+    #[tokio::test]
+    async fn a_damaged_kept_record_shows_as_failed_and_an_active_node_clears_a_stale_one() {
+        let base = folder("damaged");
+        std::fs::create_dir_all(&base).unwrap();
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        state
+            .secret_store()
+            .set(&pending_id(), &Secret::new("{not json"))
+            .unwrap();
+        let RoleView::Failed { reason, ends_at } = status(&state).await.unwrap() else {
+            panic!("not shown as a failed set-up");
+        };
+        assert!(reason.contains("Discard it"), "{reason}");
+        assert!(!reason.contains("expected"), "no parser text: {reason}");
+        assert_eq!(ends_at, None);
+        assert_eq!(discard(&state).await.unwrap(), RoleView::NotActive);
+
+        keep_pending(
+            &state,
+            &Pending {
+                licence: "kept text".into(),
+                refresh_token: None,
+                reason: "stale".into(),
+            },
+        )
+        .unwrap();
+        let active = RoleView::Active {
+            licence: Status::Missing,
+        };
+        assert_eq!(with_kept(&state, active.clone()).unwrap(), active);
+        assert!(read_pending(&state).unwrap().is_none());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

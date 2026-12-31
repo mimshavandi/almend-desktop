@@ -2039,7 +2039,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence
       Licensed to Jo Rivera
       Your data
-      Synced chats and memory are sealed on this computer
+      Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a paid licence, later": "Your Node
@@ -2051,7 +2051,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Your data
-      Synced chats and memory are sealed on this computer
+      Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a purchase just restored here": "Your purchase was restored here, so this computer became your Node and your licence is linked to it.
@@ -2066,7 +2066,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Your data
-      Synced chats and memory are sealed on this computer
+      Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a trial just started here": "Your <plan-short> trial started here, so this computer became your Node and your licence is linked to it.
@@ -2080,7 +2080,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> trial, 14 days left
       Your data
-      Synced chats and memory are sealed on this computer
+      Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
       [aria-label] Notifications (F8)",
         "a trial, later": "Your Node
@@ -2091,7 +2091,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> trial, 9 days left
       Your data
-      Synced chats and memory are sealed on this computer
+      Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
       [aria-label] Notifications (F8)",
       }
