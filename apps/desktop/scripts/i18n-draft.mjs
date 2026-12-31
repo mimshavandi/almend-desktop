@@ -524,10 +524,12 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
     for (let attempt = 0; attempt < tries && text === undefined; attempt++) {
       // The answer that was turned down goes between the two user turns: a chat template that insists on
       // user, assistant, user, ... (Mistral's) refuses two user turns in a row, and the model sees what it said.
+      // An empty answer is sent back as a short placeholder: a strict server refuses an empty turn.
+      const said = rejected.trim() === "" ? "(no reply)" : rejected;
       const turns =
         problems.length === 0
           ? prompt
-          : [...prompt, { role: "assistant", content: rejected }, { role: "user", content: `That can't be used: ${problems.join("; ")}. Reply again with the one corrected message.` }];
+          : [...prompt, { role: "assistant", content: said }, { role: "user", content: `That can't be used: ${problems.join("; ")}. Reply again with the one corrected message.` }];
       let answer;
       try {
         answer = await ask(base, model, turns, post);
