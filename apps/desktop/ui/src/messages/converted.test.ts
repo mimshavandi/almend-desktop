@@ -27,6 +27,7 @@ const CONVERTED: Record<string, Names> = {
   "components/AnswerSteps.tsx": { t: "chat" },
   "components/RunProgress.tsx": { t: "chat" },
   "components/RateLimited.tsx": { t: "chat" },
+  "components/PurchaseWait.tsx": { t: "plan" },
   "components/Sources.tsx": { t: "chat" },
   "components/WebSources.tsx": { t: "chat" },
   "components/SearchSuggestions.tsx": { t: "chat" },
