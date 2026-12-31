@@ -10,6 +10,7 @@ import {
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { nodeOriginHelp, originHelp, permissionHelp, permissionLabel, sortPermissions } from "./addonText";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage, Select } from "./primitives";
@@ -45,6 +46,7 @@ export function AddonConsent({
   onChanged?: () => void;
 }) {
   const toast = useToast();
+  const t = useT("addons");
   const base = useId();
   const perms = sortPermissions(request.permissions);
   const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set(kept.map((k) => k.permission)));
@@ -66,7 +68,8 @@ export function AddonConsent({
     api
       .listProjects()
       .then(setProjects)
-      .catch((e: unknown) => setError(`Couldn't load your projects. ${errorMessage(e)}`));
+      .catch((e: unknown) => setError(t("addons-consent-projects-error", { reason: errorMessage(e) })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the words are not a reason to ask again
   }, [api, needsProjects]);
 
   const toggle = (p: AddonPermission, on: boolean) =>
@@ -91,6 +94,7 @@ export function AddonConsent({
     try {
       if (node === undefined) await api.addonConsent(request.id, asked, answer);
       else {
+        // i18n-ok: a mistake in the code (a Node's dialog is always opened with what it showed), not a message for the person
         if (shown === undefined) throw new Error("A Node's consent needs what was shown.");
         await api.nodeAddonConsent(request.id, shown, answer);
       }
@@ -105,14 +109,14 @@ export function AddonConsent({
           tone: "info",
           title:
             node === undefined
-              ? `${request.name} runs without extra permissions.`
-              : `${request.name} runs on ${node} without extra permissions.`,
+              ? t("addons-consent-none", { name: request.name })
+              : t("addons-consent-none-node", { name: request.name, node }),
         });
       onDone(true);
     } catch (e) {
-      if (node === undefined) setError(`Couldn't save your choices. Try again. ${errorMessage(e)}`);
+      if (node === undefined) setError(t("addons-consent-save-error", { reason: errorMessage(e) }));
       else if (errorCode(e) === "node_unreachable")
-        setError(`Couldn't reach ${node}. Nothing was allowed. Your choices are still here.`);
+        setError(t("addons-consent-unreachable", { node }));
       else if (errorCode(e) === "node_relay") setError(errorMessage(e));
       else if (errorCode(e) === "node_unconfirmed") {
         // It may still apply: the Node's list is read again to show what is in force.
@@ -126,9 +130,9 @@ export function AddonConsent({
         // The Node's list is the truth: it is read again, and nothing is allowed.
         setAllowed(new Set());
         setOrigins(new Set());
-        setError(`${node} refused it: ${errorMessage(e)}`);
+        setError(t("addons-consent-refused", { node, reason: errorMessage(e) }));
         onChanged?.();
-      } else setError(`Couldn't send your choices to ${node}. Nothing was allowed. ${errorMessage(e)}`);
+      } else setError(t("addons-consent-send-error", { node, reason: errorMessage(e) }));
     } finally {
       setSaving(false);
     }
@@ -136,7 +140,7 @@ export function AddonConsent({
 
   const projectBoxes = (chosen: Set<Id>, set: (s: Set<Id>) => void, label: string) =>
     projects === null ? null : projects.length === 0 ? (
-      <p className="dn-help">You have no projects yet.</p>
+      <p className="dn-help">{t("addons-consent-no-projects")}</p>
     ) : (
       <fieldset className="addon-projects">
         <legend className="dn-visually-hidden">{label}</legend>
@@ -168,18 +172,18 @@ export function AddonConsent({
       title={
         node === undefined
           ? request.first
-            ? `What may ${request.name} do?`
-            : `${request.name} ${request.version} asks for more`
+            ? t("addons-consent-title-first", { name: request.name })
+            : t("addons-consent-title-more", { name: request.name, version: request.version })
           : request.first
-            ? `What may ${request.name} do on ${node}?`
-            : `${request.name} ${request.version} on ${node} asks for more`
+            ? t("addons-consent-title-first-node", { name: request.name, node })
+            : t("addons-consent-title-more-node", { name: request.name, version: request.version, node })
       }
       description={
         node !== undefined
-          ? `${request.name} runs on ${node}, also while this computer is off. Choose what it may use there. This computer signs your choice, and ${node} checks it.`
+          ? t("addons-consent-desc-node", { name: request.name, node })
           : request.first
-            ? `${request.name} is built into this copy of Almend. Choose what it may use. You can change this later in Settings › Add-ons.`
-            : "What you allowed before stays as it is. Choose whether it may also use this."
+            ? t("addons-consent-desc-first", { name: request.name })
+            : t("addons-consent-desc-more")
       }
       testId="addon-consent"
     >
@@ -198,34 +202,34 @@ export function AddonConsent({
                 autoFocus={i === 0}
                 onChange={(e) => toggle(v.permission, e.target.checked)}
               />
-              <label htmlFor={id}>{permissionLabel(v.permission)}</label>
+              <label htmlFor={id}>{permissionLabel(t, v.permission)}</label>
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
-                  {node === undefined ? permissionHelp(v) : permissionHelp(v).replaceAll("on this computer", `on ${node}`)}
+                  {permissionHelp(t, v, node)}
                 </span>
                 {v.permission === "chats.read" && on && (
                   <>
                     <Select
                       id={`${id}-scope`}
                       value={chatsAll ? "all" : "projects"}
-                      placeholder="Which chats"
+                      placeholder={t("addons-consent-which")}
                       emptyText=""
                       groups={[
                         {
-                          label: "Which chats",
+                          label: t("addons-consent-which"),
                           options: [
-                            { value: "all", label: "All chats" },
-                            { value: "projects", label: "Chats in chosen projects" },
+                            { value: "all", label: t("addons-consent-all-chats") },
+                            { value: "projects", label: t("addons-consent-chosen-chats") },
                           ],
                         },
                       ]}
                       onValueChange={(x) => setChatsAll(x === "all")}
                     />
-                    {!chatsAll && projectBoxes(chatProjects, setChatProjects, "Projects whose chats it may read")}
+                    {!chatsAll && projectBoxes(chatProjects, setChatProjects, t("addons-consent-chats-legend"))}
                   </>
                 )}
                 {v.permission === "knowledge.search" && on &&
-                  projectBoxes(knowledge, setKnowledge, "Projects it may search")}
+                  projectBoxes(knowledge, setKnowledge, t("addons-consent-knowledge-legend"))}
               </div>
             </li>
           );
@@ -249,10 +253,10 @@ export function AddonConsent({
                   })
                 }
               />
-              <label htmlFor={id}>{node === undefined ? `Read what ${o.service} returns` : `Read what ${o.service} returns on ${node}`}</label>
+              <label htmlFor={id}>{node === undefined ? t("addons-origin-label", { service: o.service }) : t("addons-origin-label-node", { service: o.service, node })}</label>
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
-                  {node === undefined ? originHelp(request.name, o.service, false) : nodeOriginHelp(request.name, o.service, node)}
+                  {node === undefined ? originHelp(t, request.name, o.service, false) : nodeOriginHelp(t, request.name, o.service, node)}
                   {o.note !== undefined && o.note !== null ? ` ${o.note}` : ""}
                 </span>
               </div>
@@ -270,10 +274,10 @@ export function AddonConsent({
                 aria-describedby={`${id}-d`}
                 onChange={(e) => toggle(k.permission, e.target.checked)}
               />
-              <label htmlFor={id}>{permissionLabel(k.permission)}</label>
+              <label htmlFor={id}>{permissionLabel(t, k.permission)}</label>
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
-                  Allowed from {k.from}
+                  {t("addons-consent-kept", { from: k.from })}
                   {k.scope !== "" && `. ${k.scope}`}
                   {k.hosts.length > 0 && `. ${k.hosts.join(", ")}`}
                   {k.tools.length > 0 && `. ${k.tools.join(", ")}`}
@@ -285,10 +289,10 @@ export function AddonConsent({
       </ul>
       <div className="dn-dialog-actions">
         <Button variant="secondary" onClick={() => onDone(false)} disabled={saving}>
-          Not now
+          {t("addons-consent-not-now")}
         </Button>
         <Button variant="primary" onClick={() => void save()} loading={saving}>
-          {node === undefined ? "Allow selected" : `Allow on ${node}`}
+          {node === undefined ? t("addons-consent-allow") : t("addons-consent-allow-node", { node })}
         </Button>
       </div>
     </Dialog>

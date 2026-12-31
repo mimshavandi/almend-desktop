@@ -34,6 +34,12 @@
       "version": "4.6.2",
       "text_files": ["licenses/panzoom.txt"],
       "reason": "MIT in package.json; the package ships its licence as MIT-License.txt, a name the licence scan does not read. The text is that file, copied unchanged (diagram viewer in the artifact sandbox)."
+    },
+    {
+      "name": "@fluent/bundle",
+      "version": "0.19.1",
+      "text_files": ["licenses/fluent-js.txt"],
+      "reason": "Apache-2.0 in package.json, but the npm package ships no licence file. The text is the LICENSE and NOTICE of its source repository, projectfluent/fluent.js, copied unchanged (the app's text catalogues, ADR-0048)."
     }
   ],
   "npm_exceptions": [

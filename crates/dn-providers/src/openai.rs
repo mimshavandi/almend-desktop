@@ -82,7 +82,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     // Local servers: each family has its own switch, driven by the same policy. These go
     // with every request (on or off), so the server's default never decides.
     match inner.cfg.server_family {
-        ServerFamily::LlamaCpp | ServerFamily::Vllm => {
+        ServerFamily::LlamaCpp | ServerFamily::Vllm | ServerFamily::Strata => {
             let on = inner.cfg.reasoning.thinking(req);
             o.insert(
                 "chat_template_kwargs".into(),

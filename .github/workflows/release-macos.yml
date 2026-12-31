@@ -1,0 +1,243 @@
+# The macOS release: builds, signs (Developer ID), notarizes and tests the Mac installers for a
+# `v<version>` tag and creates a DRAFT GitHub release with them, their update bundles and an
+# updater `latest.json` that lists only the Mac platforms. It never publishes: the maintainer
+# checks the draft and selects Publish (docs/releasing.md).
+#
+# How it starts:
+# - From `release-tag.yml` (workflow_call), when a release pull request made by
+#   `release-prepare.yml` is merged to `main`: that workflow creates the tag and passes it as
+#   `tag`. A tag pushed with GITHUB_TOKEN starts no workflow, so it calls this one directly.
+#   The run's ref is then `main` and the built commit is the merge commit.
+# - By hand (workflow_dispatch) on a `v*` tag that already exists (Actions › release-macos ›
+#   Run workflow › "Use workflow from" the tag): to retry a release, or for a tag the
+#   maintainer pushed themselves.
+#
+# Windows and Linux have their own release workflows (release-windows.yml, release-linux.yml),
+# started only by hand; nothing here runs them or spends a Windows signing.
+#
+# Secrets: the build is called with `secrets: inherit`. GitHub gives a job in a called workflow
+# only the secrets its caller passes, the secrets of the job's own Environment included: without
+# `inherit`, build-macos.yml's `macos-signed` gets the Environment `release`'s variables but
+# none of its secrets. The repository holds only two secrets, TAURI_SIGNING_PRIVATE_KEY and its
+# password (the updater key); the Apple and eSigner secrets are the Environment `release`'s, and
+# only a job that names that environment gets them. Here those jobs are `updater-key` and
+# build-macos.yml's `macos-signed` (with `release-env: true` the unsigned `macos` job doesn't
+# run). When this workflow is itself called (from release-tag.yml), that call passes `inherit`
+# too. The environment allows only `main` and `v*` tags and waits for the maintainer's approval;
+# both jobs wait at the same time, so one approval starts them. The `draft` job has no
+# environment and reads no secret, only a token that can create the draft release.
+#
+# The tag must be `v<version>` for the version in tauri.conf.json, package.json and
+# Cargo.toml, with a CHANGELOG section, on a commit that is on `main`
+# (scripts/release/tag-check.mjs), and the catalogue and blocked-models signatures must check
+# out, before anything is built.
+name: release-macos
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release tag, v<version>, already pointing at the commit this run builds"
+        type: string
+        required: true
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-macos-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
+      prerelease: ${{ steps.t.outputs.prerelease }}
+      short: ${{ steps.m.outputs.short }}
+      prefix: ${{ steps.m.outputs.prefix }}
+    steps:
+      # Called from main with a tag, or started by hand on a v* tag: nothing else.
+      - name: The run is for a release tag
+        id: ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] \
+              || { echo "::error::a release is called only from main, not $GITHUB_REF"; exit 1; }
+            tag="$INPUT_TAG"
+          else
+            case "$GITHUB_REF" in
+              refs/tags/v*) tag="$GITHUB_REF_NAME" ;;
+              *) echo "::error::run release-macos on a v<version> tag (Use workflow from: the tag), not $GITHUB_REF"; exit 1 ;;
+            esac
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: the built commit must be on main.
+          fetch-depth: 0
+          persist-credentials: false
+      # A tag on a commit that isn't on main is a mistake (a release from an unmerged branch).
+      # This is a check for mistakes, not a boundary: who may create `v*` tags is a repository
+      # ruleset, and the Environment `release` waits for the maintainer's approval.
+      - name: The commit is on main and the tag points at it
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main: merge the release pull request first"; exit 1; }
+          [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$GITHUB_SHA" ] \
+            || { echo "::error::$TAG doesn't point at $GITHUB_SHA, the commit this run builds"; exit 1; }
+      - id: t
+        name: The tag, the versions and the CHANGELOG agree
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: node scripts/release/tag-check.mjs "$TAG"
+      # Connect (ADR-0018): refuse a release whose catalogue isn't signed with the maintainer's
+      # current key (no secret involved). With no key yet it passes.
+      - run: node scripts/connect/check-signature.mjs
+      # The list of blocked models: same rule, its own key.
+      - run: node scripts/models/denylist.mjs check
+      - id: m
+        env:
+          VERSION: ${{ steps.t.outputs.version }}
+        run: |
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo "prefix=Almend-Desktop-$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+  # No release without its update key. Names only, never values. It runs beside the build
+  # (both wait for the same approval); the build needs the same key and fails without it too.
+  updater-key:
+    needs: meta
+    runs-on: ubuntu-latest
+    environment: release
+    # The public key, for the `draft` job (which has no environment, so it can't read an
+    # environment variable itself).
+    outputs:
+      pubkey: ${{ steps.key.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The updater's private key, its password and its public key are set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/signing-check.mjs updater
+      - name: Pass the public key on
+        id: key
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: |
+          {
+            echo "pubkey<<EOF_PUBKEY"
+            printf '%s\n' "$ALMEND_UPDATER_PUBKEY"
+            echo "EOF_PUBKEY"
+          } >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: meta
+    uses: ./.github/workflows/build-macos.yml
+    # Without it `macos-signed` gets none of the Environment `release`'s secrets (see the top).
+    secrets: inherit
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      release-env: true
+      updater: true
+      label-unsigned: true
+      publishing: true
+
+  # The draft release, only after both Mac builds and their smoke tests passed. It holds no
+  # signing secret and never publishes: `gh release create --draft`, nothing that edits it
+  # afterwards.
+  draft:
+    needs: [meta, updater-key, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Only scripts and CHANGELOG.md are needed; don't leave the write token in .git/config.
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installer-macos-*
+          path: dist
+          merge-multiple: true
+      - name: latest.json, SHA256SUMS.txt and the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          ALMEND_UPDATER_PUBKEY: ${{ needs.updater-key.outputs.pubkey }}
+          MAC_MODE: ${{ needs.macos.outputs.mode }}
+        run: |
+          set -euo pipefail
+          # A Mac release is a signed one: without the Developer ID there is nothing to offer
+          # installed apps, so no draft.
+          [ "$MAC_MODE" = signed ] \
+            || { echo "::error::the Mac build is $MAC_MODE, not signed: set the Apple secrets in the release environment"; exit 1; }
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
+          # The tag still points at the commit this run built: a tag moved since would
+          # release other code than the one that was built and tested.
+          [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$GITHUB_SHA" ] \
+            || { echo "::error::$TAG no longer points at $GITHUB_SHA, the commit this run built"; exit 1; }
+          # Only Mac files may be in the draft.
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              "Almend-Desktop-$VERSION-macos-"*|smoke-*) ;;
+              *) echo "::error::not a Mac release file: $f"; exit 1 ;;
+            esac
+          done
+          mkdir -p smoke
+          mv dist/smoke-* smoke/
+          # Every update signature is made with the key pair of ALMEND_UPDATER_PUBKEY, so the
+          # installed apps accept the updates (scripts/release/verify-sigs.mjs).
+          node scripts/release/verify-sigs.mjs dist
+          # The Mac platforms only; each needs its bundle and .sig, or the run fails.
+          platforms=darwin-aarch64,darwin-x86_64
+          node scripts/release/latest-json.mjs --tag "$TAG" --dir dist --repo "$GITHUB_REPOSITORY" --platforms "$platforms" > latest.json
+          mv latest.json dist/latest.json
+          # The notes are the version's section of CHANGELOG.md, as written, then the checks
+          # before Publish.
+          node -p "require('./dist/latest.json').notes" > notes.md
+          cat >> notes.md <<'EOF'
+
+          ---
+
+          **Before Publish (remove this list when done):**
+
+          - [ ] Dictation's first use on a Mac that never gave this build the microphone (docs/releasing.md, "Check dictation's first use on macOS").
+          - [ ] The run summary says "Developer ID, app and dmg notarized and stapled" for arm64 and x64, and no file name ends in `-unsigned`.
+          - [ ] The assets: a `.dmg`, an `.app.tar.gz` and its `.sig` for arm64 and for x64, `latest.json` (Mac platforms only) and `SHA256SUMS.txt`.
+          EOF
+          (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt dist/
+          cat dist/SHA256SUMS.txt
+          flags=(--draft --verify-tag)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* "${flags[@]}" --target "$GITHUB_SHA" --title "Almend Desktop $VERSION" --notes-file notes.md
+          {
+            echo "## Almend Desktop $VERSION for macOS: draft release created (not published)"
+            echo
+            echo "macOS: signed and notarized (arm64, x64). latest.json lists: $platforms"
+            echo
+            echo "### Smoke tests"
+            echo '```'
+            cat smoke/*.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ needs.meta.outputs.version }}-macos-smoke
+          path: smoke/
+          retention-days: 14
+          if-no-files-found: error

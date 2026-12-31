@@ -169,6 +169,7 @@ pub async fn judge_question(
             text,
             result,
             error,
+            ..
         } = turn(model, &cfg, history).await;
         j.judge_runs.push(result);
         if let Some(e) = error {

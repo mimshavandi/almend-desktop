@@ -725,6 +725,42 @@ mod compaction {
         assert!(all_text(&again).contains("The person's flight"));
     }
 
+    /// #1837: a summary written mid-turn covers only the earlier conversation; what this
+    /// turn's own steps found (a tool's result after the question) is never summarised.
+    #[test]
+    fn the_turns_own_steps_are_never_summarised() {
+        let model = writer(4096, Ok("The person's flight number is LH 2024."));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(20);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "Where do I fly?"));
+        history.push(ChatMessage {
+            tool_calls: vec![dn_core::chat::ToolCall {
+                id: "r1".into(),
+                name: "recall".into(),
+                arguments: serde_json::json!({}),
+            }],
+            ..ChatMessage::text(Role::Assistant, "")
+        });
+        history.push(ChatMessage {
+            tool_call_id: Some("r1".into()),
+            ..ChatMessage::text(Role::Tool, "SOURCE M1: Flies to Lisbon in May")
+        });
+        let built =
+            block_on(builder(model.clone(), turns, &keep, None).build(&history, template()))
+                .unwrap();
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "summarised");
+        let asked: String = calls[0].messages.iter().flat_map(texts).collect();
+        assert!(asked.contains("My flight number is LH 2024."));
+        assert!(!asked.contains("Lisbon"), "{asked}");
+        assert!(keep.saved.lock().unwrap()[0].covers <= turns);
+        assert!(
+            all_text(&built).contains("Flies to Lisbon"),
+            "still read this turn"
+        );
+    }
+
     #[test]
     fn a_short_chat_is_not_summarised() {
         let model = writer(32768, Ok("unused"));

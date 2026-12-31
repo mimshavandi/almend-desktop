@@ -11,7 +11,7 @@
 //   bundle fails the run.
 // - The notes are the version's section of CHANGELOG.md (docs/releasing.md), as written.
 //
-// Bundle names (see .github/workflows/release.yml): Almend-Desktop-<version>-<os>-<arch>.<ext>
+// Bundle names (see .github/workflows/release-macos.yml): Almend-Desktop-<version>-<os>-<arch>.<ext>
 //   macos-arm64.app.tar.gz → darwin-aarch64, macos-x64.app.tar.gz → darwin-x86_64,
 //   windows-x64-setup.exe → windows-x86_64, linux-x86_64.AppImage → linux-x86_64-appimage.
 //   The Linux key names the package: the updater looks for `linux-x86_64-<appimage|deb|rpm>`

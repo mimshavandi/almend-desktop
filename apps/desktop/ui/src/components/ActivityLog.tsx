@@ -10,6 +10,7 @@ import {
   type ActivityView,
   type NodeActivityStatus,
 } from "../ipc/types";
+import { notInThisBuild } from "../buildFeatures";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, EmptyState, InlineMessage, SearchField, Select, Skeleton, Switch } from "./primitives";
 
@@ -264,10 +265,14 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
     const ask = () =>
       api.nodeActivityStatus().then(
         (s) => live && takeNode(s),
-        (e) => live && setError(errorMessage(e)),
+        (e) => {
+          // A build without the paid features has no Node: nothing to show, nothing to ask again.
+          if (notInThisBuild(e)) clearInterval(t);
+          else if (live) setError(errorMessage(e));
+        },
       );
-    void ask();
     const t = setInterval(() => void ask(), NODE_POLL_MS);
+    void ask();
     return () => {
       live = false;
       clearInterval(t);
@@ -320,7 +325,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       try {
         takeNode(await api.nodeActivityStatus());
       } catch (e) {
-        setError(errorMessage(e));
+        if (!notInThisBuild(e)) setError(errorMessage(e));
       }
     } catch (e) {
       setDeleteError(errorMessage(e));

@@ -190,9 +190,9 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 **Patterns from decentralised agent harnesses** (influenced by Agensh, §11). These are also later, not in v1:
 
 - **Verify before accept.** A long or multi-step job needs a check step before its result is accepted: claim, then do, then verify, then accept. The check builds on the isolated Reviewer Role (§3.2).
-- **For teams: a shared task board for people and agents.** Each teammate's Almend, or a team Node, can claim a task. It does the task with that person's own models and approvals, then posts the result for verification.
-- **For teams: a shared findings log.** Agents and people record what they learned in one place, so nobody repeats work. This is project knowledge shared across a team.
-- **For teams: long jobs spread over several machines** on the team's own hardware, through the Node. The queue of ADR-0032 is the base to extend: it covers one machine today, and a queue across machines is not designed yet.
+- **Paid: a shared task board for people and agents.** Each teammate's Almend, or a team Node, can claim a task. It does the task with that person's own models and approvals, then posts the result for verification.
+- **Paid: a shared findings log.** Agents and people record what they learned in one place, so nobody repeats work. This is project knowledge shared across a team.
+- **Paid: long jobs spread over several machines** on the team's own hardware, through the Node. The queue of ADR-0032 is the base to extend: it covers one machine today, and a queue across machines is not designed yet.
 
 **Constraints on all four:**
 - Each agent stays inside its owner's approvals and permissions (§3.4, §3.5). A task claimed from a shared board grants nothing.

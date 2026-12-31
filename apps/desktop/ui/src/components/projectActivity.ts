@@ -13,16 +13,28 @@ export function activityByProject(projects: ProjectSummary[], chats: Conversatio
   return out;
 }
 
-/** "today", "yesterday", "3 days ago", or the date (with the year when it is not this year) once it is a week or more ago. */
-export function whenText(at: number, now = Date.now()): string {
+/** When something happened, said in parts: today, yesterday, so many days ago, or the date written out. */
+export type When = { kind: "today" } | { kind: "yesterday" } | { kind: "days"; days: number } | { kind: "date"; text: string };
+
+/** The day it was, or the date (with the year when it is not this year) once it is a week or more ago. */
+export function whenOf(at: number, now = Date.now()): When {
   const days = Math.floor((startOfDay(now) - startOfDay(at)) / DAY);
-  if (days <= 0) return "today";
-  if (days === 1) return "yesterday";
-  if (days < 7) return `${days} days ago`;
+  if (days <= 0) return { kind: "today" };
+  if (days === 1) return { kind: "yesterday" };
+  if (days < 7) return { kind: "days", days };
   const d = new Date(at);
   // Older than this year: with the year, so "12 Mar" is never a guess.
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
+  return {
+    kind: "date",
+    text: d.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }),
+  };
+}
+
+/** "today", "yesterday", "3 days ago", or the date: in English, for the pages that are not translated yet. */
+export function whenText(at: number, now = Date.now()): string {
+  const w = whenOf(at, now);
+  return w.kind === "today" ? "today" : w.kind === "yesterday" ? "yesterday" : w.kind === "days" ? `${w.days} days ago` : w.text;
 }
 
 function startOfDay(t: number): number {

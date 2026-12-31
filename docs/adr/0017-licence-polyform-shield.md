@@ -18,7 +18,7 @@ This repository was published under Apache-2.0. Apache-2.0 lets anyone fork the 
 - **Third-party dependencies keep their licences.** All are permissive (deny.toml), which is compatible with distributing under PolyForm Shield. Our own crates are marked `publish = false`; cargo-deny and cargo-about skip them as our own code (`[licenses.private]`, `private.ignore`), so the third-party licence list in the app shows only other packages, and no dependency can come in under this licence unnoticed.
 - **Wording:** the app and its docs say "source-available", not "open source".
 - **The Relay, client and server, is part of this repository** and under this licence (ADR-0016 §7).
-- **Other licences, unchanged by this ADR:** the Twin and the organisation layer stay proprietary.
+- **Other licences, unchanged by this ADR:** the paid add-ons and the organisation layer stay proprietary.
 
 ## Options considered
 | Option | Licence | Effect |
