@@ -32,9 +32,9 @@ const cacheRow: LocalModelRow = {
   remove_blocked: "This model is in your Hugging Face cache. Use its bin to stop using it in Almend or to delete it from the cache.",
 };
 
-function fake(over: { tasks?: string[]; loaded?: boolean; deleteError?: string } = {}) {
+function fake(over: { tasks?: string[]; loaded?: boolean; deleteError?: string; row?: LocalModelRow } = {}) {
   let sink: ((e: LocalModelEvent) => void) | null = null;
-  let rows = [cacheRow];
+  let rows = [over.row ?? cacheRow];
   let hidden: HiddenLocalModel[] = [];
   const calls: string[] = [];
   const api = {
@@ -73,11 +73,11 @@ function fake(over: { tasks?: string[]; loaded?: boolean; deleteError?: string }
   return { api, calls };
 }
 
-const ui = (api: Api) =>
+const ui = (api: Api, row: LocalModelRow = cacheRow) =>
   render(
     <TooltipProvider>
       <ToastProvider>
-        <LocalModelsCard api={api} initial={[cacheRow]} onReady={() => undefined} />
+        <LocalModelsCard api={api} initial={[row]} onReady={() => undefined} />
       </ToastProvider>
     </TooltipProvider>,
   );
@@ -164,5 +164,35 @@ describe("Hugging Face cache model: the bin (#1965)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete from the cache" }));
     expect(await screen.findByText(/Permission denied \(\/cache\/blobs\/x\)/)).toBeTruthy();
     expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+
+  // The search model found in the cache is both built in and a cache model (#1995).
+  const searchInCache: LocalModelRow = { ...cacheRow, id: "nomic-embed", built_in: true, name: "Nomic Embed" };
+
+  it("the search model in the cache opens the cache dialog, which says what stops working", async () => {
+    const { api, calls } = fake({ row: searchInCache });
+    ui(api, searchInCache);
+    fireEvent.click(await screen.findByRole("button", { name: /^Stop using or delete Nomic Embed/ }));
+    const dialog = await screen.findByRole("dialog");
+    // The cache dialog, not the plain "Remove the search model?" one.
+    expect(dialog.textContent).toContain("Stop using in Almend");
+    expect(screen.queryByText("Remove the search model?")).toBeNull();
+    expect(dialog.textContent).toContain("Without the search model:");
+    expect(dialog.textContent).toContain("Project files are no longer searched");
+    expect(dialog.textContent).toContain("Search in the sidebar finds only the words you type");
+    expect(dialog.textContent).toContain("Add-ons that embed text stop working");
+    // The delete confirmation says it too.
+    await waitFor(() => expect((screen.getByRole("button", { name: "Delete the file too…" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Delete the file too…" }));
+    const alert = await screen.findByRole("alertdialog");
+    expect(alert.textContent).toContain("Project files are no longer searched");
+    expect(calls).toEqual([]);
+  });
+
+  it("another cache model's dialog doesn't mention the search model", async () => {
+    const { api } = fake();
+    ui(api);
+    const dialog = await openDialog();
+    expect(dialog.textContent).not.toContain("Without the search model");
   });
 });
