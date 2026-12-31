@@ -2,10 +2,11 @@ import { ArrowUp, Folder, FolderInput, MoreHorizontal, Pencil, Pin, PinOff, Sett
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type Conversation, type Id, type ProjectFile, type ProjectSummary } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { DropdownMenu } from "./DropdownMenu";
 import { formatBytes } from "./LocalModels";
 import { Button, ICON, IconButton } from "./primitives";
-import { whenText } from "./projectActivity";
+import { counted, whenIn } from "./projectText";
 
 /** Chats shown before "Show all". */
 const RECENT_SHOWN = 6;
@@ -17,8 +18,6 @@ type Summary =
   | { kind: "loading" }
   | { kind: "ready"; files: ProjectFile[]; terms: number; metrics: number; joins: number; drafts: number }
   | { kind: "error"; message: string };
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * A project's home (#1141): its chats first, with a composer that starts a chat in it. The
@@ -61,6 +60,7 @@ export function ProjectHome({
   onRemoveFromProject: (c: Conversation) => void;
   onDeleteChat: (c: Conversation) => void;
 }) {
+  const t = useT("projects");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [showAll, setShowAll] = useState(false);
   const [summary, setSummary] = useState<Summary>({ kind: "loading" });
@@ -74,7 +74,7 @@ export function ProjectHome({
     if (id === null) return;
     refocus.current = null;
     const c = chats.find((x) => x.id === id);
-    if (c !== undefined) setPinNote(`${pinnedChats.includes(id) ? "Pinned" : "Unpinned"} ${c.title}`);
+    if (c !== undefined) setPinNote(pinnedChats.includes(id) ? t("projects-pinned-note", { name: c.title }) : t("projects-unpinned-note", { name: c.title }));
     document.querySelector<HTMLElement>(`[data-chat-id="${id}"]`)?.focus();
   }, [pinnedChats]);
 
@@ -153,10 +153,10 @@ export function ProjectHome({
               className={projectPinned ? "pin-toggle is-pinned" : "pin-toggle"}
               onClick={onTogglePinProject}
             >
-              Pin to sidebar
+              {t("projects-pin-to-sidebar")}
             </Button>
             <Button icon={<Settings {...ICON} aria-hidden="true" />} onClick={() => onSettings()}>
-              Project settings
+              {t("projects-settings-button")}
             </Button>
           </div>
         </div>
@@ -171,24 +171,23 @@ export function ProjectHome({
               </span>
               {chats.length === 0 ? (
                 <p className="dn-help project-empty">
-                  No chats yet. Type above to start the first one. It gets this project's instructions and files, and
-                  it shows up here.
+                  {t("projects-no-chats")}
                 </p>
               ) : (
                 <>
                   {pinned.length > 0 && (
                     <>
-                      <h2 className="project-group">Pinned</h2>
+                      <h2 className="project-group">{t("projects-chats-pinned")}</h2>
                       {rows(pinned)}
                     </>
                   )}
                   {rest.length > 0 && (
                     <>
-                      <h2 className="project-group">{pinned.length > 0 ? "Recent" : "Chats"}</h2>
+                      <h2 className="project-group">{pinned.length > 0 ? t("projects-chats-recent") : t("projects-chats-all")}</h2>
                       {rows(restShown)}
                       {rest.length > RECENT_SHOWN && (
                         <Button variant="ghost" size="sm" onClick={() => setShowAll((v) => !v)}>
-                          {showAll ? "Show fewer chats" : `Show all ${plural(chats.length, "chat")}`}
+                          {showAll ? t("projects-show-fewer") : t("projects-show-all", counted(t, chats.length))}
                         </Button>
                       )}
                     </>
@@ -199,53 +198,56 @@ export function ProjectHome({
           </div>
 
           <aside className="card project-summary" aria-labelledby="project-summary-h">
-            <h2 id="project-summary-h">Project</h2>
+            <h2 id="project-summary-h">{t("projects-summary-title")}</h2>
             <SummaryRow
-              title="Instructions"
+              title={t("projects-summary-instructions")}
               value={
                 project.instructions.trim() === ""
-                  ? "Not set"
+                  ? t("projects-instructions-none")
                   : project.instructions.trim().length > EXCERPT_MAX
                     ? `${project.instructions.trim().slice(0, EXCERPT_MAX).trimEnd()}…`
                     : project.instructions.trim()
               }
-              action={project.instructions.trim() === "" ? "Add instructions" : "Edit instructions"}
+              action={project.instructions.trim() === "" ? t("projects-add-instructions") : t("projects-edit-instructions")}
               onAction={() => onSettings("details")}
             />
             <SummaryRow
-              title="Files"
+              title={t("projects-summary-files")}
               value={
                 summary.kind === "ready"
                   ? summary.files.length === 0
-                    ? "No files yet"
-                    : `${plural(summary.files.length, "file")} · ${formatBytes(summary.files.reduce((n, f) => n + f.size, 0))}`
+                    ? t("projects-files-none")
+                    : t("projects-files-summary", {
+                        ...counted(t, summary.files.length),
+                        size: formatBytes(summary.files.reduce((n, f) => n + f.size, 0)),
+                      })
                   : summary.kind === "error"
-                    ? "Couldn't load"
-                    : "Loading…"
+                    ? t("projects-summary-failed")
+                    : t("projects-summary-loading")
               }
-              action={summary.kind === "ready" && summary.files.length === 0 ? "Add files" : "Manage files"}
+              action={summary.kind === "ready" && summary.files.length === 0 ? t("projects-add-files-first") : t("projects-manage-files")}
               onAction={() => onSettings("files")}
             />
             <SummaryRow
-              title="Definitions"
+              title={t("projects-summary-definitions")}
               value={
                 summary.kind === "ready"
                   ? summary.terms + summary.metrics + summary.joins === 0
-                    ? "None yet"
+                    ? t("projects-definitions-none")
                     : [
-                        plural(summary.terms, "term"),
-                        plural(summary.metrics, "metric"),
-                        plural(summary.joins, "join"),
-                        ...(summary.drafts > 0 ? [plural(summary.drafts, "draft")] : []),
+                        t("projects-count-terms", counted(t, summary.terms)),
+                        t("projects-count-metrics", counted(t, summary.metrics)),
+                        t("projects-count-joins", counted(t, summary.joins)),
+                        ...(summary.drafts > 0 ? [t("projects-count-drafts", counted(t, summary.drafts))] : []),
                       ].join(" · ")
                   : summary.kind === "error"
-                    ? "Couldn't load"
-                    : "Loading…"
+                    ? t("projects-summary-failed")
+                    : t("projects-summary-loading")
               }
               action={
                 summary.kind === "ready" && summary.terms + summary.metrics + summary.joins === 0
-                  ? "Add definitions"
-                  : "Manage definitions"
+                  ? t("projects-add-definitions")
+                  : t("projects-manage-definitions")
               }
               onAction={() => onSettings("definitions")}
             />
@@ -290,16 +292,17 @@ function HomeComposer({
   onConnect: () => void;
   onStart: (text: string) => Promise<boolean>;
 }) {
+  const t = useT("projects");
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const inputId = useId();
   const hintId = useId();
 
   const submit = async () => {
-    const t = text.trim();
-    if (t === "" || sending || !ready) return;
+    const typed = text.trim();
+    if (typed === "" || sending || !ready) return;
     setSending(true);
-    const ok = await onStart(t);
+    const ok = await onStart(typed);
     // The chat opened and this page is gone; when it failed the text stays to send again.
     if (!ok) setSending(false);
   };
@@ -319,14 +322,14 @@ function HomeComposer({
       }}
     >
       <label htmlFor={inputId} className="dn-visually-hidden">
-        Message
+        {t("projects-message-label")}
       </label>
       <textarea
         id={inputId}
         data-testid="project-composer-input"
         value={text}
         rows={Math.min(8, Math.max(2, text.split("\n").length))}
-        placeholder={ready ? `Start a chat in ${name}` : "Connect a model to start chatting"}
+        placeholder={ready ? t("projects-composer-placeholder", { name }) : t("projects-composer-no-model")}
         disabled={!ready}
         aria-describedby={hintId}
         onChange={(e) => setText(e.target.value)}
@@ -334,12 +337,12 @@ function HomeComposer({
       />
       <div className="composer-bar">
         <span id={hintId} className="composer-hint">
-          A chat started here gets this project's instructions and files.
+          {t("projects-composer-hint")}
         </span>
         {ready ? (
           <IconButton
-            label="Send message"
-            shortcut="Enter"
+            label={t("projects-send")}
+            shortcut={ENTER}
             className="composer-send"
             type="submit"
             disabled={text.trim() === "" || sending}
@@ -349,7 +352,7 @@ function HomeComposer({
           </IconButton>
         ) : (
           <Button variant="primary" size="sm" onClick={onConnect}>
-            Connect a model
+            {t("projects-connect-model")}
           </Button>
         )}
       </div>
@@ -358,6 +361,9 @@ function HomeComposer({
 }
 
 const TITLE_MAX = 200;
+
+// i18n-ok: the name printed on the Enter key
+const ENTER = "Enter";
 
 /** A chat of the project: opens it; its menu pins, renames, takes it out of the project or deletes it. */
 function ChatItem({
@@ -377,6 +383,7 @@ function ChatItem({
   onRemove: (c: Conversation) => void;
   onDelete: (c: Conversation) => void;
 }) {
+  const t = useT("projects");
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(c.title);
   const [error, setError] = useState<string | null>(null);
@@ -403,18 +410,18 @@ function ChatItem({
     setBackToRow(true);
   };
   const save = async () => {
-    const t = draft.trim();
-    if (t === c.title) return stop();
-    if (t === "" || t.length > TITLE_MAX) {
-      setError(`A chat name is 1–${TITLE_MAX} characters.`);
+    const title = draft.trim();
+    if (title === c.title) return stop();
+    if (title === "" || title.length > TITLE_MAX) {
+      setError(t("projects-chat-name-invalid", { max: t.num(TITLE_MAX) }));
       return;
     }
     setSaving(true);
     try {
-      await onRename(c, t);
+      await onRename(c, title);
       stop();
     } catch (e) {
-      setError(`Couldn't rename the chat. ${errorMessage(e)}`);
+      setError(t("projects-chat-rename-error", { reason: errorMessage(e) }));
     } finally {
       setSaving(false);
     }
@@ -432,7 +439,7 @@ function ChatItem({
         >
           <input
             ref={inputRef}
-            aria-label="Chat name"
+            aria-label={t("projects-chat-name-label")}
             value={draft}
             maxLength={TITLE_MAX + 1}
             disabled={saving}
@@ -467,25 +474,25 @@ function ChatItem({
     <li className="project-chat-row" data-testid="project-chat">
       <button ref={openRef} type="button" className="project-chat" data-chat-id={c.id} onClick={() => onOpen(c.id)} title={c.title}>
         <span className="project-chat-title">{c.title}</span>
-        <span className="dn-help">{whenText(c.updated_at)}</span>
+        <span className="dn-help">{whenIn(t, c.updated_at)}</span>
       </button>
       <DropdownMenu
-        label={`More actions for “${c.title}”`}
+        label={t("projects-chat-more-actions", { title: c.title })}
         triggerClassName="conv-menu"
         trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
         entries={[
           {
             kind: "item",
-            label: pinned ? "Unpin chat" : "Pin chat",
+            label: pinned ? t("projects-chat-unpin") : t("projects-chat-pin"),
             icon: pinned ? <PinOff {...ICON} aria-hidden="true" /> : <Pin {...ICON} aria-hidden="true" />,
-            failure: pinned ? "Couldn't unpin the chat" : "Couldn't pin the chat",
+            failure: pinned ? t("projects-chat-unpin-failed") : t("projects-chat-pin-failed"),
             run: () => onTogglePin(c),
           },
           {
             kind: "item",
-            label: "Rename",
+            label: t("projects-chat-rename"),
             icon: <Pencil {...ICON} aria-hidden="true" />,
-            failure: "Couldn't rename the chat",
+            failure: t("projects-chat-rename-failed"),
             run: () => {
               setDraft(c.title);
               setRenaming(true);
@@ -494,18 +501,18 @@ function ChatItem({
           },
           {
             kind: "item",
-            label: "Remove from project",
+            label: t("projects-chat-remove"),
             icon: <FolderInput {...ICON} aria-hidden="true" />,
-            failure: "Couldn't move the chat",
+            failure: t("projects-chat-remove-failed"),
             run: () => onRemove(c),
           },
           { kind: "separator" },
           {
             kind: "item",
-            label: "Delete",
+            label: t("projects-chat-delete"),
             icon: <Trash2 {...ICON} aria-hidden="true" />,
             danger: true,
-            failure: "Couldn't delete the chat",
+            failure: t("projects-chat-delete-failed"),
             run: () => onDelete(c),
           },
         ]}

@@ -1,6 +1,6 @@
 # User guide
 
-How to use Almend Desktop. This guide covers only what the app does today. Almend Desktop is pre-release (version 0.1.0), so expect changes.
+How to use Almend Desktop. This guide covers only what the app does today, except a page that says it describes something planned. Almend Desktop is pre-release (version 0.1.0), so expect changes.
 
 1. [Getting started](getting-started.md): build the app and send your first message
 2. [Adding a model](models.md): run a model on this device, or use your own API key
@@ -19,5 +19,6 @@ How to use Almend Desktop. This guide covers only what the app does today. Almen
 15. [Turn on disk encryption](disk-encryption.md): protect everything on your computer if it is lost or stolen
 16. [Encrypted data](encrypted-data.md): what Almend encrypts, your recovery key, and what to do if it can't open your data
 17. [Language](language.md): which parts of the app are translated
+18. [Automations](automations.md): planned, not built yet; how tasks that run on their own will ask first
 
 Using the `dn` command-line tool instead? See [The dn command-line tool](dn-cli.md).

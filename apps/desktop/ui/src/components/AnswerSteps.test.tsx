@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { textOf } from "../messages/useT";
 import { didSummary, Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 
 afterEach(cleanup);
+
+const t = textOf("chat", "en");
 
 describe("Reasoning (#1544)", () => {
   it("is closed, says whose words they are, and opens to the text", async () => {
@@ -84,22 +87,22 @@ const iso = (t: string) => `\u2068${t}\u2069`;
 describe("didSummary", () => {
   it("counts tools, names artifacts and gives the time", () => {
     const steps: DidStep[] = [tool(), tool({ name: "x" }), { kind: "artifact", title: "Snake game", version: 5 }];
-    expect(didSummary(steps, 42_000)).toBe(`Used 2 tools · updated “${iso("Snake game")}” to v5 · 42 seconds`);
+    expect(didSummary(steps, 42_000, t)).toBe(`Used 2 tools · updated “${iso("Snake game")}” to v5 · 42 seconds`);
   });
 
   it("says made for a first version, one tool in the singular, and how many failed", () => {
-    expect(didSummary([{ kind: "artifact", title: "Plan", version: 1 }], undefined)).toBe(`Made “${iso("Plan")}”`);
-    expect(didSummary([tool()], undefined)).toBe("Used 1 tool");
-    expect(didSummary([tool({ failed: true }), tool()], undefined)).toBe("Used 2 tools (1 failed)");
+    expect(didSummary([{ kind: "artifact", title: "Plan", version: 1 }], undefined, t)).toBe(`Made “${iso("Plan")}”`);
+    expect(didSummary([tool()], undefined, t)).toBe("Used 1 tool");
+    expect(didSummary([tool({ failed: true }), tool()], undefined, t)).toBe("Used 2 tools (1 failed)");
   });
 
   it("has nothing to say when nothing was used, whatever the time", () => {
-    expect(didSummary([], 90_000)).toBeNull();
+    expect(didSummary([], 90_000, t)).toBeNull();
   });
 
   it("leaves out a time under a second, and an unknown one", () => {
-    expect(didSummary([tool()], 400)).toBe("Used 1 tool");
-    expect(didSummary([tool()], undefined)).toBe("Used 1 tool");
+    expect(didSummary([tool()], 400, t)).toBe("Used 1 tool");
+    expect(didSummary([tool()], undefined, t)).toBe("Used 1 tool");
   });
 });
 
@@ -130,7 +133,7 @@ describe("WhatItDid (#1544)", () => {
       tool({ name: "artifact_create", failed: true, failure: "cut_off" }),
       tool({ name: "read", failed: true, failure: "unreachable", result: "No answer." }),
     ];
-    expect(didSummary(steps, undefined)).toBe("Used 2 tools (1 failed) · 3 didn't run");
+    expect(didSummary(steps, undefined, t)).toBe("Used 2 tools (1 failed) · 3 didn't run");
     render(<WhatItDid steps={steps} />);
     const rows = Array.from(screen.getByTestId("what-it-did").querySelectorAll("li")).map((li) => li.textContent ?? "");
     expect(rows[1]).toContain(" · Not approved");
@@ -142,7 +145,7 @@ describe("WhatItDid (#1544)", () => {
 
   it("says nothing was used when every call was declined, and still names them", () => {
     const steps: DidStep[] = [tool({ failed: true, failure: "declined" })];
-    expect(didSummary(steps, undefined)).toBe("1 didn't run");
+    expect(didSummary(steps, undefined, t)).toBe("1 didn't run");
   });
 
   it("sets a title of the other direction apart, in the steps and the summary", () => {

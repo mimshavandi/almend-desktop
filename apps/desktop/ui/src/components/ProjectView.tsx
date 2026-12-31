@@ -12,9 +12,11 @@ import {
   type Project,
   type ProjectFile,
 } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { formatBytes } from "./LocalModels";
 import { Button, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
 import type { SettingsTarget } from "./ProjectHome";
+import { counted } from "./projectText";
 import { useToast } from "./toast";
 
 /** Unsaved edits of a project's name and instructions, kept while the user looks elsewhere. */
@@ -29,6 +31,7 @@ type Load<T> = { kind: "loading" } | { kind: "ready"; value: T } | { kind: "erro
  * A new project: only a name is asked for; nothing is stored until "Create project".
  */
 export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Project) => void }) {
+  const t = useT("projects");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +41,7 @@ export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Pr
   const create = async () => {
     const n = name.trim();
     if (n === "") {
-      setError("Enter a name for the project.");
+      setError(t("projects-name-missing"));
       inputRef.current?.focus();
       return;
     }
@@ -56,10 +59,8 @@ export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Pr
   return (
     <section className="settings" aria-labelledby="new-project-h">
       <div className="settings-column project-page" data-testid="new-project">
-        <h1 id="new-project-h">New project</h1>
-        <p className="dn-help">
-          A project keeps related chats together, with files and instructions that apply to every chat in it.
-        </p>
+        <h1 id="new-project-h">{t("projects-new")}</h1>
+        <p className="dn-help">{t("projects-what")}</p>
         <form
           className="card project-form"
           noValidate
@@ -70,7 +71,7 @@ export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Pr
         >
           <TextField
             ref={inputRef}
-            label="Name"
+            label={t("projects-name-label")}
             value={name}
             maxLength={PROJECT_NAME_MAX}
             error={error}
@@ -81,7 +82,7 @@ export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Pr
           />
           <div className="project-form-actions">
             <Button type="submit" variant="primary" loading={busy} disabled={busy}>
-              Create project
+              {t("projects-create")}
             </Button>
           </div>
         </form>
@@ -118,6 +119,7 @@ export function ProjectSettings({
   onDelete: () => void;
   onFilesChanged: () => void;
 }) {
+  const t = useT("projects");
   const toast = useToast();
   const name = draft?.name ?? project.name;
   const instructions = draft?.instructions ?? project.instructions;
@@ -158,12 +160,12 @@ export function ProjectSettings({
 
   const save = async () => {
     if (name.trim() === "") {
-      setNameError("Enter a name for the project.");
+      setNameError(t("projects-name-missing"));
       nameRef.current?.focus();
       return;
     }
     if (over) {
-      setSaveError(`Instructions can be at most ${PROJECT_INSTRUCTIONS_MAX.toLocaleString()} characters.`);
+      setSaveError(t("projects-instructions-too-long", { max: t.num(PROJECT_INSTRUCTIONS_MAX, { group: true }) }));
       return;
     }
     setSaving(true);
@@ -171,7 +173,7 @@ export function ProjectSettings({
       const p = await api.updateProject(project.id, name, instructions);
       onDraft(null);
       onSaved(p);
-      toast({ tone: "success", title: "Project saved" });
+      toast({ tone: "success", title: t("projects-saved-toast") });
     } catch (e) {
       // The draft stays, so nothing typed is lost.
       setSaveError(errorMessage(e));
@@ -203,7 +205,7 @@ export function ProjectSettings({
         <div className="project-head">
           <div>
             <h1 id={`${instructionsId}-title`} className="project-title" ref={headingRef} tabIndex={-1}>
-              Project settings
+              {t("projects-settings-title")}
             </h1>
             <p className="dn-help">{project.name}</p>
           </div>
@@ -220,10 +222,10 @@ export function ProjectSettings({
             void save();
           }}
         >
-          <h2 id={`${instructionsId}-h`}>Details</h2>
+          <h2 id={`${instructionsId}-h`}>{t("projects-details")}</h2>
           <TextField
             ref={nameRef}
-            label="Name"
+            label={t("projects-name-label")}
             value={name}
             maxLength={PROJECT_NAME_MAX}
             error={nameError}
@@ -233,7 +235,7 @@ export function ProjectSettings({
             }}
           />
           <div className={`dn-field${over ? " is-invalid" : ""}`}>
-            <label htmlFor={instructionsId}>Instructions</label>
+            <label htmlFor={instructionsId}>{t("projects-instructions-label")}</label>
             <textarea
               id={instructionsId}
               className="project-instructions"
@@ -241,23 +243,25 @@ export function ProjectSettings({
               value={instructions}
               aria-invalid={over || undefined}
               aria-describedby={countId}
-              placeholder="For example: Answer in British English and cite the files you use."
+              placeholder={t("projects-instructions-example")}
               onChange={(e) => edit({ instructions: e.target.value })}
             />
             <span id={countId} className={over ? "dn-field-error" : "dn-field-help"}>
-              Sent with every chat in this project. {instructions.length.toLocaleString()} of{" "}
-              {PROJECT_INSTRUCTIONS_MAX.toLocaleString()} characters.
+              {t("projects-instructions-count", {
+                used: t.num(instructions.length, { group: true }),
+                max: t.num(PROJECT_INSTRUCTIONS_MAX, { group: true }),
+              })}
             </span>
           </div>
-          {saveError !== null && <InlineMessage tone="error">Couldn't save the project. {saveError}</InlineMessage>}
+          {saveError !== null && <InlineMessage tone="error">{t("projects-save-error", { reason: saveError })}</InlineMessage>}
           <div className="project-form-actions">
             {dirty && (
               <span className="dn-help" role="status">
-                Unsaved changes
+                {t("projects-unsaved")}
               </span>
             )}
             <Button type="submit" variant={dirty ? "primary" : "secondary"} loading={saving} disabled={saving}>
-              Save changes
+              {t("projects-save")}
             </Button>
           </div>
         </form>
@@ -275,12 +279,12 @@ export function ProjectSettings({
           <div className="row">
             <div className="row-main">
               <span className="dn-help">
-                Deleting the project also deletes its chats and files. You can undo it until Almend restarts.
+                {t("projects-delete-warning")}
               </span>
             </div>
             <div className="row-actions">
               <Button variant="danger" icon={<Trash2 {...ICON} aria-hidden="true" />} onClick={onDelete}>
-                Delete project
+                {t("projects-delete")}
               </Button>
             </div>
           </div>
@@ -289,22 +293,23 @@ export function ProjectSettings({
       <ConfirmDialog
         open={leaving}
         onOpenChange={setLeaving}
-        title="Leave without saving?"
-        confirmLabel="Discard changes"
-        cancelLabel="Keep editing"
+        title={t("projects-leave-title")}
+        confirmLabel={t("projects-leave-discard")}
+        cancelLabel={t("projects-leave-keep")}
         onConfirm={() => {
           setLeaving(false);
           onDraft(null);
           onBack();
         }}
       >
-        Your changes to the name and instructions aren't saved yet.
+        {t("projects-leave-text")}
       </ConfirmDialog>
     </section>
   );
 }
 
 function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; onChanged: () => void }) {
+  const t = useT("projects");
   const toast = useToast();
   const [files, setFiles] = useState<Load<ProjectFile[]>>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
@@ -337,12 +342,12 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
         setFiles((f) => (f.kind === "ready" ? { kind: "ready", value: [...f.value, ...r.added] } : f));
         toast({
           tone: "success",
-          title: r.added.length === 1 ? `Added “${r.added[0]?.name ?? ""}”` : `Added ${r.added.length} files`,
+          title: r.added.length === 1 ? t("projects-files-added-one", { name: r.added[0]?.name ?? "" }) : t("projects-files-added-many", counted(t, r.added.length)),
         });
         onChanged();
       }
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't add files. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("projects-files-add-error", { reason: errorMessage(e) }) });
     } finally {
       setAdding(false);
       addRef.current?.focus();
@@ -353,7 +358,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
     try {
       await api.removeProjectFile(projectId, f.id);
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't remove the file. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("projects-files-remove-error", { reason: errorMessage(e) }) });
       return;
     }
     setFiles((s) => (s.kind === "ready" ? { kind: "ready", value: s.value.filter((x) => x.id !== f.id) } : s));
@@ -362,10 +367,10 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
     onChanged();
     toast({
       tone: "info",
-      title: `Removed “${f.name}”`,
+      title: t("projects-files-removed", { name: f.name }),
       duration: 10_000,
       action: {
-        label: "Undo",
+        label: t("projects-files-undo"),
         onAction: () => {
           void api
             .restoreProjectFile(projectId, f.id)
@@ -373,7 +378,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
               onChanged();
               return load();
             })
-            .catch((e: unknown) => toast({ tone: "error", title: `Couldn't restore the file. ${errorMessage(e)}` }));
+            .catch((e: unknown) => toast({ tone: "error", title: t("projects-files-restore-error", { reason: errorMessage(e) }) }));
         },
       },
     });
@@ -382,7 +387,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
   return (
     <section className="card" aria-labelledby={headingId} data-testid="project-files">
       <div className="project-section-head">
-        <h2 id={headingId}>Files</h2>
+        <h2 id={headingId}>{t("projects-files-title")}</h2>
         <Button
           ref={addRef}
           icon={<FilePlus {...ICON} aria-hidden="true" />}
@@ -390,28 +395,25 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
           disabled={adding}
           onClick={() => void add()}
         >
-          Add files
+          {t("projects-files-add")}
         </Button>
       </div>
-      <p className="dn-help">
-        Almend keeps a copy on this computer, so moving or changing the original doesn't affect it. Up to 50 MB per
-        file.
-      </p>
+      <p className="dn-help">{t("projects-files-help")}</p>
       <SearchModelNeeded api={api} hasFiles={files.kind === "ready" && files.value.length > 0} />
       {skipped.length > 0 && (
         <InlineMessage tone="warning">
-          {skipped.length === 1 ? "1 file wasn't added:" : `${skipped.length} files weren't added:`}
+          {t("projects-files-skipped", counted(t, skipped.length))}
           <ul className="project-skipped">
             {skipped.map((s, i) => (
               <li key={`${s.name}-${i}`}>
-                {s.name}: {s.reason}
+                {t("projects-files-skipped-item", { name: s.name, reason: s.reason })}
               </li>
             ))}
           </ul>
         </InlineMessage>
       )}
       {files.kind === "loading" && (
-        <ul className="project-list" aria-busy="true" aria-label="Loading files">
+        <ul className="project-list" aria-busy="true" aria-label={t("projects-files-loading")}>
           {[60, 45].map((w) => (
             <li key={w} className="project-file">
               <Skeleton width={`${w}%`} />
@@ -424,15 +426,15 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
           tone="error"
           action={
             <Button size="sm" onClick={() => void load()}>
-              Retry
+              {t("projects-retry")}
             </Button>
           }
         >
-          Couldn't load the files. {files.message}
+          {t("projects-files-load-error", { reason: files.message })}
         </InlineMessage>
       )}
       {files.kind === "ready" && files.value.length === 0 && (
-        <p className="dn-help project-empty">No files yet.</p>
+        <p className="dn-help project-empty">{t("projects-files-empty")}</p>
       )}
       {files.kind === "ready" && files.value.length > 0 && (
         <ul className="project-list">
@@ -447,7 +449,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
                   {formatBytes(f.size)}
                 </span>
               </div>
-              <IconButton size="sm" label={`Remove “${f.name}”`} onClick={() => void remove(f)}>
+              <IconButton size="sm" label={t("projects-files-remove", { name: f.name })} onClick={() => void remove(f)}>
                 <Trash2 {...ICON} aria-hidden="true" />
               </IconButton>
             </li>

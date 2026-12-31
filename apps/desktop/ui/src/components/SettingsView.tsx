@@ -13,6 +13,7 @@ import {
   usePresets,
 } from "./FreePlans";
 import { Dialog } from "./Dialog";
+import { ProviderModels } from "./ProviderModels";
 import {
   errorMessage,
   type AddonViewSummary,
@@ -58,13 +59,14 @@ import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
 import { PlanSettings } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
-import { ContextSize, ContextSizeTarget } from "./ContextSize";
-import { NativeSearch, searchNote } from "./NativeSearch";
+import { ContextSizeTarget } from "./ContextSize";
+import { searchNote } from "./NativeSearch";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
@@ -211,7 +213,11 @@ export function SettingsView({
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
       });
   }, [api, toast]);
-  const sections = SECTIONS.filter((x) => x.id !== "addons" || hasAddons);
+  // Devices and Plan: only in a build with the paid features.
+  const paid = useHasPaidFeatures(api);
+  const sections = SECTIONS.filter(
+    (x) => (x.id !== "addons" || hasAddons) && ((x.id !== "node" && x.id !== "plan") || paid),
+  );
   const section = sections.some((x) => x.id === route.section) ? route.section : "general";
   const tab: ModelsTab = route.tab ?? "device";
   const title = SECTIONS.find((x) => x.id === section)?.label ?? "Settings";
@@ -636,49 +642,6 @@ function ThinkingDefaultRow({
   );
 }
 
-/**
- * A provider's models, once its key is saved (#219, #1138). One row each: the name and its context
- * size on the left, and under them a line for the model's own web search. The search warning is said once, above the models.
- */
-function ProviderModels({
-  api,
-  catalog,
-  provider,
-}: {
-  api: Api;
-  catalog: ModelCatalog;
-  provider: ProviderInfo;
-}) {
-  const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${provider.id}:`));
-  if (models.length === 0) return null;
-  return (
-    <>
-      {models.some((m) => m.available) && (
-        <InlineMessage tone="info">
-          <strong>Models that search the web.</strong> {searchNote(provider)}
-        </InlineMessage>
-      )}
-      <ul className="provider-models" aria-label={`${provider.name} models`}>
-        {models.map((m) => {
-          const name = m.label.replace(`${provider.name} · `, "");
-          return (
-            <li key={m.model_ref} className="model-row" data-testid="provider-model">
-              <div className="model-row-head">
-                <div className="model-row-name">
-                  <span className="row-title">{name}</span>
-                  {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
-                  {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
-                </div>
-              </div>
-              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} />}
-            </li>
-          );
-        })}
-      </ul>
-    </>
-  );
-}
-
 /** The key badge in a provider's row. */
 function KeyBadge({ state }: { state: ProviderInfo["key"] }) {
   if (state === "saved") return <Badge tone="success">Key saved</Badge>;
@@ -962,7 +925,9 @@ export function ProvidersCard({
               onSaved={() => setDialog(null)}
             />
           )}
-          {dialog.kind === "models" && <ProviderModels api={api} catalog={catalog} provider={shown} />}
+          {dialog.kind === "models" && (
+            <ProviderModels api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} searchNote={searchNote(shown)} />
+          )}
           {dialog.kind === "terms" && <ProviderTerms api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} />}
         </Dialog>
       )}

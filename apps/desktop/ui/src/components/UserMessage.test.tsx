@@ -3,9 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BehindDevice, ChatVersions, MessageVersions, StoredMessage } from "../ipc/types";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
-import { UserMessage, andList, behindText, forkText, fullTime } from "./UserMessage";
+import { textOf } from "../messages/useT";
+import { UserMessage, behindText, forkText, fullTime } from "./UserMessage";
 
 afterEach(cleanup);
+
+const t = textOf("chat", "en");
 
 const AT = Date.UTC(2026, 11, 19, 13, 2);
 
@@ -217,12 +220,13 @@ describe("UserMessage (design UserMessageActions)", () => {
   });
 
   it("words its lists", () => {
-    expect(andList(["A", "B", "C"])).toBe("A, B and C");
-    expect(behindText([laptop, { id: "d2", name: "Phone", removable: true }])).toBe(
+    expect(t.list(["A", "B", "C"])).toBe("A, B and C");
+    expect(t.list(["A", "B"])).toBe("A and B");
+    expect(behindText([laptop, { id: "d2", name: "Phone", removable: true }], t)).toBe(
       "Versions turn on once Work laptop and 1 other device are updated.",
     );
-    expect(forkText(["A", "B", "C"])).toBe("This chat was continued on A, B and C at the same time. All are kept.");
-    expect(forkText(["A", "B", "C", "D", "E"])).toBe(
+    expect(forkText(["A", "B", "C"], t)).toBe("This chat was continued on A, B and C at the same time. All are kept.");
+    expect(forkText(["A", "B", "C", "D", "E"], t)).toBe(
       "This chat was continued on A, B, C and 2 more at the same time. All are kept.",
     );
   });

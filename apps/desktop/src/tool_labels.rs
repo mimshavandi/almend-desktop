@@ -16,6 +16,7 @@ pub const LABELS: &[(&str, &str)] = &[
     ("data.aggregate", "Data figures"),
     ("data.profile", "Data profile"),
     ("files.create", "Make files"),
+    ("memory.recall", "Look up memories"),
     ("memory.search_chats", "Search chats"),
 ];
 
@@ -71,6 +72,7 @@ mod tests {
             dn_data::tool::CAPABILITY_ID,
             dn_data::tool::AGGREGATE_CAPABILITY_ID,
             crate::chat_search::CAPABILITY_ID,
+            crate::recall::CAPABILITY_ID,
             "artifact.create",
             "artifact.update",
             "artifact.rewrite",
