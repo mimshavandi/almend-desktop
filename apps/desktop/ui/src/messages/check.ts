@@ -34,13 +34,24 @@ export interface Problem {
 }
 
 /** The HTML an area's text may carry. */
-const TAGS: Record<Area, ReadonlySet<string>> = { tour: new Set(["strong"]), sidebar: new Set(), chat: new Set(), common: new Set(), dictation: new Set(), projects: new Set() };
+const TAGS: Record<Area, ReadonlySet<string>> = {
+  tour: new Set(["strong"]),
+  sidebar: new Set(),
+  chat: new Set(),
+  common: new Set(),
+  dictation: new Set(),
+  plan: new Set(),
+  limits: new Set(),
+  tools: new Set(),
+  sandbox: new Set(),
+  projects: new Set(),
+};
 
 /**
  * The areas whose English messages each carry a comment for the translator (who sees it, where, how
  * long it may be, what a placeholder is). The tour was written before this rule.
  */
-const COMMENTED: ReadonlySet<Area> = new Set<Area>(["sidebar", "chat", "common", "dictation", "projects"]);
+const COMMENTED: ReadonlySet<Area> = new Set<Area>(["sidebar", "chat", "common", "dictation", "plan", "limits", "tools", "sandbox", "projects"]);
 
 const CATEGORIES: ReadonlySet<string> = new Set(["zero", "one", "two", "few", "many", "other"]);
 const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"'{}]+/g;

@@ -115,6 +115,7 @@ export function didSummary(steps: DidStep[], tookMs: number | undefined, t: T): 
  */
 export function WhatItDid({ steps, tookMs }: { steps: DidStep[]; tookMs?: number | undefined }) {
   const t = useT("chat");
+  const tc = useT("tools");
   const text = didSummary(steps, tookMs, t);
   if (text === null) return null;
   return (
@@ -130,11 +131,11 @@ export function WhatItDid({ steps, tookMs }: { steps: DidStep[]; tookMs?: number
         {steps.map((s, i) =>
           s.kind === "tool" ? (
             <li key={i}>
-              <span className="answer-step-name">{toolHead(s.name).label}</span>
+              <span className="answer-step-name">{toolHead(s.name, tc).label}</span>
               {s.tries > 0
                 ? t("step-ended-tries", { status: ended(s, t), count: s.tries + 1, shown: t.num(s.tries + 1) })
                 : t("step-ended", { status: ended(s, t) })}
-              {s.failed && <span className="dn-help">{firstLine(s.result)}</span>}
+              {s.failed && <span className="dn-help">{firstLine(s.result, tc)}</span>}
             </li>
           ) : (
             <li key={i}>

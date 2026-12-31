@@ -11,6 +11,7 @@ import {
   appTheme,
   askedCapabilities,
   callUntilAnswered,
+  wakeOnceOpen,
   sha256Hex,
   splitTabs,
   typeLabel,
@@ -85,6 +86,27 @@ describe("callUntilAnswered", () => {
     const nextAnswer = vi.fn(async () => {});
     expect(await callUntilAnswered(async () => no, nextAnswer, () => 0, () => true)).toEqual(no);
     expect(nextAnswer).not.toHaveBeenCalled();
+  });
+});
+
+describe("wakeOnceOpen", () => {
+  // #2004: Keep starts a new render and saves the answer. A held call woken before the new
+  // render is open still finds the old one live, runs, and the new page is told "busy".
+  it("wakes held calls only after the new render is open", async () => {
+    let opened!: () => void;
+    const log: string[] = [];
+    wakeOnceOpen(new Promise<void>((r) => (opened = r)), () => log.push("wake"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(log).toEqual([]);
+    opened();
+    await vi.waitFor(() => expect(log).toEqual(["wake"]));
+  });
+
+  it("wakes them too when the render could not be opened, so none is held for good", async () => {
+    const log: string[] = [];
+    wakeOnceOpen(Promise.reject(new Error("stale")), () => log.push("wake"));
+    await vi.waitFor(() => expect(log).toEqual(["wake"]));
   });
 });
 
