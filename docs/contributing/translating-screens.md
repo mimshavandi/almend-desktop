@@ -1,0 +1,33 @@
+# Moving a screen's text into a catalogue
+
+The app's words live in Project Fluent catalogues (`apps/desktop/ui/src/locales/<area>/<lang>.ftl`), not in the components, so a language can be added without a code change. [ADR-0048](../adr/0048-localization-without-native-speakers.md) says why and how the translations are made. This page is for the person moving a screen's English into a catalogue. English is the source; the other languages follow in a later step.
+
+Today the first-run tour, the sidebar and the chat screen are done (`tour`, `sidebar`, `chat`).
+
+## The steps
+
+1. **Pick an area.** An area is a screen or a group of screens that are translated together: `sidebar`, `chat`, `settings`. Add its name to `AREAS` and to `AREA_LANGS` in `ui/src/messages/index.ts` with `["en"]`, and to `TAGS` and `COMMENTED` in `messages/check.ts` (`TAGS` says which HTML tags its text may carry, normally none; `COMMENTED` makes a comment on every message a CI rule).
+2. **Write `locales/<area>/en.ftl`.** One message for each piece of text a person sees, hears or reads out: labels, button names, tooltips, `aria-label`s, placeholders, empty and loading text, errors, toasts. Give each message a comment (a `#` line just above it) for the translator: what it is (button, title, error), where it appears, how short it must be, and what each `{ $variable }` holds. CI fails on a message with no comment.
+3. **Read it in the component.** `const t = useT("sidebar");` then `{t("new-chat")}`. A component that reads two areas names the second `tc`. A function outside a component takes `t: T` as a parameter (see `chatMenu.tsx`).
+4. **List the file** in `CONVERTED` in `ui/src/messages/converted.test.ts`, with the areas it reads. From then on CI fails if the file gets a word written in the code, asks for a message that isn't there, or leaves a message unused.
+5. **Check English didn't change.** The screen's tests still pass with no edits; where a test is the only proof of a sentence, it stays.
+
+## Writing messages
+
+- **One message per sentence a person reads, with its variables.** Never join pieces of text in code (`"Saved " + name`): the order of the words differs between languages. Write `saved = Saved { $name }` and pass `{ name }`.
+- **Plurals and selections belong to the message.** Pass a real number to pick the form, and the number as text for display: `files = { $count -> [one] One file *[other] { $shown } files }` with `{ count: n, shown: t.num(n) }`. `t.num` writes the digits the language reads (Arabic-Indic for Arabic, Persian for Persian). Don't format a number or a date with `toLocaleString` in a converted file: its output depends on the platform, not on the language the screen is in.
+- **A message that depends on a state is two messages** (`pin` and `unpin`), chosen in code, not one message with an `if` in the sentence.
+- **Whitespace is trimmed.** A space at the start or end of a message is dropped. If the space is part of the text, write the message as `{ "text with a trailing space " }` and say why in the comment.
+- **Names stay names.** A model's name, a chat's title and the product name are passed in or written as they are.
+- **Text that arrives from elsewhere** (an error from the engine, a model's name from the catalogue) is shown as it comes. Move it to a catalogue when its own area is converted.
+- **Words that must stay in the code** (a stored value, a code the engine returns) get `// i18n-ok: <reason>` on the line or the line above. Without a reason it doesn't count.
+
+## What the checks do
+
+- `messages/check.ts`: every language an area lists has every message English has, the same variables, plural forms, links and tags, and every English message has a comment.
+- `messages/converted.test.ts`: the ratchet above. It looks at text between tags, props that are shown or spoken (`title`, `aria-label`, `placeholder`, `label`, …), objects with those names, `toast(…)` calls, and any sentence-shaped string, with `messages/hardcoded.ts`.
+- A language is listed for an area in `AREA_LANGS` only when its catalogue is complete. Until then the screen shows English there, as the rest of the app does. A catalogue file for a language the area doesn't list fails CI, so a draft can't sit unchecked.
+
+## Not in this step
+
+Translating into the other languages (a model drafts, a second model checks it back into English, the glossary and style guide keep terms steady: ADR-0048 b and c), the Language setting, and text that Rust builds. A right-to-left screen is checked in Arabic and Persian before its language is listed.
