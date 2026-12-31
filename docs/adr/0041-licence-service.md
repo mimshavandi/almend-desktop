@@ -132,7 +132,7 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 - `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends an 8-digit code from `license@almend.ai`, a send-only mailbox used for nothing else, with replies going to `hello@almend.ai`, through the mail provider's authenticated submission (DKIM-signed, SPF-aligned). The email holds the code and one sentence, nothing else. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
 - A code works for 15 minutes and for 5 tries, and is stored only as a keyed hash. At most 3 codes per address per hour, 10 per network (IPv4 /24, IPv6 /56) per hour, and 200 code emails per hour in all, counted in memory only.
 - While a code is pending, asking again sends the same code instead of a new one, and wrong tries are counted per address and network, so nobody can lock another person out of their trial or restore. That leaves at most 15 guesses an hour at one address's code (3 codes of 5 tries). With 8 digits, sustained guessing at that rate has about a 1 in 280,000 chance a day, and every new code reaches the owner's inbox. Restore hands over a paid licence, which is why the code is 8 digits rather than 6.
-- **Every other endpoint is limited too**, per network and in all: `/claim` 10 an hour, `/claim/status` and `/refresh` 60 a minute, `/restore` and `/portal` 10 an hour. The service learns the client's address only from `X-Forwarded-For` on requests from Caddy on the same machine, as the Relay does, and keeps it only in those counters.
+- **Every other endpoint is limited too**, per network and in all: `/claim` 10 an hour, `/claim/status` and `/refresh` 60 a minute, `/claim/{claim_id}/paid` 30 a minute, `/restore` and `/portal` 10 an hour. The service learns the client's address only from `X-Forwarded-For` on requests from Caddy on the same machine, as the Relay does, and keeps it only in those counters.
 - The email is compared after trimming and lower-casing. `name+tag@` counts as its own address (question Q8).
 
 #### 4.2 Trial
@@ -146,10 +146,13 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 1. The app calls `POST /v1/claim` `{}` and gets `{claim_id, claim_secret, checkout_url}`. It keeps both in its secret store until the licence is stored, so quitting during checkout loses nothing.
 2. It opens `checkout_url` (on almend.ai, carrying only `claim_id`) in the default browser. The page runs the provider's checkout, which carries `claim_id` through to the webhook.
 3. The provider calls `POST /v1/webhook`. The service checks the provider's signature over the raw body and its timestamp (at most 5 minutes old), handles each event once (by event id), and on a completed payment signs a `pro` licence that ends at the paid period's end plus 14 days (§5), and links it to the claim.
-4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now** and at the next start. When the licence is there it gets `{licence, refresh_token}`, stores both, then confirms with `POST /v1/claim/done`; only then does the service delete the claim. If anything still goes wrong, the emailed file and Restore bring the licence back.
+4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now** and at the next start. When the licence is there it gets `{licence, refresh_token}`, stores both, then confirms with `POST /v1/claim/done`; only then does the service clear the claim, keeping only its id and when it was paid (6). If anything still goes wrong, the emailed file and Restore bring the licence back.
 5. The service also emails the licence file to the buyer, so it can be entered on a Node later. The receipt is the provider's.
 
-`claim_id` alone gets nothing: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
+6. Before the buy page opens a checkout it asks `GET /v1/claim/{claim_id}/paid`, which answers `{"state": "paid" | "unpaid" | "unknown"}` and nothing else, so a page reloaded after paying doesn't offer the checkout again. Only almend.ai's pages may read the answer, and it is never cached.
+7. A second payment for a claim that another subscription already paid (a checkout opened again) signs no licence. The service asks the provider to refund it in full and cancel its subscription, once each per payment and checking first, so it never refunds twice. It tells the buyer, and alerts the licence mailbox at once, then daily while a step fails and until the provider confirms both. Money for one purchase is never kept twice without someone knowing. This works while the claim's paid marker lasts, 7 days from the payment; after that the buy page's own memory of the purchase is what stops a second checkout.
+
+`claim_id` alone gets nothing but paid or not: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
 
 #### 4.4 Renewal, cancellation, failed payments, refunds
 
@@ -210,6 +213,8 @@ What it doesn't cover:
 | Keyed hash of each address that had a trial, with the trial's issue id and dates | One trial per email | 3 years after the trial |
 | A pending code: keyed hash of the address, hash of the code, tries, expiry | Confirming the address | 15 minutes |
 | Claim: `claim_id`, hash of `claim_secret`, the licence once paid (which names the buyer's address) | Getting the licence to the app | 24 hours unpaid; once paid, until the app confirms it, at most 7 days |
+| A collected paid claim: `claim_id` and when it was paid, nothing else | Answering paid or not, and recognizing a second payment | 7 days after the payment |
+| A second payment for a paid claim: the provider's payment and subscription ids, the `claim_id`, and when it arrived, was refunded and the owner was reminded | Refunding it | Until it is refunded, then 14 days |
 | Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
 | Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
 
