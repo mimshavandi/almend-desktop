@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Circle, Clock, Lock, X }
 import { Button, ICON, IconButton } from "../components/primitives";
 import { ESSENTIALS, type Item } from "./model";
 import { useTourText } from "./text";
+import { PLAN_NAME } from "../plan";
 import { useTour } from "./TourProvider";
 
 export function GettingStarted() {
@@ -92,7 +93,7 @@ function List({ title, items }: { title: string; items: Item[] }) {
                 <span className="tour-item-text">
                   <span className="tour-item-label">
                     {copy.label}
-                    {i.id === "node" && <span className="tour-teams">{` ${text.card.forTeams}`}</span>}
+                    {i.id === "node" && <span className="tour-plan">{` ${PLAN_NAME}`}</span>}
                   </span>
                   {note !== null && <span className="dn-help">{note}</span>}
                 </span>

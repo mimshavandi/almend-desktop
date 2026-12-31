@@ -109,7 +109,7 @@ fn files_pulled_in_from_elsewhere() {
         "crates/dn-sandbox/src/lib.rs",
         "pub mod rustix { pub mod thread {} }",
     );
-    // Reading a file at run time is fine (W-artifacts' AppArmor profile test).
+    // Reading a file at run time is fine (the AppArmor profile test).
     ok(
         "crates/dn-sandbox/tests/apparmor_profile.rs",
         "#[test] fn t() { let p = std::path::PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")); let _ = std::fs::read_to_string(p); }",
@@ -635,7 +635,7 @@ fn the_second_reviews_findings() {
         LAUNCHER,
         &format!("{good}fn g() {{ let _ = format!(\"x\"); eprintln!(\"y\"); }}\n"),
     );
-    // 5. Path dependencies only to crates under crates/ or apps/.
+    // 5. Path dependencies only to crates under crates/, commercial/crates/ or apps/.
     let p = |path: &str| {
         manifest_problems(
             "crates/dn-sync",
@@ -646,9 +646,11 @@ fn the_second_reviews_findings() {
     };
     assert!(p("../dn-core").is_empty());
     assert!(p("../../apps/cli").is_empty());
+    assert!(p("../../commercial/crates/dn-node").is_empty());
     for bad in [
         "../../target-evil/x",
         "../../tools/evil",
+        "../../commercial/evil",
         "../../apps/desktop/node_modules/x",
         "/abs/x",
         "../../../outside",
@@ -965,4 +967,17 @@ fn a_crlf_checkout_of_the_pinned_file_still_passes() {
         source_problems(WINFILE, &real.replace('\n', "\r\n")),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn dn_netguard_stays_dependency_free_and_takes_the_workspace_lints() {
+    let ok = "[package]\nname = \"dn-netguard\"\nedition.workspace = true\nversion.workspace = true\nlicense.workspace = true\npublish.workspace = true\nrepository.workspace = true\nrust-version.workspace = true\ndescription = \"x\"\n\n[lints]\nworkspace = true\n";
+    let p = crate::manifest_problems("crates/dn-netguard", ok);
+    assert!(p.is_empty(), "{p:?}");
+    let with_dep = format!("{ok}\n[dependencies]\nserde = {{ workspace = true }}\n");
+    let p = crate::manifest_problems("crates/dn-netguard", &with_dep);
+    assert!(p.iter().any(|m| m.contains("dependency-free")), "{p:?}");
+    let no_lints = ok.replace("[lints]\nworkspace = true\n", "");
+    let p = crate::manifest_problems("crates/dn-netguard", &no_lints);
+    assert!(p.iter().any(|m| m.contains("[lints] workspace")), "{p:?}");
 }

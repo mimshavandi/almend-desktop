@@ -5,19 +5,26 @@
 #[cfg(all(fake_model, not(debug_assertions)))]
 compile_error!("the dev fake model must never be in a release build");
 
+pub mod activity_export;
 pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_export;
 pub mod artifact_files;
+pub mod artifact_library;
 pub mod artifact_model;
 pub mod artifact_net;
 pub mod artifacts;
 pub mod blocks;
 pub mod chat;
+pub mod chat_export;
 pub mod chat_files;
+#[cfg(test)]
+mod chat_invariants;
 pub mod chat_profile;
 pub mod chat_search;
+pub mod chat_thinking;
 pub mod citations;
 pub mod commands;
 pub mod connect;
@@ -28,9 +35,15 @@ pub mod definitions;
 pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
-pub mod error;
+pub mod docs_reader;
+pub use dn_ipc as error;
+pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
+pub mod file_out;
+#[cfg(not(feature = "commercial"))]
+mod free_build;
+pub mod hidden_models;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -40,18 +53,27 @@ pub mod memory;
 pub mod memory_map;
 pub mod memory_suggest;
 pub mod menu;
+pub mod message_search;
 pub mod model_check;
 pub mod models;
-pub mod node;
-pub mod node_activity;
-pub mod node_activity_run;
-pub mod node_connect;
-pub mod node_pair;
-pub mod node_role;
-pub mod node_sync;
+#[cfg(feature = "commercial")]
+pub use almend_desktop_node::{
+    node, node_activity, node_activity_run, node_addons, node_connect, node_pair, node_role,
+    node_sync,
+};
+#[cfg(feature = "commercial")]
+pub mod node_commands;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_commands;
+#[cfg(feature = "commercial")]
+pub mod node_host;
+#[cfg(not(feature = "commercial"))]
+pub use free_build::node_host;
 pub mod old_install;
 pub mod origins;
+pub mod performance;
 pub mod projects;
+pub mod recall;
 pub mod recovery_key;
 pub mod remote;
 pub mod removed;
@@ -401,15 +423,21 @@ fn finish_start(
     // From here on only work that keeps running on its own is started: everything that can
     // fail or panic is above, so a start that fails leaves nothing running behind its window.
     knowledge::start(state);
+    if let Some(local) = state.models.local.as_ref() {
+        local.on_ready(std::sync::Arc::new(|id| {
+            if id == knowledge::DEFAULT_EMBED_MODEL {
+                knowledge::model_ready();
+            }
+        }));
+    }
     if let Err(e) = state
         .db()
         .map_err(|e| e.message)
-        .and_then(|db| node_sync::versions_when_unpaired(&db))
+        .and_then(|db| crate::node_host::versions_at_start(&db))
     {
         tracing::warn!("couldn't settle message versions: {e}");
     }
-    node_sync::start(state);
-    node_activity_run::start(state);
+    node_host::start(state);
     addons::Addons::install(state, addons);
     // Only an optimisation: a settings error is logged and the app opens anyway.
     match state.settings() {
@@ -550,6 +578,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
+        .manage(menu::CloseRequests::default())
         .on_window_event(window_state::on_event)
         .manage(start::Start::default())
         .setup(move |app| {
@@ -569,6 +598,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_list,
             addons::commands::addons_watch,
             artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_blocked_sites,
             artifact_bridge::commands::artifact_render_close,
             artifact_bridge::commands::artifact_bridge_call,
             addons::commands::addon_views,
@@ -588,14 +618,14 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
-            addons::commands::node_addons,
-            addons::commands::node_addon_consent,
-            node_connect::node_connect_servers,
-            node_connect::node_connect_add,
-            node_connect::node_connect_remove,
-            node_connect::node_connect_signin,
-            node_connect::node_connect_cancel_signin,
-            addons::commands::node_addons_set_paused,
+            node_commands::node_addons,
+            node_commands::node_addon_consent,
+            node_commands::node_connect_servers,
+            node_commands::node_connect_add,
+            node_commands::node_connect_remove,
+            node_commands::node_connect_signin,
+            node_commands::node_connect_cancel_signin,
+            node_commands::node_addons_set_paused,
             addons::commands::addons_budget,
             addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
@@ -605,6 +635,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             disk_encryption::disk_encryption,
             commands::delete_all_local_data,
             commands::local_data_summary,
+            commands::performance_machine,
+            commands::performance_sample,
+            commands::performance_disk,
+            commands::performance_stop,
+            commands::performance_loaded_models,
+            commands::performance_gpus,
+            commands::performance_unload,
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
@@ -660,12 +697,16 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::reload_skills,
             commands::open_skills_folder,
             commands::pick_skill_folder,
+            commands::pick_skill_zip,
             commands::import_picked_skill,
             commands::cancel_skill_import,
             commands::get_chat_skill,
+            commands::get_chat_thinking,
+            commands::set_chat_thinking,
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,
+            commands::discard_incognito_chat,
             projects::list_projects,
             projects::create_project,
             projects::update_project,
@@ -688,6 +729,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             memory::add_memory,
             memory::edit_memory,
             memory::keep_memory,
+            memory::keep_memory_source,
             memory::dismiss_memory,
             memory::dismiss_all_memories,
             memory::undo_dismiss_memories,
@@ -718,6 +760,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_messages,
             commands::get_chat_summary,
             commands::send_message,
+            commands::send_repair_message,
             commands::block_check,
             commands::send_block_action,
             commands::regenerate,
@@ -728,38 +771,55 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::stop_everything,
             commands::stop_everything_running,
             commands::stop_everything_watch,
+            commands::close_window_watch,
+            commands::close_window,
             commands::get_settings,
             commands::update_settings,
             commands::model_context,
             commands::set_model_context_size,
             commands::set_native_web_search,
+            commands::set_models_on,
+            commands::model_uses,
             commands::search_removed,
             commands::search_removed_in,
             commands::put_back_removed,
             commands::list_models,
             commands::check_keys,
-            commands::node_overview,
-            commands::node_join_begin,
-            commands::node_join_wait,
-            commands::node_join_cancel,
-            commands::node_remove_device,
-            commands::node_unpair,
-            commands::node_forget,
-            commands::node_sync_now,
-            commands::node_pair_start,
-            commands::node_pair_progress,
-            commands::node_pair_answer,
-            commands::node_pair_cancel,
+            node_commands::node_overview,
+            node_commands::node_join_begin,
+            node_commands::node_join_wait,
+            node_commands::node_join_cancel,
+            node_commands::node_remove_device,
+            node_commands::node_unpair,
+            node_commands::node_forget,
+            node_commands::node_sync_now,
+            node_commands::node_pair_start,
+            node_commands::node_pair_progress,
+            node_commands::node_pair_answer,
+            node_commands::node_pair_cancel,
+            commands::build_features,
             commands::get_tour,
             commands::set_tour,
-            commands::node_role,
-            commands::node_role_activate,
+            node_commands::node_role,
+            node_commands::node_role_activate,
+            node_commands::plan_view,
+            node_commands::plan_send_code,
+            node_commands::plan_start_trial,
+            node_commands::plan_buy,
+            node_commands::plan_check_payment,
+            node_commands::plan_cancel_payment,
+            node_commands::plan_enter_licence,
+            node_commands::plan_restore,
+            node_commands::plan_refresh,
+            node_commands::plan_subscription_page,
+            node_commands::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,
             commands::free_plan_presets,
             commands::set_gemini_region,
             commands::check_provider_key,
+            commands::refresh_provider_models,
             remote::refresh_remote_server,
             remote::remove_remote_server,
             remote::restore_remote_server,
@@ -767,24 +827,37 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::set_remote_model_tools,
             remote::server_address,
             remote::set_remote_server_forwards,
+            remote::update_remote_server,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,
             commands::respond_approval,
             commands::list_unknown_outcomes,
             commands::list_activity,
+            commands::export_activity,
             commands::delete_activity,
-            commands::node_activity_status,
-            commands::retry_node_activity,
+            node_commands::node_activity_status,
+            node_commands::retry_node_activity,
             commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::reopen_unknown_outcome,
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::save_artifact_repair,
+            commands::list_all_artifacts,
+            commands::rename_artifact,
+            commands::delete_artifact,
+            commands::restore_artifact,
+            artifact_export::export_artifact,
+            file_out::download_file,
+            chat_export::export_chat,
             commands::artifact_permissions,
             commands::artifact_set_grant,
             commands::artifact_resolve_paused,
+            commands::artifact_sites,
+            commands::artifact_add_site,
+            commands::artifact_remove_site,
             commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::denylist_status,
@@ -804,7 +877,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             voice::voice_cancel,
             voice::voice_transcribe,
             knowledge::knowledge_status,
-            knowledge::knowledge_offer,
+            knowledge::knowledge_download,
+            knowledge::knowledge_skip_setup,
+            message_search::search_messages,
             artifact_child::artifact_child_open,
             artifact_child::artifact_child_render,
             artifact_child::artifact_child_bounds,
@@ -817,6 +892,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::pause_download,
             commands::remove_local_model,
             commands::undo_remove_local_model,
+            commands::local_model_use,
+            commands::stop_using_local_model,
+            commands::list_hidden_local_models,
+            commands::use_local_model_again,
+            commands::preview_cache_removal,
+            commands::delete_cache_local_model,
             commands::cancel_download,
             commands::check_model_tools,
             updates::check_for_update,
@@ -835,6 +916,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 window_state::persist_at_exit(app);
+                // An incognito chat is deleted when Almend closes (a crash is caught at the
+                // next start).
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    state.discard_incognito_at_exit();
+                }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()

@@ -3,8 +3,9 @@
 //!
 //! **Read-only.** This module only lists directories, reads metadata, symlink targets and
 //! `refs/*` files. It has no delete or write API: the Hugging Face cache belongs to other
-//! tools, and Almend never removes files it didn't download (those carry a
-//! [`SourceManifest`]; see [`list_downloaded`]).
+//! tools. The one way Almend deletes in it is [`crate::cache_remove`], on the person's own
+//! confirmed request for one model (ADR-0027). Files Almend downloaded itself carry a
+//! [`SourceManifest`]; see [`list_downloaded`].
 //!
 //! Cache layout (huggingface_hub): `<cache>/models--<owner>--<name>/snapshots/<commit>/<path>`,
 //! each file normally a symlink to `../../blobs/<hash>`, where `<hash>` is the file's SHA-256

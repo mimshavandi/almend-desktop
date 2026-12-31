@@ -66,6 +66,18 @@ export class AutoRepair {
     return { act: "repair", n: c.tries, of: MAX_AUTO_REPAIRS };
   }
 
+  /**
+   * One more model turn inside a repair that `decide` already counted (the widened retry): the
+   * same limits, so a repair never costs more than the two turns the app allows itself.
+   */
+  spend(artifactId: string): boolean {
+    const c = this.chains.get(artifactId);
+    if (c === undefined || c.tries >= MAX_AUTO_REPAIRS || this.total >= MAX_AUTO_REPAIRS_PER_MESSAGE) return false;
+    c.tries += 1;
+    this.total += 1;
+    return true;
+  }
+
   /** The person asked, or said something: fresh chains and a fresh total. */
   reset(): void {
     this.chains.clear();

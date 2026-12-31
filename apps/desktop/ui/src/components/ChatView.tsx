@@ -1,5 +1,5 @@
-import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Sparkles, Square, Wrench, X } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   toolFailureOf,
@@ -19,24 +19,30 @@ import {
   type StoredMessage,
   type UnknownOutcome,
 } from "../ipc/types";
-import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
+import { focusFound, markPhrase, markWords } from "../foundMarks";
+import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
-import { chatModelsAvailable, describeModel } from "../models";
+import { chatModelsAvailable, chatSlotUsable, describeModel } from "../models";
+import { useLang } from "../i18n";
+import { useT, type T } from "../messages/useT";
 import { mod } from "../platform";
-import { canRegenerate, type ChatState, type LiveToolCall, type RunActivity } from "../state/chat";
+import { stopView } from "../stopNoteText";
+import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
-import { RunProgress } from "./RunProgress";
+import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
+import { RunProgress, StreamNote } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { InlineBlock, SHOW_BLOCK } from "./InlineBlock";
+import { FILE_CREATE, FileCard, FileList, fileVersions, type FileVersion } from "./FileCard";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
@@ -44,11 +50,20 @@ import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./prim
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
 import { UserMessage, type MessageFocus } from "./UserMessage";
+import { AnswerVersions } from "./AnswerVersions";
+import type { PickerGroup } from "./ChatModelPicker";
+import { RetryButton } from "./RetryButton";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
 
-/** How the note of an answer that stopped at its limit starts (`dn_agent::TOKEN_LIMIT_PREFIX`). */
-const TOKEN_LIMIT_PREFIX = "This answer stopped at its limit of ";
+/** A message to open at: found by search, or the source of a memory (ADR-0046). */
+export interface Found {
+  chat: Id;
+  message: Id;
+  /** The search words, or the memory's quote. */
+  query: string;
+  from?: "search" | "memory";
+}
 
 interface Props {
   state: ChatState;
@@ -71,12 +86,25 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /**
+   * Search opened this chat at a message (#1718): it is scrolled to, highlighted and its words
+   * marked. From a memory's Why (`memory`), the words the memory came from are marked instead.
+   */
+  found?: Found | null;
+  /** The highlight was dismissed (a click, a scroll, Esc, a message sent, or its ×). */
+  onFoundClear?: () => void;
+  /** The message found isn't in the chat any more. */
+  onFoundGone?: () => void;
+  /** The models Retry can use instead (the picker's list); none: Retry has no arrow. */
+  retryGroups?: PickerGroup[] | undefined;
+  /** Answers again with `ref`, which the chat keeps. */
+  onRetryWith?: (ref: string) => void;
   /** Message versions in this chat: on or off, the devices to update, forks made on two devices. */
   versions?: ChatVersions | null;
   /** Edits a sent message; resolves to null once the answer started, or to why it couldn't be saved. */
   onEditMessage?: (id: Id, text: string) => Promise<string | null>;
   /** Shows another version; resolves to its place ("1 of 2") once shown, or null if it wasn't. */
-  onChooseVersion?: (id: Id) => Promise<MessageVersions | null>;
+  onChooseVersion?: (id: Id) => Promise<(MessageVersions & { model?: string | null }) | null>;
   /** Opens the Remove device confirmation for a device that holds versions back. */
   onRemoveDevice?: (d: BehindDevice) => void;
   /** Opens Settings at the device list. */
@@ -104,6 +132,9 @@ interface Props {
   sentBlocks?: SentBlock[];
   /** The error is that the chat's model can't answer: it offers the picker. */
   modelGone?: boolean;
+  /** The error is a saved thinking level this version can't read: it offers Reset to Auto (#1578). */
+  thinkingStuck?: boolean;
+  onResetThinking?: () => void;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
   /** Approval requests of this conversation (shown inline, never auto-allowed). */
@@ -114,6 +145,10 @@ interface Props {
   onResolveUnknown: (key: string, happened: boolean) => Promise<void>;
   /** Artifacts each assistant message made (by message id), for the artifact cards. */
   artifactCards: Record<Id, ArtifactCardInfo[]>;
+  /** Every artifact of this chat (its latest version), for a call whose version names no message. */
+  chatArtifacts?: ArtifactCardInfo[];
+  /** Artifacts of this chat that could not be loaded, with the reason. */
+  artifactProblems?: Record<Id, string>;
   onOpenArtifact: (id: Id) => void;
   /** Opens Settings → Tools (a tool card's Reconnect). */
   onOpenToolSettings?: () => void;
@@ -147,6 +182,8 @@ export interface Attachments {
   files: ChatFile[];
   /** Files the last attach turned away, with the engine's reasons. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text. */
+  notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
   busy: boolean;
   /** Names picked and still being copied, each shown as a chip until it's attached. */
@@ -158,6 +195,7 @@ export interface Attachments {
   onAttach: () => void;
   onRemove: (f: ChatFile) => void;
   onDismissSkipped: () => void;
+  onDismissNotes: () => void;
 }
 
 /** One artifact a message created or changed: its latest version from that message. */
@@ -167,12 +205,6 @@ export interface ArtifactCardInfo {
   type: ArtifactType;
   version: number;
 }
-
-/**
- * How the stored error starts when the model's own calls to the app's tools kept failing. Same
- * text as `MODEL_FAILED_PREFIX` in dn-agent (a Rust test reads this file to keep them equal).
- */
-export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
 
 /**
  * What a message shows for its tool calls, in the order the calls happened: a call that made or
@@ -202,11 +234,38 @@ export function groupTries<C extends { name: string; status: string; failure?: T
   return out;
 }
 
-export type MessageCard<C> = { kind: "call"; call: C; tries: C[] } | { kind: "artifact"; artifact: ArtifactCardInfo };
+/** What a finished answer did, from its cards: the tools it used and the artifacts it made. */
+function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
+  const out: DidStep[] = [];
+  for (const c of cards) {
+    if (c.kind === "problem") continue;
+    if (c.kind === "artifact") out.push({ kind: "artifact", title: c.artifact.title, version: c.artifact.version });
+    else if (c.call.status !== "running")
+      out.push({
+        kind: "tool",
+        name: c.call.name,
+        failure: c.call.failure,
+        failed: c.call.status === "error",
+        tries: c.tries.length,
+        result: c.call.summary,
+      });
+  }
+  return out;
+}
+
+/** Calls whose result names the artifact they made or changed (a read or a list names others too). */
+const MAKES_ARTIFACT = new Set(["artifact_create", "artifact_update", "artifact_rewrite"]);
+
+export type MessageCard<C> =
+  | { kind: "call"; call: C; tries: C[] }
+  | { kind: "artifact"; artifact: ArtifactCardInfo }
+  | { kind: "problem"; id: Id; reason: string };
 
 export function orderCards<C extends { name: string; status: string; summary: string; failure?: ToolFailure | undefined }>(
   calls: C[],
   artifacts: ArtifactCardInfo[],
+  known: ArtifactCardInfo[] = [],
+  problems: Record<Id, string> = {},
 ): Array<MessageCard<C>> {
   const out: Array<MessageCard<C>> = [];
   const placed = new Set<Id>();
@@ -218,8 +277,17 @@ export function orderCards<C extends { name: string; status: string; summary: st
       } catch {
         id = undefined;
       }
-      const a = artifacts.find((x) => x.id === id);
-      if (a === undefined) {
+      // The version this message made names it; failing that (an artifact saved by an older build,
+      // or a version with no message) the chat's own list does: a call that worked has a card.
+      const problem = typeof id === "string" ? problems[id] : undefined;
+      const a = artifacts.find((x) => x.id === id) ?? (problem === undefined && MAKES_ARTIFACT.has(c.name) ? known.find((x) => x.id === id) : undefined);
+      if (a === undefined && problem !== undefined && typeof id === "string") {
+        out.push({ kind: "call", call: c, tries });
+        if (!placed.has(id)) {
+          placed.add(id);
+          out.push({ kind: "problem", id, reason: problem });
+        }
+      } else if (a === undefined) {
         // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
         // the artifact's card takes the same place when it arrives.
         out.push({ kind: "call", call: c, tries });
@@ -246,21 +314,19 @@ interface ToolResult {
   failure?: ToolFailure | undefined;
 }
 
-const EXAMPLES = [
-  "Explain how a hash map works, with a short Rust example",
-  "Draft a polite reply declining a meeting",
-  "Give me a checklist for reviewing a pull request",
-];
+const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("example-checklist")];
 
 export function ChatView(p: Props) {
+  const t = useT("chat");
   const connectRef = useRef<HTMLButtonElement>(null);
   // First run: the start card carries the AI notice. Where the tour isn't there (it can't be read,
   // or it was already started), the notice shows on its own; while it loads, neither does.
   const tour = useTour();
   const startCard = p.aiNotice === true && tour?.tour?.status === "new";
   const showNotice = p.aiNotice === true && (tour === null || tour.unavailable || (tour.tour !== null && tour.tour.status !== "new"));
-  // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
-  const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
+  // Chat models are there but the Chat slot has none that works (#219: none chosen, or the chosen one is gone):
+  // ask for a choice, never pick one. "No model connected" is only for when nothing can answer at all.
+  const choose = !p.ready && chatModelsAvailable(p.catalog) && !chatSlotUsable(p.catalog);
   // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
   // link) and back keeps it.
   const [localDraft, setLocalDraft] = useState("");
@@ -305,6 +371,35 @@ export function ChatView(p: Props) {
   // Where focus goes once a message is shown: the arrow used on the version switched to, or
   // Edit on the message an edit just sent.
   const [focusOn, setFocusOn] = useState<{ id: Id | "last-user"; what: MessageFocus } | null>(null);
+  // The versions of an answer: those of the first message after the question it answers, shown
+  // under the turn's last message (a run's steps are one answer).
+  const answerVersionsOf = (m: StoredMessage, shown: StoredMessage[], i: number) => {
+    if (m.role !== "assistant" || p.versions?.on !== true) return undefined;
+    if (shown[i + 1] !== undefined && shown[i + 1]?.role !== "user") return undefined;
+    let first = i;
+    while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+    const root = shown[first];
+    return root?.versions != null && root.versions.count > 1 ? { root: root.id, versions: root.versions } : undefined;
+  };
+  const answerActions = (m: StoredMessage, shown: StoredMessage[], i: number): AnswerActions | undefined => {
+    const own = answerVersionsOf(m, shown, i);
+    if (own === undefined) return undefined;
+    return {
+      versions: own.versions,
+      busy: streaming || p.state.awaiting,
+      focus: focusOn !== null && focusOn.id === own.root && focusOn.what !== "edit" ? focusOn.what : undefined,
+      onFocused: () => setFocusOn(null),
+      onChoose: (id, via) => {
+        void p.onChooseVersion?.(id).then((v) => {
+          if (v === null) return;
+          setFocusOn({ id, what: via });
+          const model = v.model != null ? describeModel(v.model, p.catalog)?.text : undefined;
+          const place = { index: t.num(v.index), count: t.num(v.count) };
+          say(model !== undefined ? t("answer-version-said-model", { ...place, model }) : t("answer-version-said", place));
+        });
+      },
+    };
+  };
   const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
   const userActions = (m: StoredMessage): UserActions => {
     const target = focusOn !== null && (focusOn.id === m.id || (focusOn.id === "last-user" && m.id === lastUserId));
@@ -317,7 +412,7 @@ export function ChatView(p: Props) {
       onFocused: () => setFocusOn(null),
       onEditStart: () => p.onEditStart?.(),
       onEdit: async (text) => {
-        const why = (await p.onEditMessage?.(m.id, text)) ?? "Editing isn't available here.";
+        const why = (await p.onEditMessage?.(m.id, text)) ?? t("edit-unavailable");
         if (why === null) setFocusOn({ id: "last-user", what: "edit" });
         return why;
       },
@@ -325,7 +420,7 @@ export function ChatView(p: Props) {
         void p.onChooseVersion?.(id).then((v) => {
           if (v === null) return;
           setFocusOn({ id, what: via });
-          say(`Version ${v.index} of ${v.count}`);
+          say(t("version-said", { index: t.num(v.index), count: t.num(v.count) }));
         });
       },
       onRemoveDevice: (d) => p.onRemoveDevice?.(d),
@@ -340,6 +435,63 @@ export function ChatView(p: Props) {
     if (p.state.messages.length === 0) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
   }, [p.state.messages]);
+
+  // Opened from Search at a message: scroll it a third of the way down with its neighbours
+  // around it, highlight it and mark the words. It stays until the person clicks, scrolls, presses
+  // Esc or sends something; it never fades while it is being read.
+  const found = p.found ?? null;
+  const foundKey = found === null ? null : `${found.chat}:${found.message}:${found.query}`;
+  const [foundShown, setFoundShown] = useState(false);
+  const foundCount = useRef<number | null>(null);
+  useEffect(() => {
+    if (found === null || p.loading || p.state.conversationId !== found.chat) return;
+    const list = listRef.current;
+    if (list === null) return;
+    const el = [...list.querySelectorAll<HTMLElement>("[data-message-id]")].find((e) => e.dataset["messageId"] === found.message);
+    if (el === undefined) {
+      p.onFoundGone?.();
+      return;
+    }
+    const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    list.scrollTop = Math.max(0, top - list.clientHeight / 3);
+    const memory = found.from === "memory";
+    el.setAttribute("data-found", memory ? "memory" : "true");
+    const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
+    // The view it came from has gone, so focus goes to the message itself (#1789).
+    focusFound(el);
+    foundCount.current = p.state.messages.length;
+    setFoundShown(true);
+    const clear = () => p.onFoundClear?.();
+    // Esc, and the keys that scroll the messages (not while typing somewhere).
+    const SCROLLS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      // A menu or a dialog that is open owns the keys (Esc closes it, the arrows move in it).
+      if (e.defaultPrevented || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]') !== null) return;
+      const typing =e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+      if (e.key === "Escape" || (SCROLLS.has(e.key) && !typing)) clear();
+    };
+    list.addEventListener("wheel", clear, { passive: true });
+    list.addEventListener("touchmove", clear, { passive: true });
+    list.addEventListener("pointerdown", clear);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      el.removeAttribute("data-found");
+      unmark();
+      foundCount.current = null;
+      setFoundShown(false);
+      list.removeEventListener("wheel", clear);
+      list.removeEventListener("touchmove", clear);
+      list.removeEventListener("pointerdown", clear);
+      window.removeEventListener("keydown", onKey);
+    };
+    // Only a new place to jump to, or the chat's messages arriving, starts it again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foundKey, p.loading, p.state.conversationId]);
+  // Sending a message ends it.
+  useEffect(() => {
+    if (foundCount.current !== null && p.state.messages.length !== foundCount.current) p.onFoundClear?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.state.messages.length]);
 
   // The first-run card is the first thing to read: show it from its top.
   useEffect(() => {
@@ -373,9 +525,11 @@ export function ChatView(p: Props) {
     }
   }
 
+  const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
+
   return (
-    <section className="chat" aria-label="Conversation">
-      <div className="messages" ref={listRef}>
+    <section className="chat" aria-label={t("conversation-label")}>
+      <div className="messages" ref={listRef} data-testid="messages">
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
@@ -405,11 +559,11 @@ export function ChatView(p: Props) {
                     else connectRef.current?.focus();
                   }}
                 >
-                  Got it
+                  {t("notice-dismiss")}
                 </Button>
               }
             >
-              {AI_FIRST_RUN_NOTICE}
+              {t("ai-first-run-notice")}
             </InlineMessage>
           ) : null}
           {!p.ready && p.catalog !== null && p.catalog.keychain.state !== "ok" ? (
@@ -418,12 +572,12 @@ export function ChatView(p: Props) {
               tone={p.catalog.keychain.state === "checking" ? "info" : "warning"}
               action={
                 <Button size="sm" onClick={p.onKeychain}>
-                  Open Providers
+                  {t("open-providers")}
                 </Button>
               }
             >
               {p.catalog.keychain.state === "checking"
-                ? "Checking your system keychain for saved API keys…"
+                ? t("keychain-checking")
                 : p.catalog.keychain.message}
             </InlineMessage>
           ) : (
@@ -433,28 +587,28 @@ export function ChatView(p: Props) {
               <InlineMessage
                 tone="warning"
                 action={
-                  <Button size="sm" onClick={p.onConnect}>
-                    Choose a model
+                  <Button size="sm" onClick={p.onChooseModel ?? p.onConnect}>
+                    {t("choose-model-button")}
                   </Button>
                 }
               >
-                Choose a model for Chat.
+                {t("choose-model-prompt")}
               </InlineMessage>
             ) : (
               <InlineMessage
                 tone="warning"
                 action={
                   <Button size="sm" onClick={p.onConnect}>
-                    Connect a model
+                    {t("connect-model-button")}
                   </Button>
                 }
               >
-                No model connected. Download a model or add a provider key to start chatting.
+                {t("no-model-connected")}
               </InlineMessage>
             ))
           )}
           {p.loading && (
-            <div className="msg-skeleton" aria-busy="true" aria-label="Loading messages">
+            <div className="msg-skeleton" aria-busy="true" aria-label={t("messages-loading")}>
               <Skeleton width="40%" />
               <Skeleton kind="block" />
               <Skeleton width="55%" />
@@ -463,12 +617,12 @@ export function ChatView(p: Props) {
           {empty && (
             <div className="welcome">
               <AlmendMark size="var(--dn-space-12)" className="welcome-mark" />
-              <h1>What can I help with?</h1>
+              <h1>{t("welcome-title")}</h1>
               <div className="welcome-model">
                 <ModelBadge info={p.ready ? describeModel(p.model, p.catalog) : null} />
               </div>
-              <ul className="examples" aria-label="Example prompts">
-                {EXAMPLES.map((ex) => (
+              <ul className="examples" aria-label={t("examples-label")}>
+                {examples(t).map((ex) => (
                   <li key={ex}>
                     <button
                       type="button"
@@ -493,7 +647,7 @@ export function ChatView(p: Props) {
               .filter((m) => m.role !== "tool" && m.role !== "system")
               .map((m, i, shown) => (
                 <Fragment key={m.id}>
-                {switchedBefore(shown, i) && <SwitchLine model={m.model} catalog={p.catalog} />}
+                {switchedBefore(shown, i, p.model) && <SwitchLine model={m.model} catalog={p.catalog} />}
                 {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
                   m={m}
@@ -502,6 +656,12 @@ export function ChatView(p: Props) {
                   isLast={m.id === lastId}
                   canRetry={canRegenerate(p.state)}
                   onRetry={p.onRegenerate}
+                  retryWith={
+                    p.onRetryWith !== undefined && p.retryGroups !== undefined
+                      ? { groups: p.retryGroups, keepsOld: p.versions == null ? null : p.versions.on, onPick: p.onRetryWith }
+                      : undefined
+                  }
+                  answerVersions={answerActions(m, shown, i)}
                   needsSize={p.contextNeeded?.[m.id]}
                   sizeSaved={p.contextSaved ?? []}
                   onSetContextSize={p.onSetContextSize}
@@ -510,19 +670,24 @@ export function ChatView(p: Props) {
                   live={p.state.tools[m.id] ?? []}
                   results={results}
                   artifacts={p.artifactCards[m.id] ?? []}
+                  known={p.chatArtifacts}
+                  problems={p.artifactProblems}
                   chatArtifactIds={chatArtifactIds}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
                   onChangeLimit={p.onChangeLimit}
+                  awaitingApproval={m.id === p.state.streamingId && p.approvals.length > 0}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
-                  onStop={p.onStop}
+                  notes={p.state.notes[m.id]}
+                  tookMs={p.state.took[m.id]}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
                   onBlockAction={p.onBlockAction}
                   sentBlocks={p.sentBlocks}
+                  fileVersions={versionsOfFiles}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                   user={m.role === "user" ? userActions(m) : undefined}
                 />
@@ -552,7 +717,11 @@ export function ChatView(p: Props) {
               action={
                 p.modelGone === true && p.onChooseModel !== undefined ? (
                   <Button size="sm" onClick={p.onChooseModel}>
-                    Choose another model
+                    {t("choose-another-model")}
+                  </Button>
+                ) : p.thinkingStuck === true && p.onResetThinking !== undefined ? (
+                  <Button size="sm" onClick={p.onResetThinking}>
+                    {t("reset-to-auto")}
                   </Button>
                 ) : undefined
               }
@@ -560,17 +729,32 @@ export function ChatView(p: Props) {
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">
-                  <Button size="sm" variant="ghost" aria-label={`Allow ${p.consent.name}'s content for cloud models`} onClick={() => p.onAllowConsent?.()}>
-                    Allow for {p.consent.name}
+                  <Button size="sm" variant="ghost" aria-label={t("consent-allow-label", { name: p.consent.name })} onClick={() => p.onAllowConsent?.()}>
+                    {t("consent-allow", { name: p.consent.name })}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
-                    Choose local model
+                    {t("consent-choose-local")}
                   </Button>
                 </span>
               )}
             </InlineMessage>
           )}
         </div>
+        {/* There before its text, so a screen reader announces the change. */}
+        <span className="dn-visually-hidden" role="status">
+          {found !== null && foundShown ? t(found.from === "memory" ? "found-said-memory" : "found-said-search") : ""}
+        </span>
+        {found !== null && foundShown && (
+          <div className="found-pill-wrap">
+            <span className="found-pill" data-testid="found-pill">
+              {found.from === "memory" ? <BookmarkCheck {...ICON} aria-hidden="true" /> : <Search {...ICON} aria-hidden="true" />}
+              <span className="found-pill-text">{found.from === "memory" ? t("found-pill-memory") : t("found-pill-search", { query: found.query })}</span>
+              <IconButton label={t("found-clear")} onClick={() => p.onFoundClear?.()}>
+                <X {...ICON} aria-hidden="true" />
+              </IconButton>
+            </span>
+          </div>
+        )}
       </div>
 
       <div ref={setVoicePanel} className="dictation-panel" />
@@ -597,7 +781,7 @@ export function ChatView(p: Props) {
           />
         )}
         <label htmlFor="composer-input" className="dn-visually-hidden">
-          Message
+          {t("message-label")}
         </label>
         <textarea
           id="composer-input"
@@ -606,7 +790,7 @@ export function ChatView(p: Props) {
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-          placeholder={p.ready ? "Message Almend" : choose ? "Choose a model for Chat to start chatting" : "Connect a model to start chatting"}
+          placeholder={p.ready ? t("placeholder-ready") : choose ? t("placeholder-choose") : t("placeholder-connect")}
           disabled={!p.ready}
           aria-describedby="composer-hint composer-disclosure"
           onChange={(e) => setDraft(e.target.value)}
@@ -629,7 +813,7 @@ export function ChatView(p: Props) {
             id="composer-hint"
             className={p.skill != null && p.onSkill !== undefined ? "dn-visually-hidden" : "composer-hint"}
           >
-            Enter to send · Shift+Enter for a new line
+            {t("composer-hint")}
           </span>
           {p.voiceApi !== undefined && (
             <Dictation
@@ -643,7 +827,7 @@ export function ChatView(p: Props) {
           )}
           {streaming || sending ? (
             <IconButton
-              label="Stop answer"
+              label={t("stop-answer")}
               shortcut={`${mod}.`}
               className="composer-stop"
               onClick={p.onStop}
@@ -653,7 +837,7 @@ export function ChatView(p: Props) {
             </IconButton>
           ) : p.ready ? (
             <IconButton
-              label="Send message"
+              label={t("send-message")}
               data-testid="send-button"
               shortcut="Enter"
               className="composer-send"
@@ -663,8 +847,8 @@ export function ChatView(p: Props) {
               <ArrowUp {...ICON} aria-hidden="true" />
             </IconButton>
           ) : (
-            <Button ref={connectRef} variant="primary" size="sm" onClick={p.onConnect}>
-              {choose ? "Choose a model" : "Connect a model"}
+            <Button ref={connectRef} variant="primary" size="sm" onClick={choose ? (p.onChooseModel ?? p.onConnect) : p.onConnect}>
+              {choose ? t("choose-model-button") : t("connect-model-button")}
             </Button>
           )}
         </div>
@@ -677,18 +861,19 @@ export function ChatView(p: Props) {
       {p.attachments !== undefined && (
         <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
       )}
+      {p.attachments !== undefined && (
+        <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
+      )}
       <p id="composer-disclosure" className="composer-disclosure">
-        {AI_DISCLOSURE}
+        {t("ai-disclosure")}
       </p>
     </section>
   );
 }
 
-const SKILL_ABOUT = "Skills change how the assistant works in this chat. They never skip a tool approval.";
-
 /** The skill choices: No skill, then each skill with what it does. */
-function skillOptions(skills: SkillInfo[]): MenuOption[] {
-  return [{ value: "", label: "No skill" }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
+function skillOptions(skills: SkillInfo[], t: T): MenuOption[] {
+  return [{ value: "", label: t("skill-none") }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
 }
 
 /**
@@ -719,25 +904,26 @@ export function ComposerPlus({
   onSkill: ((name: string | null) => void) | undefined;
   onManageSkills: (() => void) | undefined;
 }) {
+  const t = useT("chat");
   const [said, setSaid] = useState("");
   const chosen = skills.find((s) => s.name === skill);
   const choose = (name: string) => {
     const next = name === "" ? null : name;
     onSkill?.(next);
-    setSaid(next === null ? "No skill chosen" : `Skill ${skills.find((s) => s.name === next)?.label ?? next} chosen`);
+    setSaid(next === null ? t("skill-said-none") : t("skill-said-chosen", { name: skills.find((s) => s.name === next)?.label ?? next }));
   };
   const manage =
     onManageSkills !== undefined
-      ? { label: "Manage skills", icon: <Library {...ICON} aria-hidden="true" />, failure: "Couldn't open the skills", run: onManageSkills }
+      ? { label: t("manage-skills"), icon: <Library {...ICON} aria-hidden="true" />, failure: t("manage-skills-failed"), run: onManageSkills }
       : undefined;
   const entries: MenuEntry[] = [];
   if (attachments !== undefined) {
     entries.push({
       kind: "item",
-      label: "Attach files…",
+      label: t("attach-files"),
       icon: <Paperclip {...ICON} aria-hidden="true" />,
-      disabled: attachments.busy ? "Adding files…" : undefined,
-      failure: "Couldn't attach the files",
+      disabled: attachments.busy ? t("attach-busy") : undefined,
+      failure: t("attach-failed"),
       // Focus comes back here; once files are added, the attach moves it to the text.
       run: attachments.onAttach,
     });
@@ -745,14 +931,14 @@ export function ComposerPlus({
   if (skills.length > 0 && onSkill !== undefined) {
     entries.push({
       kind: "choice",
-      label: "Skill",
+      label: t("skill-menu"),
       icon: <Sparkles {...ICON} aria-hidden="true" />,
-      groupLabel: "Skill",
+      groupLabel: t("skill-menu"),
       value: chosen?.name ?? "",
-      options: skillOptions(skills),
+      options: skillOptions(skills, t),
       showValue: true,
-      description: SKILL_ABOUT,
-      failure: "Couldn't choose the skill",
+      description: t("skill-about"),
+      failure: t("skill-choose-failed"),
       onChoose: choose,
       extra: manage,
     });
@@ -764,7 +950,7 @@ export function ComposerPlus({
     <>
       {entries.length > 0 && (
         <DropdownMenu
-          label="Add files and skills"
+          label={t("add-menu-label")}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={entries}
           triggerSize="md"
@@ -774,17 +960,16 @@ export function ComposerPlus({
           triggerClassName="composer-plus"
           testId="composer-plus"
           disabled={!ready}
-          triggerNote={busy ? "Applies to your next message" : undefined}
+          triggerNote={busy ? t("add-menu-next") : undefined}
         />
       )}
       {skill !== null && onSkill !== undefined && (
         <span className={`composer-chip${missing ? " is-missing" : ""}`} data-testid="skill-chip">
           <DropdownMenu
-            label={`Skill: ${chosen?.label ?? skill}${missing ? ", missing" : ""}. Change skill`}
+            label={t(missing ? "skill-chip-label-missing" : "skill-chip-label", { name: chosen?.label ?? skill })}
             trigger={
               <>
-                Skill: {chosen?.label ?? skill}
-                {missing && <span className="composer-chip-note"> · missing</span>}
+                {t(missing ? "skill-chip-missing" : "skill-chip", { name: chosen?.label ?? skill })}
               </>
             }
             textTrigger
@@ -795,10 +980,10 @@ export function ComposerPlus({
             entries={[
               {
                 kind: "radio",
-                groupLabel: "Skill",
+                groupLabel: t("skill-menu"),
                 value: chosen?.name ?? "",
-                options: skillOptions(skills),
-                failure: "Couldn't choose the skill",
+                options: skillOptions(skills, t),
+                failure: t("skill-choose-failed"),
                 onChoose: choose,
               },
               ...(manage !== undefined ? [{ kind: "separator" } as const, { kind: "item", ...manage } as const] : []),
@@ -806,7 +991,7 @@ export function ComposerPlus({
           />
           <IconButton
             size="sm"
-            label={`Remove skill ${chosen?.label ?? skill}`}
+            label={t("skill-remove-label", { name: chosen?.label ?? skill })}
             onClick={() => {
               choose("");
               (plusRef.current ?? composerRef.current)?.focus();
@@ -816,8 +1001,8 @@ export function ComposerPlus({
           </IconButton>
           <span id="composer-skill-d" className="dn-visually-hidden">
             {missing
-              ? `The skill “${skill}” chosen for this chat was removed or didn't load. Choose another skill or No skill.`
-              : `${chosen?.description ?? ""} Applies from the next answer. It never skips a tool approval.`}
+              ? t("skill-missing-help", { name: skill })
+              : t("skill-help", { hasDescription: chosen?.description ? "yes" : "no", description: chosen?.description ?? "" })}
           </span>
         </span>
       )}
@@ -834,6 +1019,15 @@ function modelOnly(ref: string, catalog: ModelCatalog | null): string | undefine
   return text?.split(" · ").slice(1).join(" · ") || text;
 }
 
+/** What an answer needs to switch between its versions. */
+interface AnswerActions {
+  versions: MessageVersions;
+  busy: boolean;
+  focus: "previous" | "next" | undefined;
+  onFocused: () => void;
+  onChoose: (id: Id, via: "previous" | "next") => void;
+}
+
 export function Message({
   m,
   catalog,
@@ -841,9 +1035,12 @@ export function Message({
   isLast,
   canRetry,
   onRetry,
+  retryWith,
+  answerVersions,
   summarising,
   activity = null,
-  onStop,
+  notes,
+  tookMs,
   newChat,
   needsSize,
   sizeSaved,
@@ -853,15 +1050,19 @@ export function Message({
   live,
   results,
   artifacts,
+  known,
+  problems,
   onOpenArtifact,
   chatArtifactIds,
   onOpenToolSettings,
   onChangeLimit,
+  awaitingApproval = false,
   skill,
   rateLimited,
   onChooseModel,
   onBlockAction,
   sentBlocks,
+  fileVersions: versionsOfFiles,
   switched = false,
   user,
 }: {
@@ -875,17 +1076,25 @@ export function Message({
   isLast: boolean;
   canRetry: boolean;
   onRetry: () => void;
+  /** The models Retry can use instead, in the picker's grouping. */
+  retryWith?: { groups: PickerGroup[]; keepsOld: boolean | null; onPick: (ref: string) => void } | undefined;
+  /** This answer has other versions (an earlier Retry): the arrows between them. */
+  answerVersions?: AnswerActions | undefined;
   /** The earlier messages are being summarised before this answer. */
   summarising: boolean;
   /** What the stream has shown so far for this answer, while it is being written. */
   activity?: RunActivity | null;
-  /** Stops this answer (offered beside the time while it hasn't started writing). */
-  onStop?: (() => void) | undefined;
+  /** The reasoning the model wrote for this answer, kept only while the chat is open here. */
+  notes?: Notes | undefined;
+  /** How long this answer took, when it finished while this window was watching. */
+  tookMs?: number | undefined;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
   onBlockAction?: ((messageId: Id, callId: string, action: BlockAction) => Promise<boolean>) | undefined;
+  /** The version of each file call of the chat that worked, by call id (ADR-0047). */
+  fileVersions?: ReadonlyMap<string, FileVersion> | undefined;
   sentBlocks?: SentBlock[] | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
@@ -898,14 +1107,27 @@ export function Message({
   live: LiveToolCall[];
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
+  known?: ArtifactCardInfo[] | undefined;
+  problems?: Record<Id, string> | undefined;
   onOpenArtifact: (id: Id) => void;
   /** Ids of this chat's artifacts: a repair row is shown only for one of them. */
   chatArtifactIds?: ReadonlySet<Id> | undefined;
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
   onChangeLimit?: (() => void) | undefined;
+  /** A call of this answer waits for the person to allow or deny it. */
+  awaitingApproval?: boolean;
 }) {
+  const t = useT("chat");
   const toast = useToast();
+  const lang = useLang();
+  // A stop note (#1163) is written in the person's language from its code; any other error shows as stored.
+  const stop = stopView(m.error ?? "", lang, m.status);
+  const stopDir = stop.note === null ? undefined : stop.dir;
+  const stopText = m.error == null ? undefined : (
+    // A block, so a right-to-left sentence is its own paragraph and wraps from the right.
+    <div {...(stop.note === null ? {} : { lang: stop.lang, dir: stop.dir })}>{stop.text}</div>
+  );
   const raw = messageText(m);
   // Stored calls (after the run) or live ones (while streaming).
   const calls =
@@ -927,17 +1149,26 @@ export function Message({
   const isBlock = (c: { name: string; status: string }) =>
     c.name === SHOW_BLOCK && c.status === "done" && m.tool_calls.length > 0;
   const blocks = calls.filter(isBlock);
+  // A `file_create` call is drawn as a file card in every state, never as a tool card.
+  const files = calls.filter((c) => c.name === FILE_CREATE);
   const cards = orderCards<LiveToolCall>(
-    calls.filter((c) => !isBlock(c)),
+    calls.filter((c) => !isBlock(c) && c.name !== FILE_CREATE),
     artifacts,
+    known,
+    problems,
   );
   const text = raw;
+  // The artifacts of this chat by id, so a reply that links one gets a button that opens it.
+  const chatTitles = useMemo(
+    () => new Map([...(known ?? []), ...artifacts].map((a) => [a.id.toLowerCase(), a.title] as const)),
+    [known, artifacts],
+  );
   const fix = m.role === "user" ? parseFixMessage(text) : null;
-  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} id={m.id} />;
   if (m.role === "user") {
     if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
-      <article className="msg msg-user" aria-label="You" data-testid="message-user">
+      <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={m.id}>
         <div className="bubble">{text}</div>
       </article>
     );
@@ -946,28 +1177,42 @@ export function Message({
   return (
     <article
       className="msg msg-assistant"
-      aria-label={`AI answer${m.model !== null ? ` from ${describeModel(m.model, catalog)?.text ?? m.model}` : ""}`}
+      aria-label={
+        m.model !== null ? t("answer-label-from", { model: describeModel(m.model, catalog)?.text ?? m.model }) : t("answer-label")
+      }
       data-ai-generated="true"
       data-generator={m.model ?? undefined}
       aria-busy={streaming}
       data-testid="message-assistant"
+      data-message-id={m.id}
       data-status={m.status}
     >
-      {text === "" && streaming && calls.length === 0 ? (
+      {text === "" && streaming && calls.length === 0 && activity?.writing == null ? (
         <RunProgress
           summarising={summarising}
           activity={activity}
           modelName={activity?.loading != null ? modelOnly(activity.loading, catalog) : undefined}
-          onStop={streaming ? onStop : undefined}
         />
       ) : (
         text !== "" && (
           <div className="msg-body">
-            <Markdown source={text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
+            <Markdown
+              source={text}
+              artifacts={chatTitles}
+              onOpenArtifact={onOpenArtifact}
+              {...(onOpenLink !== undefined ? { onOpenLink } : {})}
+            />
             {streaming && <span className="caret" aria-hidden="true" />}
           </div>
         )
       )}
+      {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
+      {streaming &&
+        (text !== "" || calls.length > 0 || activity?.writing != null) &&
+        (awaitingApproval || !calls.some((c) => c.status === "running")) && (
+          <StreamNote activity={activity ?? null} summarising={summarising} approval={awaitingApproval} />
+        )}
+      {notes !== undefined && notes.text !== "" && <Reasoning notes={notes} />}
       {blocks.map((c) => (
         <InlineBlock
           key={c.call_id}
@@ -983,8 +1228,27 @@ export function Message({
       ) : (
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
       )}
+      {files.length > 0 && (
+        <FileList>
+          {files.map((c) => (
+            <FileCard
+              key={c.call_id}
+              args={c.arguments}
+              state={c.status === "running" ? "running" : c.status === "error" ? "error" : "done"}
+              conversationId={m.conversation_id}
+              messageId={m.id}
+              callId={c.call_id}
+              version={versionsOfFiles?.get(c.call_id)}
+            />
+          ))}
+        </FileList>
+      )}
       {cards.map((c) =>
-        c.kind === "artifact" ? (
+        c.kind === "problem" ? (
+          <InlineMessage key={`p-${c.id}`} tone="warning">
+            {c.reason}
+          </InlineMessage>
+        ) : c.kind === "artifact" ? (
           <ArtifactCard
             key={`a-${c.artifact.id}`}
             title={c.artifact.title}
@@ -1001,6 +1265,7 @@ export function Message({
             status={c.call.status}
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            // i18n-ok: a failure code the card reads, not text
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
             afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
@@ -1008,22 +1273,24 @@ export function Message({
           />
         ),
       )}
+      {!streaming && <WhatItDid steps={didSteps(cards)} tookMs={tookMs} />}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage
           tone="info"
+          dir={stopDir}
           action={
-            m.error?.startsWith(TOKEN_LIMIT_PREFIX) === true && onChangeLimit !== undefined ? (
+            stop.note?.code === "token_limit" && onChangeLimit !== undefined ? (
               <Button size="sm" onClick={onChangeLimit}>
-                Change limit
+                {t("change-limit")}
               </Button>
             ) : undefined
           }
         >
-          {m.error ?? "The answer hit the length limit."}
+          {stopText ?? t("answer-length-limit")}
         </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
-        <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
+        <InlineMessage tone="info">{t("answer-tool-steps-limit")}</InlineMessage>
       )}
       {m.status === "cancelled" && (
         <InlineMessage
@@ -1031,19 +1298,19 @@ export function Message({
           action={
             retry ? (
               <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                Retry
+                {t("retry")}
               </Button>
             ) : undefined
           }
         >
-          Stopped
+          {t("answer-stopped")}
         </InlineMessage>
       )}
       {m.status === "error" && needsSize !== undefined && (
         <ContextSizeWarning
           modelRef={needsSize}
           name={catalog?.models.find((x) => x.model_ref === needsSize)?.label ?? needsSize}
-          message={m.error ?? "The answer failed."}
+          message={m.error ?? t("answer-failed")}
           saved={sizeSaved.includes(needsSize)}
           retry={retry}
           onRetry={onRetry}
@@ -1052,7 +1319,7 @@ export function Message({
       )}
       {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
         <RateLimitedMessage
-          message={m.error ?? "The provider is limiting requests."}
+          message={m.error ?? t("answer-rate-limited")}
           limit={rateLimited.limit}
           receivedAt={rateLimited.at}
           canRetry={retry}
@@ -1064,79 +1331,96 @@ export function Message({
       {m.status === "error" &&
         needsSize === undefined &&
         rateLimited === undefined &&
-        (m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+        stop.note?.code === "model_failed" && (
           <InlineMessage
             tone="info"
+            dir={stopDir}
             action={
               <>
                 {onChooseModel !== undefined && (
                   <Button size="sm" onClick={onChooseModel}>
-                    Choose model
+                    {t("choose-model-short")}
                   </Button>
                 )}
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Try again
+                    {t("try-again")}
                   </Button>
                 )}
               </>
             }
           >
-            {m.error}
+            {stopText}
           </InlineMessage>
         )}
       {m.status === "error" &&
         needsSize === undefined &&
         rateLimited === undefined &&
-        !(m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+        stop.note?.code !== "model_failed" && (
         <InlineMessage
           tone="error"
+          dir={stopDir}
           action={
             retry || newChat !== undefined ? (
               <>
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Retry
+                    {t("retry")}
                   </Button>
                 )}
                 {newChat !== undefined && (
                   <Button size="sm" variant="ghost" onClick={newChat}>
-                    Start new chat
+                    {t("start-new-chat")}
                   </Button>
                 )}
               </>
             ) : undefined
           }
         >
-          {m.error ?? "The answer failed."}
+          {stopText ?? t("answer-failed")}
         </InlineMessage>
       )}
-      {!streaming && text !== "" && (
+      {!streaming && (text !== "" || answerVersions !== undefined) && (
         <footer className="msg-footer">
-          <IconButton
-            size="sm"
-            label="Copy answer"
-            onClick={() =>
-              void navigator.clipboard
-                ?.writeText(text)
-                .then(() => toast({ tone: "success", title: "Answer copied" }))
-            }
-          >
-            <Copy {...ICON} aria-hidden="true" />
-          </IconButton>
-          {retry && m.status === "complete" && (
-            <IconButton size="sm" label="Retry" onClick={onRetry}>
-              <RotateCcw {...ICON} aria-hidden="true" />
+          {answerVersions !== undefined && (
+            <AnswerVersions {...answerVersions} modelName={describeModel(m.model, catalog)?.text} />
+          )}
+          {text !== "" && (
+            <IconButton
+              size="sm"
+              label={t("copy-answer")}
+              onClick={() =>
+                void navigator.clipboard
+                  ?.writeText(text)
+                  .then(() => toast({ tone: "success", title: t("answer-copied") }))
+              }
+            >
+              <Copy {...ICON} aria-hidden="true" />
             </IconButton>
           )}
+          {retry && m.status === "complete" && (
+            retryWith !== undefined ? (
+              <RetryButton
+                groups={retryWith.groups}
+                model={m.model}
+                keepsOld={retryWith.keepsOld}
+                onRetry={onRetry}
+                onRetryWith={retryWith.onPick}
+              />
+            ) : (
+              <IconButton size="sm" label={t("retry")} onClick={onRetry}>
+                <RotateCcw {...ICON} aria-hidden="true" />
+              </IconButton>
+            )
+          )}
           {onReport !== undefined && (
-            <IconButton size="sm" label="Report this answer" onClick={() => onReport(m.id)}>
+            <IconButton size="sm" label={t("report-answer")} onClick={() => onReport(m.id)}>
               <Flag {...ICON} aria-hidden="true" />
             </IconButton>
           )}
           {skill !== undefined && (
             <span data-testid="answer-skill">
-              <Badge>Skill: {skill}</Badge>
+              <Badge>{t("answer-skill", { name: skill })}</Badge>
             </span>
           )}
           <ModelBadge info={describeModel(m.model, catalog)} />
@@ -1165,6 +1449,7 @@ export function ContextSizeWarning({
   onRetry: () => void;
   onSet?: ((modelRef: string) => void) | undefined;
 }) {
+  const t = useT("chat");
   if (saved) {
     return (
       <InlineMessage
@@ -1172,12 +1457,12 @@ export function ContextSizeWarning({
         action={
           retry ? (
             <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-              Retry
+              {t("retry")}
             </Button>
           ) : undefined
         }
       >
-        Context size saved for {name}.
+        {t("context-saved", { name })}
       </InlineMessage>
     );
   }
@@ -1188,10 +1473,10 @@ export function ContextSizeWarning({
         onSet ? (
           <Button
             size="sm"
-            aria-label={`Set context size for ${name} in Settings`}
+            aria-label={t("context-set-label", { name })}
             onClick={() => onSet(modelRef)}
           >
-            Set context size
+            {t("context-set")}
           </Button>
         ) : undefined
       }
@@ -1204,9 +1489,10 @@ export function ContextSizeWarning({
 /** Where the earlier messages were summarised for the model (ADR-0020 §3, design
  * SummaryMarker). Every message stays; the summary is shown word for word on request. */
 function SummaryMarker({ text }: { text: string }) {
+  const t = useT("chat");
   const [open, setOpen] = useState(false);
   const id = useId();
-  const label = "Earlier messages summarised for the model";
+  const label = t("summary-label");
   return (
     <div className="summary-marker" data-testid="summary-marker">
       <div className="summary-divider" role="separator" aria-label={label}>
@@ -1222,16 +1508,13 @@ function SummaryMarker({ text }: { text: string }) {
           aria-controls={id}
           onClick={() => setOpen((o) => !o)}
         >
-          Show summary
+          {t("summary-show")}
         </Button>
         <span className="summary-rule" aria-hidden="true" />
       </div>
       {open && (
         <div id={id} className="summary-text">
-          <p className="dn-help">
-            The messages above are kept in full. The model reads this summary instead, so it may
-            miss details from them. Mention a detail again if it matters.
-          </p>
+          <p className="dn-help">{t("summary-help")}</p>
           <div className="summary-body">{text}</div>
         </div>
       )}
@@ -1240,42 +1523,64 @@ function SummaryMarker({ text }: { text: string }) {
 }
 
 /** An answer written with another model than the answer before it: the chat was switched there (#878). */
-function switchedBefore(shown: StoredMessage[], i: number): boolean {
+function switchedBefore(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
   const m = shown[i];
-  if (m === undefined || m.role !== "assistant" || m.model == null) return false;
-  const prev = shown.slice(0, i).reverse().find((x) => x.role === "assistant");
-  return prev?.model != null && prev.model !== m.model;
+  if (m === undefined || m.role !== "assistant" || m.model == null || retriedWith(shown, i, chatModel)) return false;
+  const prev = shown
+    .slice(0, i)
+    .map((x, k) => ({ x, k }))
+    .reverse()
+    .find(({ x, k }) => x.role === "assistant" && !retriedWith(shown, k, chatModel));
+  return prev?.x.model != null && prev.x.model !== m.model;
+}
+
+/**
+ * An answer that has other versions (a Retry kept the one before it) may have been written with
+ * another model for that answer only: it says nothing about which model the chat has. The last
+ * answer is the exception when it was written with the chat's own model: the chat's model is
+ * known, so a plain Retry after a switch still shows the switch.
+ */
+function retriedWith(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
+  let first = i;
+  while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+  if ((shown[first]?.versions?.count ?? 1) <= 1) return false;
+  const last = !shown.slice(i + 1).some((x) => x.role === "assistant");
+  return !(last && chatModel !== null && shown[i]?.model === chatModel);
 }
 
 /** The chat's model differs from its last answer's: switched since, nothing answered yet. */
 function switchedSince(messages: StoredMessage[], model: string | null): boolean {
-  const last = [...messages].reverse().find((x) => x.role === "assistant");
-  return model !== null && last?.model != null && last.model !== model;
+  const shown = messages.filter((x) => x.role !== "tool" && x.role !== "system");
+  const at = shown.map((x) => x.role).lastIndexOf("assistant");
+  const last = shown[at];
+  return model !== null && last?.model != null && last.model !== model && !retriedWith(shown, at, model);
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
+  const t = useT("chat");
   const name = describeModel(model, catalog)?.text ?? model ?? "";
-  return <p className="model-switch">Switched this chat to {name}.</p>;
+  return <p className="model-switch">{t("switched-to", { name })}</p>;
 }
 
 /**
  * A message the app sent to have the model repair an artifact: one line, with the report folded
  * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
  */
-function FixRow({ fix }: { fix: FixMessage }) {
+function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
+  const t = useT("chat");
   const label =
     fix.auto !== null
-      ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
-      : `Asked to fix ${fix.what} error`;
+      ? t("fix-auto", { kind: fix.kind, n: t.num(fix.auto.n), of: t.num(fix.auto.of) })
+      : t("fix-asked", { kind: fix.kind });
   return (
-    <article className="msg msg-user" aria-label="You" data-testid="message-user">
+    <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
         <div className="fixrow-line">
           <Wrench {...ICON} aria-hidden="true" />
           <span>{label}</span>
         </div>
         <details className="fixrow-details">
-          <summary>Details</summary>
+          <summary>{t("fix-details")}</summary>
           <pre>{fix.report}</pre>
         </details>
       </div>

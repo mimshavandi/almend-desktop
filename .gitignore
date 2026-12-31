@@ -23,3 +23,6 @@
 
 # The sandbox launcher staged for a release build (scripts/package/stage-sandbox-launcher.mjs)
 /apps/desktop/binaries/
+
+# The updater's public key, written for a release build (scripts/release/updater-config.mjs)
+/apps/desktop/tauri.updater-key.conf.json

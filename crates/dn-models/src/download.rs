@@ -105,14 +105,38 @@ fn lock(dest: &Path) -> Result<std::fs::File, DownloadError> {
 
 /// Free bytes on the volume holding `dir` (`None` if it can't be told).
 pub fn free_space(dir: &Path) -> Option<u64> {
-    let dir = strip_verbatim(std::fs::canonicalize(dir).ok()?);
+    volume_free(&strip_verbatim(std::fs::canonicalize(dir).ok()?))
+}
+
+/// Free bytes for the volume of an existing, canonical `dir`. Unix asks for that one folder
+/// (`statvfs`); listing every disk fails in sysinfo's debug builds when a volume changes
+/// during the listing (#1620).
+#[cfg(unix)]
+pub(crate) fn volume_free(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    Some(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn volume_free(dir: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    disks
+    let mounts: Vec<(PathBuf, u64)> = disks
         .list()
         .iter()
-        .filter(|d| dir.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| d.available_space())
+        .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
+        .collect();
+    free_on(dir, &mounts)
+}
+
+/// The free bytes of the disk `dir` is on: of the mounts that hold it, the one with the
+/// longest mount point (a disk mounted inside another wins for what is on it).
+#[cfg(any(not(unix), test))]
+pub(crate) fn free_on(dir: &Path, mounts: &[(PathBuf, u64)]) -> Option<u64> {
+    mounts
+        .iter()
+        .filter(|(m, _)| dir.starts_with(m))
+        .max_by_key(|(m, _)| m.as_os_str().len())
+        .map(|(_, free)| *free)
 }
 
 /// Windows `canonicalize` returns verbatim paths (`\\?\C:\…`, `\\?\UNC\srv\share\…`) that

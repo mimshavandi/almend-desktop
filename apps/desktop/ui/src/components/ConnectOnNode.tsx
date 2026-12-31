@@ -2,6 +2,7 @@ import { Check, ExternalLink, LogIn } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type ConnectEntryView } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, InlineMessage } from "./primitives";
 
@@ -30,6 +31,7 @@ export function ConnectOnNode({
   node: Extract<NodeState, { kind: "offline" | "ok" }>;
   reload: () => Promise<void>;
 }) {
+  const t = useT("devices");
   const [doing, setDoing] = useState<Doing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export function ConnectOnNode({
     return (
       <div className="row connect-node" data-testid="connect-node">
         <div className="row-main">
-          <span className="dn-help">Not on a Node yet: its content can't be kept off the Node's disk.</span>
+          <span className="dn-help">{t("connect-not-offered")}</span>
         </div>
       </div>
     );
@@ -76,7 +78,7 @@ export function ConnectOnNode({
         setWarning(null);
         await api.nodeConnectAdd(entry.id);
       },
-      `${svc} added to ${name}. It needs sign-in.`,
+      t("connect-added-announce", { service: svc, node: name }),
     );
   const signIn = () =>
     run(
@@ -85,7 +87,7 @@ export function ConnectOnNode({
         setWarning(null);
         await api.nodeConnectSignin(entry.id);
       },
-      `${svc} is signed in on ${name}.`,
+      t("connect-signed-in-announce", { service: svc, node: name }),
     );
   const cancel = () => void api.nodeConnectCancelSignin(entry.id).catch(() => undefined);
   const remove = async () => {
@@ -95,7 +97,7 @@ export function ConnectOnNode({
       const done = await api.nodeConnectRemove(entry.id);
       setWarning(done.warning);
       setConfirm(false);
-      setAnnounce(`${svc} removed from ${name}.`);
+      setAnnounce(t("connect-removed-announce", { service: svc, node: name }));
       await reload();
       // Focus returns to the line's own Add button once it is back.
       window.setTimeout(() => addRef.current?.focus(), 0);
@@ -104,7 +106,7 @@ export function ConnectOnNode({
       const code = (e as { code?: string } | null)?.code;
       setError(
         code === "node_unreachable" || code === "node_relay" || code === "node_offline"
-          ? `${name} is offline. Try again when ${name} is back.`
+          ? t("connect-remove-offline", { node: name })
           : errorMessage(e),
       );
     } finally {
@@ -114,26 +116,26 @@ export function ConnectOnNode({
 
   let status: React.ReactNode;
   let actions: React.ReactNode;
-  const offlineWhy = offline ? `${name} is offline. Changes here need it online.` : undefined;
+  const offlineWhy = offline ? t("connect-offline-why", { node: name }) : undefined;
   if (doing === "signing_in") {
     status = (
       <span className="dn-help connect-status">
         <ExternalLink {...ICON} aria-hidden="true" />
-        Finish signing in to {entry.vendor} in your browser. This sign-in is for {name}, separate from this computer's.
+        {t("connect-signing-in", { vendor: entry.vendor, node: name })}
       </span>
     );
     actions = (
       <>
-        <Button variant="ghost" size="sm" aria-label={`Cancel signing in to ${svc} on ${name}`} onClick={cancel}>
-          Cancel
+        <Button variant="ghost" size="sm" aria-label={t("connect-cancel-signin-label", { service: svc, node: name })} onClick={cancel}>
+          {t("connect-cancel")}
         </Button>
-        <Button loading aria-label={`Signing in to ${svc} on ${name}`}>
-          Signing in…
+        <Button loading aria-label={t("connect-signing-in-label", { service: svc, node: name })}>
+          {t("connect-signing-in-button")}
         </Button>
       </>
     );
   } else if (on === undefined) {
-    status = <span className="dn-help">{offlineWhy ?? `Not on ${name}.`}</span>;
+    status = <span className="dn-help">{offlineWhy ?? t("connect-not-on", { node: name })}</span>;
     actions = (
       <Button
         ref={addRef}
@@ -142,10 +144,10 @@ export function ConnectOnNode({
         loading={doing === "adding"}
         disabled={offline}
         title={offlineWhy}
-        aria-label={`Add ${svc} to ${name}`}
+        aria-label={t("connect-add-label", { service: svc, node: name })}
         onClick={() => void add()}
       >
-        {doing === "adding" ? "Adding…" : `Add to ${name}`}
+        {doing === "adding" ? t("connect-adding") : t("connect-add", { node: name })}
       </Button>
     );
   } else if (!on.signed_in) {
@@ -153,15 +155,15 @@ export function ConnectOnNode({
     actions = (
       <>
         <Badge tone="warning" icon={<LogIn {...ICON} aria-hidden="true" />}>
-          Needs sign-in on {name}
+          {t("connect-needs-signin", { node: name })}
         </Badge>
         {canAct && (
-          <Button disabled={offline} title={offlineWhy} aria-label={`Sign in to ${svc} on ${name}`} onClick={() => void signIn()}>
-            Sign in on {name}
+          <Button disabled={offline} title={offlineWhy} aria-label={t("connect-signin-label", { service: svc, node: name })} onClick={() => void signIn()}>
+            {t("connect-signin", { node: name })}
           </Button>
         )}
-        <Button variant="ghost" size="sm" disabled={offline} title={offlineWhy} aria-label={`Remove ${svc} from ${name}`} onClick={() => setConfirm(true)}>
-          Remove from {name}
+        <Button variant="ghost" size="sm" disabled={offline} title={offlineWhy} aria-label={t("connect-remove-label", { service: svc, node: name })} onClick={() => setConfirm(true)}>
+          {t("connect-remove", { node: name })}
         </Button>
       </>
     );
@@ -170,10 +172,10 @@ export function ConnectOnNode({
     actions = (
       <>
         <Badge tone="success" icon={<Check {...ICON} aria-hidden="true" />}>
-          On {name}
+          {t("connect-on", { node: name })}
         </Badge>
-        <Button variant="ghost" size="sm" disabled={offline} title={offlineWhy} aria-label={`Remove ${svc} from ${name}`} onClick={() => setConfirm(true)}>
-          Remove from {name}
+        <Button variant="ghost" size="sm" disabled={offline} title={offlineWhy} aria-label={t("connect-remove-label", { service: svc, node: name })} onClick={() => setConfirm(true)}>
+          {t("connect-remove", { node: name })}
         </Button>
       </>
     );
@@ -182,9 +184,11 @@ export function ConnectOnNode({
   return (
     <div className="row connect-node" data-testid="connect-node">
       <div className="row-main">
-        <span className="row-title">On {name}</span>
+        <span className="row-title">{t("connect-on", { node: name })}</span>
         {status}
-        {error !== null && !confirm && <InlineMessage tone="error">{`${name} didn't change ${svc}: ${error}`}</InlineMessage>}
+        {error !== null && !confirm && (
+          <InlineMessage tone="error">{t("connect-change-failed", { node: name, service: svc, reason: error })}</InlineMessage>
+        )}
         {warning !== null && <InlineMessage tone="warning">{warning}</InlineMessage>}
       </div>
       <div className="row-actions mcp-actions">{actions}</div>
@@ -196,16 +200,13 @@ export function ConnectOnNode({
             setError(null);
           }
         }}
-        title={`Remove ${svc} from ${name}?`}
-        confirmLabel={`Remove from ${name}`}
+        title={t("connect-remove-title", { service: svc, node: name })}
+        confirmLabel={t("connect-remove", { node: name })}
         busy={doing === "removing"}
         error={error}
         onConfirm={() => void remove()}
       >
-        <p>
-          {name} deletes its sign-in to {entry.vendor} and asks {entry.vendor} to cancel it. Jobs on it that use {entry.vendor} stop
-          working. This computer's own connection isn't affected.
-        </p>
+        <p>{t("connect-remove-body", { node: name, vendor: entry.vendor })}</p>
       </ConfirmDialog>
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}

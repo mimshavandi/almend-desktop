@@ -155,14 +155,6 @@ test("blocked network shows the notice; the per-artifact toggle re-renders with 
   await expect(notice).toBeHidden();
 });
 
-test("frame grows to its content height", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() =>
-    window.dnDemo.show({ kind: "html" }, '<div style="height:700px;background:#eee">tall</div>'),
-  );
-  await expect(page.getByTestId("artifact-frame")).toHaveAttribute("style", /height: 7\d\dpx/);
-});
-
 test.describe("every v1 type renders", () => {
   test("react (sucrase + vendored React, TSX, hooks)", async ({ page }) => {
     await openDemo(page);
@@ -250,8 +242,8 @@ test.describe("every v1 type renders", () => {
   test("mermaid", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "Mermaid" }).click();
-    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
-    await expect(frame(page).locator("#root svg")).toContainText("Sandbox frame");
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toContainText(/Sandbox\s*frame/);
   });
 
   test("mermaid syntax error is reported", async ({ page }) => {
@@ -264,7 +256,7 @@ test.describe("every v1 type renders", () => {
     await openDemo(page);
     for (const c of ["```mermaid\ngraph TD\n  A --> B\n```", "mermaid graph LR\n  A --> B"]) {
       await page.evaluate((src) => window.dnDemo.show({ kind: "mermaid" }, src), c);
-      await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+      await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId("artifact-issues")).toBeHidden();
     }
   });
@@ -274,7 +266,7 @@ test.describe("every v1 type renders", () => {
     const stored =
       "graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        B -->|Learns from| C";
     await page.evaluate((c) => window.dnDemo.show({ kind: "mermaid" }, c), stored);
-    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+    await expect(frame(page).locator(".dn-vw-stage > svg")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("artifact-issues")).toBeHidden();
   });
 
@@ -288,7 +280,7 @@ test.describe("every v1 type renders", () => {
   test("svg", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "SVG" }).click();
-    await expect(frame(page).locator("svg text")).toHaveText("sandboxed");
+    await expect(frame(page).locator(".dn-vw-stage svg text")).toHaveText("sandboxed");
   });
 
   test("code is escaped, not executed", async ({ page }) => {
@@ -351,4 +343,21 @@ test("a typed document is drawn as a light page and its text never runs", async 
   await expect(f.locator("article")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as unknown as { __probes?: unknown[] }).__probes ?? [])).toEqual([]);
+});
+
+test("the design check is off by default and, when on, reports raw colours to the repair message", async ({ page }) => {
+  await openDemo(page);
+  await page.getByTestId("op-create").click();
+  await expect(frame(page).locator("#greeting")).toBeVisible();
+  await expect(page.getByTestId("artifact-issues")).toBeHidden();
+
+  await page.goto("/demo/index.html?designcheck=1");
+  await page.getByTestId("op-create").click();
+  const issues = page.getByTestId("artifact-issues");
+  await expect(issues).toContainText("design: ");
+  await expect(issues).toContainText("raw colour");
+  await expect.poll(() => page.evaluate(() => window.dnDemo.issueReports.length), { timeout: 5000 }).toBe(1);
+  const prompt = await page.evaluate(() => (window.dnDemo.issueReports[0] as { prompt: string }).prompt);
+  expect(prompt).toContain("[design]");
+  expect(prompt).not.toContain("#1d3557");
 });

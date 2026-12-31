@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-close-window-watch"
+description = "Enables the close_window_watch command without any pre-configured scope."
+commands.allow = ["close_window_watch"]
+
+[[permission]]
+identifier = "deny-close-window-watch"
+description = "Denies the close_window_watch command without any pre-configured scope."
+commands.deny = ["close_window_watch"]

@@ -32,20 +32,67 @@ pub enum ArtifactError {
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
+    /// A write that a check run inside it refused (the text says why).
+    #[error("{0}")]
+    Blocked(String),
+
+    /// The lines a repair was made for no longer read as they did.
+    #[error(
+        "lines {from}-{to} of artifact {id} are not what the repair was made from: nothing was changed"
+    )]
+    RegionChanged { id: Id, from: usize, to: usize },
+
+    /// A change made from version `base` while the artifact is already at `latest`.
+    #[error("artifact {id} is at version {latest} now, not {base}: nothing was changed")]
+    VersionMoved { id: Id, base: u32, latest: u32 },
+
     #[error("old_str must not be empty; use artifact_rewrite to replace the whole content")]
     EmptyOldStr,
 
     #[error(
-        "old_str was not found in artifact {id} (latest version {n}); copy the exact text \
-         (including whitespace) from the latest version, or use artifact_rewrite"
+        "old_str was not found in artifact {id} (latest version {n}).{} Copy the text exactly, \
+         or call artifact_view to see the current lines",
+        near_lines(.near)
     )]
-    NoMatch { id: Id, n: u32 },
+    NoMatch { id: Id, n: u32, near: String },
+
+    /// `new_str` is what `old_str` already says: nothing would change, so it is not a success.
+    #[error(
+        "old_str and new_str are the same text, so nothing would change. Give the new text in \
+         `new_str`"
+    )]
+    NoChange,
+
+    /// A whole-artifact rewrite of a large artifact that no update has failed on yet.
+    #[error(
+        "this artifact is {lines} lines, too large to rewrite in one call (the limit is \
+         {limit}). Change one part with artifact_update (artifact_view for lines you have not seen). \
+         artifact_rewrite is for artifacts under {limit} lines, or after two artifact_update \
+         calls on it fail"
+    )]
+    RewriteTooLarge { lines: usize, limit: usize },
 
     #[error(
-        "old_str matches {count} times in artifact {id} (latest version {n}); include more \
-         surrounding text so it matches exactly once"
+        "old_str matches {count} times in artifact {id} (latest version {n}).{} Include more \
+         surrounding text, such as the tag around it, so it matches exactly once; to change \
+         each place, make one call per place",
+        near_lines(.near)
     )]
-    AmbiguousMatch { id: Id, n: u32, count: usize },
+    AmbiguousMatch {
+        id: Id,
+        n: u32,
+        count: usize,
+        near: String,
+    },
+
+    /// `new_str` would put page text in twice (the usual mistake: the whole corrected page as
+    /// `new_str`, or a second copy of a function).
+    #[error(
+        "new_str {why}, so page text would be there twice and nothing was changed. \
+         artifact_update puts new_str in the place of old_str only: give old_str the part you \
+         replace and new_str only its replacement"
+    )]
+    RepeatsPage { id: Id, why: String },
 
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \
@@ -72,6 +119,10 @@ pub enum ArtifactError {
 
     #[error("title is {actual} characters; use a short title (at most {max})")]
     TitleTooLong { max: usize, actual: usize },
+
+    /// A title that is empty once trimmed.
+    #[error("a title can't be empty")]
+    EmptyTitle,
 
     /// A Document breaks a rule (ADR-0024 Amendment A), phrased for the model: finding paths
     /// and fixed rule texts, never the document's own text.
@@ -115,6 +166,15 @@ pub enum ArtifactError {
 }
 
 pub type Result<T, E = ArtifactError> = std::result::Result<T, E>;
+
+/// The nearest-lines hint of a failed match, as a sentence of its own (empty when none).
+fn near_lines(near: &str) -> String {
+    if near.is_empty() {
+        String::new()
+    } else {
+        format!(" The nearest lines are below; copy these lines exactly.\n{near}\n")
+    }
+}
 
 /// What the model is told to do after naming an id this chat does not have.
 fn known_ids(known: &[(Id, String)]) -> String {

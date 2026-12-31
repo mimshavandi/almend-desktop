@@ -12,9 +12,7 @@ use crate::state::AppState;
 use dn_core::Id;
 use dn_data::ColumnType;
 use dn_data::definitions::store;
-use dn_data::definitions::{
-    Body, Definition, FileColumns, Fit, SetBy, Source, Status, Target, store::StoreError,
-};
+use dn_data::definitions::{Body, Definition, FileColumns, Fit, SetBy, Source, Status, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -22,20 +20,6 @@ use std::time::{Duration, Instant};
 
 /// How long a deleted definition can be put back (the Undo toast's 10 s, with margin).
 const UNDO_WINDOW: Duration = Duration::from_secs(30);
-
-impl From<StoreError> for IpcError {
-    fn from(e: StoreError) -> Self {
-        match e {
-            StoreError::Invalid(i) => IpcError::invalid(i.0),
-            StoreError::Duplicate(_) | StoreError::TooMany => IpcError::invalid(e.to_string()),
-            StoreError::NotFound => IpcError::new("not_found", e.to_string()),
-            StoreError::Sql(_) | StoreError::Corrupt(_) => {
-                tracing::warn!("definitions: {e}");
-                IpcError::new("storage", "Couldn't read or save the definitions.")
-            }
-        }
-    }
-}
 
 /// A column, typed as the fact sheet types it.
 #[derive(Clone, Debug, Serialize)]

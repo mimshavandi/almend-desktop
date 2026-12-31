@@ -23,6 +23,8 @@ pub const REMOVERS: &[RemoveFn] = &[
     dn_artifacts::store::remove_by_origin,
     dn_knowledge::remove_by_origin,
     dn_store::retention::remove_by_origin,
+    // Memory quotes of the messages just redacted (ADR-0046 §4.2): after dn-store.
+    crate::memory::remove_by_origin,
 ];
 
 /// The same stores' origins, for the age sweep.

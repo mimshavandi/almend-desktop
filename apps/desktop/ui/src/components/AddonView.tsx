@@ -15,7 +15,9 @@ import {
   type RenderedView,
   type VerbTarget,
 } from "../ipc/types";
+import { useT } from "../messages/useT";
 import type { ModelBadgeInfo } from "../models";
+import { ChooseModelDialog } from "./ChooseModelDialog";
 import { ModelBadge } from "./ModelBadge";
 import {
   Badge,
@@ -55,11 +57,18 @@ type State =
 
 export function AddonView(p: Props) {
   const { api, addon, view, changed } = p;
+  const t = useT("addons");
   const [state, setState] = useState<State>({
     kind: "loading",
     previous: null,
   });
   const toast = useToast();
+  // The pop-up that chooses the model a notice asks for (ModelTasks, #1667), and whether the add-on is on
+  // "Local models only" (cloud models can't be chosen for it).
+  const [choose, setChoose] = useState<{
+    task: "background" | "chat";
+    localOnly: boolean;
+  } | null>(null);
   const seq = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -100,9 +109,15 @@ export function AddonView(p: Props) {
         .then((t: VerbTarget) => {
           // Left this view meanwhile: the answer is no longer wanted.
           if (!mounted.current) return;
-          if (t.open === "model_choice")
-            p.onSettings({ section: "models", tab: "device" });
-          else if (t.open === "addon_setting")
+          if (t.open === "model_choice") {
+            const task = t.slot;
+            // The dialog opens once the add-on's rule is known, so it never offers a cloud model it forbids.
+            return api.addonDetail(addon).then((d) => {
+              if (mounted.current)
+                setChoose({ task, localOnly: d.models_local_only });
+            });
+          }
+          if (t.open === "addon_setting")
             p.onSettings({ section: "addons", addon: t.addon, setting: t.key });
           else p.onOpenLink(t.url);
         })
@@ -118,14 +133,14 @@ export function AddonView(p: Props) {
   return (
     <section
       className="addon-view"
-      aria-label={`${title}, from ${p.addonName}`}
+      aria-label={t("addons-view-region", { title, addon: p.addonName })}
       aria-busy={state.kind === "loading"}
       data-testid="addon-view"
     >
-      <p className="dn-help addon-view-from">From {p.addonName}</p>
+      <p className="dn-help addon-view-from">{t("addons-view-from", { addon: p.addonName })}</p>
       <h2 className="addon-view-title">{title}</h2>
       {state.kind === "loading" && (
-        <div role="status" aria-label={`Loading ${p.title}`}>
+        <div role="status" aria-label={t("addons-view-loading", { title: p.title })}>
           {[90, 70, 80].map((w) => (
             <div key={w} className="addon-view-skeleton">
               <Skeleton width={`${w}%`} />
@@ -138,7 +153,7 @@ export function AddonView(p: Props) {
           tone="error"
           action={
             <Button size="sm" onClick={draw}>
-              Try again
+              {t("addons-view-retry")}
             </Button>
           }
         >
@@ -153,6 +168,20 @@ export function AddonView(p: Props) {
             describe: p.describe,
             press,
             openView: (v) => p.onOpenView(addon, v),
+          }}
+        />
+      )}
+      {choose !== null && (
+        <ChooseModelDialog
+          api={api}
+          task={choose.task}
+          localOnly={choose.localOnly}
+          open
+          onSettings={p.onSettings}
+          onClose={(chosen) => {
+            setChoose(null);
+            // The notice that asked for a model goes away once there is one.
+            if (chosen) draw();
           }}
         />
       )}
@@ -183,6 +212,7 @@ function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
       ? JSON.stringify([b.model, b.source, b.complete])
       : null;
   const keys = blocks.map(key);
+  const t = useT("addons");
   const noteBase = useId();
   const [slow, setSlow] = useState(false);
   const loading = hasLoading(blocks);
@@ -207,7 +237,7 @@ function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
           isNote={keys[i] !== null && keys.lastIndexOf(keys[i] ?? null) === i}
         />
       ))}
-      {slow && <p className="dn-help">This is taking longer than usual.</p>}
+      {slow && <p className="dn-help">{t("addons-view-slow")}</p>}
     </>
   );
 }
@@ -225,6 +255,7 @@ function BlockView({
   /** This block carries that note, under its lines. */
   isNote: boolean;
 }) {
+  const t = useT("addons");
   switch (b.kind) {
     case "heading":
       return <h3 className="addon-view-heading">{b.text}</h3>;
@@ -296,9 +327,7 @@ function BlockView({
       return <ModelText block={b} ctx={ctx} noteId={noteId} isNote={isNote} />;
     case "model_unknown":
       return (
-        <p className="dn-help">
-          Couldn't show this part: the model that wrote it isn't known.
-        </p>
+        <p className="dn-help">{t("addons-view-unknown-model")}</p>
       );
     case "loading":
       return (
@@ -318,16 +347,17 @@ function BlockView({
         </div>
       );
     default:
-      return <p className="dn-help">Update Almend to see this part.</p>;
+      return <p className="dn-help">{t("addons-view-unsupported-part")}</p>;
   }
 }
 
 function Item({ item, ctx }: { item: DrawnItem; ctx: Ctx }) {
+  const t = useT("addons");
   const first = item.badges[0];
   return (
     <li
       className="addon-view-item"
-      aria-label={first === undefined ? item.title : `${item.title}, ${first}`}
+      aria-label={first === undefined ? item.title : t("addons-view-item-aria", { title: item.title, badge: first })}
     >
       <div className="addon-view-item-head">
         <span className="addon-view-item-title">{item.title}</span>
@@ -367,15 +397,16 @@ function Action({
   name: string;
   variant: "secondary" | "ghost";
 }) {
+  const t = useT("addons");
   switch (a.kind) {
     case "verb": {
       if (!a.available)
-        return <span className="dn-help">Can't open this here</span>;
+        return <span className="dn-help">{t("addons-view-cant-open")}</span>;
       const label =
         a.verb.verb === "open_mail_thread"
-          ? `Open last mail with ${name}`
+          ? t("addons-view-open-mail", { name })
           : a.verb.verb === "open_addon_setting"
-            ? `${a.label} for ${ctx.addonName}`
+            ? t("addons-view-setting-for", { label: a.label, addon: ctx.addonName })
             : a.label;
       return (
         <Button
@@ -399,9 +430,9 @@ function Action({
         </Button>
       );
     case "tool":
-      return <span className="dn-help">Can't run this here yet</span>;
+      return <span className="dn-help">{t("addons-view-cant-run")}</span>;
     default:
-      return <span className="dn-help">Update Almend to use this</span>;
+      return <span className="dn-help">{t("addons-view-unsupported-action")}</span>;
   }
 }
 
@@ -416,6 +447,7 @@ function ModelText({
   noteId: string | null;
   isNote: boolean;
 }) {
+  const t = useT("addons");
   const info = ctx.describe(b.model) ?? { local: b.local, text: b.model };
   return (
     <>
@@ -435,8 +467,8 @@ function ModelText({
           <InlineMessage tone="info">
             <ModelBadge info={info} />{" "}
             {b.complete
-              ? `Written by the model from ${b.source}. Check ${b.source} for anything important.`
-              : `Written by the model from ${b.source} and may be incomplete. Check ${b.source} for anything important.`}
+              ? t("addons-view-model-complete", { source: b.source })
+              : t("addons-view-model-partial", { source: b.source })}
           </InlineMessage>
         </div>
       )}
@@ -497,6 +529,7 @@ function Draft({
   body: string;
   previous: string | null;
 }) {
+  const t = useT("addons");
   const diff = previous === null ? null : diffLines(previous, body);
   return (
     <div className="addon-view-draft">
@@ -514,13 +547,13 @@ function Draft({
         {diff === null ? (
           <>
             {previous !== null && (
-              <p className="dn-help">Too long to show what changed.</p>
+              <p className="dn-help">{t("addons-view-diff-too-long")}</p>
             )}
             {body}
           </>
         ) : (
           <>
-            <p className="dn-help">Changes since the earlier version</p>
+            <p className="dn-help">{t("addons-view-diff-title")}</p>
             {diff.map((l, i) => (
               <div
                 key={i}
@@ -537,10 +570,10 @@ function Draft({
                   {l.sign === " " ? " " : l.sign === "+" ? "+" : "−"}{" "}
                 </span>
                 {l.sign === "+" && (
-                  <span className="dn-visually-hidden">Added: </span>
+                  <span className="dn-visually-hidden">{t("addons-view-added")} </span>
                 )}
                 {l.sign === "-" && (
-                  <span className="dn-visually-hidden">Removed: </span>
+                  <span className="dn-visually-hidden">{t("addons-view-removed")} </span>
                 )}
                 {l.text}
               </div>

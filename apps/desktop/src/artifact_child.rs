@@ -488,9 +488,22 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
         &state, &renders, LABEL, &r.render, &r.token, &r.method, &r.params,
     ) {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+        Err(error) => serde_json::json!({ "ok": false, "error": unheld(error) }),
     };
     json_reply(&reply)
+}
+
+/// This webview has no pane that holds a call for an answer (the pane does that for the main
+/// webview), so "no answer yet" reaches the artifact as the refusal it is.
+fn unheld(e: crate::artifact_bridge::BridgeError) -> crate::artifact_bridge::BridgeError {
+    if e.code == "awaiting_answer" {
+        crate::artifact_bridge::BridgeError::new(
+            "not_allowed",
+            "This isn't allowed for this artifact",
+        )
+    } else {
+        e
+    }
 }
 
 /// A `model.complete` request from the artifact webview's host page. Its answer takes minutes, so
@@ -562,7 +575,7 @@ pub async fn model_reply<R: tauri::Runtime>(
         }
         Err(error) => {
             note(&format!("model.complete refused: {}", error.code));
-            serde_json::json!({ "ok": false, "error": error })
+            serde_json::json!({ "ok": false, "error": unheld(error) })
         }
     };
     json_reply(&reply)
@@ -817,6 +830,14 @@ mod probe {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unanswered_item_reaches_the_artifact_webview_as_a_refusal() {
+        use crate::artifact_bridge::BridgeError;
+        let e = super::unheld(BridgeError::new("awaiting_answer", "Waiting"));
+        assert_eq!(e.code, "not_allowed");
+        assert_eq!(super::unheld(BridgeError::new("ended", "x")).code, "ended");
+    }
+
     use super::*;
 
     /// The merged Windows config (tauri.conf.json + tauri.windows.conf.json, as Tauri merges it).

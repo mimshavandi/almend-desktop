@@ -9,11 +9,17 @@
 //! - [`fetch`]: the [`Fetcher`]: an honest user agent, redirects re-checked
 //!   hop by hop, time and size caps, allowed content types, and a per-host rate limit.
 //!
-//! Extraction to markdown and robots.txt come with their dependencies (#369); search
-//! providers next.
+//! - [`page`]: a fetched page as a map of its sections, then one section, kept for an hour.
+//!
+//! - [`search`]: web search behind one interface; SearXNG at the person's own address.
+//!
+//! robots.txt and search backends that need a key come later (#369).
 
 pub mod fetch;
 pub mod guard;
+pub mod page;
 mod rate;
+pub mod search;
 
 pub use fetch::{FetchError, Fetched, Fetcher, FetcherConfig};
+pub use page::{Page, PageCache};

@@ -563,12 +563,15 @@ mod tests {
             artifacts: None,
             contrast: false,
             blocks: false,
+            files: None,
             data: Some(DataTools {
                 state: Arc::clone(&st),
                 project_id: Some(project),
                 conversation_id: Some(conv),
             }),
             chats: None,
+            recall: None,
+            activity: None,
         };
         let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {
             agent_id: "assistant.default".into(),

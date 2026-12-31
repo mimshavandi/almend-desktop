@@ -1,4 +1,4 @@
-# The macOS builds (arm64 and x64), shared by release-preview.yml and release.yml.
+# The macOS builds (arm64 and x64), shared by release-preview.yml and release-macos.yml.
 #
 # Two jobs share one definition through YAML anchors: `macos` (ad-hoc signature; never
 # touches the `release` environment) and `macos-signed` (in the Environment `release`, whose
@@ -8,6 +8,9 @@
 # documented behaviour.
 #
 # Every action in the jobs that can hold signing secrets is pinned by full commit SHA.
+#
+# Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
+# caller passes, the secrets of the job's own Environment included.
 name: build-macos
 on:
   workflow_call:
@@ -74,7 +77,7 @@ jobs:
       # A release has the self-updater: its feature, its config (update bundles and their
       # signatures) and its crates in the licences list. Without it these are empty.
       ALMEND_FEATURES: ${{ inputs.updater && 'updater' || '' }}
-      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--features updater --config tauri.updater.conf.json' || '' }}
+      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--features updater --config tauri.updater.conf.json --config tauri.updater-key.conf.json' || '' }}
     steps: &macos-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -135,7 +138,15 @@ jobs:
       # The sandbox launcher goes into the app next to its executable, signed with it
       # (ADR-0021 Amendment A, #515). Only release builds pass this config.
       - name: Stage the sandbox launcher
-        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs && node scripts/package/stage-docs.mjs
+      # The Tauri CLI checks the update signature's key against `plugins.updater.pubkey`, which
+      # is empty in tauri.conf.json: this writes the repository's (public) key into the config
+      # the build passes after tauri.updater.conf.json.
+      - name: Updater key in the Tauri config
+        if: inputs.updater
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/updater-config.mjs apps/desktop/tauri.updater-key.conf.json
       - name: tauri build (release, ad-hoc signature)
         if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop
@@ -158,7 +169,7 @@ jobs:
           (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
           chmod 600 "$key"
       # Tauri imports the certificate into a temporary keychain, signs the external binaries
-      # (dn-sandbox-launch, almend-whisper) and the app with the hardened runtime and
+      # (dn-sandbox-launch, almend-whisper, almend-docs) and the app with the hardened runtime and
       # Entitlements.plist, notarizes and staples the app, and signs the dmg.
       - name: tauri build (release, Developer ID, notarized)
         if: steps.sign.outputs.mode == 'signed'
@@ -216,13 +227,13 @@ jobs:
           bin: ${{ steps.c.outputs.bin }}
           commit: ${{ inputs.commit }}
           updater: ${{ inputs.updater }}
-      - name: The sandbox launcher and the speech helper are in the app and signed with it
+      - name: The sandbox launcher, the speech helper and the document reader are in the app and signed with it
         env:
           SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
         run: |
           set -euo pipefail
           app="${{ steps.c.outputs.app }}"
-          for b in dn-sandbox-launch almend-whisper; do
+          for b in dn-sandbox-launch almend-whisper almend-docs; do
             l="$app/Contents/MacOS/$b"
             test -x "$l" || { echo "::error::no $b in the app"; exit 1; }
             codesign --verify --strict "$l"

@@ -14,6 +14,8 @@ import { isSeparateOrigin } from "./origin";
 import { CHANNEL, parseBridgeRequest, parseFrameMessage, type KeyPress } from "./protocol";
 import { runtimesFor } from "./runtimes";
 import { buildDocument, rendererFor, type DocumentOptions } from "./document";
+import { slidesFamilies } from "./slides-html";
+import { slideFontCss } from "./slide-fonts";
 import type { ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import type { ArtifactFile, ArtifactType, SandboxIssue } from "./types";
 
@@ -26,15 +28,12 @@ export interface ArtifactFrameOptions {
    * `artifact://localhost/frame/` in the desktop app. Must not be the host's own origin.
    */
   frameUrl: string;
-  /** Grow the frame to its content height (reported by the frame), within [minHeight, maxHeight]. */
-  autoHeight?: boolean;
-  minHeight?: number;
-  maxHeight?: number;
   onIssue?: (issue: SandboxIssue) => void;
   onReady?: () => void;
-  onSize?: (size: { width: number; height: number }) => void;
   /** Escape or an app shortcut pressed inside the frame (untrusted: see protocol.ts KeyPress). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses (they reach it only once the frame has focus). */
+  onKeys?: () => void;
 }
 
 /**
@@ -47,6 +46,8 @@ export interface FrameLike {
   render(type: ArtifactType, content: string, opts?: RenderOptions): Promise<void>;
   /** The iframe, when it is in this document. */
   readonly frame: HTMLIFrameElement | null;
+  /** Gives the content the keyboard focus (a deliberate Open); a frame that can't says nothing. */
+  focus?(): void;
   destroy(): void;
 }
 
@@ -98,6 +99,8 @@ export async function prepareDocument(
   if (opts.files && opts.files.length > 0) doc.files = opts.files;
   if (opts.theme) doc.theme = opts.theme;
   if (opts.designCss !== undefined) doc.designCss = opts.designCss;
+  // A deck gets its theme's font families, and only those (ADR-0024 G.5a).
+  if (type.kind === "slides") doc.fonts = await slideFontCss(slidesFamilies(content));
   return { html: buildDocument(type, content, runtimes, doc), nonce };
 }
 
@@ -141,11 +144,16 @@ export class ArtifactFrame implements FrameLike {
     const iframe = document.createElement("iframe");
     // Attributes must be set before the frame is inserted (the sandbox applies at navigation).
     iframe.setAttribute("sandbox", SANDBOX);
+    // No permissions, except full screen for the diagram viewer, which is the only page that uses it.
+    iframe.setAttribute("allow", type.kind === "mermaid" || type.kind === "svg" ? "fullscreen" : "");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");
     iframe.setAttribute("data-testid", "artifact-frame");
-    iframe.style.cssText = `display:block;width:100%;border:0;height:${this.opts.minHeight ?? 160}px`;
+    // As tall as the area it sits in (the host gives that area a height) and the page scrolls
+    // inside it. A page sized to the viewport (`100vh`) then has the area's height. A frame that
+    // grew with its content made such a page taller, which made the frame taller, up to its
+    // maximum, with the page's content far down and the host's pane scrolling as well.
+    iframe.style.cssText = "display:block;width:100%;height:100%;border:0";
 
     this.pending?.resolve();
     this.pending?.bridge?.close();
@@ -160,6 +168,10 @@ export class ArtifactFrame implements FrameLike {
     this.nonce = nonce;
     this.element.appendChild(iframe);
     await posted;
+  }
+
+  focus(): void {
+    this.iframe?.focus();
   }
 
   /** The current iframe (tests and embedding code; never script into it). */
@@ -237,20 +249,14 @@ export class ArtifactFrame implements FrameLike {
       case "ready":
         this.opts.onReady?.();
         break;
-      case "size": {
-        if (this.opts.autoHeight !== false) {
-          const min = this.opts.minHeight ?? 160;
-          const max = this.opts.maxHeight ?? 2000;
-          iframe.style.height = `${Math.min(max, Math.max(min, msg.height))}px`;
-        }
-        this.opts.onSize?.({ width: msg.width, height: msg.height });
-        break;
-      }
       case "issue":
         this.opts.onIssue?.(msg.issue);
         break;
       case "key":
         this.opts.onKey?.(msg.key);
+        break;
+      case "keys":
+        this.opts.onKeys?.();
         break;
     }
   }
