@@ -1205,7 +1205,11 @@ export type NodeLicence =
 // ---- Settings › Plan (ADR-0041, design PlanSettings)
 
 /** This computer's Node role and its licence (`node_role::RoleView`). */
-export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+export type RoleView =
+  | { role: "not_active" }
+  | { role: "active"; licence: NodeLicence }
+  /** A licence arrived but the Node couldn't be set up: the licence is kept for another try. */
+  | { role: "failed"; reason: string; ends_at: number | null };
 
 /** What the licence service last said about the subscription (not signed: shown only). */
 export interface Subscription {

@@ -150,23 +150,11 @@ devices-label = Devices
 # Heading of the card about this computer.
 this-computer = This computer
 
-# Says this computer has no Node.
-this-not-paired = This computer is not paired with a Node
-
 # Says this computer has a Node whose record can't be read.
 this-paired-unreadable = This computer is paired with a Node
 
 # Says which Node this computer is paired with. { $name } is the Node's name; it is set apart already.
 this-paired-with = This computer is paired with { $name }
-
-# Title of the empty state when there is no Node.
-none-title = No Node paired
-
-# Explains what a Node is, in the empty state. It is a security warning: keep every part of it.
-none-explain = A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.
-
-# Button that opens the dialog to pair with a Node.
-none-pair = Pair a Node
 
 # Button that tries again after an error.
 retry = Retry
@@ -264,9 +252,6 @@ sync-update-first = Update { $name }, or remove it, first.
 sync-update-why = This device keeps message versions, and { $name } can't show them yet.
 
 ### Settings › Devices: the Node
-
-# Spoken name of the card about the Node.
-node-label = Your Node
 
 # Badge: the Node answers.
 node-online = Online
@@ -615,3 +600,117 @@ connect-signed-in-announce = { $service } is signed in on { $node }.
 
 # Announced after the service was removed. { $service } is the service's name; { $node } is the Node's name.
 connect-removed-announce = { $service } removed from { $node }.
+
+# Under this computer's name when it has no Node and no other device.
+this-alone = Not paired with other devices
+
+# Heading of the card that says what this computer could become.
+free-title = Use Almend on your other devices
+
+# Says what the paid plan adds. { $plan } is the name of the paid plan: do not translate it.
+free-lead = With { $plan }, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+
+# The same, in a build that has no paid features and so doesn't name the plan.
+free-lead-neutral = With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your phone and one more computer, and runs your scheduled jobs while Almend is open here.
+
+# Reassures the person that nothing changes until they choose.
+free-help = Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+
+# Shown on Windows only: the Node can't be made there yet.
+free-windows = The Node isn't available on Windows yet. Almend keeps working as it does now.
+
+# Button that opens the page about the paid plan. { $plan } is its name: do not translate it.
+free-button = See what { $plan } includes
+
+# The same button in a build that has no paid features. It opens the website.
+free-button-neutral = See what a paid plan includes
+
+# Heading of the card for someone who already has a Node on another computer.
+other-title = Have a Node on another computer?
+
+# Help in that card.
+other-help = Pair this computer with it instead. You need that Node's pairing code.
+
+# Button that opens the dialog to pair with that Node.
+other-button = Pair with a Node on another computer
+
+# Bold start of the warning when a licence arrived but this computer could not become the Node.
+failed-title = Your licence is kept, but this computer isn't your Node yet.
+
+# Rest of that warning.
+failed-body = Almend couldn't set up the Node, so it set up nothing. Nothing else on this computer changed.
+
+# Rest of that warning when the licence has an end. { $date } is a day, written for this language.
+failed-body-ends = Almend couldn't set up the Node, so it set up nothing. Your licence is kept and runs until { $date }. Nothing else on this computer changed.
+
+# Button that shows the cause of the failure.
+failed-details = See the details
+
+# Button that tries again.
+role-retry = Try again
+
+# Notice when trying again failed. { $reason } is the cause, written by the system; it follows after a space.
+role-retry-failed = Couldn't set up the Node. { $reason }
+
+# Bold start of the error when this computer's Node couldn't be read.
+role-error-title = Couldn't read this computer's Node.
+
+# Follows the cause in that error.
+role-error-unchanged = Nothing was changed.
+
+# Help under that error.
+role-error-help = Your chats and files on this computer are not affected. Pairing and sync wait until this is fixed.
+
+# Bold start of the notice when this computer has just become the Node.
+made-title = This computer is now your Node.
+
+# Rest of that notice. { $how } is trial, licence or restore: what made it the Node. { $plan } is the short name of the paid plan: do not translate it.
+made-body =
+    { $how ->
+        [trial] Your { $plan } trial started here, so this computer became your Node and your licence is linked to it.
+        [restore] Your purchase was restored here, so this computer became your Node and your licence is linked to it.
+       *[licence] Your licence was added here, so this computer became your Node and your licence is linked to it.
+    }
+
+# Button that closes that notice.
+made-close = Close
+
+# Heading of the card about this computer when it is the Node.
+ready-title = Your Node
+
+# Badge: the Node is set up.
+ready-badge = Ready
+
+# Says this computer is the Node.
+ready-lead = This computer is your Node.
+
+# The computer's name, marked as this one. { $name } is the name; keep it as given.
+ready-computer = { $name } (this computer)
+
+# Name of the line that shows the Node's computer.
+fact-computer = Computer
+
+# Name of the line that says where the Node's data is kept.
+fact-data = Your data
+
+# Says the data is stored encrypted, on a Mac.
+data-mac = Stored encrypted on this Mac
+
+# Says where the keys are, on a Mac.
+data-mac-help = The keys are in the macOS Keychain.
+
+# Says the data is stored encrypted, on another kind of computer.
+data-other = Stored encrypted on this computer
+
+# Says where the keys are, on another kind of computer.
+data-other-help = The keys are in the system keychain.
+
+# The Node's licence is a trial. { $plan } is the name of the paid plan: do not translate it; { $count } is the days left and { $shown } the same number written for this language.
+licence-trial-named =
+    { $plan } trial, { $count ->
+        [one] { $shown } day
+       *[other] { $shown } days
+    } left
+
+# Security notice in the dialog that pairs with a Node: what a Node keeps. Keep every part of it.
+join-explain = A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.

@@ -213,11 +213,10 @@ export function SettingsView({
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
       });
   }, [api, toast]);
-  // Devices and Plan: only in a build with the paid features.
+  // Plan: only in a build with the paid features. Devices is in every build: without them it
+  // says what this computer would become and how to get it.
   const paid = useHasPaidFeatures(api);
-  const sections = SECTIONS.filter(
-    (x) => (x.id !== "addons" || hasAddons) && ((x.id !== "node" && x.id !== "plan") || paid),
-  );
+  const sections = SECTIONS.filter((x) => (x.id !== "addons" || hasAddons) && (x.id !== "plan" || paid));
   const section = sections.some((x) => x.id === route.section) ? route.section : "general";
   const tab: ModelsTab = route.tab ?? "device";
   const title = SECTIONS.find((x) => x.id === section)?.label ?? "Settings";
@@ -407,7 +406,14 @@ export function SettingsView({
 
           {section === "memory" && <MemoryPage api={api} onOpenSource={onOpenMemorySource} />}
 
-          {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
+          {section === "node" && (
+            <NodeSettings
+              key={route.remove ?? ""}
+              api={api}
+              remove={route.remove}
+              onOpenPlan={paid ? () => onRoute({ section: "plan" }) : undefined}
+            />
+          )}
           {section === "plan" && <PlanSettings api={api} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}

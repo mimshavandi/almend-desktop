@@ -178,6 +178,7 @@ const COMMANDS: &[&str] = &[
     "set_tour",
     "node_role",
     "node_role_activate",
+    "node_role_retry",
     "plan_view",
     "plan_send_code",
     "plan_start_trial",

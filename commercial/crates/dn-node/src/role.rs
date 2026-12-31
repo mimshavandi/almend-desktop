@@ -79,6 +79,19 @@ pub fn activate(
     activate_with(a, licence_text, None, env, now)
 }
 
+/// Whether `licence_text` is an Almend Pro or trial licence in force: the same check the Node makes,
+/// against a store nothing is kept in, so a licence that won't do leaves no folder and no file behind.
+pub fn check_licence(licence_text: &str, now: i64) -> Result<(), String> {
+    licence::add(
+        &dn_secrets::MemoryStore::new(),
+        licence::trusted(),
+        licence_text,
+        now,
+        None,
+    )
+    .map(|_| ())
+}
+
 /// [`activate`], also keeping the refresh token that came with the licence. It is one step: when
 /// the licence or the token can't be kept, nothing is left, neither the folder nor an entry in
 /// the secret store, so a failure never leaves a Node that has a licence but no way to renew it.
@@ -96,15 +109,7 @@ pub fn activate_with(
                 .into(),
         );
     }
-    // The same check the Node makes, against a store nothing is kept in, so a licence that
-    // won't do leaves no folder and no file behind.
-    licence::add(
-        &dn_secrets::MemoryStore::new(),
-        licence::trusted(),
-        licence_text,
-        now,
-        None,
-    )?;
+    check_licence(licence_text, now)?;
     // A refresh token that isn't one is refused before anything is made.
     if let Some(token) = refresh_token {
         licence::keep_refresh_token(&dn_secrets::MemoryStore::new(), token)?;

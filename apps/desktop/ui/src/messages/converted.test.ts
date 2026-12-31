@@ -46,6 +46,7 @@ const CONVERTED: Record<string, Names> = {
   "components/SandboxPermission.tsx": { t: "sandbox" },
   "components/PairDeviceDialog.tsx": { t: "devices" },
   "components/NodeSettings.tsx": { t: "devices" },
+  "components/NodeRole.tsx": { t: "devices" },
   "components/NodeAddons.tsx": { t: "devices" },
   "components/ConnectOnNode.tsx": { t: "devices" },
 };

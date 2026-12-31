@@ -359,6 +359,17 @@ fn in_use(
         .then_some(licence)
 }
 
+/// When a signed licence ends, if it checks out and has an end. For showing a licence that
+/// isn't kept yet; whether it may be used is decided by [`add`], not here.
+pub fn expires_at(text: &str) -> Option<i64> {
+    let keys = trusted();
+    let withdrawals = read_withdrawals(&dn_secrets::MemoryStore::new(), keys).ok()?;
+    dn_licence::verify_with(text.as_bytes(), keys, &withdrawals)
+        .ok()?
+        .payload
+        .expires_at
+}
+
 /// Keeps the token that fetches renewals. It is 32 bytes in hex, from the licence service.
 pub fn keep_refresh_token(store: &dyn SecretStore, token: &str) -> Result<(), String> {
     let token = token.trim();
