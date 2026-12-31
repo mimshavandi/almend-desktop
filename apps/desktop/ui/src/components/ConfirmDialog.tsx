@@ -1,5 +1,6 @@
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useT } from "../messages/useT";
 import { Button, InlineMessage } from "./primitives";
 import { KEY_GUARD_MS } from "./ToolCards";
 
@@ -17,7 +18,7 @@ export function ConfirmDialog({
   title,
   children,
   confirmLabel,
-  cancelLabel = "Cancel",
+  cancelLabel,
   confirmVariant = "danger",
   busy = false,
   ready = true,
@@ -30,7 +31,7 @@ export function ConfirmDialog({
   title: string;
   children: ReactNode;
   confirmLabel: string;
-  /** The safe choice, focused when the dialog opens. */
+  /** The safe choice, focused when the dialog opens. Default: Cancel. */
   cancelLabel?: string;
   /** "danger" (the default) for deleting or loosening a guard; "primary" for a big but safe step. */
   confirmVariant?: "danger" | "primary";
@@ -41,6 +42,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
 }) {
+  const t = useT("common");
   const [armed, setArmed] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -48,8 +50,8 @@ export function ConfirmDialog({
       setArmed(false);
       return;
     }
-    const t = window.setTimeout(() => setArmed(true), KEY_GUARD_MS);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setArmed(true), KEY_GUARD_MS);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   return (
@@ -86,7 +88,7 @@ export function ConfirmDialog({
           <div className="dn-dialog-actions">
             <AlertDialog.Cancel asChild>
               <Button variant="secondary" ref={cancelRef} disabled={busy}>
-                {cancelLabel}
+                {cancelLabel ?? t("dialog-cancel")}
               </Button>
             </AlertDialog.Cancel>
             {/* Not AlertDialog.Action: that closes at once; this stays open until the work ends. */}
