@@ -14,10 +14,13 @@ import type {
 } from "../ipc/types";
 import { ConnectCard } from "./Connect";
 import { allowedFromText, NodeAddonsCard } from "./NodeAddons";
+import { textOf } from "../messages/useT";
 import { isolate, NodeSettings } from "./NodeSettings";
 import { PairDeviceDialog } from "./PairDeviceDialog";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
+
+const t = textOf("devices", "en");
 
 // Every word a person reads before a device joins, leaves or signs in on Settings › Devices,
 // pinned as it reads today. These are consent prompts: adding a device gives it the person's
@@ -489,10 +492,10 @@ describe("Add-ons on the Node: the words", () => {
   it("says which device allowed an add-on, and when that no longer counts", () => {
     const at = Date.UTC(2026, 11, 2, 12) / 1000;
     const day = new Date(at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-    expect(allowedFromText(row({ allowed_from: { device: "MacBook Pro", at, removed: false } as never }))).toBe(
+    expect(allowedFromText(row({ allowed_from: { device: "MacBook Pro", at, removed: false } as never }), t)).toBe(
       `Allowed from MacBook Pro on ${day}`,
     );
-    expect(allowedFromText(row({ allowed_from: { device: "MacBook Pro", at, removed: true } as never }))).toBe(
+    expect(allowedFromText(row({ allowed_from: { device: "MacBook Pro", at, removed: true } as never }), t)).toBe(
       "Allowed from MacBook Pro, which was removed. This no longer counts.",
     );
   });
