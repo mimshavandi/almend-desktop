@@ -102,10 +102,6 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
           done
           exit 1
-      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
-      - name: "TEMPORARY: disk before the checks"
-        if: always() && runner.os == 'Linux'
-        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Windows: have the system save a full dump of any test process that crashes, so a crash
@@ -130,18 +126,24 @@ jobs:
       # decision, 2026-12-25).
       - run: cargo test --workspace -- --nocapture
         if: runner.os == 'Windows'
-      # dn-secrets against the real OS keychain (#1892), under a test service name. First the
-      # OS's own tool saves an entry the way keyring 3 did (Keychain service/account; Credential
-      # Manager target "<account>.<service>" with a UTF-16 password; Secret Service attributes
-      # service/username/target=default), so keys saved before the keyring 4 upgrade are shown
-      # to be found. Linux gets a session bus and an unlocked gnome-keyring, as in `e2e`. Not on
-      # the self-hosted Mac, whose login keychain belongs to a person.
+      # dn-secrets against the real OS keychain (#1892), under a test service name. An entry
+      # is saved first the way keyring 3 did, so keys saved before the keyring 4 upgrade are
+      # shown to be found. On Windows and Linux the OS's own tool saves it (Credential Manager
+      # target "<account>.<service>" with a UTF-16 password; Secret Service attributes
+      # service/username/target=default). On macOS the test saves it itself, because macOS
+      # asks the person at the screen before a program reads an entry another program saved.
+      # Linux gets a session bus and an unlocked gnome-keyring, as in `e2e`.
+      #
+      # Only on a GitHub-hosted runner, which is thrown away after the job. Anywhere else the
+      # keychain belongs to a person: no test entry is saved there and no keychain test runs.
+      - name: OS keychain (skipped, this runner is not GitHub-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "::notice title=OS keychain tests skipped::They run only on a GitHub-hosted runner; this one's keychain belongs to a person."
       - name: OS keychain
-        if: runner.environment != 'self-hosted'
+        if: runner.environment == 'github-hosted'
         # A keychain that asks a question nobody can answer must fail here, not hold the job
         # for hours.
-        # TEMPORARY (#1892 diagnosis): 5 minutes while the macOS hang is looked into; was 15.
-        timeout-minutes: 5
+        timeout-minutes: 15
         shell: bash
         run: |
           svc=ai.almend.app.test
@@ -149,108 +151,8 @@ jobs:
           val=saved-by-keyring-3-format
           case "$RUNNER_OS" in
             macOS)
-              # A keychain of this job's own, with a password the job knows. Reading an entry
-              # that another program saved (here the `security` tool) makes macOS ask the
-              # person at the screen, whatever `-A` says, unless the entry's partition list
-              # names the reader; changing that list needs the keychain's password, which
-              # nobody has for the runner's login keychain.
-              kc="$RUNNER_TEMP/almend-test.keychain-db"
-              kc_pw=$(uuidgen)
-              old_default=$(security default-keychain -d user | sed 's/^ *"//; s/"$//')
-              old_list=()
-              while IFS= read -r line; do
-                line=$(printf '%s' "$line" | sed 's/^ *"//; s/"$//')
-                [ -z "$line" ] || old_list+=("$line")
-              done < <(security list-keychains -d user)
-              restore_keychains() {
-                security default-keychain -d user -s "$old_default" || true
-                security list-keychains -d user -s "${old_list[@]}" || true
-                security delete-keychain "$kc" || true
-              }
-              trap restore_keychains EXIT
-              security create-keychain -p "$kc_pw" "$kc"
-              security set-keychain-settings "$kc"
-              security unlock-keychain -p "$kc_pw" "$kc"
-              security list-keychains -d user -s "$kc" "${old_list[@]}"
-              security default-keychain -d user -s "$kc"
-              # -A: any app may read it, so the test binary meets no access prompt.
-              security add-generic-password -U -A -s "$svc" -a "$acct" -w "$val" "$kc"
-              security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:" \
-                -s "$svc" -a "$acct" -k "$kc_pw" "$kc" > /dev/null
-              # TEMPORARY (#1892 diagnosis), all of it down to "END TEMPORARY": which call
-              # hangs, and whether any unsigned program hangs on this machine's keychain.
-              security list-keychains || true
-              security default-keychain || true
-              security show-keychain-info 2>&1 || true
-              cat > "$RUNNER_TEMP/control.swift" <<'SWIFT'
-          import Foundation
-          import Security
-          setvbuf(stdout, nil, _IONBF, 0)
-          func q(_ account: String) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: "ai.almend.app.test",
-             kSecAttrAccount as String: account]
-          }
-          func step(_ name: String, _ call: () -> OSStatus) {
-            print("control: \(name) ...")
-            let status = call()
-            let text = SecCopyErrorMessageString(status, nil) as String? ?? "?"
-            print("control: \(name) -> \(status) (\(text))")
-          }
-          step("add its own entry") {
-            var a = q("control/own")
-            a[kSecValueData as String] = Data("x".utf8)
-            return SecItemAdd(a as CFDictionary, nil)
-          }
-          step("find its own entry") {
-            var a = q("control/own")
-            a[kSecReturnData as String] = true
-            var out: CFTypeRef?
-            return SecItemCopyMatching(a as CFDictionary, &out)
-          }
-          step("delete its own entry") { SecItemDelete(q("control/own") as CFDictionary) }
-          step("find the entry the security tool saved") {
-            var a = q("provider/keyring3-check")
-            a[kSecReturnData as String] = true
-            var out: CFTypeRef?
-            return SecItemCopyMatching(a as CFDictionary, &out)
-          }
-          SWIFT
-              swiftc -O "$RUNNER_TEMP/control.swift" -o "$RUNNER_TEMP/control"
-              cargo test -p dn-secrets --no-run
-              failed=""
-              # Runs a command for at most 70 s. After 60 s it prints the stacks of the
-              # command and its children.
-              watch() {
-                label=$1; shift
-                echo "=== $label"
-                "$@" &
-                pid=$!
-                (
-                  sleep 60
-                  kill -0 "$pid" 2> /dev/null || exit 0
-                  for p in $(pgrep -P "$pid") "$pid"; do
-                    echo "--- sample of process $p ($label)"
-                    sample "$p" 2 2>&1 | head -200 || true
-                  done
-                  sleep 6
-                  kill -9 $(pgrep -P "$pid") "$pid" 2> /dev/null || true
-                ) &
-                watcher=$!
-                rc=0
-                wait "$pid" || rc=$?
-                pkill -P "$watcher" 2> /dev/null || true
-                kill "$watcher" 2> /dev/null || true
-                echo "=== $label: exit $rc"
-                [ "$rc" -eq 0 ] || failed="$failed [$label]"
-              }
-              watch "control: Security framework, unsigned program" "$RUNNER_TEMP/control"
-              watch "keyring_store_roundtrip" cargo test -p dn-secrets -- --ignored --exact tests::keyring_store_roundtrip --test-threads=1 --nocapture
-              watch "a_key_saved_in_the_keyring_3_format_is_found" cargo test -p dn-secrets -- --ignored --exact tests::a_key_saved_in_the_keyring_3_format_is_found --test-threads=1 --nocapture
-              # END TEMPORARY
-              # The test leaves this entry alone on macOS: see the test.
-              security delete-generic-password -s "$svc" -a "$acct" "$kc" > /dev/null
-              [ -z "$failed" ] || { echo "did not pass:$failed"; exit 1; }
+              # The test saves, reads and deletes its own entry: see the test.
+              cargo test -p dn-secrets -- --ignored
               ;;
             Windows)
               cmdkey "/generic:$acct.$svc" "/user:$acct" "/pass:$val"
@@ -269,10 +171,6 @@ jobs:
               "
               ;;
           esac
-      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
-      - name: "TEMPORARY: disk after the workspace tests"
-        if: always() && runner.os == 'Linux'
-        run: df -h / && du -sh target 2> /dev/null || true
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
       # that a run is refused with its reason. Here the restriction is turned off (decided
@@ -322,28 +220,16 @@ jobs:
       - run: cargo clippy -p almend-desktop -p dn --all-targets --no-default-features -- -D warnings
       - run: cargo test -p almend-desktop -p dn --no-default-features
       # With the dev fake model.
-      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
-      - name: "TEMPORARY: disk before the feature tests"
-        if: always() && runner.os == 'Linux'
-        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
       - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
       - run: cargo test -p almend-desktop --features updater
       # The Flatpak build (packaging/flatpak): remote MCP servers only.
-      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
-      - name: "TEMPORARY: disk before the flatpak tests"
-        if: always() && runner.os == 'Linux'
-        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo test -p almend-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p almend-desktop --features connect-test-key
       # Only when a step of this job failed on Windows: which process crashed and where, from
       # the Application event log, and the dumps themselves (kept for 7 days).
-      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
-      - name: "TEMPORARY: disk at the end"
-        if: always() && runner.os == 'Linux'
-        run: df -h / && du -sh target 2> /dev/null || true
       - name: Windows crash entries from the event log
         if: failure() && runner.os == 'Windows'
         shell: pwsh
@@ -464,8 +350,7 @@ jobs:
   # the dev fake model. macOS has no WKWebView WebDriver; see apps/desktop/e2e/README.md.
   e2e:
     runs-on: ubuntu-latest
-    # TEMPORARY (#1895, remove before merge): 30 instead of 20, for the three e2e rounds below.
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       TAURI_DRIVER_VERSION: 2.0.6
     steps:
@@ -520,44 +405,12 @@ jobs:
         # (an empty one leaves it locked, and every keychain call then waits on an unlock
         # prompt nobody can answer). secret-tool checks it answers before the specs run.
         run: |
-          # TEMPORARY (#1895, remove before merge): a watchdog that, for every almend-desktop
-          # process alive for more than 100 s, prints all its threads' backtraces once, and the
-          # session bus's names with their owners' pids, to find why a later launch hangs.
-          sudo apt-get install -y -qq gdb > /dev/null
-          cat > "$RUNNER_TEMP/watchdog.sh" <<'WATCHDOG'
-          seen=" "
-          while sleep 20; do
-            for pid in $(pgrep -x almend-desktop || true); do
-              age=$(ps -o etimes= -p "$pid" | tr -d " ")
-              case "$seen" in *" $pid "*) continue ;; esac
-              [ "${age:-0}" -gt 100 ] || continue
-              seen="$seen$pid "
-              echo "::group::WATCHDOG almend-desktop pid $pid, alive ${age}s"
-              ps -o pid,ppid,etimes,stat,args -p "$pid"
-              echo "-- session bus names and owner pids:"
-              for n in $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames | grep -o 'string "[^"]*"' | cut -d'"' -f2); do
-                owner=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID "string:$n" 2>/dev/null | awk '/uint32/{print $2}')
-                echo "$n pid=${owner:-?}"
-              done
-              echo "-- threads:"
-              sudo timeout 60 gdb -p "$pid" -batch -nx -ex "set pagination off" -ex "info threads" -ex "thread apply all bt 40" 2>&1 | grep -v "^\[New LWP\|^Reading symbols\|^Downloading" || true
-              echo "::endgroup::"
-            done
-          done
-          WATCHDOG
           dbus-run-session -- bash -euo pipefail -c '
             printf "e2e-throwaway" | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
             printf "ok" | timeout 15 secret-tool store --label="e2e keyring check" almend-e2e check
             test "$(timeout 15 secret-tool lookup almend-e2e check)" = ok
             timeout 15 secret-tool clear almend-e2e check
-            bash "$RUNNER_TEMP/watchdog.sh" &
-            trap "kill $! 2> /dev/null || true" EXIT
-            # TEMPORARY (#1895, remove before merge): up to three runs, stopping at the first
-            # failure, because the hang is intermittent.
-            for round in 1 2 3; do
-              echo "e2e round $round"
-              xvfb-run -a npm test
-            done
+            xvfb-run -a npm test
           '
 
   # Windows (WebView2 + msedgedriver): runs the same specs as `e2e`, including the axe check,

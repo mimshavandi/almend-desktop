@@ -48,6 +48,9 @@ jsonschema = { version = "0.63", default-features = false }
 # libdbus/openssl): Keychain, Credential Manager, Secret Service via zbus 5.
 keyring-core = "1.1"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain", "protected"] }
+# Test only (dn-secrets, macOS): saves a Keychain entry the way keyring 3 did. The Keychain
+# store above already depends on it.
+security-framework = "3.7"
 windows-native-keyring-store = "1.1"
 zbus-secret-service-keyring-store = "1.0.1"
 # async-io, not tokio: turning on zbus 5's `tokio` feature would switch every zbus 5 user

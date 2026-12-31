@@ -12,6 +12,7 @@ Code ported into our crates under its own licence: `crates/dn-skillscan` derives
 | futures-core | dn-core | `Stream` trait for `ChatModel::chat` | MIT/Apache-2.0 | T-CORE-01 |
 | keyring-core 1 | dn-secrets | OS keychain for BYOK keys and MCP tokens (ADR-0007): the `Entry` API, with one store per OS below. Replaces keyring 3, whose Linux backend pinned zbus 4 (RUSTSEC-2026-0740/0741) | MIT/Apache-2.0 | #1892 |
 | apple-native-keyring-store 1 | dn-secrets (macOS, iOS) | Keychain store for keyring-core: `keychain` (macOS, as keyring 3 used) and `protected` (iOS) | MIT/Apache-2.0 | #1892 |
+| security-framework 3 | dn-secrets (macOS, tests only) | The keychain test saves an entry with the call keyring 3 made, to show the new store finds it; already a dependency of apple-native-keyring-store | MIT/Apache-2.0 | #1892 |
 | windows-native-keyring-store 1 | dn-secrets (Windows) | Credential Manager store for keyring-core; same target names and UTF-16 passwords as keyring 3 | MIT/Apache-2.0 | #1892 |
 | zbus-secret-service-keyring-store 1 | dn-secrets (Linux, BSD) | Secret Service store for keyring-core over zbus 5, so there are no C deps (libdbus/openssl); finds items keyring 3 saved | MIT/Apache-2.0 | #1892 |
 | secret-service 5 | dn-secrets (Linux, BSD) | only to choose `rt-async-io-crypto-rust` for the Secret Service store: zbus 5 keeps the async-io executor it has without this crate (its `tokio` feature would switch the Tauri plugins' zbus too) | MIT/Apache-2.0 | #1892 |

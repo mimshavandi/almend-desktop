@@ -2055,6 +2055,7 @@ dependencies = [
  "dn-core",
  "keyring-core",
  "secret-service",
+ "security-framework",
  "thiserror 2.0.21",
  "tokio",
  "windows-native-keyring-store",

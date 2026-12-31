@@ -29,5 +29,9 @@ secret-service.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+# Only for the keychain test that saves an entry the way keyring 3 did (#1892).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+security-framework.workspace = true
+
 [lints]
 workspace = true

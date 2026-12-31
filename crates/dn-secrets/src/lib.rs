@@ -602,8 +602,8 @@ mod tests {
     }
 
     /// A key saved before #1892, in the format `keyring` 3 used, is still found. CI saves it
-    /// first with the OS's own tool ("OS keychain" step in ci.yml); this reads it, and deletes
-    /// it where that needs nobody's answer.
+    /// first with the OS's own tool ("OS keychain" step in ci.yml); this reads and deletes it.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "uses the real OS keychain; CI saves the entry first"]
     fn a_key_saved_in_the_keyring_3_format_is_found() {
@@ -611,10 +611,66 @@ mod tests {
         let id = SecretId::provider("keyring3-check");
         let found = store.get(&id).unwrap().expect("the entry CI saved");
         assert_eq!(found.expose(), "saved-by-keyring-3-format");
-        // On macOS the entry belongs to the `security` tool that saved it. Deleting another
-        // program's entry makes the system ask the person at the screen, and CI has nobody
-        // there: the step then waits for ever. CI deletes it with the same tool instead.
-        #[cfg(not(target_os = "macos"))]
         assert!(store.delete(&id).unwrap());
+    }
+
+    /// The same on macOS, where the test saves the entry itself, with the call `keyring` 3
+    /// made (a generic password in the user's default keychain, by service and account).
+    /// macOS asks the person at the screen before a program reads an entry that another
+    /// program saved, so an entry from the `security` tool would make this wait for ever.
+    ///
+    /// It touches one entry only, under a service name no other run or program uses, and
+    /// deletes it also when a check fails.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "uses the real OS keychain"]
+    fn a_key_saved_in_the_keyring_3_format_is_found() {
+        use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+        use security_framework::os::macos::passwords::find_generic_password;
+
+        struct Saved {
+            keychain: SecKeychain,
+            service: String,
+            account: String,
+        }
+        impl Drop for Saved {
+            fn drop(&mut self) {
+                let keychains = [self.keychain.clone()];
+                if let Ok((_, item)) =
+                    find_generic_password(Some(&keychains), &self.service, &self.account)
+                {
+                    item.delete();
+                }
+            }
+        }
+
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let service = format!(
+            "ai.almend.app.keyring3-{}-{}.test",
+            std::process::id(),
+            since.as_nanos()
+        );
+        let id = SecretId::provider("keyring3-check");
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).unwrap();
+        // The guard is made before the entry, so a failed save or check still cleans up.
+        let saved = Saved {
+            keychain,
+            service: service.clone(),
+            account: id.account(),
+        };
+        saved
+            .keychain
+            .set_generic_password(&service, &saved.account, b"saved-by-keyring-3-format")
+            .unwrap();
+
+        let store = KeyringStore::new(service);
+        let found = store.get(&id).unwrap().expect("the entry saved above");
+        assert_eq!(found.expose(), "saved-by-keyring-3-format");
+        // The new store can delete an entry of the old format too.
+        assert!(store.delete(&id).unwrap());
+        assert!(store.get(&id).unwrap().is_none());
+        drop(saved);
     }
 }
