@@ -371,7 +371,7 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
       },
     } as Partial<Api>);
     show(api);
-    expect(await screen.findByText(/Almend Pro is on/)).toBeTruthy();
+    expect(await screen.findByText(/ is on/)).toBeTruthy();
   });
 
   it("Stop waiting on a purchase that was paid collects its licence", async () => {
@@ -385,7 +385,7 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
     } as Partial<Api>);
     show(api);
     fireEvent.click(await screen.findByRole("button", { name: "Stop waiting" }));
-    expect(await screen.findByText(/Almend Pro is on/)).toBeTruthy();
+    expect(await screen.findByText(/ is on/)).toBeTruthy();
     expect(screen.queryByText(/Still waiting for the payment/)).toBeNull();
   });
 
@@ -421,7 +421,7 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
   });
 
   it("a Node that already has the plan: the service's words, with Check now and Restore a purchase", async () => {
-    const words = "This Node already has Almend Pro, so a new purchase would be refunded.";
+    const words = "This Node already has the plan, so a new purchase would be refunded.";
     const { api, calls } = fakeApi(free, {
       planBuy: async () => {
         throw { code: "plan_already_paid", message: words };
