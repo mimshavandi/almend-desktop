@@ -242,8 +242,8 @@ skill-remove-label = Remove skill { $name }
 # Description of the chip for screen readers when the chat's skill no longer exists. { $name } is the skill's name.
 skill-missing-help = The skill “{ $name }” chosen for this chat was removed or didn't load. Choose another skill or No skill.
 
-# Description of the chip for screen readers. { $has } is "yes" when the skill has a description, "no" when it has none; { $description } is that description, as the skill wrote it.
-skill-help = { $has ->
+# Description of the chip for screen readers. { $hasDescription } is "yes" when the skill has a description, "no" when it has none; { $description } is that description, as the skill wrote it.
+skill-help = { $hasDescription ->
     [yes] { $description } Applies from the next answer. It never skips a tool approval.
    *[no] Applies from the next answer. It never skips a tool approval.
   }

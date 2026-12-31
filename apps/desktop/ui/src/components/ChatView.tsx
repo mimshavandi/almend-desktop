@@ -1003,7 +1003,7 @@ export function ComposerPlus({
           <span id="composer-skill-d" className="dn-visually-hidden">
             {missing
               ? t("skill-missing-help", { name: skill })
-              : t("skill-help", { has: chosen?.description ? "yes" : "no", description: chosen?.description ?? "" })}
+              : t("skill-help", { hasDescription: chosen?.description ? "yes" : "no", description: chosen?.description ?? "" })}
           </span>
         </span>
       )}
