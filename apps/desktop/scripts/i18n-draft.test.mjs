@@ -58,6 +58,12 @@ sep = A{ " · " }B
 help = See <a>the page</a> at https://example.com/help
 `;
 
+/** The file's own header, as the script writes it. */
+const HEADER = [
+  "### German (de), drafted from en.ftl with docs/localization/de.md by a model that ran on this computer.",
+  '### A draft until a person has read it. A message a person has read gets a comment that starts with "reviewed" (who and when): the draft step never replaces it.',
+].join("\n");
+
 const message = (id, source = ENGLISH) => readMessages(source).find((m) => m.id === id);
 const rich = (id) => message(id, RICH);
 const said = (english, reply, lang = "de") => validateDraft(english, reply, lang).problems?.join("; ") ?? "";
@@ -343,6 +349,13 @@ test("refuses markup, entities and addresses the English doesn't have", () => {
   assert.match(said(rich("about"), "about = Über { -brand } \uFF48\uFF54\uFF54\uFF50\uFF53\uFF1A\uFF0F\uFF0Fevil.example"), /evil\.example/);
   // An address the English has stays allowed, in any spelling.
   assert.equal(said(rich("help"), "help = Siehe <a>die Seite</a> unter \uFF48\uFF54\uFF54\uFF50\uFF53://example.com/help"), "");
+  // Domains in other scripts, and numeric addresses.
+  assert.match(said(rich("about"), "about = Über { -brand } пример.рф"), /пример\.рф/);
+  assert.match(said(rich("about"), "about = Über { -brand } 192.168.0.1:8080/x"), /192\.168\.0\.1:8080\/x/);
+  assert.match(said(rich("about"), "about = Über { -brand } user＠evil．com"), /evil\.com/);
+  // Japanese and Persian sentences are not addresses.
+  assert.equal(said(rich("about"), "about = { -brand }について。次へ進みます。ファイルを開く", "ja"), "");
+  assert.equal(said(rich("about"), "about = درباره { -brand }. سپس ادامه دهید.", "fa"), "");
   // Ordinary abbreviations are not addresses.
   assert.equal(said(rich("about"), "about = Über { -brand } z. B. d.h. u.a."), "");
 });
@@ -415,8 +428,7 @@ test("refuses a message id that isn't in the catalogue, a language it has no nam
   await assert.rejects(draftArea(run({ endpoint: "http://127.0.0.1:1/v1", licence: "MIT\u202E" })), /--licence must be one short line/);
 });
 
-const EXISTING = `### German (de), drafted from en.ftl with docs/localization/de.md by a model that ran on this computer.
-### A draft until a person has read it.
+const EXISTING = `${HEADER}
 
 # drafted by old (MIT), as stated by the person who ran it, on 2026-12-01
 open-files = Dateien öffnen…
@@ -502,6 +514,9 @@ test("an existing file with anything but messages and the header is refused, not
   await assert.rejects(go(`${EXISTING}\n# a note of its own\n\nx = y\n`), /# comment of its own/);
   await assert.rejects(go(`${EXISTING}\ncopied = twice\n`), /the id copied twice/);
   await assert.rejects(go(`### My own note.\n\nopen-files = x\n`), /### note of its own/);
+  // A note added to the script's own header would be lost by the rewrite.
+  await assert.rejects(go(`${HEADER}\n### NOTE: do not ship this before legal review\n\nopen-files = x\n`), /### note of its own/);
+  await assert.rejects(go(`${HEADER}\n\n# c\nopen-files = x\n\n${HEADER}\n`), /### note of its own/);
 });
 
 test("a kept message is checked as it is written and written from what was parsed", async () => {
@@ -690,10 +705,10 @@ test("the command shows a model's control characters written out", async () => {
 
 test("the command doesn't replace a file a person changed while the model was drafting", async () => {
   const p = project();
-  writeFileSync(p.target, "### German (de), drafted from en.ftl with docs/localization/de.md by a model that ran on this computer.\n");
+  writeFileSync(p.target, `${HEADER}\n`);
   // The model server marks a message reviewed in the file while it is answering.
   const s = await server([], (_req, res) => {
-    writeFileSync(p.target, "### German (de), drafted from en.ftl with docs/localization/de.md by a model that ran on this computer.\n\n# reviewed: Anna\nopen-files = Dateien öffnen…\n");
+    writeFileSync(p.target, `${HEADER}\n\n# reviewed: Anna\nopen-files = Dateien öffnen…\n`);
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ choices: [{ message: { content: "open-files = Dateien öffnen…" } }] }));
   });

@@ -23,7 +23,7 @@
 //     `messages/check.ts` and a person has read the wording that matters (consent, approvals,
 //     deletes); this script never changes that list.
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +84,12 @@ export function loopbackEndpoint(endpoint) {
   }
   return url.toString().replace(/\/+$/, "");
 }
+
+/** The two lines of a file's own header (as the text of its `###` comment). */
+const headerLines = (lang) => [
+  `${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl with docs/localization/${lang}.md by a model that ran on this computer.`,
+  'A draft until a person has read it. A message a person has read gets a comment that starts with "reviewed" (who and when): the draft step never replaces it.',
+];
 
 /** A model name or licence for the file's comments: one short line of plain text. */
 export function plainLine(label, value) {
@@ -243,13 +249,15 @@ export function cleanReply(reply) {
 const TAG = /<\/?[A-Za-z][^<>]*>/g;
 const ADDRESS = /(?:\b(?:https?|ftp|file|data|javascript|vbscript|mailto|tel|sms|blob):|\/\/|\bwww\.)[^\s)»”"']*/gi;
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
-const BARE_DOMAIN = /\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/[^\s)»”"']*)?/gi;
+const BARE_DOMAIN = /(?<![\p{L}\p{N}-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}-])(?:\/[^\s)»”"']*)?/giu;
+const IPV4 = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s)»”"']*)?/g;
 const MARKDOWN_LINK = /\[[^\]\n]*\]\([^)\n]*\)/g;
 
 /** Every web address, domain, e-mail address and Markdown link in a text, with the fullwidth forms written plainly. */
 function addressesIn(text) {
-  const plain = text.normalize("NFKC").replace(/[\u3002\uFF61]/g, ".");
-  const all = [ADDRESS, EMAIL, BARE_DOMAIN, MARKDOWN_LINK].flatMap((re) => [...plain.matchAll(re)].map((m) => m[0].toLowerCase()));
+  // An ideographic full stop between ASCII letters is a dot to a browser; in Japanese text it ends a sentence.
+  const plain = text.normalize("NFKC").replace(/(?<=[A-Za-z0-9-])[\u3002\uFF61](?=[A-Za-z0-9-])/g, ".");
+  const all = [ADDRESS, EMAIL, BARE_DOMAIN, IPV4, MARKDOWN_LINK].flatMap((re) => [...plain.matchAll(re)].map((m) => m[0].toLowerCase()));
   // A domain inside a longer address is the same address, said once.
   return new Set(all.filter((a) => !all.some((b) => b !== a && b.includes(a))));
 }
@@ -456,7 +464,8 @@ const reviewed = (comment) => /^\s*reviewed\b/i.test(comment ?? "");
  */
 function readExisting(source, lang) {
   const found = new Map();
-  const header = `${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl`;
+  const header = headerLines(lang).join("\n");
+  let seen = false;
   const refuse = (what) => {
     throw new Error(`the existing file has ${what}, which a rewrite would drop: this step keeps messages and its own header only. Take it out of the file, or edit the file by hand; nothing is overwritten`);
   };
@@ -466,7 +475,9 @@ function readExisting(source, lang) {
     if (entry.type === "GroupComment") refuse("a ## group comment");
     if (entry.type === "Comment") refuse("a # comment of its own");
     if (entry.type === "ResourceComment") {
-      if (!entry.content.startsWith(header)) refuse("a ### note of its own");
+      // Only the script's own header, once, exactly: a note a person added to it would be lost.
+      if (entry.content !== header || seen) refuse("a ### note of its own");
+      seen = true;
       continue;
     }
     if (entry.type !== "Message") continue;
@@ -549,10 +560,7 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
   const orphans = [...old.keys()].filter((id) => !ids.has(id)).map((id) => ({ id, reviewed: old.get(id).reviewed }));
 
   const clean = failed.length === 0 && stale.length === 0 && !orphans.some((o) => o.reviewed);
-  const top = [
-    `### ${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl with docs/localization/${lang}.md by a model that ran on this computer.`,
-    "### A draft until a person has read it. A message a person has read gets a comment that starts with \"reviewed\" (who and when): the draft step never replaces it.",
-  ];
+  const top = headerLines(lang).map((line) => `### ${line}`);
   return {
     text: clean ? `${top.join("\n")}\n\n${parts.join("\n\n")}\n` : null,
     drafted: drafted.size,
@@ -605,7 +613,7 @@ export function writeWhole(path, text, { expected } = {}) {
   // Fails with EEXIST, and touches nothing, when something else already has this name.
   const fd = openSync(temporary, "wx");
   try {
-    writeSync(fd, text, null, "utf8");
+    writeFileSync(fd, text, "utf8");
     closeSync(fd);
   } catch (e) {
     try {
