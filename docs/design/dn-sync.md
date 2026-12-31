@@ -222,7 +222,7 @@ Change {
 - Any device can pass on another device's envelope without being able to forge it.
 
 ### 7.3 Crypto and dependencies
-- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the lead's approval and a `docs/dependencies.md` row, in the first PR that uses it.
+- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the maintainers' approval and a `docs/dependencies.md` row, in the first PR that uses it.
 - **Key wrapping to one device** (§8.3) uses **HPKE** (RFC 9180, base mode: X25519, HKDF-SHA256, AES-256-GCM), the suite ADR-0016 already names. `aws-lc-rs` has no HPKE API, and sync won't hand-roll one. The candidate is the `hpke` crate, to be approved with the Relay client, which needs it anyway.
 - No other crypto. No new crypto designs: everything above is a standard building block.
 

@@ -1,6 +1,6 @@
 # ADR-0012: Artifacts on Windows render in a separate, capability-less webview
 
-**Status:** Accepted (2026-11-25) · **Date:** 2026-11-25 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md), [ADR-0002](0002-desktop-shell.md) · **Issue:** #75 (threat model R8)
+**Status:** Accepted (2026-11-25) · **Date:** 2026-11-25 · **Extends:** [ADR-0004](0004-artifacts-runtime.md), [ADR-0002](0002-desktop-shell.md) · **Issue:** #75 (threat model R8)
 
 ## Context
 On macOS and Linux an artifact renders in a sandboxed iframe inside the main webview, on its own origin, with an opaque origin and a strict CSP. Tauri's IPC scripts, which hold the invoke key, run in the main frame only, so the iframe can't call the app.
@@ -21,7 +21,7 @@ The #86 spike tested a child webview of the main window, labelled `artifact`. Th
 - (d) the main webview's IPC is unaffected;
 - (e) no access to the main webview's DOM or storage.
 
-The owner accepted Tauri's `unstable` feature (multiwebview) for this.
+Tauri's `unstable` feature (multiwebview) was accepted for this.
 
 ## Decision
 1. **On Windows**, the artifact frame lives in a **child webview of the main window**, labelled `artifact` (`apps/desktop/src/artifact_child.rs`).

@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted by the owner 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-almend-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-almend-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -10,7 +10,7 @@ Chat skills move to the open Agent Skills format (ADR-0020 §7): a `SKILL.md` an
 - slide decks with PPTX export (Python with python-pptx, Node for HTML-to-slide layout, LibreOffice to render previews);
 - spreadsheet and PDF skills (Python; LibreOffice for recalculation and conversion).
 
-The owner decided (2026-11-28) that the built-in skills reuse these open Python and Node skills, run in the sandbox this ADR describes, rather than being rewritten now. Rust tools for them come later, with a bigger team; that is the point to revisit this decision ([#405](https://github.com/mimshavandi/almend-desktop/issues/405)).
+Decided (2026-11-28): that the built-in skills reuse these open Python and Node skills, run in the sandbox this ADR describes, rather than being rewritten now. Rust tools for them come later, with a bigger team; that is the point to revisit this decision ([#405](https://github.com/mimshavandi/almend-desktop/issues/405)).
 
 Today nothing in Almend runs code from a skill. The only programs the app starts are local MCP tool servers, which the person adds and approves at launch (ADR-0006), and which run with the person's own rights. That's acceptable for a server the person chose to install. It isn't for a script that a model decides to run with arguments a prompt injection may have shaped, on files that may come from anyone.
 
@@ -198,7 +198,7 @@ A **self-test** runs at start and is shown in Settings › Skills. It's an extra
 
 ## The owner's answers (2026-11-28)
 
-The owner accepted the recommended answers:
+The recommended answers were accepted:
 
 - **Q1** Yes: managed runtimes and prebuilt package bundles, pinned in the signed app and downloaded on first use (§4). An installed Python or Node isn't required or used.
 - **Q2** Yes: LibreOffice is detected only, with a minimum version, an isolated profile and not in Flatpak. When it's missing, the steps that need it are unavailable and say so.
@@ -212,7 +212,7 @@ The owner accepted the recommended answers:
 
 ## Amendment A (accepted, owner, 2026-11-29): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
 
-**Status:** Accepted (owner, 2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
+**Status:** Accepted (2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
 
 ### Why
 A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
@@ -279,14 +279,14 @@ Approvals, risk levels and the tool history (ADR-0006), data origin and removal 
 - A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections, and the "run without sandbox" switch from Q-A1), before any of that UI is built.
 
 ### The owner's answers (2026-11-29)
-The owner accepted the recommended answers:
+The recommended answers were accepted:
 - **Q-A1** Yes, only for servers the person adds themselves: a per-server **"run without sandbox"** switch, off by default and clearly labelled "runs with your full access". It's never offered for catalogue servers.
 - **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
 - **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
 
 ## Amendment B (accepted, owner, 2026-11-29: Option 1): Linux network isolation on Ubuntu's restricted user namespaces (#515)
 
-**Status:** Accepted (owner, 2026-11-29): **Option 1, with the person's consent** (owner: "yes option 1 with user consent"). The .deb ships an AppArmor profile allowing `userns,` for `dn-sandbox-launch` only, inactive. It's installed only after the person agrees in the app, and removed with the package. Option 2 below is kept for the record. The spike items at the end come first when it's built, and the Linux path counts as untested until CI covers it (that needs the owner's word on the workflow step).
+**Status:** Accepted (2026-11-29): **Option 1, with the person's consent** (decided: "yes option 1 with user consent"). The .deb ships an AppArmor profile allowing `userns,` for `dn-sandbox-launch` only, inactive. It's installed only after the person agrees in the app, and removed with the package. Option 2 below is kept for the record. The spike items at the end come first when it's built, and the Linux path counts as untested until CI covers it (that needs approval of the workflow step).
 
 ### Why
 Amendment A3 gives a tool server its network on Linux through a network namespace: it gets only a loopback, and the app's egress proxy is reached through a bridge inside it. Making that namespace needs an unprivileged **user namespace**.
@@ -301,8 +301,8 @@ The skill-script sandbox (§2) isn't affected: it uses Landlock and seccomp, cre
   - **Consent:** the first time a local tool server that needs the network needs the sandbox on a system that restricts user namespaces, the app explains in plain words what the rule allows and the residual risk below, links the docs, and offers "Allow" (the dialog says the password is needed once) or "Not now".
   - **Allow** runs one fixed, root-owned helper shipped in the .deb, through `pkexec` and its own polkit action. The helper takes no input from the app. It checks for AppArmor 4 (`abi/4.0`), copies the profile to `/etc/apparmor.d/` and loads it (`apparmor_parser -r`). Settings offers removing it again, through a second fixed helper.
   - **Not now** keeps network-using local servers unavailable, with the reason.
-  - The helpers, the polkit policy, the dialog and the Settings row come in their own PR. The dialog and the row need a Design System design reviewed by the owner first, and the privilege boundary gets its own security review.
-  - **What the consent covers (lead and owner, 2026-11-30):** exactly this profile's one right, user namespaces for `/usr/bin/dn-sandbox-launch`.
+  - The helpers, the polkit policy, the dialog and the Settings row come in their own PR. The dialog and the row need a Design System design reviewed first, and the privilege boundary gets its own security review.
+  - **What the consent covers (decided 2026-11-30):** exactly this profile's one right, user namespaces for `/usr/bin/dn-sandbox-launch`.
     - A later version may refresh the profile on upgrade only while its rules stay the same.
     - If a version would grant anything more, the package doesn't refresh it: the app shows "Needs your review" and asks again, listing only what's new.
     - A test (`crates/dn-sandbox/tests/apparmor_profile.rs`) pins the profile's rules, and checks that `postinst` never installs it, only refreshes an agreed one. So a wider profile can't ship unnoticed.

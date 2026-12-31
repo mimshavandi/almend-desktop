@@ -1,8 +1,8 @@
 # ADR-0031: Audio artifacts: audiobooks and podcasts as editable sources, rendered per segment on the Node
 
-**Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0011](0011-model-sources.md), [ADR-0024](0024-artifacts-target-architecture.md) (Amendment A, typed documents), [ADR-0026](0026-voice.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0032](0032-inference-queue.md)
+**Status:** Proposed · **Date:** 2026-12-17 · **Extends:** [ADR-0011](0011-model-sources.md), [ADR-0024](0024-artifacts-target-architecture.md) (Amendment A, typed documents), [ADR-0026](0026-voice.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0032](0032-inference-queue.md)
 
-This is a design. No product code changes with it. O2 and O3 were decided by the owner on 2026-12-17; O1, O4 and O5 are held, and their leanings stay leanings. The status stays Proposed while they are open. Screens go to the Design System before any code. No engine is added by this ADR; each is a catalogue entry and, where it needs a new runtime, a dependency approved on its own.
+This is a design. No product code changes with it. O2 and O3 were decided on 2026-12-17; O1, O4 and O5 are held, and their leanings stay leanings. The status stays Proposed while they are open. Screens go to the Design System before any code. No engine is added by this ADR; each is a catalogue entry and, where it needs a new runtime, a dependency approved on its own.
 
 ## Context
 
@@ -90,8 +90,8 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 
 - **Your own voice:** the person records a short phrase Almend shows, chosen at random, live in the app, and the recording must match the phrase (checked with Whisper, ADR-0026 §2.1). A file upload alone is not enough for "my own voice". Checking that the phrase and the reference sample are the same speaker would need a speaker-verification model, which no ADR names yet; it is not part of the first release.
 - **Voices requested by OML apps** (`POST /oml/v0/voices`): the recording happens on the phone, so the live-phrase rule can't apply there. Until OML Q3 is settled, Almend answers `consent_required` unless the person approves each such voice on the host, seeing its name, the app, and the consent statement.
-- **Only the person's own voice in the first release** (O2, decided by the owner, 2026-12-17). Cloning someone else's voice, even with stated consent, is not offered. For voices requested by OML apps, the person's approval on the host includes confirming that it is their own voice.
-- **Watermark:** every clip made with a cloned voice carries an inaudible watermark where a watermarker runs in Almend (Perth for Chatterbox, once ported), and the artifact records which voice made which segment. Engines without a watermarker are not refused (O3, decided by the owner, 2026-12-17); the voice library says which voices are watermarked.
+- **Only the person's own voice in the first release** (O2, decided 2026-12-17). Cloning someone else's voice, even with stated consent, is not offered. For voices requested by OML apps, the person's approval on the host includes confirming that it is their own voice.
+- **Watermark:** every clip made with a cloned voice carries an inaudible watermark where a watermarker runs in Almend (Perth for Chatterbox, once ported), and the artifact records which voice made which segment. Engines without a watermarker are not refused (O3, decided 2026-12-17); the voice library says which voices are watermarked.
 - **Where voices live:** cloned voices and their reference audio are stored encrypted with the person's data, are never shared with OML apps other than the one that made them (OML §4.7), and are deleted with one action. Reference audio is not kept once the voice is made, unless the engine needs it to speak.
 - **Never** a voice from a public figure's recordings by name, and no "find this voice" search.
 
@@ -130,14 +130,14 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 ## Decisions for the owner
 
 - **O1. Held.** Audiobook and podcast first, music later (§1). Confirm.
-- **O2. Decided by the owner, 2026-12-17:** only the person's own voice in the first release (§5).
-- **O3. Decided by the owner, 2026-12-17:** watermark where the engine supports it; engines that can't are not refused (§5).
+- **O2. Decided 2026-12-17:** only the person's own voice in the first release (§5).
+- **O3. Decided 2026-12-17:** watermark where the engine supports it; engines that can't are not refused (§5).
 - **O4. Held.** Which of Chatterbox and Qwen3-TTS to build first. Leaning: decide after measuring both on the 8 and 16 GB reference machines.
 - **O5. Held.** Whether cloned voices sync between the person's devices (§2). Leaning: no; each device that needs a voice makes it there, or renders on the Node.
 
 ## Action items (to be filed as issues after the owner's review)
 
-1. Owner decisions O1, O4 and O5 (held; O2 and O3 decided).
+1. Decisions O1, O4 and O5 (held; O2 and O3 decided).
 2. Design System review of the screens in §6.
 3. The Audio typed document: source model, segment keys, sync of the source only.
 4. Spike: run Chatterbox and Qwen3-TTS through ggml or ONNX on the reference machines; measure speed, memory and quality.

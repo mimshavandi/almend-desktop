@@ -1,14 +1,14 @@
 # ADR-0030: Almend as an Open Model Link host: other apps use the person's own models, with consent per app
 
-**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
+**Status:** Accepted (2026-12-18) · **Date:** 2026-12-17 · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
 
-This is a design. No product code changes with it. The owner decided O1 on 2026-12-17 and O2 to O4 on 2026-12-18, each as recommended, and accepted the ADR on 2026-12-18. The screens in §7 go to the Design System for review before any code.
+This is a design. No product code changes with it. Decided: O1 on 2026-12-17 and O2 to O4 on 2026-12-18, each as recommended, and accepted the ADR on 2026-12-18. The screens in §7 go to the Design System for review before any code.
 
 ## Context
 
 People who run models on their own computer want to use them from other apps: a phone app that reads stories aloud, a writing tool on a laptop. Today each runtime offers its own way in, usually an OpenAI-compatible HTTP port on localhost, with no pairing, no per-app consent and nothing that works from a phone away from the desk.
 
-The owner decided (2026-12-17) to define an open, vendor-neutral protocol for this, **Open Model Link** (OML), published at [github.com/mimshavandi/open-model-link](https://github.com/mimshavandi/open-model-link) under Apache-2.0, and to make Almend its first host. The first app will be the owner's own on-device voice app (audiobooks, podcasts, stories, songs), but the protocol is general.
+Decided (2026-12-17): define an open, vendor-neutral protocol for this, **Open Model Link** (OML), published at [github.com/mimshavandi/open-model-link](https://github.com/mimshavandi/open-model-link) under Apache-2.0, and to make Almend its first host. The first app will be the maintainers' own on-device voice app (audiobooks, podcasts, stories, songs), but the protocol is general.
 
 The specification is the contract; this ADR decides how Almend implements the host side, and what stays Almend's own business. It does not repeat the specification; section references below (OML §n) point to its `spec/` files.
 
@@ -68,19 +68,19 @@ The existing Relay (ADR-0016) is store-and-forward by design, and too slow for s
 - **A new service, the streaming relay,** runs `iroh-relay` (reused, not written) next to the Relay. It forwards encrypted QUIC packets and stores nothing. ADR-0016 is unchanged: the Relay stays store-and-forward and never carries OML.
 - **What it can see** (OML §2.4): endpoint ids, both sides' network addresses, timing and volume. Settings and the pairing screen say so in those words. When it is on, it sees this **at home too**: iroh keeps a connection to its relay and may send a connection's first packets through it (OML §2.1).
 - **Same rules as the Relay** (ADR-0016 §3, §6): network addresses are held in memory only, for rate limits, as a daily-salted hash; they are never logged or stored.
-- **Departure from ADR-0014 §4a, for the OML endpoint only.** With a relay set, hole punching means the OML endpoint accepts QUIC from internet addresses: a fourth route besides direct, Relay and a path the person opens. What it exposes: anyone can complete a QUIC handshake with the endpoint; only granted or pairing endpoint ids get an answer, and every other connection is closed at once (OML §2.6). The device group's transport is unchanged. **O4, decided by the owner, 2026-12-18: approved** as an amendment to ADR-0014 §4a, for the OML endpoint only. The endpoint accepts internet connections only while a relay is set, and `dn-oml` gets a security review before release (action item 8).
+- **Departure from ADR-0014 §4a, for the OML endpoint only.** With a relay set, hole punching means the OML endpoint accepts QUIC from internet addresses: a fourth route besides direct, Relay and a path the person opens. What it exposes: anyone can complete a QUIC handshake with the endpoint; only granted or pairing endpoint ids get an answer, and every other connection is closed at once (OML §2.6). The device group's transport is unchanged. **O4, decided 2026-12-18: approved** as an amendment to ADR-0014 §4a, for the OML endpoint only. The endpoint accepts internet connections only while a relay is set, and `dn-oml` gets a security review before release (action item 8).
 - **The person can run their own** (`iroh-relay` is a small server), and can choose it in Settings, as with the Relay (ADR-0016 §7).
 - **Without a relay,** a paired app away from home can't reach the host. It learns at home that no relay is set (`GET /oml/v0/host` has none); away from home it sees only a connection failure. Nothing quietly changes route.
 - The relay used is in the pairing offer (`r`) and in `GET /oml/v0/host`. Whether OML should standardise relay discovery is open in the specification (OML Q1); Almend follows whatever it decides.
 
-**O2, decided by the owner, 2026-12-18:**
+**O2, decided 2026-12-18:**
 - **Away-from-home access through the Almend-run streaming relay is paid.** Access is limited **on the hosted relay server only** (for example `iroh-relay`'s access control by endpoint id, fed by the licence service), with no licence check in the public code: the Relay stays ungated in code (ADR-0016 §7, ADR-0025 §9).
 - **Same-network use and a person's own relay stay free.**
 - **Almend's own phone app uses the streaming relay too**, for all its traffic to the host: chat, embeddings, audio and images. Until now it reached the host away from home only through the Relay, with audio as clips (ADR-0026 §4.6). The phone-side change is designed with the phone work (action item 11).
 - The relay carries whatever an OML request carries; nothing in it is specific to audio.
 - Prices and plans are not part of this ADR and never go into the OML specification.
 
-**O3, decided by the owner, 2026-12-18: no iroh public relays in the first release.** Settings offers the Almend-run streaming relay and the person's own relay only; iroh's public relays (run by iroh's developers) are not a choice. One operator less to explain.
+**O3, decided 2026-12-18: no iroh public relays in the first release.** Settings offers the Almend-run streaming relay and the person's own relay only; iroh's public relays (run by iroh's developers) are not a choice. One operator less to explain.
 
 ### 6. Pairing and grants in Almend
 
@@ -141,21 +141,21 @@ OML §6 is the threat model for the protocol. For Almend, in addition:
 
 ## Dependencies this needs (each approved before use)
 
-- **`iroh` 1.7, approved by the owner on 2026-12-18:** `default-features = false, features = ["tls-aws-lc-rs"]`. This leaves out `portmapper`, puts no `ring` in the tree, and runs TLS on the workspace's `aws-lc-rs`. It uses the `Minimal` preset (never `N0`, which adds public relays and outside lookup) and `bind_addr` on local addresses only. It needs Rust 1.91, approved with it; the binary grows by about 10 MB. It is added when `dn-oml`'s endpoint work starts, with a test that fails if `ring` or the n0 presets come back.
+- **`iroh` 1.7, approved 2026-12-18:** `default-features = false, features = ["tls-aws-lc-rs"]`. This leaves out `portmapper`, puts no `ring` in the tree, and runs TLS on the workspace's `aws-lc-rs`. It uses the `Minimal` preset (never `N0`, which adds public relays and outside lookup) and `bind_addr` on local addresses only. It needs Rust 1.91, approved with it; the binary grows by about 10 MB. It is added when `dn-oml`'s endpoint work starts, with a test that fails if `ring` or the n0 presets come back.
 - **`iroh-mdns-address-lookup` 0.6 (MIT OR Apache-2.0), approved with it,** for local discovery.
 - **`iroh-relay` (MIT OR Apache-2.0), server side, for the streaming relay: not yet approved.** It is put to the owner when the relay deployment comes up (action item 7).
 - A QR encoder, if the one ADR-0014 brings in isn't there yet.
 
 ## Decisions for the owner
 
-- **O1. Decided by the owner, 2026-12-17:** same-network OML pairing is free for every user; an exception to ADR-0014 §9a and ADR-0026 §9 for same-network app pairing only (§3).
-- **O2. Decided by the owner, 2026-12-18:** the Almend-run streaming relay is paid away from home, limited on the hosted server only; same-network use and a person's own relay stay free; Almend's phone app uses it too (§5).
-- **O3. Decided by the owner, 2026-12-18:** no iroh public relays in the first release (§5).
-- **O4. Decided by the owner, 2026-12-18:** approved; internet connections only while a relay is set, for OML only, with a security review before release (§5).
+- **O1. Decided 2026-12-17:** same-network OML pairing is free for every user; an exception to ADR-0014 §9a and ADR-0026 §9 for same-network app pairing only (§3).
+- **O2. Decided 2026-12-18:** the Almend-run streaming relay is paid away from home, limited on the hosted server only; same-network use and a person's own relay stay free; Almend's phone app uses it too (§5).
+- **O3. Decided 2026-12-18:** no iroh public relays in the first release (§5).
+- **O4. Decided 2026-12-18:** approved; internet connections only while a relay is set, for OML only, with a security review before release (§5).
 
 ## Action items (to be filed as issues after the owner's review)
 
-1. Owner decisions O1 to O4: all decided (O1 on 2026-12-17, O2 to O4 on 2026-12-18).
+1. Decisions O1 to O4: all decided (O1 on 2026-12-17, O2 to O4 on 2026-12-18).
 2. Design System review of Settings › Paired apps and the pairing screens (§7).
 3. `dn-oml`: host endpoint on iroh with portmapping, outside lookup and public relays off; pairing; grants; boundary checks with the dependency test.
 4. Manifest matching and fit in `dn-models`.
