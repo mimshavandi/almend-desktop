@@ -204,6 +204,7 @@ interface Commands {
   performance_unload: { args: { id: string }; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
+  open_trusted_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
   sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
   sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
@@ -663,8 +664,13 @@ export const api = {
    * backend reads the model from the database. No chat content is sent.
    */
   reportProblem: (kind: ReportKind, messageId: Id | null = null) => call("report_problem", { kind, messageId }),
-  /** Asks to open a link from an answer; the backend confirms with the full URL first. */
+  /** Asks to open a link from an answer or other outside content; the backend confirms with the site first. */
   openLink: (url: string) => call("open_link", { url }),
+  /**
+   * Opens an address from one of the app's own buttons: at once when the backend trusts its host
+   * (almend.ai, the payment provider's customer portal), otherwise after the same confirmation.
+   */
+  openTrustedLink: (url: string) => call("open_trusted_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
   createConversation: (projectId: Id | null = null, model: string | null = null, incognito = false) =>

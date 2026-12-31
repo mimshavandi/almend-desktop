@@ -644,6 +644,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::performance_unload,
             commands::report_problem,
             commands::open_link,
+            commands::open_trusted_link,
             commands::list_mcp_servers,
             sandbox_permission::commands::sandbox_permission_status,
             sandbox_permission::commands::sandbox_permission_allow,

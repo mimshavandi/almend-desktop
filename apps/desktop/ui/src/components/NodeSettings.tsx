@@ -190,10 +190,10 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
   const toast = useToast();
   const t = useT("devices");
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
+  // The website opens at once (a trusted address, links.rs); nothing is sent by Almend.
   const openPlan = async () => {
     try {
-      await api.openLink(PLAN_URL);
+      if (await api.openTrustedLink(PLAN_URL)) toast({ tone: "info", title: t("link-opened") });
     } catch (e) {
       toast({ tone: "error", title: t("open-page-failed", { reason: errorMessage(e) }) });
     }

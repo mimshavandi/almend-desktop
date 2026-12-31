@@ -1011,6 +1011,10 @@ export function createMockApi(): Api {
       console.info("mock: would confirm and open", url);
       return false;
     },
+    openTrustedLink: async (url) => {
+      console.info("mock: would open", url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       console.info("mock: would open the report form", kind, messageId);
       return null;

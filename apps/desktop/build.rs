@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "performance_unload",
     "report_problem",
     "open_link",
+    "open_trusted_link",
     "list_mcp_servers",
     // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
     "sandbox_permission_status",

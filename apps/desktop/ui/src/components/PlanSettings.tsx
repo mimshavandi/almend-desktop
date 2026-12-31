@@ -115,7 +115,7 @@ export function PlanSettings({ api }: { api: Api }) {
 
   const open = async (url: string) => {
     try {
-      await api.openLink(url);
+      if (await api.openTrustedLink(url)) toast({ tone: "info", title: "Opened in your browser" });
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }

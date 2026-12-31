@@ -373,6 +373,10 @@ function fakeApi() {
       links.push(url);
       return true;
     },
+    openTrustedLink: async (url) => {
+      links.push(url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       reports.push([kind, messageId ?? null]);
       return null;

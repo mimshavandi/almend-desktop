@@ -21,6 +21,7 @@
     "allow-performance-unload",
     "allow-report-problem",
     "allow-open-link",
+    "allow-open-trusted-link",
     "allow-list-mcp-servers",
     "allow-sandbox-permission-status",
     "allow-sandbox-permission-allow",
