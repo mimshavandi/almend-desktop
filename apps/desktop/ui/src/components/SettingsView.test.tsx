@@ -319,10 +319,36 @@ describe("the words of Settings › General › Delete local data", () => {
     open("general", { localDataSummary: async () => ({ ...SUMMARY, encrypted: true }) });
     const d = await dialog();
     await waitFor(() => expect(d.textContent).toContain("3 chats"));
-    expect(list(d)[3]).toBe("Keys in your system keychain, including the key that opens your data: OpenAI key, Hugging Face token");
-    expect(d.textContent).toContain(
-      "This can't be undone. Almend restarts to finish deleting. Your accounts with providers are not affected.",
+    expect(list(d)).toEqual([
+      "The database in /data/almend: 3 chats (and recently deleted ones), 5 artifacts, settings and tool history",
+      "2 projects, with their instructions and the copies of their files",
+      "Downloaded models in /data/models (4.2 GB), also the ones the dn command-line tool uses",
+      "Keys in your system keychain, including the key that opens your data: OpenAI key, Hugging Face token",
+      "App storage of this window",
+    ]);
+    // The whole closing paragraph, word for word: the restart is part of what the person agrees to.
+    expect(d.querySelector("p strong")?.parentElement?.textContent).toBe(
+      "This can't be undone. Almend restarts to finish deleting. Your accounts with providers are not affected. Skills you wrote yourself stay in your skills folder.",
     );
+  });
+
+  it("says nothing about a restart for a database that isn't encrypted, and reads the closing paragraph in full", async () => {
+    open("general", { localDataSummary: async () => SUMMARY });
+    const d = await dialog();
+    await waitFor(() => expect(d.textContent).toContain("3 chats"));
+    expect(d.querySelector("p strong")?.parentElement?.textContent).toBe(
+      "This can't be undone. Your accounts with providers are not affected. Skills you wrote yourself stay in your skills folder.",
+    );
+  });
+
+  it("counts none as a plural, and ends the database line the same way", async () => {
+    open("general", { localDataSummary: async () => ({ ...SUMMARY, conversations: 0, artifacts: 0, projects: 0 }) });
+    const d = await dialog();
+    await waitFor(() => expect(d.textContent).toContain("0 chats"));
+    expect(list(d).slice(0, 2)).toEqual([
+      "The database in /data/almend: 0 chats (and recently deleted ones), 0 artifacts, settings and tool history",
+      "0 projects, with their instructions and the copies of their files",
+    ]);
   });
 
   it("says when the keychain couldn't be read completely", async () => {
