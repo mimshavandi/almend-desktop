@@ -8,6 +8,8 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **The search model:** the row is named "Search model" (the model's name comes second). Removing it first asks, and lists what stops working (project files are not searched, sidebar search finds only exact words, add-ons that embed text stop working) and how to get it back. When it is missing, a notice at the top of Settings → Models has Download and says what it is for ([#1966](https://github.com/mimshavandi/almend-desktop/issues/1966)).
+- **Models list:** Nomic Embed Text v1.5 and v2 (8-bit) are no longer offered for download; nothing in Almend used them. A copy you already downloaded stays listed and can be removed ([#1966](https://github.com/mimshavandi/almend-desktop/issues/1966)).
 - **Provider models can be turned off:** in Settings → Models → a provider's models, each model now has its own switch, on by default. A model you turn off isn't offered in the chat's model menu, for new chats, for background jobs or by add-ons. Turning off a model that's in use asks first and says what happens; Almend never puts another model in its place. "Search the web" is now a smaller setting shown only for a model that's on. The list has a search field and Turn all on / Turn all off. Dated versions, such as `gpt-4.1-2025-04-14`, are grouped under their model (here `gpt-4.1`); newly listed dated versions start off, and models you already had stay on ([#1964](https://github.com/mimshavandi/almend-desktop/issues/1964)).
 
 ## [0.2.1] - 2026-12-30

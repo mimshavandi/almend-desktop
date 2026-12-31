@@ -577,6 +577,14 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// Catalogue models nothing in Almend uses (search uses the built-in model and no other, #1966).
+/// They aren't offered for download; someone who already downloaded one still sees it and can
+/// remove it.
+const NOT_OFFERED: &[&str] = &[
+    "nomic-embed-text-v1.5-q4_k_m",
+    "nomic-embed-text-v2-moe-q8_0",
+];
+
 /// Hub downloads in `models_dir/hf/` (verified; Almend's or the `dn` CLI's), as externals.
 /// Id: `hf/<owner>/<name>/<file stem>`.
 pub fn hub_downloads(models_dir: &Path) -> Vec<External> {
@@ -1440,11 +1448,27 @@ impl<B: InferenceBackend> LocalModels<B> {
     pub fn entries(&self) -> Vec<CatalogEntry> {
         // A found catalogue file is the catalogue's own entry, listed once (#1641); its entry
         // is the external's, which carries what its file says (no chat template, say).
+        // A model that is no longer offered stays listed for someone who already has its file,
+        // so they can still see and remove it (#1966).
+        let not_listed: Vec<&str> = {
+            let state = lock(&self.state);
+            NOT_OFFERED
+                .iter()
+                .copied()
+                .filter(|id| {
+                    matches!(
+                        state.get(*id),
+                        None | Some(DownloadState::NotDownloaded | DownloadState::Paused { .. })
+                    )
+                })
+                .collect()
+        };
         let ext = lock(&self.externals);
         let mut v: Vec<CatalogEntry> = self
             .catalog
             .models
             .iter()
+            .filter(|e| !not_listed.contains(&e.id.as_str()))
             .map(|e| {
                 ext.iter()
                     .find(|x| x.entry.id == e.id)
@@ -1543,6 +1567,9 @@ impl<B: InferenceBackend> LocalModels<B> {
             .get(id)
             .cloned()
             .ok_or_else(|| format!("Unknown model `{id}`."))?;
+        if NOT_OFFERED.contains(&id) {
+            return Err(format!("{} is no longer offered for download.", e.name));
+        }
         // Removed with Undo still possible (#176): the end of the window would delete a fresh
         // download, so it waits for Undo or the window to end.
         if lock(&self.removing).contains_key(id) {
@@ -3761,6 +3788,47 @@ mod tests {
         );
     }
 
+    /// A model nothing uses isn't offered any more (#1966), but someone who already downloaded
+    /// it still sees it, can use it as before, and can remove it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_that_is_no_longer_offered_stays_for_someone_who_has_it() {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-not-offered-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let catalog = Catalog::builtin();
+        let (had, never) = (NOT_OFFERED[0], NOT_OFFERED[1]);
+        assert!(
+            NOT_OFFERED.iter().all(|id| catalog.get(id).is_some()),
+            "listed ids exist"
+        );
+        let e = catalog.get(had).unwrap();
+        let f = std::fs::File::create(dir.0.join(&e.file)).unwrap();
+        f.set_len(e.size).unwrap();
+        std::fs::write(dir.0.join(format!("{}.sha256", e.file)), &e.sha256).unwrap();
+        let mut lm = LocalModels::new(dir.0.clone(), catalog, Machine::cpu_only(16 << 30));
+        lm.set_owns_dir(true);
+        let lm = Arc::new(lm);
+        let ids = |lm: &LocalModels| lm.rows().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert!(
+            ids(&lm).iter().any(|i| i == had),
+            "downloaded: still listed"
+        );
+        assert!(lm.is_ready(had));
+        assert!(
+            !ids(&lm).iter().any(|i| i == never),
+            "not downloaded: not offered"
+        );
+        assert!(
+            lm.download(never)
+                .unwrap_err()
+                .contains("no longer offered")
+        );
+        // It can be removed, which deletes the file and drops the row.
+        let token = lm.begin_remove(had).unwrap();
+        lm.finish_remove(had, token).await.unwrap().unwrap();
+        assert!(!dir.0.join(&lm.catalog.get(had).unwrap().file).exists());
+        assert!(!ids(&lm).iter().any(|i| i == had));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn cancel_download_deletes_the_partial_file() {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-cancel-{}", dn_core::Id::new())));
@@ -4959,7 +5027,7 @@ mod tests {
         assert_eq!(label("qwen3-8b-q4_k_m").as_deref(), Some("Chat · Tools"));
         assert_eq!(label("phi-4-mini-instruct-q4_k_m").as_deref(), Some("Chat"));
         assert_eq!(
-            label("nomic-embed-text-v1.5-q4_k_m").as_deref(),
+            label("nomic-embed-text-v2-moe-q5_k_m").as_deref(),
             Some("Embedding")
         );
     }

@@ -15,6 +15,7 @@ import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
 import { ModelCheck } from "./ModelCheck";
 import { onHubDownloadFinished, pauseHubDownload, startHubDownload, useHubDownloads } from "../hubDownloads";
@@ -190,6 +191,20 @@ export function LocalModelsCard({
       }),
     [],
   );
+  // The search model is missing: say so at the top, with Download (#1966).
+  const missingSearch = rows.find(
+    (r) => r.built_in === true && (r.state.state === "not_downloaded" || r.state.state === "failed") && r.removing !== true,
+  );
+  // One click starts one download: the button waits until the app answers.
+  const [startingSearch, setStartingSearch] = useState(false);
+  const downloadSearch = () => {
+    if (missingSearch === undefined || startingSearch) return;
+    setStartingSearch(true);
+    api
+      .downloadModel(missingSearch.id)
+      .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }))
+      .finally(() => setStartingSearch(false));
+  };
   const runHub = (d: Parameters<typeof startHubDownload>[1], from = 0) => startHubDownload(api, d, from);
   const closeDialog = () => {
     setAdding(false);
@@ -334,6 +349,32 @@ export function LocalModelsCard({
         </InlineMessage>
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
+      {missingSearch !== undefined && (
+        <div data-testid="search-model-missing">
+          <InlineMessage
+            tone="warning"
+            action={
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Download {...ICON} aria-hidden="true" />}
+                loading={startingSearch}
+                disabled={startingSearch}
+                onClick={() => downloadSearch()}
+              >
+                {missingSearch.state.state === "failed" ? "Try again" : "Download"}
+              </Button>
+            }
+          >
+            {missingSearch.state.state === "failed"
+              ? `The search model couldn't be downloaded: ${missingSearch.state.message} `
+              : `The search model isn't on this computer (${formatBytes(missingSearch.size)}). `}
+            It lets Almend search project files and chats by meaning, not only by the exact words. Until it is back, project files
+            aren't searched. Files that are already indexed keep their search data; after the download only files added meanwhile
+            are processed, and nothing is rebuilt.
+          </InlineMessage>
+        </div>
+      )}
       {bestFitFirst(rows)
         .filter((r) => !(r.origin === "hf_cache" && !r.on_list))
         .map((r) => (
@@ -357,7 +398,7 @@ export function LocalModelsCard({
 }
 
 /** The name a row is shown under: a file found in the cache is its repository's name. */
-const shownName = (r: LocalModelRow) => (r.origin === "hf_cache" && !r.on_list ? cachedName(r.repo) || r.name : r.name);
+const shownName = (r: LocalModelRow) => (r.built_in === true ? "Search model" : r.origin === "hf_cache" && !r.on_list ? cachedName(r.repo) || r.name : r.name);
 
 /** The copies of a model on this computer, to compare with each other: the files that are ready, per model and size class. */
 export function fileCopies(rows: LocalModelRow[]): FileCopy[] {
@@ -424,6 +465,8 @@ function LocalModelRowView({
         action: { label: "Undo", onAction: undo },
       });
     });
+  // The search model is removed only after the person has read what stops working (#1966).
+  const [confirmSearch, setConfirmSearch] = useState(false);
   const removing = row.removing === true;
   const blockedId = `local-${row.id}-blocked`;
 
@@ -509,7 +552,14 @@ function LocalModelRowView({
             />
           </span>
         )}
-        {row.built_in === true && <span className="dn-help">Built in · used for project search</span>}
+        {row.built_in === true && (
+          <>
+            <span className="dn-help">Built in · used for project search</span>
+            <span className="dn-help">
+              {row.name} · {formatBytes(row.size)}
+            </span>
+          </>
+        )}
         {blocked && (
           <span className="dn-help" data-testid="blocked-note">
             Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
@@ -610,10 +660,10 @@ function LocalModelRowView({
             <IconButton
               size="sm"
               label="Remove model"
-              aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
+              aria-label={`Remove ${shownName(row)} (${formatBytes(row.size)})`}
               disabled={busy || row.remove_blocked !== null}
               {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
-              onClick={() => void remove()}
+              onClick={() => (row.built_in === true ? setConfirmSearch(true) : void remove())}
             >
               <Trash2 {...ICON} aria-hidden="true" />
             </IconButton>
@@ -683,6 +733,32 @@ function LocalModelRowView({
             {cancelButton}
           </>,
         )}
+      {confirmSearch && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => {
+            if (!o) setConfirmSearch(false);
+          }}
+          title="Remove the search model?"
+          confirmLabel="Remove search model"
+          busy={busy}
+          onConfirm={() => {
+            setConfirmSearch(false);
+            void remove();
+          }}
+        >
+          <p>Without the search model:</p>
+          <ul>
+            <li>Project files are no longer searched, so answers in a project can't use them.</li>
+            <li>Search in the sidebar finds only the words you type, not what a chat is about.</li>
+            <li>Add-ons that embed text stop working until it is back.</li>
+          </ul>
+          <p>
+            Chats keep working. Almend doesn't download it again by itself. To get it back, use Download on the Search
+            model at the top of this list ({formatBytes(row.size)}). You can also undo for a few seconds after removing it.
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
