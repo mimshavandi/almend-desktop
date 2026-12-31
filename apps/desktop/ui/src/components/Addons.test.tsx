@@ -11,9 +11,11 @@ import { scheduleText, runText, tokensText } from "./addonText";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
-const t = textOf("devices", "en");
+const td = textOf("devices", "en");
 
 afterEach(cleanup);
+
+const t = textOf("addons", "en");
 
 function api(over: Partial<Api> = {}): Api {
   return { ...mockAddons(), listProjects: async () => [], ...over } as unknown as Api;
@@ -348,7 +350,7 @@ describe("Settings › Add-ons", () => {
 
   it("the question names only the cloud providers there are", () => {
     const body = (chat: string | null, background: string | null) =>
-      cloudQuestionBody("Daily brief", { token: "t", chat_provider: chat, background_provider: background });
+      cloudQuestionBody(t, "Daily brief", { token: "t", chat_provider: chat, background_provider: background });
     expect(body(null, "Google Gemini")).toBe(
       "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Background model’s provider (Google Gemini). Each provider’s terms apply.",
     );
@@ -480,8 +482,8 @@ describe("Settings › Add-ons", () => {
   });
 
   it("says plainly when a job used no tokens all week", () => {
-    expect(tokensText([{ day: 5, runs: 0, tokens: 0 }])).toBe("No tokens used in the last 7 days");
-    expect(tokensText([])).toBeNull();
+    expect(tokensText(t, [{ day: 5, runs: 0, tokens: 0 }])).toBe("No tokens used in the last 7 days");
+    expect(tokensText(t, [])).toBeNull();
   });
 
   it("a list that can't be read says so with Retry, and shows no stale list", async () => {
@@ -702,18 +704,18 @@ describe("Settings › Add-ons › On ‹Node›", () => {
   it("names who allowed it, and says when that device was removed", () => {
     const base = { device: "Work laptop", removed: false, at: 1_796_000_000 };
     const row = (from: typeof base | null) => ({ allowed_from: from }) as Parameters<typeof allowedFromText>[0];
-    expect(allowedFromText(row(base), t)).toMatch(/^Allowed from Work laptop on /);
-    expect(allowedFromText(row({ ...base, removed: true }), t)).toBe(
+    expect(allowedFromText(row(base), td)).toMatch(/^Allowed from Work laptop on /);
+    expect(allowedFromText(row({ ...base, removed: true }), td)).toBe(
       "Allowed from Work laptop, which was removed. This no longer counts.",
     );
-    expect(allowedFromText(row(null), t)).toBeNull();
+    expect(allowedFromText(row(null), td)).toBeNull();
   });
 });
 
 describe("words", () => {
   it("say schedules and runs plainly", () => {
-    expect(scheduleText({ kind: "every", secs: 7200 })).toBe("Every 2 hours");
-    expect(scheduleText({ kind: "daily_at", hour: 18, minute: 5 })).toBe("Every day at 18:05");
+    expect(scheduleText(t, { kind: "every", secs: 7200 })).toBe("Every 2 hours");
+    expect(scheduleText(t, { kind: "daily_at", hour: 18, minute: 5 })).toBe("Every day at 18:05");
     const base = {
       id: "x",
       job: { plugin: "a", job: "b" },
@@ -725,7 +727,7 @@ describe("words", () => {
       not_fresh: true,
       error: null,
     };
-    expect(runText({ ...base, outcome: "skipped" })).toMatch(/no longer useful/);
-    expect(runText({ ...base, outcome: "failed", error: "no answer" })).toMatch(/failed at .*: no answer/);
+    expect(runText(t, { ...base, outcome: "skipped" })).toMatch(/no longer useful/);
+    expect(runText(t, { ...base, outcome: "failed", error: "no answer" })).toMatch(/failed at .*: no answer/);
   });
 });
