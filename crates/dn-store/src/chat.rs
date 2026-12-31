@@ -502,6 +502,16 @@ pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()>
     touch(conn, id, "title = ?2, title_origins = NULL", title)
 }
 
+/// How many live (not deleted) chats name each model (model ref → chats).
+pub fn model_uses(conn: &Connection) -> Result<std::collections::BTreeMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT model, COUNT(*) FROM store_conversations WHERE model IS NOT NULL AND deleted_at IS NULL \
+         GROUP BY model",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
 pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<()> {
     touch(conn, id, "model = ?2", model)
 }
@@ -1634,6 +1644,24 @@ pub fn recover_interrupted(conn: &Connection) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn model_uses_counts_live_chats_per_model() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "a").unwrap();
+        let b = create_conversation(&c, "b").unwrap();
+        let gone = create_conversation(&c, "c").unwrap();
+        for id in [a.id, b.id, gone.id] {
+            set_conversation_model(&c, id, "byok:openai:gpt-4.1").unwrap();
+        }
+        delete_conversation(&c, gone.id).unwrap();
+        create_conversation(&c, "no model").unwrap();
+        assert_eq!(
+            model_uses(&c).unwrap(),
+            std::collections::BTreeMap::from([("byok:openai:gpt-4.1".to_string(), 2)])
+        );
+    }
+
     use super::*;
     use crate::open_in_memory;
 

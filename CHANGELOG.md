@@ -9,6 +9,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 ### Changed
 
 - **Models from your Hugging Face cache:** the bin on such a model used to do nothing. It now opens a choice: "Stop using in Almend" (the file stays in your cache; the model leaves the lists and the chat model menu, stays hidden after a restart, and comes back from "Stopped using" with "Use again"), or "Delete the file too", which asks again, names the folder and the size, and says that other programs using the cache lose the model. Tasks that used the model ask you to choose another one; nothing switches on its own ([#1965](https://github.com/mimshavandi/almend-desktop/issues/1965)).
+- **Provider models can be turned off:** in Settings → Models → a provider's models, each model now has its own switch, on by default. A model you turn off isn't offered in the chat's model menu, for new chats, for background jobs or by add-ons. Turning off a model that's in use asks first and says what happens; Almend never puts another model in its place. "Search the web" is now a smaller setting shown only for a model that's on. The list has a search field and Turn all on / Turn all off. Dated versions, such as `gpt-4.1-2025-04-14`, are grouped under their model (here `gpt-4.1`); newly listed dated versions start off, and models you already had stay on ([#1964](https://github.com/mimshavandi/almend-desktop/issues/1964)).
 
 ## [0.2.1] - 2026-12-30
 

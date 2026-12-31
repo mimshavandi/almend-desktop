@@ -101,6 +101,8 @@
     "allow-model-context",
     "allow-set-model-context-size",
     "allow-set-native-web-search",
+    "allow-set-models-on",
+    "allow-model-uses",
     "allow-search-removed",
     "allow-search-removed-in",
     "allow-put-back-removed",

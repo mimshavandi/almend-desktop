@@ -503,6 +503,8 @@ export interface Settings {
   slots_filled?: string[];
   /** Provider models that use their provider's own web search (#369). */
   native_web_search?: string[];
+  /** Provider models turned off (#1964); every other model is on. */
+  models_off?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -620,6 +622,10 @@ export interface ModelOption {
   thinking_levels: ThinkingLevel[];
   /** The model thinks at its lowest level too (its list has no "off"). */
   thinking_always_on: boolean;
+  /** The person turned this provider model off (#1964): pickers leave it out unless it's the current choice. */
+  off?: boolean;
+  /** A dated version whose name the provider lists too: that name's ref (Settings groups it there). */
+  dated_of?: string | null;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */

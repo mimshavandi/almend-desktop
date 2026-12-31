@@ -27,6 +27,7 @@ import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, chatSlotUsable, describeModel } from "../models";
 import { useLang } from "../i18n";
+import { useT, type T } from "../messages/useT";
 import { mod } from "../platform";
 import { stopView } from "../stopNoteText";
 import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
@@ -314,13 +315,10 @@ interface ToolResult {
   failure?: ToolFailure | undefined;
 }
 
-const EXAMPLES = [
-  "Explain how a hash map works, with a short Rust example",
-  "Draft a polite reply declining a meeting",
-  "Give me a checklist for reviewing a pull request",
-];
+const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("example-checklist")];
 
 export function ChatView(p: Props) {
+  const t = useT("chat");
   const connectRef = useRef<HTMLButtonElement>(null);
   // First run: the start card carries the AI notice. Where the tour isn't there (it can't be read,
   // or it was already started), the notice shows on its own; while it loads, neither does.
@@ -397,7 +395,8 @@ export function ChatView(p: Props) {
           if (v === null) return;
           setFocusOn({ id, what: via });
           const model = v.model != null ? describeModel(v.model, p.catalog)?.text : undefined;
-          say(`Answer ${v.index} of ${v.count}${model !== undefined ? `, ${model}` : ""}`);
+          const place = { index: t.num(v.index), count: t.num(v.count) };
+          say(model !== undefined ? t("answer-version-said-model", { ...place, model }) : t("answer-version-said", place));
         });
       },
     };
@@ -414,7 +413,7 @@ export function ChatView(p: Props) {
       onFocused: () => setFocusOn(null),
       onEditStart: () => p.onEditStart?.(),
       onEdit: async (text) => {
-        const why = (await p.onEditMessage?.(m.id, text)) ?? "Editing isn't available here.";
+        const why = (await p.onEditMessage?.(m.id, text)) ?? t("edit-unavailable");
         if (why === null) setFocusOn({ id: "last-user", what: "edit" });
         return why;
       },
@@ -422,7 +421,7 @@ export function ChatView(p: Props) {
         void p.onChooseVersion?.(id).then((v) => {
           if (v === null) return;
           setFocusOn({ id, what: via });
-          say(`Version ${v.index} of ${v.count}`);
+          say(t("version-said", { index: t.num(v.index), count: t.num(v.count) }));
         });
       },
       onRemoveDevice: (d) => p.onRemoveDevice?.(d),
@@ -530,7 +529,7 @@ export function ChatView(p: Props) {
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
-    <section className="chat" aria-label="Conversation">
+    <section className="chat" aria-label={t("conversation-label")}>
       <div className="messages" ref={listRef} data-testid="messages">
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
@@ -561,7 +560,7 @@ export function ChatView(p: Props) {
                     else connectRef.current?.focus();
                   }}
                 >
-                  Got it
+                  {t("notice-dismiss")}
                 </Button>
               }
             >
@@ -574,12 +573,12 @@ export function ChatView(p: Props) {
               tone={p.catalog.keychain.state === "checking" ? "info" : "warning"}
               action={
                 <Button size="sm" onClick={p.onKeychain}>
-                  Open Providers
+                  {t("open-providers")}
                 </Button>
               }
             >
               {p.catalog.keychain.state === "checking"
-                ? "Checking your system keychain for saved API keys…"
+                ? t("keychain-checking")
                 : p.catalog.keychain.message}
             </InlineMessage>
           ) : (
@@ -590,27 +589,27 @@ export function ChatView(p: Props) {
                 tone="warning"
                 action={
                   <Button size="sm" onClick={p.onChooseModel ?? p.onConnect}>
-                    Choose a model
+                    {t("choose-model-button")}
                   </Button>
                 }
               >
-                Choose a model for Chat.
+                {t("choose-model-prompt")}
               </InlineMessage>
             ) : (
               <InlineMessage
                 tone="warning"
                 action={
                   <Button size="sm" onClick={p.onConnect}>
-                    Connect a model
+                    {t("connect-model-button")}
                   </Button>
                 }
               >
-                No model connected. Download a model or add a provider key to start chatting.
+                {t("no-model-connected")}
               </InlineMessage>
             ))
           )}
           {p.loading && (
-            <div className="msg-skeleton" aria-busy="true" aria-label="Loading messages">
+            <div className="msg-skeleton" aria-busy="true" aria-label={t("messages-loading")}>
               <Skeleton width="40%" />
               <Skeleton kind="block" />
               <Skeleton width="55%" />
@@ -619,12 +618,12 @@ export function ChatView(p: Props) {
           {empty && (
             <div className="welcome">
               <AlmendMark size="var(--dn-space-12)" className="welcome-mark" />
-              <h1>What can I help with?</h1>
+              <h1>{t("welcome-title")}</h1>
               <div className="welcome-model">
                 <ModelBadge info={p.ready ? describeModel(p.model, p.catalog) : null} />
               </div>
-              <ul className="examples" aria-label="Example prompts">
-                {EXAMPLES.map((ex) => (
+              <ul className="examples" aria-label={t("examples-label")}>
+                {examples(t).map((ex) => (
                   <li key={ex}>
                     <button
                       type="button"
@@ -719,11 +718,11 @@ export function ChatView(p: Props) {
               action={
                 p.modelGone === true && p.onChooseModel !== undefined ? (
                   <Button size="sm" onClick={p.onChooseModel}>
-                    Choose another model
+                    {t("choose-another-model")}
                   </Button>
                 ) : p.thinkingStuck === true && p.onResetThinking !== undefined ? (
                   <Button size="sm" onClick={p.onResetThinking}>
-                    Reset to Auto
+                    {t("reset-to-auto")}
                   </Button>
                 ) : undefined
               }
@@ -731,11 +730,11 @@ export function ChatView(p: Props) {
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">
-                  <Button size="sm" variant="ghost" aria-label={`Allow ${p.consent.name}'s content for cloud models`} onClick={() => p.onAllowConsent?.()}>
-                    Allow for {p.consent.name}
+                  <Button size="sm" variant="ghost" aria-label={t("consent-allow-label", { name: p.consent.name })} onClick={() => p.onAllowConsent?.()}>
+                    {t("consent-allow", { name: p.consent.name })}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
-                    Choose local model
+                    {t("consent-choose-local")}
                   </Button>
                 </span>
               )}
@@ -744,14 +743,14 @@ export function ChatView(p: Props) {
         </div>
         {/* There before its text, so a screen reader announces the change. */}
         <span className="dn-visually-hidden" role="status">
-          {found !== null && foundShown ? (found.from === "memory" ? "Showing the words a memory came from" : "Showing the message found by search") : ""}
+          {found !== null && foundShown ? t(found.from === "memory" ? "found-said-memory" : "found-said-search") : ""}
         </span>
         {found !== null && foundShown && (
           <div className="found-pill-wrap">
             <span className="found-pill" data-testid="found-pill">
               {found.from === "memory" ? <BookmarkCheck {...ICON} aria-hidden="true" /> : <Search {...ICON} aria-hidden="true" />}
-              <span className="found-pill-text">{found.from === "memory" ? "The words a memory came from" : `Found by search: ${found.query}`}</span>
-              <IconButton label="Clear highlight" onClick={() => p.onFoundClear?.()}>
+              <span className="found-pill-text">{found.from === "memory" ? t("found-pill-memory") : t("found-pill-search", { query: found.query })}</span>
+              <IconButton label={t("found-clear")} onClick={() => p.onFoundClear?.()}>
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
             </span>
@@ -783,7 +782,7 @@ export function ChatView(p: Props) {
           />
         )}
         <label htmlFor="composer-input" className="dn-visually-hidden">
-          Message
+          {t("message-label")}
         </label>
         <textarea
           id="composer-input"
@@ -792,7 +791,7 @@ export function ChatView(p: Props) {
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-          placeholder={p.ready ? "Message Almend" : choose ? "Choose a model for Chat to start chatting" : "Connect a model to start chatting"}
+          placeholder={p.ready ? t("placeholder-ready") : choose ? t("placeholder-choose") : t("placeholder-connect")}
           disabled={!p.ready}
           aria-describedby="composer-hint composer-disclosure"
           onChange={(e) => setDraft(e.target.value)}
@@ -815,7 +814,7 @@ export function ChatView(p: Props) {
             id="composer-hint"
             className={p.skill != null && p.onSkill !== undefined ? "dn-visually-hidden" : "composer-hint"}
           >
-            Enter to send · Shift+Enter for a new line
+            {t("composer-hint")}
           </span>
           {p.voiceApi !== undefined && (
             <Dictation
@@ -829,7 +828,7 @@ export function ChatView(p: Props) {
           )}
           {streaming || sending ? (
             <IconButton
-              label="Stop answer"
+              label={t("stop-answer")}
               shortcut={`${mod}.`}
               className="composer-stop"
               onClick={p.onStop}
@@ -839,7 +838,7 @@ export function ChatView(p: Props) {
             </IconButton>
           ) : p.ready ? (
             <IconButton
-              label="Send message"
+              label={t("send-message")}
               data-testid="send-button"
               shortcut="Enter"
               className="composer-send"
@@ -850,7 +849,7 @@ export function ChatView(p: Props) {
             </IconButton>
           ) : (
             <Button ref={connectRef} variant="primary" size="sm" onClick={choose ? (p.onChooseModel ?? p.onConnect) : p.onConnect}>
-              {choose ? "Choose a model" : "Connect a model"}
+              {choose ? t("choose-model-button") : t("connect-model-button")}
             </Button>
           )}
         </div>
@@ -873,11 +872,9 @@ export function ChatView(p: Props) {
   );
 }
 
-const SKILL_ABOUT = "Skills change how the assistant works in this chat. They never skip a tool approval.";
-
 /** The skill choices: No skill, then each skill with what it does. */
-function skillOptions(skills: SkillInfo[]): MenuOption[] {
-  return [{ value: "", label: "No skill" }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
+function skillOptions(skills: SkillInfo[], t: T): MenuOption[] {
+  return [{ value: "", label: t("skill-none") }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
 }
 
 /**
@@ -908,25 +905,26 @@ export function ComposerPlus({
   onSkill: ((name: string | null) => void) | undefined;
   onManageSkills: (() => void) | undefined;
 }) {
+  const t = useT("chat");
   const [said, setSaid] = useState("");
   const chosen = skills.find((s) => s.name === skill);
   const choose = (name: string) => {
     const next = name === "" ? null : name;
     onSkill?.(next);
-    setSaid(next === null ? "No skill chosen" : `Skill ${skills.find((s) => s.name === next)?.label ?? next} chosen`);
+    setSaid(next === null ? t("skill-said-none") : t("skill-said-chosen", { name: skills.find((s) => s.name === next)?.label ?? next }));
   };
   const manage =
     onManageSkills !== undefined
-      ? { label: "Manage skills", icon: <Library {...ICON} aria-hidden="true" />, failure: "Couldn't open the skills", run: onManageSkills }
+      ? { label: t("manage-skills"), icon: <Library {...ICON} aria-hidden="true" />, failure: t("manage-skills-failed"), run: onManageSkills }
       : undefined;
   const entries: MenuEntry[] = [];
   if (attachments !== undefined) {
     entries.push({
       kind: "item",
-      label: "Attach files…",
+      label: t("attach-files"),
       icon: <Paperclip {...ICON} aria-hidden="true" />,
-      disabled: attachments.busy ? "Adding files…" : undefined,
-      failure: "Couldn't attach the files",
+      disabled: attachments.busy ? t("attach-busy") : undefined,
+      failure: t("attach-failed"),
       // Focus comes back here; once files are added, the attach moves it to the text.
       run: attachments.onAttach,
     });
@@ -934,14 +932,14 @@ export function ComposerPlus({
   if (skills.length > 0 && onSkill !== undefined) {
     entries.push({
       kind: "choice",
-      label: "Skill",
+      label: t("skill-menu"),
       icon: <Sparkles {...ICON} aria-hidden="true" />,
-      groupLabel: "Skill",
+      groupLabel: t("skill-menu"),
       value: chosen?.name ?? "",
-      options: skillOptions(skills),
+      options: skillOptions(skills, t),
       showValue: true,
-      description: SKILL_ABOUT,
-      failure: "Couldn't choose the skill",
+      description: t("skill-about"),
+      failure: t("skill-choose-failed"),
       onChoose: choose,
       extra: manage,
     });
@@ -953,7 +951,7 @@ export function ComposerPlus({
     <>
       {entries.length > 0 && (
         <DropdownMenu
-          label="Add files and skills"
+          label={t("add-menu-label")}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={entries}
           triggerSize="md"
@@ -963,17 +961,17 @@ export function ComposerPlus({
           triggerClassName="composer-plus"
           testId="composer-plus"
           disabled={!ready}
-          triggerNote={busy ? "Applies to your next message" : undefined}
+          triggerNote={busy ? t("add-menu-next") : undefined}
         />
       )}
       {skill !== null && onSkill !== undefined && (
         <span className={`composer-chip${missing ? " is-missing" : ""}`} data-testid="skill-chip">
           <DropdownMenu
-            label={`Skill: ${chosen?.label ?? skill}${missing ? ", missing" : ""}. Change skill`}
+            label={t(missing ? "skill-chip-label-missing" : "skill-chip-label", { name: chosen?.label ?? skill })}
             trigger={
               <>
-                Skill: {chosen?.label ?? skill}
-                {missing && <span className="composer-chip-note"> · missing</span>}
+                {t("skill-chip", { name: chosen?.label ?? skill })}
+                {missing && <span className="composer-chip-note">{t("skill-chip-missing")}</span>}
               </>
             }
             textTrigger
@@ -984,10 +982,10 @@ export function ComposerPlus({
             entries={[
               {
                 kind: "radio",
-                groupLabel: "Skill",
+                groupLabel: t("skill-menu"),
                 value: chosen?.name ?? "",
-                options: skillOptions(skills),
-                failure: "Couldn't choose the skill",
+                options: skillOptions(skills, t),
+                failure: t("skill-choose-failed"),
                 onChoose: choose,
               },
               ...(manage !== undefined ? [{ kind: "separator" } as const, { kind: "item", ...manage } as const] : []),
@@ -995,7 +993,7 @@ export function ComposerPlus({
           />
           <IconButton
             size="sm"
-            label={`Remove skill ${chosen?.label ?? skill}`}
+            label={t("skill-remove-label", { name: chosen?.label ?? skill })}
             onClick={() => {
               choose("");
               (plusRef.current ?? composerRef.current)?.focus();
@@ -1005,8 +1003,8 @@ export function ComposerPlus({
           </IconButton>
           <span id="composer-skill-d" className="dn-visually-hidden">
             {missing
-              ? `The skill “${skill}” chosen for this chat was removed or didn't load. Choose another skill or No skill.`
-              : `${chosen?.description ?? ""} Applies from the next answer. It never skips a tool approval.`}
+              ? t("skill-missing-help", { name: skill })
+              : t("skill-help", { description: chosen?.description ?? "" })}
           </span>
         </span>
       )}
@@ -1122,6 +1120,7 @@ export function Message({
   /** A call of this answer waits for the person to allow or deny it. */
   awaitingApproval?: boolean;
 }) {
+  const t = useT("chat");
   const toast = useToast();
   const lang = useLang();
   // A stop note (#1163) is written in the person's language from its code; any other error shows as stored.
@@ -1171,7 +1170,7 @@ export function Message({
   if (m.role === "user") {
     if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
-      <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={m.id}>
+      <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={m.id}>
         <div className="bubble">{text}</div>
       </article>
     );
@@ -1180,7 +1179,9 @@ export function Message({
   return (
     <article
       className="msg msg-assistant"
-      aria-label={`AI answer${m.model !== null ? ` from ${describeModel(m.model, catalog)?.text ?? m.model}` : ""}`}
+      aria-label={
+        m.model !== null ? t("answer-label-from", { model: describeModel(m.model, catalog)?.text ?? m.model }) : t("answer-label")
+      }
       data-ai-generated="true"
       data-generator={m.model ?? undefined}
       aria-busy={streaming}
@@ -1281,16 +1282,16 @@ export function Message({
           action={
             stop.note?.code === "token_limit" && onChangeLimit !== undefined ? (
               <Button size="sm" onClick={onChangeLimit}>
-                Change limit
+                {t("change-limit")}
               </Button>
             ) : undefined
           }
         >
-          {stopText ?? "The answer hit the length limit."}
+          {stopText ?? t("answer-length-limit")}
         </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
-        <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
+        <InlineMessage tone="info">{t("answer-tool-steps-limit")}</InlineMessage>
       )}
       {m.status === "cancelled" && (
         <InlineMessage
@@ -1298,19 +1299,19 @@ export function Message({
           action={
             retry ? (
               <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                Retry
+                {t("retry")}
               </Button>
             ) : undefined
           }
         >
-          Stopped
+          {t("answer-stopped")}
         </InlineMessage>
       )}
       {m.status === "error" && needsSize !== undefined && (
         <ContextSizeWarning
           modelRef={needsSize}
           name={catalog?.models.find((x) => x.model_ref === needsSize)?.label ?? needsSize}
-          message={m.error ?? "The answer failed."}
+          message={m.error ?? t("answer-failed")}
           saved={sizeSaved.includes(needsSize)}
           retry={retry}
           onRetry={onRetry}
@@ -1319,7 +1320,7 @@ export function Message({
       )}
       {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
         <RateLimitedMessage
-          message={m.error ?? "The provider is limiting requests."}
+          message={m.error ?? t("answer-rate-limited")}
           limit={rateLimited.limit}
           receivedAt={rateLimited.at}
           canRetry={retry}
@@ -1339,12 +1340,12 @@ export function Message({
               <>
                 {onChooseModel !== undefined && (
                   <Button size="sm" onClick={onChooseModel}>
-                    Choose model
+                    {t("choose-model-short")}
                   </Button>
                 )}
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Try again
+                    {t("try-again")}
                   </Button>
                 )}
               </>
@@ -1365,19 +1366,19 @@ export function Message({
               <>
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Retry
+                    {t("retry")}
                   </Button>
                 )}
                 {newChat !== undefined && (
                   <Button size="sm" variant="ghost" onClick={newChat}>
-                    Start new chat
+                    {t("start-new-chat")}
                   </Button>
                 )}
               </>
             ) : undefined
           }
         >
-          {stopText ?? "The answer failed."}
+          {stopText ?? t("answer-failed")}
         </InlineMessage>
       )}
       {!streaming && (text !== "" || answerVersions !== undefined) && (
@@ -1388,11 +1389,11 @@ export function Message({
           {text !== "" && (
             <IconButton
               size="sm"
-              label="Copy answer"
+              label={t("copy-answer")}
               onClick={() =>
                 void navigator.clipboard
                   ?.writeText(text)
-                  .then(() => toast({ tone: "success", title: "Answer copied" }))
+                  .then(() => toast({ tone: "success", title: t("answer-copied") }))
               }
             >
               <Copy {...ICON} aria-hidden="true" />
@@ -1408,19 +1409,19 @@ export function Message({
                 onRetryWith={retryWith.onPick}
               />
             ) : (
-              <IconButton size="sm" label="Retry" onClick={onRetry}>
+              <IconButton size="sm" label={t("retry")} onClick={onRetry}>
                 <RotateCcw {...ICON} aria-hidden="true" />
               </IconButton>
             )
           )}
           {onReport !== undefined && (
-            <IconButton size="sm" label="Report this answer" onClick={() => onReport(m.id)}>
+            <IconButton size="sm" label={t("report-answer")} onClick={() => onReport(m.id)}>
               <Flag {...ICON} aria-hidden="true" />
             </IconButton>
           )}
           {skill !== undefined && (
             <span data-testid="answer-skill">
-              <Badge>Skill: {skill}</Badge>
+              <Badge>{t("answer-skill", { name: skill })}</Badge>
             </span>
           )}
           <ModelBadge info={describeModel(m.model, catalog)} />
@@ -1449,6 +1450,7 @@ export function ContextSizeWarning({
   onRetry: () => void;
   onSet?: ((modelRef: string) => void) | undefined;
 }) {
+  const t = useT("chat");
   if (saved) {
     return (
       <InlineMessage
@@ -1456,12 +1458,12 @@ export function ContextSizeWarning({
         action={
           retry ? (
             <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-              Retry
+              {t("retry")}
             </Button>
           ) : undefined
         }
       >
-        Context size saved for {name}.
+        {t("context-saved", { name })}
       </InlineMessage>
     );
   }
@@ -1472,10 +1474,10 @@ export function ContextSizeWarning({
         onSet ? (
           <Button
             size="sm"
-            aria-label={`Set context size for ${name} in Settings`}
+            aria-label={t("context-set-label", { name })}
             onClick={() => onSet(modelRef)}
           >
-            Set context size
+            {t("context-set")}
           </Button>
         ) : undefined
       }
@@ -1488,9 +1490,10 @@ export function ContextSizeWarning({
 /** Where the earlier messages were summarised for the model (ADR-0020 §3, design
  * SummaryMarker). Every message stays; the summary is shown word for word on request. */
 function SummaryMarker({ text }: { text: string }) {
+  const t = useT("chat");
   const [open, setOpen] = useState(false);
   const id = useId();
-  const label = "Earlier messages summarised for the model";
+  const label = t("summary-label");
   return (
     <div className="summary-marker" data-testid="summary-marker">
       <div className="summary-divider" role="separator" aria-label={label}>
@@ -1506,16 +1509,13 @@ function SummaryMarker({ text }: { text: string }) {
           aria-controls={id}
           onClick={() => setOpen((o) => !o)}
         >
-          Show summary
+          {t("summary-show")}
         </Button>
         <span className="summary-rule" aria-hidden="true" />
       </div>
       {open && (
         <div id={id} className="summary-text">
-          <p className="dn-help">
-            The messages above are kept in full. The model reads this summary instead, so it may
-            miss details from them. Mention a detail again if it matters.
-          </p>
+          <p className="dn-help">{t("summary-help")}</p>
           <div className="summary-body">{text}</div>
         </div>
       )}
@@ -1558,8 +1558,9 @@ function switchedSince(messages: StoredMessage[], model: string | null): boolean
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
+  const t = useT("chat");
   const name = describeModel(model, catalog)?.text ?? model ?? "";
-  return <p className="model-switch">Switched this chat to {name}.</p>;
+  return <p className="model-switch">{t("switched-to", { name })}</p>;
 }
 
 /**
@@ -1567,19 +1568,20 @@ function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCa
  * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
  */
 function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
+  const t = useT("chat");
   const label =
     fix.auto !== null
-      ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
-      : `Asked to fix ${fix.what} error`;
+      ? t("fix-auto", { what: fix.what, n: t.num(fix.auto.n), of: t.num(fix.auto.of) })
+      : t("fix-asked", { what: fix.what });
   return (
-    <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={id}>
+    <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
         <div className="fixrow-line">
           <Wrench {...ICON} aria-hidden="true" />
           <span>{label}</span>
         </div>
         <details className="fixrow-details">
-          <summary>Details</summary>
+          <summary>{t("fix-details")}</summary>
           <pre>{fix.report}</pre>
         </details>
       </div>

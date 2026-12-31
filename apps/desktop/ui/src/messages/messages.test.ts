@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LANGS, num, type Lang } from "../i18n";
-import { AREAS, catalogueSource, fromSource, messages } from "./index";
+import { AREA_LANGS, AREAS, catalogueSource, fromSource, messages } from "./index";
 
 const SOURCE = `
 hello = Hello, { $name }.
@@ -44,7 +44,8 @@ describe("reading a Fluent catalogue", () => {
     expect(() => m.attr("box", "nothing")).toThrow("test.ftl: box has no .nothing");
     expect(() => m.text("box")).toThrow("test.ftl: box has no text");
     expect(() => m.text("hello")).toThrow(/test\.ftl: hello: .*\$name/);
-    expect(() => messages("tour", "xx" as Lang)).toThrow("locales/tour/xx.ftl is missing");
+    expect(() => messages("tour", "xx" as Lang)).toThrow("The tour text is not in xx yet");
+    expect(() => messages("chat", "de")).toThrow("The chat text is not in de yet: AREA_LANGS doesn't list it");
     expect(() => fromSource("en", "a = 1\na = 2", "dup.ftl")).toThrow(/dup\.ftl: .*"a"/);
   });
 
@@ -56,13 +57,20 @@ describe("reading a Fluent catalogue", () => {
 });
 
 describe("the catalogues", () => {
-  it("has a catalogue for every area in every language the app lists", () => {
-    for (const area of AREAS) for (const lang of LANGS) expect(catalogueSource(area, lang), `${area}/${lang}`).toBeTypeOf("string");
+  it("has a catalogue for every area in every language the area lists", () => {
+    for (const area of AREAS) for (const lang of AREA_LANGS[area]) expect(catalogueSource(area, lang), `${area}/${lang}`).toBeTypeOf("string");
   });
 
-  it("holds no catalogue for a language the app doesn't list", () => {
+  it("lists English for every area, and only languages the app lists", () => {
+    for (const area of AREAS) {
+      expect(AREA_LANGS[area], area).toContain("en");
+      for (const lang of AREA_LANGS[area]) expect(LANGS, `${area}/${lang}`).toContain(lang);
+    }
+  });
+
+  it("holds no catalogue for a language the area doesn't list, and no area that isn't listed", () => {
     const files = Object.keys(import.meta.glob("../locales/*/*.ftl")).map((f) => f.replace("../locales/", ""));
-    const listed = new Set(AREAS.flatMap((a) => LANGS.map((l) => `${a}/${l}.ftl`)));
+    const listed = new Set(AREAS.flatMap((a) => AREA_LANGS[a].map((l) => `${a}/${l}.ftl`)));
     expect(files.filter((f) => !listed.has(f))).toEqual([]);
   });
 });

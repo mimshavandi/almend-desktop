@@ -1,0 +1,341 @@
+## The chat screen: the conversation, its messages and the message box, the chat's title and its menu.
+## English is the source; every other language is translated from this file (ADR-0048).
+## Read through useT("chat") by ChatView.tsx, ChatTitle.tsx, chatMenu.tsx and the chat rows of Sidebar.tsx.
+## "Chat" is also the name of the model slot a person chooses a model for; keep it the same wherever it names that slot.
+
+### The chat's menu (the "…" on a sidebar row and the chat's title in the top bar)
+
+# Menu entry: saves the chat as a folder on the computer. The "…" means a window follows.
+menu-export = Export chat…
+
+# Menu entry: pins the chat to the top of the sidebar.
+menu-pin = Pin
+
+# Menu entry: removes the chat from the pinned list.
+menu-unpin = Unpin
+
+# Menu entry that opens a submenu of projects; choosing one puts the chat in that project.
+menu-move = Move to project
+
+# Label for the group of projects in that submenu, read to screen readers. One word.
+menu-project-group = Project
+
+# Submenu choice: takes the chat out of any project.
+menu-no-project = No project
+
+# Submenu entry: creates a project and moves the chat into it. The "…" means a window follows.
+menu-new-project = New project…
+
+# Menu entry: renames the chat in place.
+menu-rename = Rename
+
+# Menu entry: deletes the chat. Shown in a warning colour.
+menu-delete = Delete
+
+# Why Rename, Delete, Pin and Export are switched off for a chat that has no messages yet. Shown as the entry's reason.
+menu-unsaved = Send a message first
+
+# Why Pin is switched off for an incognito chat (a chat that is not saved and is gone when it closes).
+pin-incognito = Incognito chats can't be pinned
+
+# Error toast when a menu action fails: exporting.
+export-failed = Couldn't export the chat
+
+# Error toast when a menu action fails: pinning.
+pin-failed = Couldn't pin the chat
+
+# Error toast when a menu action fails: unpinning.
+unpin-failed = Couldn't unpin the chat
+
+# Error toast when a menu action fails: moving the chat to a project.
+move-failed = Couldn't move the chat
+
+# Error toast when a menu action fails: creating a project.
+new-project-failed = Couldn't open a new project
+
+# Error toast when a menu action fails: renaming. Also the start of the longer message below.
+rename-failed = Couldn't rename the chat
+
+# Error under the name field when saving a new name failed. { $reason } is why, already a sentence (it may be in English).
+rename-failed-reason = Couldn't rename the chat. { $reason }
+
+# Error toast when a menu action fails: deleting.
+delete-failed = Couldn't delete the chat
+
+# Error under the name field when the name is empty or too long. { $max } is the most characters allowed, as a number.
+title-invalid = A chat name is 1–{ $max } characters.
+
+# Read to screen readers on the "Move to project" submenu when the chat is not in a project.
+move-description-none = This chat isn't in a project. Choose one to give it that project's instructions.
+
+# Read to screen readers on the "Move to project" submenu when the chat is in a project. { $project } is the project's name.
+move-description-in = In { $project }. Its instructions apply from the next message.
+
+# Screen-reader name of the field in which a chat is renamed.
+chat-name-label = Chat name
+
+# Screen-reader name of the "…" button on a chat's row in the sidebar. { $title } is the chat's title.
+chat-actions-label = More actions for “{ $title }”
+
+### The top bar: the chat's place (project and title)
+
+# Screen-reader name of the navigation that shows the chat's project and title. One word.
+chat-path-label = Chat
+
+# Screen-reader name of the button that opens a chat's project. { $name } is the project's name.
+open-project-label = Open project { $name }
+
+# Screen-reader name of the chat's title, which opens the chat's menu. { $title } is the chat's title.
+chat-title-menu-label = { $title }, chat actions
+
+### The conversation
+
+# Screen-reader name of the region that holds the conversation.
+conversation-label = Conversation
+
+# Button on the first-run notice about AI: closes the notice.
+notice-dismiss = Got it
+
+# Button: opens Settings at the page for AI providers (a provider is a company whose models the person can use with a key).
+open-providers = Open Providers
+
+# Notice while Almend checks the operating system's store for saved passwords and keys (the keychain).
+keychain-checking = Checking your system keychain for saved API keys…
+
+# Notice when models exist but none is chosen for chat.
+choose-model-prompt = Choose a model for Chat.
+
+# Button next to that notice, and in the message box when no model is chosen: opens the model choice.
+choose-model-button = Choose a model
+
+# Notice when no model can answer at all.
+no-model-connected = No model connected. Download a model or add a provider key to start chatting.
+
+# Button next to that notice, and in the message box: opens where a model is downloaded or a provider key is added.
+connect-model-button = Connect a model
+
+# Screen-reader text while the messages of a chat load. Never shown.
+messages-loading = Loading messages
+
+# Heading of a new, empty chat. A friendly question to the person.
+welcome-title = What can I help with?
+
+# Screen-reader name of the list of example prompts on an empty chat.
+examples-label = Example prompts
+
+# A suggested first message, shown on a button on an empty chat. Pressing it puts the sentence in the message box.
+example-hash-map = Explain how a hash map works, with a short Rust example
+
+# A suggested first message, shown on a button on an empty chat. Pressing it puts the sentence in the message box.
+example-reply = Draft a polite reply declining a meeting
+
+# A suggested first message, shown on a button on an empty chat. Pressing it puts the sentence in the message box.
+example-checklist = Give me a checklist for reviewing a pull request
+
+# Button next to an error when the chat's model can't answer: opens the model choice.
+choose-another-model = Choose another model
+
+# Button next to an error about a saved reasoning setting this version can't read: sets it back to Auto, the automatic level.
+reset-to-auto = Reset to Auto
+
+# Screen-reader name of a button in an error about a cloud model. { $name } is the name of a connected service, whose content the cloud model would otherwise be kept from seeing.
+consent-allow-label = Allow { $name }'s content for cloud models
+
+# Button in an error about a cloud model: lets the cloud model use a connected service's content. { $name } is the service's name.
+consent-allow = Allow for { $name }
+
+# Button in that error: switches to a model that runs on this computer.
+consent-choose-local = Choose local model
+
+# Spoken to screen readers (never shown) when a chat opens at a message that a memory came from.
+found-said-memory = Showing the words a memory came from
+
+# Spoken to screen readers (never shown) when a chat opens at a message that search found.
+found-said-search = Showing the message found by search
+
+# Label on the pill at the bottom of a chat opened from a memory: the highlighted words are where the memory came from.
+found-pill-memory = The words a memory came from
+
+# Label on the pill at the bottom of a chat opened from search. { $query } is what the person searched for.
+found-pill-search = Found by search: { $query }
+
+# Screen-reader name and tooltip of the pill's × button: removes the highlight.
+found-clear = Clear highlight
+
+### The message box
+
+# Label of the message box, read to screen readers. Never shown.
+message-label = Message
+
+# Placeholder in the message box when a model is ready.
+placeholder-ready = Message Almend
+
+# Placeholder in the message box when no model is chosen for Chat yet.
+placeholder-choose = Choose a model for Chat to start chatting
+
+# Placeholder in the message box when no model is connected.
+placeholder-connect = Connect a model to start chatting
+
+# Hint under the message box about the keys that send and that start a new line.
+composer-hint = Enter to send · Shift+Enter for a new line
+
+# Button in the message box while an answer is being written: stops it. The keyboard shortcut is shown in its tooltip.
+stop-answer = Stop answer
+
+# Button in the message box: sends the message. The keyboard shortcut is shown in its tooltip.
+send-message = Send message
+
+# Screen-reader name of the "+" button in the message box, which opens a menu to add files and choose a skill.
+add-menu-label = Add files and skills
+
+# Tooltip note on the "+" button while an answer is being written: a change will count from the next message.
+add-menu-next = Applies to your next message
+
+# Menu entry: opens a window to choose files to attach to the message. The "…" means a window follows.
+attach-files = Attach files…
+
+# Reason the attach entry is switched off while files are being copied.
+attach-busy = Adding files…
+
+# Error toast when attaching files failed.
+attach-failed = Couldn't attach the files
+
+# A skill is a saved set of instructions that changes how the assistant works. Name of the menu entry and its group of choices.
+skill-menu = Skill
+
+# Menu choice: use no skill in this chat.
+skill-none = No skill
+
+# Menu entry: opens the page where skills are managed.
+manage-skills = Manage skills
+
+# Error toast when the skills page can't be opened.
+manage-skills-failed = Couldn't open the skills
+
+# Error toast when choosing a skill failed.
+skill-choose-failed = Couldn't choose the skill
+
+# Read to screen readers on the Skill menu entry.
+skill-about = Skills change how the assistant works in this chat. They never skip a tool approval.
+
+# Spoken to screen readers (never shown) after the skill is removed.
+skill-said-none = No skill chosen
+
+# Spoken to screen readers (never shown) after a skill is chosen. { $name } is the skill's name.
+skill-said-chosen = Skill { $name } chosen
+
+# Chip in the message box showing the chat's skill. { $name } is the skill's name.
+skill-chip = Skill: { $name }
+
+# Added to that chip when the chat's skill no longer exists. The space at the start is on purpose: it follows the name.
+skill-chip-missing = { " · missing" }
+
+# Screen-reader name of the chip's button. { $name } is the skill's name.
+skill-chip-label = Skill: { $name }. Change skill
+
+# Screen-reader name of the chip's button when the chat's skill no longer exists. { $name } is the skill's name.
+skill-chip-label-missing = Skill: { $name }, missing. Change skill
+
+# Screen-reader name of the chip's × button, which removes the skill. { $name } is the skill's name.
+skill-remove-label = Remove skill { $name }
+
+# Description of the chip for screen readers when the chat's skill no longer exists. { $name } is the skill's name.
+skill-missing-help = The skill “{ $name }” chosen for this chat was removed or didn't load. Choose another skill or No skill.
+
+# Description of the chip for screen readers. { $description } is what the skill does, or nothing; then comes this sentence.
+skill-help = { $description } Applies from the next answer. It never skips a tool approval.
+
+### Messages and answers
+
+# Screen-reader name of a message the person sent.
+message-you-label = You
+
+# Screen-reader name of an answer written by the AI model.
+answer-label = AI answer
+
+# Screen-reader name of an answer written by the AI model. { $model } is the model's name.
+answer-label-from = AI answer from { $model }
+
+# Label of the answer's divider note when the chat switched to another model. { $name } is the model's name.
+switched-to = Switched this chat to { $name }.
+
+# Spoken to screen readers (never shown) after the person shows another version of an answer. { $index } of { $count } is its place; { $model } is the model's name.
+answer-version-said-model = Answer { $index } of { $count }, { $model }
+
+# Spoken to screen readers (never shown) after the person shows another version of an answer. { $index } of { $count } is its place.
+answer-version-said = Answer { $index } of { $count }
+
+# Spoken to screen readers (never shown) after the person shows another version of their own message. { $index } of { $count } is its place.
+version-said = Version { $index } of { $count }
+
+# Error under an edited message when editing can't happen.
+edit-unavailable = Editing isn't available here.
+
+# Button in a note when an answer stopped at its token limit: opens where the limit is changed.
+change-limit = Change limit
+
+# Note under an answer that was cut off because it reached its length limit.
+answer-length-limit = The answer hit the length limit.
+
+# Note under an answer that stopped because the model used the most tool steps allowed.
+answer-tool-steps-limit = Stopped after the maximum number of tool steps.
+
+# Note under an answer the person stopped.
+answer-stopped = Stopped
+
+# Button: asks the model to answer again.
+retry = Retry
+
+# Button in a note when the model failed several times: opens the model choice.
+choose-model-short = Choose model
+
+# Button in that note: asks the model to answer again.
+try-again = Try again
+
+# Button in an error when the chat has become too long: starts a new chat and keeps this one.
+start-new-chat = Start new chat
+
+# Note under an answer that failed, when there is no more specific reason.
+answer-failed = The answer failed.
+
+# Note under an answer that was refused because the AI provider limits how many requests can be made.
+answer-rate-limited = The provider is limiting requests.
+
+# Screen-reader name and tooltip of a button under an answer: copies the answer's text.
+copy-answer = Copy answer
+
+# Short message after an answer's text was copied.
+answer-copied = Answer copied
+
+# Screen-reader name and tooltip of a button under an answer: reports the answer as a problem.
+report-answer = Report this answer
+
+# Small label under an answer naming the skill it was written with. { $name } is the skill's name.
+answer-skill = Skill: { $name }
+
+# Note when an answer failed because the model's context size (how much text it can read at once) is not known. { $name } is the model's name.
+context-saved = Context size saved for { $name }.
+
+# Screen-reader name of a button in that note. { $name } is the model's name.
+context-set-label = Set context size for { $name } in Settings
+
+# Button in that note: opens Settings where the context size is entered.
+context-set = Set context size
+
+# Label of the divider that marks where earlier messages were summarised for the model.
+summary-label = Earlier messages summarised for the model
+
+# Button on that divider: shows the summary word for word.
+summary-show = Show summary
+
+# Explanation under the divider once the summary is shown.
+summary-help = The messages above are kept in full. The model reads this summary instead, so it may miss details from them. Mention a detail again if it matters.
+
+# One line shown in place of a message the app sent to have the model repair an artifact. { $what } names the kind of error, { $n } of { $of } is the attempt.
+fix-auto = Fixing { $what } error ({ $n } of { $of })…
+
+# The same line when the person asked for the repair. { $what } names the kind of error.
+fix-asked = Asked to fix { $what } error
+
+# Summary of the folded report of that repair, which the person can open.
+fix-details = Details

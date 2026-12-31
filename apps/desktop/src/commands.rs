@@ -1324,6 +1324,9 @@ where
         match listed {
             Ok(ids) => {
                 let mut settings = s.settings()?;
+                let named = named_models(s, &settings, &id)?;
+                seed_seen(&mut settings, &id, &named);
+                note_listed(&mut settings, &id, &ids, &named);
                 settings.provider_models.insert(id.clone(), ids);
                 s.save_settings(&settings)?;
                 s.models.set_listing_error(&id, None);
@@ -1331,6 +1334,9 @@ where
             Err(e) => {
                 if key_changed {
                     let mut settings = s.settings()?;
+                    // What was seen is kept before the old key's list goes (#1964).
+                    let named = named_models(s, &settings, &id)?;
+                    seed_seen(&mut settings, &id, &named);
                     if settings.provider_models.remove(&id).is_some() {
                         s.save_settings(&settings)?;
                     }
@@ -1395,9 +1401,11 @@ pub async fn delete_provider_key(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         settings.slots.retain(|_, m| !m.starts_with(&prefix));
+        // The provider's on/off choices go with its key (#1964); Undo puts them back.
+        let choices = ModelChoices::take(&mut settings, &provider_id);
         s.save_settings(&settings)?;
         if let Some(secret) = secret {
-            s.remember_removed_key(&provider_id, secret, cleared);
+            s.remember_removed_key(&provider_id, secret, cleared, choices);
         }
         catalog(s)
     })
@@ -1411,7 +1419,7 @@ pub async fn restore_provider_key(
 ) -> IpcResult<ModelCatalog> {
     known_provider(&provider_id)?;
     blocking(&state, move |s| {
-        let (secret, slots) = s.take_removed_key(&provider_id).ok_or_else(|| {
+        let (secret, slots, choices) = s.take_removed_key(&provider_id).ok_or_else(|| {
             IpcError::new(
                 "expired",
                 "The key can no longer be restored. Paste it again.",
@@ -1423,6 +1431,7 @@ pub async fn restore_provider_key(
         for (slot, model) in slots {
             settings.slots.entry(slot).or_insert(model);
         }
+        choices.put_back(&mut settings, &provider_id);
         s.save_settings(&settings)?;
         catalog(s)
     })
@@ -3281,6 +3290,176 @@ mod tests {
         assert!(e.ends_with('…') && !e.contains('\n'));
     }
 
+    fn off_list(st: &AppState) -> Vec<String> {
+        st.settings().unwrap().models_off.into_iter().collect()
+    }
+
+    async fn list_ok(st: &Arc<AppState>, ids: &'static [&'static str]) {
+        list_with(st, "openai", false, WAIT, move |_| async move {
+            Ok(ids.iter().map(|m| info(m)).collect())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// #1964, upgrade with the list cached: every model already listed stays on, dated ones
+    /// included; only a dated version new to the list starts off. A dated version whose model
+    /// isn't listed stays on. The catalog says which are off and groups the dated ones.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upgrade_with_a_cached_list_keeps_every_model_on() {
+        let st = listed_state(&["gpt-4.1", "gpt-4.1-2025-04-14"]);
+        list_ok(
+            &st,
+            &[
+                "gpt-4.1",
+                "gpt-4.1-2025-04-14",
+                "gpt-4.1-2025-09-01",
+                "gpt-5-2025-08-07",
+            ],
+        )
+        .await;
+        assert_eq!(off_list(&st), ["byok:openai:gpt-4.1-2025-09-01"]);
+        let c = catalog(&st).unwrap();
+        let row = |r: &str| c.models.iter().find(|m| m.model_ref == r).unwrap();
+        let new = row("byok:openai:gpt-4.1-2025-09-01");
+        assert!(new.off && !new.available);
+        assert_eq!(new.note.as_deref(), Some("Turned off"));
+        assert_eq!(new.dated_of.as_deref(), Some("byok:openai:gpt-4.1"));
+        assert!(row("byok:openai:gpt-4.1-2025-04-14").available);
+        assert_eq!(row("byok:openai:gpt-5-2025-08-07").dated_of, None);
+    }
+
+    /// #1964, upgrade with nothing cached: a dated version a chat or task names counts as
+    /// seen and stays on; other dated versions start off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upgrade_with_no_list_keeps_the_models_chats_and_tasks_name_on() {
+        let st = listed_state(&[]);
+        {
+            let db = st.db().unwrap();
+            let c = dn_store::chat::create_conversation(&db, "a").unwrap();
+            dn_store::chat::set_conversation_model(&db, c.id, "byok:openai:o3-2025-04-16").unwrap();
+        }
+        let mut s = st.settings().unwrap();
+        s.slots
+            .insert("fast".into(), "byok:openai:gpt-4.1-2025-04-14".into());
+        st.save_settings(&s).unwrap();
+        list_ok(
+            &st,
+            &[
+                "gpt-4.1",
+                "gpt-4.1-2025-04-14",
+                "gpt-4.1-2025-09-01",
+                "o3",
+                "o3-2025-04-16",
+            ],
+        )
+        .await;
+        assert_eq!(off_list(&st), ["byok:openai:gpt-4.1-2025-09-01"]);
+    }
+
+    /// #1964: a new key whose listing fails drops the old key's list, but not what was seen
+    /// or switched: the next good listing turns nothing off that was on, and a dated version
+    /// the person turned on stays on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_change_with_a_failed_listing_forgets_no_choice() {
+        let st = listed_state(&["gpt-4.1"]);
+        list_ok(&st, &["gpt-4.1", "gpt-4.1-2025-04-14"]).await;
+        assert_eq!(off_list(&st), ["byok:openai:gpt-4.1-2025-04-14"]);
+        let mut s = st.settings().unwrap();
+        s.models_off.clear(); // turned on by hand
+        st.save_settings(&s).unwrap();
+        list_with(&st, "openai", true, WAIT, |_| async {
+            Err(rejected(
+                "The API key for openai was rejected. Add a valid key.",
+            ))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !st.settings()
+                .unwrap()
+                .provider_models
+                .contains_key("openai")
+        );
+        list_ok(&st, &["gpt-4.1", "gpt-4.1-2025-04-14"]).await;
+        assert!(off_list(&st).is_empty(), "{:?}", off_list(&st));
+    }
+
+    /// #1964: a model missing from one listing and back in the next is as the person left
+    /// it: on stays on, off stays off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_that_leaves_the_list_and_returns_keeps_its_choice() {
+        let st = listed_state(&[
+            "gpt-4.1",
+            "gpt-4.1-2025-04-14",
+            "gpt-4o",
+            "gpt-4o-2024-08-06",
+        ]);
+        let mut s = st.settings().unwrap();
+        s.models_off.insert("byok:openai:gpt-4o".into());
+        st.save_settings(&s).unwrap();
+        list_ok(&st, &["gpt-4.1", "gpt-4o"]).await;
+        assert_eq!(off_list(&st), ["byok:openai:gpt-4o"]);
+        list_ok(
+            &st,
+            &[
+                "gpt-4.1",
+                "gpt-4.1-2025-04-14",
+                "gpt-4o",
+                "gpt-4o-2024-08-06",
+            ],
+        )
+        .await;
+        assert_eq!(off_list(&st), ["byok:openai:gpt-4o"]);
+    }
+
+    /// #1964: only a listed model (or one already off) can be switched; removing the key
+    /// takes the provider's choices and Undo puts them back; Search the web survives off and
+    /// on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_is_bounded_to_listed_models_and_goes_with_the_key() {
+        let st = listed_state(&["gpt-4.1"]);
+        let mut s = st.settings().unwrap();
+        s.native_web_search.insert("byok:openai:gpt-4.1".into());
+        st.save_settings(&s).unwrap();
+        assert!(switch_models(&st, &["byok:openai:gpt-9-unlisted"], false).is_err());
+        switch_models(&st, &["byok:openai:gpt-4.1"], false).unwrap();
+        switch_models(&st, &["byok:openai:gpt-4.1"], true).unwrap();
+        switch_models(&st, &["byok:openai:gpt-4.1"], false).unwrap();
+        assert!(
+            st.settings()
+                .unwrap()
+                .native_web_search
+                .contains("byok:openai:gpt-4.1"),
+            "Search the web is kept while the model is off"
+        );
+        let mut s = st.settings().unwrap();
+        let taken = ModelChoices::take(&mut s, "openai");
+        assert!(s.models_off.is_empty());
+        taken.put_back(&mut s, "openai");
+        assert_eq!(
+            s.models_off.into_iter().collect::<Vec<_>>(),
+            ["byok:openai:gpt-4.1"]
+        );
+    }
+
+    /// #1964: a model turned off is refused where it's still named, saying how to fix it,
+    /// and a settings save from the screen keeps the choice.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turned_off_model_is_refused_and_kept_off() {
+        let st = listed_state(&["gpt-4.1"]);
+        let mut s = st.settings().unwrap();
+        s.models_off.insert("byok:openai:gpt-4.1".into());
+        st.save_settings(&s).unwrap();
+        let model: dn_core::model::ModelRef = "byok:openai:gpt-4.1".parse().unwrap();
+        let keys = crate::models::provider_keys(&st.keys);
+        let n = st.models.not_offered(&model, &keys).unwrap();
+        assert!(n.message.contains("gpt-4.1 is turned off"), "{}", n.message);
+        let mut from_screen = Settings::default();
+        from_screen.keep_managed(st.settings().unwrap());
+        assert!(from_screen.models_off.contains("byok:openai:gpt-4.1"));
+    }
+
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {
             recommended: None,
@@ -3520,6 +3699,196 @@ fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult
 pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResult<ModelContext> {
     let model = remote_ref(&model_ref)?;
     blocking(&state, move |s| model_context_of(s, &model)).await
+}
+
+/// A provider's on/off choices (#1964), taken with its key and put back by Undo.
+#[derive(Default)]
+pub struct ModelChoices {
+    off: Vec<String>,
+    seen: Option<std::collections::BTreeSet<String>>,
+}
+
+impl ModelChoices {
+    fn take(settings: &mut Settings, provider_id: &str) -> Self {
+        let prefix = format!("byok:{provider_id}:");
+        let off = settings
+            .models_off
+            .iter()
+            .filter(|r| r.starts_with(&prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        settings.models_off.retain(|r| !r.starts_with(&prefix));
+        Self {
+            off,
+            seen: settings.models_seen.remove(provider_id),
+        }
+    }
+
+    fn put_back(self, settings: &mut Settings, provider_id: &str) {
+        settings.models_off.extend(self.off);
+        if let Some(seen) = self.seen {
+            settings.models_seen.insert(provider_id.to_string(), seen);
+        }
+    }
+}
+
+/// The model ids of `provider_id` that a chat or a task slot names.
+fn named_models(
+    s: &AppState,
+    settings: &Settings,
+    provider_id: &str,
+) -> IpcResult<std::collections::BTreeSet<String>> {
+    let prefix = format!("byok:{provider_id}:");
+    let chats = dn_store::chat::model_uses(&*s.db()?)?;
+    Ok(chats
+        .keys()
+        .chain(settings.slots.values())
+        .filter_map(|r| r.strip_prefix(&prefix))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Before the first listing that keeps track (an upgrade, #1964): what the provider listed
+/// last and what chats and tasks name count as seen, so none of them starts off. A provider
+/// never listed and named nowhere starts with nothing seen.
+fn seed_seen(
+    settings: &mut Settings,
+    provider_id: &str,
+    named: &std::collections::BTreeSet<String>,
+) {
+    if settings.models_seen.contains_key(provider_id) {
+        return;
+    }
+    let mut seen: std::collections::BTreeSet<String> = named.clone();
+    seen.extend(
+        settings
+            .provider_models
+            .get(provider_id)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    if !seen.is_empty() {
+        settings.models_seen.insert(provider_id.to_string(), seen);
+    }
+}
+
+/// A successful listing (#1964): a dated version never seen before, whose model is listed
+/// too, starts off; everything listed is then seen. A model that leaves the list keeps its
+/// choice while it's in the seen set, so if it comes back it's as the person left it. The
+/// seen set is bounded by [`crate::settings::MAX_MODELS_SEEN`], and models turned off are
+/// kept only while seen.
+fn note_listed(
+    settings: &mut Settings,
+    provider_id: &str,
+    listed: &[String],
+    named: &std::collections::BTreeSet<String>,
+) {
+    let seen = settings
+        .models_seen
+        .entry(provider_id.to_string())
+        .or_default();
+    for m in new_dated_versions(seen, listed) {
+        settings
+            .models_off
+            .insert(format!("byok:{provider_id}:{m}"));
+    }
+    seen.extend(listed.iter().cloned());
+    let prefix = format!("byok:{provider_id}:");
+    if seen.len() > crate::settings::MAX_MODELS_SEEN {
+        let off = &settings.models_off;
+        seen.retain(|m| {
+            listed.contains(m) || named.contains(m) || off.contains(&format!("{prefix}{m}"))
+        });
+    }
+    let seen = seen.clone();
+    settings
+        .models_off
+        .retain(|r| r.strip_prefix(&prefix).is_none_or(|m| seen.contains(m)));
+}
+
+/// The dated versions in `listed` that start off: never seen, and their model is listed too.
+fn new_dated_versions<'a>(
+    seen: &std::collections::BTreeSet<String>,
+    listed: &'a [String],
+) -> Vec<&'a str> {
+    listed
+        .iter()
+        .filter(|m| !seen.contains(*m))
+        .filter(|m| {
+            dn_providers::listing::dated_alias(m).is_some_and(|a| listed.iter().any(|l| l == a))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Turns provider models on or off (#1964). Off: not offered anywhere a model is chosen, and
+/// refused where a chat or task still names it; nothing is switched to another model.
+#[tauri::command]
+pub async fn set_models_on(
+    state: AppStateRef<'_>,
+    model_refs: Vec<String>,
+    on: bool,
+) -> IpcResult<()> {
+    let mut refs = Vec::with_capacity(model_refs.len());
+    for r in &model_refs {
+        let model: dn_core::model::ModelRef = r
+            .parse()
+            .map_err(|_| IpcError::invalid(format!("`{r}` isn't a model.")))?;
+        match &model {
+            dn_core::model::ModelRef::Byok { provider_id, .. }
+                if crate::models::provider(provider_id).is_some() => {}
+            _ => {
+                return Err(IpcError::invalid(
+                    "Only a provider's model can be turned off.",
+                ));
+            }
+        }
+        refs.push(model.to_string());
+    }
+    blocking(&state, move |s| {
+        let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+        switch_models(s, &refs, on)
+    })
+    .await
+}
+
+/// [`set_models_on`] after its refs are checked: only a model its provider lists now, or one
+/// already off, can be switched (#1964).
+fn switch_models(s: &AppState, refs: &[&str], on: bool) -> IpcResult<()> {
+    let mut settings = s.settings()?;
+    for r in refs {
+        let known = r
+            .strip_prefix("byok:")
+            .and_then(|x| x.split_once(':'))
+            .is_some_and(|(p, m)| {
+                settings
+                    .provider_models
+                    .get(p)
+                    .is_some_and(|l| l.iter().any(|x| x == m))
+            });
+        if !known && !settings.models_off.contains(*r) {
+            return Err(IpcError::invalid(format!(
+                "`{r}` isn't in its provider's list of models."
+            )));
+        }
+    }
+    for r in refs {
+        if on {
+            settings.models_off.remove(*r);
+        } else {
+            settings.models_off.insert(r.to_string());
+        }
+    }
+    s.save_settings(&settings)
+}
+
+/// How many chats use each model (model ref → chats), for the models list's "Used in" (#1964).
+#[tauri::command]
+pub async fn model_uses(
+    state: AppStateRef<'_>,
+) -> IpcResult<std::collections::BTreeMap<String, u32>> {
+    blocking(&state, |s| Ok(dn_store::chat::model_uses(&*s.db()?)?)).await
 }
 
 /// Turns a provider model's own web search on or off (#369). Only a provider's model

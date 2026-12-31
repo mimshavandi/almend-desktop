@@ -154,6 +154,8 @@ const COMMANDS: &[&str] = &[
     "model_context",
     "set_model_context_size",
     "set_native_web_search",
+    "set_models_on",
+    "model_uses",
     "search_removed",
     "search_removed_in",
     "put_back_removed",

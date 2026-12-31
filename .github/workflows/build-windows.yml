@@ -7,6 +7,16 @@
 # SSL.com certificate through jsign (#55); with none the build is unsigned and says so; with
 # some the run fails and names the missing ones.
 #
+# `authenticode: false` (only for a release that is published unsigned on purpose, from
+# release-add-platforms.yml) keeps `windows-signed` in the environment for the updater key and
+# the approval, but no step reads an eSigner secret: every reference to one is empty, the
+# signing-mode step fails if one isn't, every signing step is off, a signed mode fails the run,
+# and the smoke test fails if the installer or an installed program carries a signature. The
+# default is true, so a release can't go out unsigned by leaving it out.
+#
+# `ref` builds another commit than the run's own (release-add-platforms.yml builds a release
+# tag's commit from a run on main); empty builds the run's commit.
+#
 # Every action in the jobs that can hold signing secrets is pinned by full commit SHA.
 #
 # Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
@@ -39,10 +49,21 @@ on:
         description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
         type: string
         default: ""
+      authenticode:
+        description: "Sign with SSL.com eSigner when the environment has its secrets; false reads no eSigner secret and builds unsigned (not with `publishing`)"
+        type: boolean
+        default: true
+      ref:
+        description: "The commit to build; empty for the run's own"
+        type: string
+        default: ""
     outputs:
       mode:
         description: "signed or unsigned; empty without `release-env`"
         value: ${{ jobs.windows-signed.outputs.mode }}
+      sums:
+        description: "sha256sum lines of the files in the artifact, smoke-test output left out; empty without `release-env`"
+        value: ${{ jobs.windows-signed.outputs.sums }}
 permissions:
   contents: read
 env:
@@ -76,6 +97,8 @@ jobs:
       CARGO_TARGET_DIR: C:\t
     steps: &windows-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -84,16 +107,39 @@ jobs:
             apps/desktop/package-lock.json
             ui/artifact-sandbox/package-lock.json
       # Only in `windows-signed`. All four eSigner secrets → mode=signed; none → mode=unsigned;
-      # some → the run fails naming the missing ones (names only, never values).
+      # some → the run fails naming the missing ones (names only, never values). With
+      # `authenticode: false` no eSigner secret reaches the step (each reference is empty) and
+      # the mode is unsigned; a non-empty one fails the run.
       - name: Signing mode (SSL.com eSigner if the release environment has its secrets)
         id: sign
         if: github.job == 'windows-signed'
+        shell: bash
         env:
-          ES_USERNAME: ${{ secrets.ES_USERNAME }}
-          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
-          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
-          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
-        run: node scripts/release/signing-check.mjs windows
+          AUTHENTICODE: ${{ inputs.authenticode }}
+          ES_USERNAME: ${{ inputs.authenticode && secrets.ES_USERNAME || '' }}
+          ES_PASSWORD: ${{ inputs.authenticode && secrets.ES_PASSWORD || '' }}
+          ES_CREDENTIAL_ID: ${{ inputs.authenticode && secrets.ES_CREDENTIAL_ID || '' }}
+          ES_TOTP_SECRET: ${{ inputs.authenticode && secrets.ES_TOTP_SECRET || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTHENTICODE" = true ]; then node scripts/release/signing-check.mjs windows; exit 0; fi
+          for n in ES_USERNAME ES_PASSWORD ES_CREDENTIAL_ID ES_TOTP_SECRET; do
+            [ -z "${!n}" ] || { echo "::error::authenticode is false, but $n reached the build"; exit 1; }
+          done
+          echo "windows: unsigned (authenticode: false, no eSigner secret read)" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'mode=unsigned\nsuffix=-unsigned\n' >> "$GITHUB_OUTPUT"
+      # `authenticode: false` never signs: a signed mode, or a release that must be signed
+      # (`publishing`), fails here.
+      - name: Authenticode off means no signing
+        if: ${{ !inputs.authenticode }}
+        shell: bash
+        env:
+          MODE: ${{ steps.sign.outputs.mode }}
+          PUBLISHING: ${{ inputs.publishing }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = signed ]; then echo "::error::authenticode is false, but the signing mode is signed"; exit 1; fi
+          if [ "$PUBLISHING" = true ]; then echo "::error::authenticode: false can't be combined with publishing (a release that must be signed)"; exit 1; fi
       # A release has a signed Windows installer: with no eSigner secret in the environment it
       # fails here, not after an hour of builds. (A preview doesn't pass `publishing` for
       # Windows: its unsigned build is labelled in the run summary and the notes.)
@@ -165,13 +211,13 @@ jobs:
       # jsign is a Java program; its jar is pinned by version and SHA-256 (the digest GitHub
       # shows for the release asset). Java is the runner's own Temurin.
       - name: Java (Temurin 17)
-        if: steps.sign.outputs.mode == 'signed'
+        if: inputs.authenticode && steps.sign.outputs.mode == 'signed'
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 17
       - name: jsign (pinned, checksum verified)
-        if: steps.sign.outputs.mode == 'signed'
+        if: inputs.authenticode && steps.sign.outputs.mode == 'signed'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -185,13 +231,13 @@ jobs:
       # so they are signed here, before the build, whatever Tauri's sign command does with
       # them. The command skips a file this run already signed.
       - name: Sign the Vulkan loader and the speech helper
-        if: steps.sign.outputs.mode == 'signed'
+        if: inputs.authenticode && steps.sign.outputs.mode == 'signed'
         shell: bash
         env:
-          ES_USERNAME: ${{ secrets.ES_USERNAME }}
-          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
-          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
-          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+          ES_USERNAME: ${{ inputs.authenticode && secrets.ES_USERNAME || '' }}
+          ES_PASSWORD: ${{ inputs.authenticode && secrets.ES_PASSWORD || '' }}
+          ES_CREDENTIAL_ID: ${{ inputs.authenticode && secrets.ES_CREDENTIAL_ID || '' }}
+          ES_TOTP_SECRET: ${{ inputs.authenticode && secrets.ES_TOTP_SECRET || '' }}
         run: |
           set -euo pipefail
           node scripts/release/sign-windows.mjs target/vulkan-loader/vulkan-1.dll
@@ -222,13 +268,13 @@ jobs:
       # Tauri calls the sign command for the app and the installer (and for the files above,
       # which it skips). The config is written here so the command's path is absolute.
       - name: tauri build (release, signed with SSL.com eSigner)
-        if: steps.sign.outputs.mode == 'signed'
+        if: inputs.authenticode && steps.sign.outputs.mode == 'signed'
         working-directory: apps/desktop
         env:
-          ES_USERNAME: ${{ secrets.ES_USERNAME }}
-          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
-          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
-          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+          ES_USERNAME: ${{ inputs.authenticode && secrets.ES_USERNAME || '' }}
+          ES_PASSWORD: ${{ inputs.authenticode && secrets.ES_PASSWORD || '' }}
+          ES_CREDENTIAL_ID: ${{ inputs.authenticode && secrets.ES_CREDENTIAL_ID || '' }}
+          ES_TOTP_SECRET: ${{ inputs.authenticode && secrets.ES_TOTP_SECRET || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           ALMEND_UPDATER_PUBKEY: ${{ inputs.updater && vars.ALMEND_UPDATER_PUBKEY || '' }}
@@ -264,13 +310,13 @@ jobs:
       # updater build: its update signature is over the installer Tauri signed, so a later
       # change would break it, and the smoke test fails if the installer isn't signed.
       - name: Sign the installer if Tauri didn't
-        if: steps.sign.outputs.mode == 'signed' && !inputs.updater
+        if: inputs.authenticode && steps.sign.outputs.mode == 'signed' && !inputs.updater
         shell: bash
         env:
-          ES_USERNAME: ${{ secrets.ES_USERNAME }}
-          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
-          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
-          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+          ES_USERNAME: ${{ inputs.authenticode && secrets.ES_USERNAME || '' }}
+          ES_PASSWORD: ${{ inputs.authenticode && secrets.ES_PASSWORD || '' }}
+          ES_CREDENTIAL_ID: ${{ inputs.authenticode && secrets.ES_CREDENTIAL_ID || '' }}
+          ES_TOTP_SECRET: ${{ inputs.authenticode && secrets.ES_TOTP_SECRET || '' }}
         run: node scripts/release/sign-windows.mjs "out/$PREFIX-windows-x64-setup.exe"
       - name: No dev-only code in the binary
         uses: ./.github/actions/no-dev-code
@@ -283,11 +329,14 @@ jobs:
         shell: bash
         env:
           SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+          AUTHENTICODE: ${{ inputs.authenticode }}
         run: |
           set -euo pipefail
           mkdir -p out
           if [ "$SIGNED" = true ]; then
             node scripts/release/sign-windows.mjs --summary | tee out/smoke-windows-signing.txt
+          elif [ "$AUTHENTICODE" != true ]; then
+            echo "Windows: not signed on purpose (authenticode: false; no eSigner secret was read, no signing ran)" | tee out/smoke-windows-signing.txt >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Windows: not signed (the release environment has no eSigner secrets, or this run isn't a hand-run from main)" | tee out/smoke-windows-signing.txt >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -299,6 +348,7 @@ jobs:
         shell: pwsh
         env:
           SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+          AUTHENTICODE: ${{ inputs.authenticode }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
@@ -318,6 +368,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed on ${path}: $o" }
             if ($o -notmatch 'The signature is timestamped') { throw "$path is signed but has no timestamp: $o" }
             $script:log += "signed: $(Split-Path $path -Leaf) (signtool verify /pa ok, timestamped)"
+          }
+          # `authenticode: false`: the file must carry no Authenticode signature at all.
+          function Verify-NotSigned([string]$path) {
+            $st = (Get-AuthenticodeSignature $path).Status
+            if ("$st" -ne 'NotSigned') { throw "authenticode is false, but $path has a signature (status $st)" }
+            $script:log += "not signed: $(Split-Path $path -Leaf) (no Authenticode signature, as authenticode: false asks)"
           }
           function Launch([string]$exe, [string]$tag) {
             $p = Start-Process -FilePath $exe -PassThru
@@ -364,6 +420,8 @@ jobs:
 
           trap { $log + "FAILED: $_" | Set-Content out/smoke-windows.txt; break }
           if ($signed) { Verify-Signed $setup } else { $log += 'unsigned: this build is not signed (labelled so in the run summary)' }
+          $noAuthenticode = $env:AUTHENTICODE -ne 'true'
+          if ($noAuthenticode) { Verify-NotSigned $setup }
           # NSIS, per-user, silent.
           Start-Process -Wait -FilePath $setup -ArgumentList '/S'
           $exe = Find-Exe (Join-Path $env:LOCALAPPDATA 'Almend Desktop')
@@ -393,6 +451,12 @@ jobs:
             $s = (Get-AuthenticodeSignature $un).Status
             $log += "uninstall.exe signature: $s"
           }
+          if ($noAuthenticode) {
+            foreach ($f in @($exe, (Join-Path (Split-Path $exe) 'almend-whisper.exe'), (Join-Path (Split-Path $exe) 'almend-docs.exe'), $dll)) {
+              if (-not (Test-Path $f)) { throw "$f is not in the install" }
+              Verify-NotSigned $f
+            }
+          }
           Launch $exe 'nsis-1'
           if (-not (Test-Path (Join-Path $data 'almend.sqlite3'))) { throw "no database in $data" }
           Set-Content (Join-Path $data 'reinstall-check.txt') 'keep'
@@ -408,6 +472,22 @@ jobs:
           $log += "nsis silent uninstall: app removed=$(-not (Test-Path $exe)), local data kept=$kept"
 
           $log | Tee-Object -FilePath out/smoke-windows.txt
+      # The SHA-256 of each file the build hands on (not the smoke-test output), so a caller can
+      # check what it downloads against what was built and tested.
+      - name: Checksums of the built files
+        id: sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF_SUMS"
+            cd out
+            for f in *; do
+              case "$f" in smoke-*) continue ;; esac
+              sha256sum -- "$f" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /'
+            done
+            echo "EOF_SUMS"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -425,6 +505,7 @@ jobs:
     outputs:
       # signed, or unsigned.
       mode: ${{ steps.sign.outputs.mode }}
+      sums: ${{ steps.sums.outputs.sums }}
     runs-on: windows-latest
     timeout-minutes: 90
     env: *windows-env

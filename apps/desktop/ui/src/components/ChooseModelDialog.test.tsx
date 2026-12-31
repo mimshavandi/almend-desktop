@@ -103,6 +103,20 @@ describe("ChooseModelDialog (background)", () => {
     ).toBe(true);
   });
 
+  it("leaves out a provider model turned off (#1964)", async () => {
+    const models = {
+      ...catalog,
+      models: [
+        ...catalog.models,
+        { ...m("byok:anthropic:claude-old", "Anthropic · claude-old"), available: false, off: true, note: "Turned off" },
+      ],
+    } as unknown as ModelCatalog;
+    open({ models });
+    expect(await screen.findByRole("radio", { name: "Phi-4-mini · Q4_K_M" })).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(screen.queryByRole("radio", { name: /claude-old/ })).toBeNull();
+  });
+
   it("keeps a local model's name whole", async () => {
     open();
     expect(await screen.findByRole("radio", { name: "Phi-4-mini · Q4_K_M" })).toBeTruthy();
