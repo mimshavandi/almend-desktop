@@ -257,6 +257,12 @@ pub async fn plan_open_subscription_page(
 ) -> IpcResult<()> {
     let url = plan::plan_subscription_page(&host(&state)).await?;
     let u = crate::links::check_link(&url).map_err(|r| crate::error::IpcError::new("plan", r.0))?;
+    if u.scheme() != "https" {
+        return Err(crate::error::IpcError::new(
+            "plan",
+            "The subscription page isn't an https address.",
+        ));
+    }
     crate::commands::open_in_browser(&app, &u)
 }
 

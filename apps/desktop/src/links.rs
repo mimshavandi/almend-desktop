@@ -192,14 +192,14 @@ mod tests {
         let t = confirm_text(&check_link(&tricky).unwrap());
         assert!(t.lines().any(|l| l == "Site: https://evil.com"), "{t}");
         assert!(!t.contains("apple.com"), "{t}");
-        let portal = "https://pay.example/cpl_01?token=pga_secret&action=overview#plan";
+        let portal = "https://pay.example/session_1?token=secret&action=overview#plan";
         let t = confirm_text(&check_link(portal).unwrap());
         assert!(t.lines().any(|l| l == "Site: https://pay.example"), "{t}");
         for hidden in [
             "?token",
             "token=",
-            "pga_secret",
-            "cpl_01",
+            "secret",
+            "session_1",
             "#plan",
             "overview",
         ] {
@@ -220,7 +220,7 @@ mod tests {
         assert!(!opens_without_asking(Caller::Content, &site));
         let other = check_link("https://almend.ai.evil.test/").unwrap();
         assert!(!opens_without_asking(Caller::AppButton, &other));
-        let elsewhere = check_link("https://pay.example/cpl_01?token=x").unwrap();
+        let elsewhere = check_link("https://pay.example/session_1?token=x").unwrap();
         assert!(!opens_without_asking(Caller::AppButton, &elsewhere));
     }
 

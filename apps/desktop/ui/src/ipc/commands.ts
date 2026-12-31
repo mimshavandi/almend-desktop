@@ -858,7 +858,6 @@ export const api = {
   planEnterLicence: (licence: string) => call("plan_enter_licence", { licence }),
   planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
   planRefresh: () => call("plan_refresh", {}),
-  /** The payment provider's subscription page, to open in the browser. */
   /** Opens the subscription page in the browser; the backend gets its address and never returns it. */
   planOpenSubscriptionPage: () => call("plan_open_subscription_page", {}),
   planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
