@@ -624,3 +624,188 @@ limit-send-again = Send again
 
 # Button in that note, switched off until the limit lifts. { $time } is a time of day such as "14:02".
 limit-retry-at = Retry at { $time }
+
+### Sources and search suggestions under an answer
+
+# Shown while the list of sources of an answer is being fetched.
+sources-loading = Loading sources…
+
+# Error line under an answer: the list of sources could not be fetched. A "Try again" button follows.
+sources-error = The sources for this answer couldn't be loaded.
+
+# Name of the list of sources (the project's files and attached documents an answer was read from), read out by screen readers.
+sources-label = Sources from the files
+
+# Warning under an answer: some passages of the person's documents did not fit in what the model can read at once. { $count } is the number of passages, { $shown } the same as text.
+sources-left-out = { $count ->
+    [one] A passage of your documents didn't fit in what this model can read at once, so the answer didn't see it.
+   *[other] { $shown } passages of your documents didn't fit in what this model can read at once, so the answer didn't see them.
+  }
+
+# Said under an answer when no passage in the project's files matched the question.
+sources-empty = No passages in the files matched this question.
+
+# Where a source is in its file when it is a single line: "line 12". { $line } is the line number as text.
+source-line = line { $line }
+
+# Where a source is in its file when it spans several lines: "lines 12–18". { $start } and { $end } are line numbers as text.
+source-lines = lines { $start }–{ $end }
+
+# Said under an answer when the project's files were not searched because the search model is not downloaded yet. It names the remedy: download it from the project's Files.
+sources-keyword-only = The project's files weren't searched: project search needs its search model. Download it from the project's Files.
+
+# Name of the list of web pages that a cloud model's own search cited, read out by screen readers.
+web-sources-label = Web pages this answer cited
+
+# Name of the button that opens a cited web page, read out by screen readers. { $host } is the page's host such as "example.com"; it is also the visible text of the button.
+web-source-open = Open { $host }
+
+# Name of the frame (and of the section around it) that shows Google's own search suggestions below an answer. "Google" stays as it is.
+search-suggestions-label = Google search suggestions
+
+# Said under an answer that Google Search grounded when Google sent no search suggestions with it.
+search-suggestions-none = Google sent no search suggestions with this answer.
+
+### Files the model made
+
+# Name on a file card when the file has no name yet.
+file-card-name-default = File
+
+# Title of the error toast when saving a file failed and the system gave no reason.
+file-save-failed = Couldn't save the file.
+
+# Line on a file card: the model could not make the file.
+file-card-failed = Couldn't make this file.
+
+# Line on a file card: the file is gone and the chat no longer has it.
+file-card-missing = This file is no longer here.
+
+# Version mark on a file card, beside the file name: "v2" is the second version. { $n } is the version number as text. Keep it short.
+file-card-version = v{ $n }
+
+# Name of the icon-only Download button on a file card, read out by screen readers. { $name } is the file name such as "orders.csv".
+file-card-download = Download { $name }
+
+# Title of the question before saving a file that holds data from connected services. { $name } is the file name.
+file-download-title = Download { $name }?
+
+# Button of that question: saves the file.
+file-download-confirm = Download
+
+# Text of that question. { $services } is the names of the services the data came from, as a list such as "Gmail, Drive and Notion".
+file-download-services = This file has data from { $services }. The saved file won't expire or be removed when you disconnect.
+
+# Name of the list of file cards in a chat, read out by screen readers.
+file-list-label = Files
+
+### Files attached to a chat
+
+# The size of an attached file under a kilobyte. { $n } is the number of bytes as text.
+attach-size-b = { $n } B
+
+# The size of an attached file from 1,000 bytes to a megabyte, with one decimal: "2.5 KB". { $n } is the number as text.
+attach-size-kb = { $n } KB
+
+# The size of an attached file from a megabyte to a gigabyte, with one decimal: "2.4 MB". { $n } is the number as text.
+attach-size-mb = { $n } MB
+
+# The size of an attached file of a gigabyte or more, with one decimal: "1.2 GB". { $n } is the number as text.
+attach-size-gb = { $n } GB
+
+# Tooltip and screen-reader text for an attached file that can't be read any more (it was moved or deleted).
+attach-missing = This file can't be read any more. Remove it and attach it again.
+
+# Heading above the list of files attached to the chat.
+attach-heading = Files in this chat
+
+# Help under that heading. { $withProvider } is "yes" when the chat's model runs with a provider, and then { $providerHelp } is the next message, which says what the provider gets; "no" when the model runs on this computer.
+attach-help = { $withProvider ->
+    [yes] Almend keeps a copy in this chat. Changes to the original file don't show here. { $providerHelp }
+   *[no] Almend keeps a copy in this chat. Changes to the original file don't show here.
+  }
+
+# What a provider gets from the chat's attached files. { $provider } is the provider's name. { $kinds } is "data" (only data files such as tables), "documents" (only PDF or Word files) or "both".
+attach-provider-help = { $kinds ->
+    [data] { $provider } gets what the data tools compute from the tables to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries.
+    [documents] { $provider } gets the passages of the documents that match each question, as text, or the whole text of a short document.
+   *[both] { $provider } gets what the data tools compute from the tables to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries. { $provider } gets the passages of the documents that match each question, as text, or the whole text of a short document.
+  }
+
+# Name of the button that removes an attached file, read out by screen readers. { $name } is the file name.
+attach-remove = Remove { $name }
+
+# Button that closes a notice about attached files.
+attach-dismiss = Dismiss
+
+# One line of a notice about attached files: the file's name, then what the app says about it. { $name } is the file name; { $text } is the app's own note or reason, which is in English for now.
+attach-file-line = { $name }: { $text }
+
+# Notice when one file was not attached. { $name } is the file name, { $reason } the app's reason, in English for now.
+attach-skipped-one = { $name } wasn't attached: { $reason }
+
+# Lead-in of a notice when several files were not attached; a list of "name: reason" lines follows.
+attach-skipped-many = These files weren't attached:
+
+### Blocks the model draws in a chat (charts, tables, buttons, forms)
+
+# Line in a block's error box: the check of the block could not run. { $error } is the technical error text.
+block-check-failed = The check failed: { $error }
+
+# Heading of the box that says why a block could not be shown; the reasons are listed under it.
+block-error-title = This block couldn’t be shown
+
+# Name given to a chart that has no title of its own, used in its screen-reader description.
+block-chart-default = Chart
+
+# Description of a chart for screen readers. { $title } is the chart's title (or "Chart"), { $points } the list of its values such as "Q1 5, Q2 7 and Q3 9".
+block-chart-label = { $title }: { $points }
+
+# One value of a chart in that description: { $label } is its label, { $value } the value and { $unit } the unit or nothing, with no space between value and unit.
+block-chart-point = { $label } { $value }{ $unit }
+
+# One line of a chart's legend: "Q1: 5kg". { $label } is the label, { $value } the value, { $unit } the unit or nothing.
+block-legend-point = { $label }: { $value }{ $unit }
+
+# What a progress bar shows beside its label: "7 / 10 chapters". { $hasUnit } is "yes" when there is a unit; { $unit } is the unit.
+block-progress-shown = { $hasUnit ->
+    [yes] { $value } / { $max } { $unit }
+   *[no] { $value } / { $max }
+  }
+
+# What a screen reader says for a progress bar: "7 of 10 chapters". { $hasUnit } is "yes" when there is a unit; { $unit } is the unit.
+block-progress-spoken = { $hasUnit ->
+    [yes] { $value } of { $max } { $unit }
+   *[no] { $value } of { $max }
+  }
+
+# Mark shown after the person pressed a block's button or sent its form: it was sent.
+block-sent = Sent
+
+# Placeholder of a choice list in a form the model drew.
+block-choose = Choose
+
+# Text of a choice list in a form that has no options.
+block-no-choices = No choices
+
+# Name of a form the model drew that has no title, read out by screen readers.
+block-form-default = Form
+
+# Note under a form's fields: sending the form sends the answers to the chat's model.
+block-form-note = This goes to the chat’s model.
+
+### Retrying an answer
+
+# Name of the arrow beside Retry that opens the list of models to retry with.
+retry-with-another = Retry with another model
+
+# Heading of that list.
+retry-with = Retry with
+
+# Note under that heading when the answer before is kept as an earlier version.
+retry-keeps-old = The answer before stays as an earlier version. The chat keeps its own model.
+
+# Note under that heading when retrying replaces the answer and the chat switches to the model chosen.
+retry-replaces = Replaces the answer. This chat switches to the model you choose.
+
+# Mark beside the model that made this answer, in that list. It starts with a "·" that separates it from the model's name.
+retry-this-model = · This answer's model

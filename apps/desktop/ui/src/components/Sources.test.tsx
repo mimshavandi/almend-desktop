@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MessageSources } from "../ipc/types";
-import { KEYWORD_ONLY, Sources, configureSources } from "./Sources";
+import { textOf } from "../messages/useT";
+import { Sources, configureSources } from "./Sources";
 
 afterEach(cleanup);
+
+const en = textOf("chat", "en");
 
 const cite = { label: "S1", chunk_id: 1, file_id: "f", display_path: "docs/plan.md", start_line: 3, end_line: 9 };
 
@@ -22,7 +25,7 @@ describe("Sources", () => {
     configureSources(async () => ({ mode: "keyword", citations: [], project_unsearched: true }));
     render(<Sources messageId="m2" />);
     await waitFor(() => expect(screen.getByTestId("sources-keyword-only")).toBeTruthy());
-    expect(screen.getByTestId("sources-keyword-only").textContent).toBe(KEYWORD_ONLY);
+    expect(screen.getByTestId("sources-keyword-only").textContent).toBe(en("sources-keyword-only"));
     expect(screen.queryByTestId("sources-empty")).toBeNull();
   });
 
@@ -31,7 +34,7 @@ describe("Sources", () => {
     configureSources(async () => ({ mode: "keyword", citations: [doc], project_unsearched: true }));
     const first = render(<Sources messageId="m5" />);
     await waitFor(() => expect(screen.getByTestId("source")).toBeTruthy());
-    expect(screen.getByTestId("sources-keyword-only").textContent).toBe(KEYWORD_ONLY);
+    expect(screen.getByTestId("sources-keyword-only").textContent).toBe(en("sources-keyword-only"));
     first.unmount();
     configureSources(async () => ({ mode: "keyword", citations: [doc] }));
     render(<Sources messageId="m6" />);
