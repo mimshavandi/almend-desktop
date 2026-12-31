@@ -16,6 +16,11 @@ const CONVERTED: Record<string, readonly Area[]> = {
   "components/ChatView.tsx": ["chat"],
   "components/ChatTitle.tsx": ["chat"],
   "components/chatMenu.tsx": ["chat"],
+  "components/UserMessage.tsx": ["chat"],
+  "components/AnswerVersions.tsx": ["chat"],
+  "components/AnswerSteps.tsx": ["chat"],
+  "components/RunProgress.tsx": ["chat"],
+  "components/RateLimited.tsx": ["chat"],
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
