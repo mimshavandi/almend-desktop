@@ -149,7 +149,7 @@ test("a redirect is an error and is not followed", async () => {
   }
 });
 
-test("a proxy setting in the environment doesn't route the request away", async () => {
+test("a proxy setting in the environment doesn't route the request away", { timeout: 60_000 }, async (t) => {
   const proxied = await server(["x"]);
   const target = await server(["x"], (_req, res) => {
     res.setHeader("content-type", "application/json");
@@ -158,7 +158,8 @@ test("a proxy setting in the environment doesn't route the request away", async 
   const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${proxied.port}`, http_proxy: `http://127.0.0.1:${proxied.port}`, NO_PROXY: "", no_proxy: "" };
   const node = (code) =>
     new Promise((done) => {
-      const child = spawn(process.execPath, ["--input-type=module", "-e", code, target.url], { env });
+      // A child that waits for a proxy that never answers is killed, so the test can't hang.
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code, target.url], { env, timeout: 8000, killSignal: "SIGKILL" });
       let out = "";
       child.stdout.on("data", (c) => (out += c));
       child.on("close", () => done(out.trim()));
@@ -166,7 +167,8 @@ test("a proxy setting in the environment doesn't route the request away", async 
   try {
     // Control: fetch obeys the setting here, so the proxy server would see a request that fetch sent.
     await node("await fetch(process.argv[1] + '/x', { method: 'POST', body: '{}' }).catch(() => {}); console.log('done')");
-    assert.ok(proxied.seen.length > 0, "the control request should have gone to the proxy");
+    // A Node that ignores NODE_USE_ENV_PROXY (older ones) has nothing to show here.
+    if (proxied.seen.length === 0) return t.skip("this Node does not apply NODE_USE_ENV_PROXY to fetch");
     const before = proxied.seen.length;
     const module = pathToFileURL(join(import.meta.dirname, "i18n-draft.mjs")).href;
     const out = await node(`import { postLocal } from "${module}"; const r = await postLocal(process.argv[1] + '/chat/completions', '{}'); console.log(r.status)`);
