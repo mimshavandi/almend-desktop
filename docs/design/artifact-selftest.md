@@ -92,4 +92,6 @@ The decision and its threat model are in the ADR (Amendment H). In short: `artif
 
 ## Build order
 
-Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the spike, the validator refusals, the `artifact_test` tool, the in-turn loop and result line, then removing the pane's repair.
+Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the validator refusals and the result line first (they do not depend on the webview), then the `artifact_test` tool with its permission-denial test, then the in-turn loop, then removing the pane's repair.
+
+**Ship gate for the test webview:** on macOS, and the same on Linux, it ships only once an automatic CI or e2e check shows that microphone, camera, location and clipboard requests are all denied. If that check cannot pass, the tool stays off on that platform until #827 lands.
