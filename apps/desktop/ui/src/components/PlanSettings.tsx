@@ -1,4 +1,4 @@
-// Settings › Plan (#1486; design: PlanSettings; ADR-0041): which plan this computer is on,
+// Settings › Plan (#1486; design: PlanSettings, PlanCheck; ADR-0041): which plan this computer is on,
 // what the Pro plan includes, and the ways to start a trial, buy, enter a licence, restore a
 // purchase or manage the subscription. Every licence is checked by the Node's own check and
 // stored through the Node role; this page only shows what comes back.
@@ -34,6 +34,45 @@ type Checkout = "idle" | "waiting" | "slow" | "offline" | "done";
 
 /** The licence service's refusals that end a purchase for this Node (ADR-0041 §4.7). */
 const REFUSED = new Set(["plan_already_paid", "plan_other_node"]);
+
+/** The checks Plan runs by itself (on open, back from the subscription page): at most once a
+ * minute, across the whole app (#2034). Check now isn't limited. */
+const AUTO_CHECK_MS = 60_000;
+let lastAutoCheck = -Infinity;
+/** For tests: forget the last automatic check. */
+export function resetPlanAutoCheck() {
+  lastAutoCheck = -Infinity;
+}
+
+/** The check line under "Your plan" (design: PlanCheck). */
+type CheckLine =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "same" }
+  | { kind: "changed" }
+  | { kind: "failed"; text: string };
+
+/** What a check can change: the plan's state as the card shows it. */
+function planKey(view: PlanView, overview: NodeOverview | null): string {
+  const n = view.node;
+  const licence = n.role === "active" ? n.licence : (overview?.status?.licence ?? null);
+  const sub = view.subscription;
+  return JSON.stringify([
+    n.role,
+    view.from_service,
+    licence,
+    sub && [sub.state, sub.renews_at ?? null, sub.ends_at ?? null, sub.grace_until ?? null],
+  ]);
+}
+
+/** "today at 14:02" or "3 Jan at 09:15". */
+function checkedWhen(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(now).toDateString() === d.toDateString()
+    ? `today at ${time}`
+    : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} at ${time}`;
+}
 
 const nowSecs = () => Math.floor(Date.now() / 1000);
 const shortDate = (s: number) => dateText(s).replace(/ \d{4}$/, "");
@@ -87,6 +126,17 @@ export function PlanSettings({ api }: { api: Api }) {
   /** The service's words when it refused a purchase for this Node. */
   const [refused, setRefused] = useState<string | null>(null);
   const pollUntil = useRef(0);
+  const [checkLine, setCheckLine] = useState<CheckLine>({ kind: "idle" });
+  /** When the plan was last read on this computer, for "Checked on this computer …". */
+  const [readAt, setReadAt] = useState(() => Date.now());
+  /** Re-renders the check line every half minute, so "just now" doesn't stay. */
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  /** Manage subscription was opened: the next focus checks once. */
+  const backFromPage = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -94,12 +144,64 @@ export function PlanSettings({ api }: { api: Api }) {
       // A paired device's plan is its Node's: asked of the Node, and missing when it's away.
       const overview = view.node.role === "not_active" ? await api.nodeOverview().catch(() => null) : null;
       setLoad({ kind: "ready", view, overview });
+      setReadAt(Date.now());
       return view;
     } catch (e) {
       setLoad({ kind: "error", message: errorMessage(e) });
       return null;
     }
   }, [api]);
+
+  // A check (#2034): a licence bought through Almend asks almend.ai for the newest licence, the
+  // withdrawal list and the subscription's state; any other plan is read again here (and a
+  // paired device asks its Node). An automatic check shows only a change or a failure.
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const check = useCallback(
+    async (auto: boolean) => {
+      const before = loadRef.current;
+      if (before.kind !== "ready") return;
+      if (!auto) setCheckLine({ kind: "running" });
+      try {
+        let after: { view: PlanView; overview: NodeOverview | null };
+        if (before.view.from_service) {
+          const view = await api.planRefresh();
+          setLoad((l) => (l.kind === "ready" ? { ...l, view } : l));
+          after = { view, overview: before.overview };
+        } else {
+          const view = await api.planView();
+          const overview = view.node.role === "not_active" ? await api.nodeOverview() : null;
+          // A paired device's plan is its Node's: with the Node away, nothing was checked.
+          if (overview?.paired && !overview.online) throw new Error("your Node didn't answer.");
+          setLoad({ kind: "ready", view, overview });
+          after = { view, overview };
+        }
+        setReadAt(Date.now());
+        const changed = planKey(before.view, before.overview) !== planKey(after.view, after.overview);
+        if (changed) setCheckLine({ kind: "changed" });
+        else if (!auto) setCheckLine({ kind: "same" });
+        else setCheckLine((c) => (c.kind === "failed" ? { kind: "idle" } : c));
+      } catch (e) {
+        setCheckLine({
+          kind: "failed",
+          text:
+            errorCode(e) === "plan_unreachable"
+              ? "Couldn't reach almend.ai, so your plan stays as it was."
+              : `Couldn't check: ${errorMessage(e).replace(/\.$/, "")}. Your plan stays as it was.`,
+        });
+      }
+    },
+    [api],
+  );
+
+  /** An automatic check, unless one ran in the last minute; returns false when limited. */
+  const autoCheck = useCallback(() => {
+    if (loadRef.current.kind !== "ready") return true;
+    if (Date.now() - lastAutoCheck < AUTO_CHECK_MS) return false;
+    lastAutoCheck = Date.now();
+    void check(true);
+    return true;
+  }, [check]);
 
   useEffect(() => {
     void refresh().then((view) => {
@@ -112,6 +214,32 @@ export function PlanSettings({ api }: { api: Api }) {
     // Once, when the screen opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
+
+  // The plan is shown first, then checked once (inside the minute, not at all).
+  const openedCheck = useRef(false);
+  useEffect(() => {
+    if (load.kind !== "ready" || openedCheck.current) return;
+    openedCheck.current = true;
+    autoCheck();
+  }, [load.kind, autoCheck]);
+
+  // Back from the subscription page: check once. Inside the minute, the check waits for it.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onFocus = () => {
+      if (!backFromPage.current) return;
+      backFromPage.current = false;
+      if (!autoCheck()) {
+        clearTimeout(timer);
+        timer = setTimeout(autoCheck, AUTO_CHECK_MS - (Date.now() - lastAutoCheck));
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      clearTimeout(timer);
+    };
+  }, [autoCheck]);
 
   const open = async (url: string) => {
     try {
@@ -247,6 +375,7 @@ export function PlanSettings({ api }: { api: Api }) {
     setProblem(null);
     try {
       await api.planOpenSubscriptionPage();
+      backFromPage.current = true;
       toast({ tone: "info", title: "Opened in your browser" });
     } catch (e) {
       setProblem(errorMessage(e));
@@ -254,6 +383,17 @@ export function PlanSettings({ api }: { api: Api }) {
   };
 
   const checkNow = async () => {
+    setProblem(null);
+    setBusy(true);
+    try {
+      await check(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A refused purchase's Check now asks the licence service, whatever this computer holds.
+  const refreshFromService = async () => {
     setProblem(null);
     setBusy(true);
     try {
@@ -346,7 +486,7 @@ export function PlanSettings({ api }: { api: Api }) {
         <PurchaseRefused
           message={refused}
           busy={busy}
-          onCheck={() => void checkNow()}
+          onCheck={() => void refreshFromService()}
           onRestore={() => setCodeDialog("restore")}
           onClose={() => setRefused(null)}
         />
@@ -358,6 +498,22 @@ export function PlanSettings({ api }: { api: Api }) {
         </InlineMessage>
       )}
       {body.content}
+      <div className="plan-check">
+        <span role="status">
+          {checkLineText(checkLine, view, readAt)}
+        </span>
+        {/* One Check now per screen: a waiting or refused purchase, or the warning, has its own. */}
+        {!body.ownCheck && wait === null && refused === null && (
+          <Button
+            size="sm"
+            loading={checkLine.kind === "running"}
+            icon={<RefreshCw {...ICON} aria-hidden="true" />}
+            onClick={() => void checkNow()}
+          >
+            Check now
+          </Button>
+        )}
+      </div>
       {body.actions !== null && <div className="plan-actions">{body.actions}</div>}
       {codeDialog !== null && (
         <CodeDialog
@@ -388,6 +544,33 @@ export function PlanSettings({ api }: { api: Api }) {
   );
 }
 
+/** The check line's words (design: PlanCheck). */
+function checkLineText(line: CheckLine, view: PlanView, readAt: number): ReactNode {
+  const sub = view.subscription;
+  const checked =
+    view.from_service && sub !== null
+      ? `Checked ${checkedWhen(sub.checked_at * 1000)}`
+      : Date.now() - readAt < 60_000
+        ? "Checked on this computer just now"
+        : `Checked on this computer ${checkedWhen(readAt)}`;
+  switch (line.kind) {
+    case "running":
+      return "Checking…";
+    case "same":
+      return (
+        <>
+          <strong>Up to date.</strong> {checked}.
+        </>
+      );
+    case "changed":
+      return <strong>Your plan changed.</strong>;
+    case "failed":
+      return `${line.text}${view.from_service && sub !== null ? ` Checked ${checkedWhen(sub.checked_at * 1000)}.` : ""}`;
+    case "idle":
+      return checked;
+  }
+}
+
 interface BodyArgs {
   view: PlanView;
   overview: NodeOverview | null;
@@ -401,7 +584,8 @@ interface BodyArgs {
 }
 
 /** The badge, the content and the actions for each state of the design. */
-function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions: ReactNode } {
+/** `ownCheck`: the card's warning has its own Check now, so the check line shows only its text. */
+function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions: ReactNode; ownCheck?: boolean } {
   const { view, overview } = a;
   const free = <Badge tone="neutral">Free</Badge>;
   const meshBadge = <Badge tone="success">{PLAN_NAME}</Badge>;
@@ -493,6 +677,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
     const end = licence.expires_at;
     const now = nowSecs();
     let warning: ReactNode = null;
+    let ownCheck = false;
     if (sub?.state === "past_due") {
       warning = (
         <InlineMessage tone="warning" action={a.manageButton(false)}>
@@ -501,6 +686,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
         </InlineMessage>
       );
     } else if (view.from_service && end !== null && sub?.state !== "cancelled" && now > end - GRACE) {
+      ownCheck = true;
       warning = (
         <InlineMessage
           tone="warning"
@@ -516,19 +702,24 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
         </InlineMessage>
       );
     }
+    // A missing date falls back to the licence's end, never to today (#2034).
+    const endsAt = sub?.ends_at ?? end;
     const renewal =
-      sub?.state === "cancelled" || sub?.state === "ended" ? (
+      (sub?.state === "cancelled" || sub?.state === "ended") && endsAt !== null ? (
         <>
-          <dt>Ends</dt>
+          <dt>Renewal</dt>
           <dd>
-            {dateText(sub.ends_at ?? end ?? now)}
-            <div className="dn-help">It won't renew. After that, Almend goes back to Free. Nothing is deleted.</div>
+            Ends on {dateText(endsAt)}, won't renew
+            <div className="dn-help">
+              After that, Almend goes back to Free. Nothing is deleted. To keep {PLAN_SHORT}, turn renewal back on in
+              Manage subscription.
+            </div>
           </dd>
         </>
-      ) : sub?.renews_at !== undefined ? (
+      ) : sub?.state === "active" && sub.renews_at !== undefined ? (
         <>
-          <dt>Renews</dt>
-          <dd>{dateText(sub.renews_at)}</dd>
+          <dt>Renewal</dt>
+          <dd>Renews on {dateText(sub.renews_at)}</dd>
         </>
       ) : end !== null ? (
         <>
@@ -538,6 +729,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
       ) : null;
     return {
       badge: meshBadge,
+      ownCheck,
       content: (
         <>
           {warning}

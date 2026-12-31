@@ -1162,6 +1162,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .plan-facts dd { margin: 0; }
 .plan-adds { margin: 0; padding-inline-start: var(--dn-space-5); display: grid; gap: var(--dn-space-2); }
 .plan-actions, .plan-code-links { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+/* The check line under "Your plan" (#2034, design: PlanCheck). */
+.plan-check { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-3); }
+.plan-check > span { font-size: var(--dn-font-size-sm); color: var(--dn-color-text-muted); }
+.plan-check strong { color: var(--dn-color-text); }
+@media (max-width: 640px) { .plan-check > .dn-btn { width: 100%; } }
 .plan-licence-text { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
 .plan-file { align-self: flex-start; cursor: pointer; }
 .node-device > svg { color: var(--dn-color-text-muted); flex: none; }
