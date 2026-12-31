@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { NodeLicence, NodeOverview, PlanView } from "../ipc/types";
 import { PlanSettings, usePlanReminder } from "./PlanSettings";
@@ -7,6 +7,15 @@ import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
+
+// Purchases are closed for now (#2006). These tests keep them open, except the block that says.
+const buy = vi.hoisted(() => ({ open: true }));
+vi.mock("../plan", async (actual) => ({
+  ...(await actual<typeof import("../plan")>()),
+  get BUY_OPEN() {
+    return buy.open;
+  },
+}));
 
 globalThis.ResizeObserver ??= class {
   observe() {}
@@ -59,7 +68,7 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
     planCancelPayment: async () => {
       calls.push(["cancel"]);
       view = { ...view, waiting_for_payment: false };
-      return null;
+      return false;
     },
     planSubscriptionPage: async () => "https://portal.example/s",
     planRefresh: async () => {
@@ -186,10 +195,11 @@ describe("Settings › Plan (#1486)", () => {
     expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(await screen.findByText(/Not there yet/)).toBeTruthy();
-    expect(asked).toBe(1);
+    // Once when the screen opened, once for Check now.
+    expect(asked).toBe(2);
   });
 
-  it("an expired checkout says so and stops waiting", async () => {
+  it("an expired checkout says so and stops waiting, as soon as the screen opens", async () => {
     let view: PlanView = { ...free, waiting_for_payment: true };
     const { api } = fakeApi(view, {
       planView: async () => view,
@@ -199,7 +209,6 @@ describe("Settings › Plan (#1486)", () => {
       },
     } as Partial<Api>);
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
     expect(await screen.findByText(/That checkout expired/)).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Still waiting for the payment/)).toBeNull());
   });
@@ -351,5 +360,148 @@ describe("The end-of-trial reminder", () => {
     remind(api);
     expect(await screen.findByText("Your trial has ended. Your Node and sync are paused. Nothing was deleted.")).toBeTruthy();
     expect(calls).toContainEqual(["shown", `${ended}:ended`]);
+  });
+});
+
+describe("Settings › Plan: one purchase at a time (#1981)", () => {
+  const UPGRADE = /^Upgrade to .+, opens your browser$/;
+  const paid = () =>
+    active(
+      { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: now() + 379 * DAY },
+      { from_service: true, subscription: { state: "active", renews_at: now() + 365 * DAY, checked_at: now() } },
+    );
+
+  it("a purchase waiting from before is collected when the screen opens, without a click (#1975)", async () => {
+    let view: PlanView = { ...free, waiting_for_payment: true };
+    const { api } = fakeApi(view, {
+      planView: async () => view,
+      planCheckPayment: async () => {
+        view = paid();
+        return true;
+      },
+    } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText(/ is on/)).toBeTruthy();
+  });
+
+  it("Stop waiting on a purchase that was paid collects its licence", async () => {
+    let view: PlanView = { ...free, waiting_for_payment: true };
+    const { api } = fakeApi(view, {
+      planView: async () => view,
+      planCancelPayment: async () => {
+        view = paid();
+        return true;
+      },
+    } as Partial<Api>);
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Stop waiting" }));
+    expect(await screen.findByText(/ is on/)).toBeTruthy();
+    expect(screen.queryByText(/Still waiting for the payment/)).toBeNull();
+  });
+
+  it("offline, a kept purchase says there's nothing more to pay and offers no checkout", async () => {
+    const view: PlanView = { ...free, waiting_for_payment: true };
+    const unreachable = { code: "plan_unreachable", message: "Can't reach almend.ai." };
+    let online = true;
+    const { api, calls } = fakeApi(view, {
+      planView: async () => view,
+      planCheckPayment: async () => {
+        if (online) return false;
+        throw unreachable;
+      },
+      planCancelPayment: async () => {
+        calls.push(["cancel"]);
+        throw unreachable;
+      },
+    } as Partial<Api>);
+    show(api);
+    // Reachable when the screen opens: still waiting. Then almend.ai goes away.
+    expect(await screen.findByText(/Still waiting for the payment/)).toBeTruthy();
+    expect(screen.queryByText(/there's nothing more to pay/)).toBeNull();
+    online = false;
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    await waitFor(() => expect(calls).toContainEqual(["cancel"]));
+    expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy();
+    // Check now says the same, without retrying quietly.
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: UPGRADE })).toHaveProperty("disabled", true);
+    expect(calls).not.toContainEqual(["buy"]);
+  });
+
+  it("a Node that already has the plan: the service's words, with Check now and Restore a purchase", async () => {
+    const words = "This Node already has the plan, so a new purchase would be refunded.";
+    const { api, calls } = fakeApi(free, {
+      planBuy: async () => {
+        throw { code: "plan_already_paid", message: words };
+      },
+    } as Partial<Api>);
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: UPGRADE }));
+    expect(await screen.findByText(words)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Check now" })[0]!);
+    await waitFor(() => expect(calls).toContainEqual(["refresh"]));
+    expect(screen.getAllByRole("button", { name: "Restore a purchase" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Purchases closed for now (#2006)", () => {
+  beforeEach(() => {
+    buy.open = false;
+  });
+  afterEach(() => {
+    buy.open = true;
+  });
+  const purchase = { name: /^(Upgrade|Renew) .*opens your browser$/ };
+
+  it("the next build offers no purchase", async () => {
+    expect((await vi.importActual<typeof import("../plan")>("../plan")).BUY_OPEN).toBe(false);
+  });
+
+  it("no Upgrade or Renew on any state, and the rest of the Plan screen stays", async () => {
+    const states: PlanView[] = [
+      free,
+      active({ state: "valid", kind: "trial", licensee: "jo@example.com", expires_at: now() + 9 * DAY }),
+      active({ state: "ended", kind: "trial", licensee: "jo@example.com", ended_at: now() - DAY }),
+      active({ state: "ended", kind: "pro", licensee: "jo@example.com", ended_at: now() - DAY }),
+    ];
+    for (const view of states) {
+      const { api } = fakeApi(view);
+      const r = show(api);
+      expect(await screen.findByRole("button", { name: "Restore a purchase" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Enter a licence" })).toBeTruthy();
+      expect(screen.queryByRole("button", purchase)).toBeNull();
+      r.unmount();
+    }
+    const { api } = fakeApi(free);
+    show(api);
+    expect(await screen.findByRole("button", { name: "Start 14-day trial" })).toBeTruthy();
+  });
+
+  it("an ended licence points to entering or restoring one", async () => {
+    const { api } = fakeApi(active({ state: "ended", kind: "trial", licensee: "j", ended_at: now() - DAY }));
+    show(api);
+    expect(await screen.findByText(/picks up where it stopped when you enter a licence or restore a purchase\./)).toBeTruthy();
+  });
+
+  it("a purchase already made is still checked and collected", async () => {
+    const { api } = fakeApi({ ...free, waiting_for_payment: true });
+    show(api);
+    expect(await screen.findByRole("button", { name: "Check now" })).toBeTruthy();
+    expect(screen.queryByRole("button", purchase)).toBeNull();
+  });
+
+  it("the end-of-trial reminder says what pauses and offers no purchase", async () => {
+    const end = now() + 2 * DAY;
+    const { api, calls } = fakeApi(active({ state: "valid", kind: "trial", licensee: "j", expires_at: end }));
+    render(
+      <ToastProvider>
+        <Reminder api={api} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText(/^Your trial ends on .*\. Your Node and sync pause then\. Nothing is deleted\.$/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Upgrade/ })).toBeNull();
+    expect(calls).toContainEqual(["shown", `${end}:ending`]);
   });
 });

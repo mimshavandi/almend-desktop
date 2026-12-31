@@ -89,7 +89,7 @@ pub fn mcp_secret_ids(servers: &[dn_tools::McpServerConfig]) -> Vec<String> {
 /// Every migration set the app composes into its database. Add a crate's
 /// `migrations()` here when the app starts using that crate's tables.
 pub fn migration_sets() -> Vec<MigrationSet> {
-    vec![
+    let mut sets = vec![
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
         MigrationSet::new("app_chat_thinking", crate::chat_thinking::migrations()),
@@ -100,17 +100,15 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("memory", dn_memory::migrations()),
         MigrationSet::new("sync", dn_sync::migrations()),
         MigrationSet::new("app_addons", crate::addons::store::migrations()),
-        MigrationSet::new(
-            "app_node_consents",
-            crate::addons::node_addons::migrations(),
-        ),
         MigrationSet::new("jobs", dn_jobs::migrations()),
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
         MigrationSet::new("data_def", dn_data::definitions::store::migrations()),
         MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
         MigrationSet::new("oml", dn_oml::migrations()),
-    ]
+    ];
+    sets.extend(crate::node_host::migration_sets());
+    sets
 }
 
 /// Tool-runtime traffic to the UI: approval cards (design-system §4) and MCP server status.
@@ -180,9 +178,14 @@ struct Live {
     utf16_len: u32,
 }
 
+/// What Undo of a removed key puts back: the key, the tasks it was the model for, and the
+/// provider's on/off choices (#1964).
+pub type RestoredKey = (Secret, Vec<(String, String)>, crate::commands::ModelChoices);
+
 struct RemovedKey {
     secret: Secret,
     slots: Vec<(String, String)>,
+    choices: crate::commands::ModelChoices,
     at: Instant,
 }
 
@@ -256,6 +259,7 @@ pub struct AppState {
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
     /// Settings › Devices: a join waiting for the person to confirm on the Node.
+    #[cfg(feature = "commercial")]
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
@@ -459,6 +463,7 @@ impl AppState {
         if let Ok(s) = settings::load(&conn) {
             models.set_remote_servers(&s.remote_servers);
             models.set_provider_models(&s.provider_models);
+            models.set_models_off(&s.models_off);
         }
         Self {
             db: Mutex::new(conn),
@@ -495,6 +500,7 @@ impl AppState {
             docs: crate::docs_reader::client(),
             sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
+            #[cfg(feature = "commercial")]
             node: Default::default(),
             add_links: Default::default(),
             removed_searches: Default::default(),
@@ -819,13 +825,9 @@ impl AppState {
         self.chat_files.as_deref()
     }
 
-    /// The database itself, for work that takes and lets go of it in batches (sync).
-    pub(crate) fn db_mutex(&self) -> &Mutex<Connection> {
-        &self.db
-    }
-
     /// The database connection itself, for code that locks it on its own terms (the tool
-    /// result cap, #526). Everything else uses [`Self::db`].
+    /// result cap, #526; sync, which takes and lets go of it in batches). Everything else
+    /// uses [`Self::db`].
     pub fn db_handle(&self) -> &Mutex<Connection> {
         &self.db
     }
@@ -901,6 +903,7 @@ impl AppState {
         settings::save(&*self.db()?, s)?;
         self.models.set_remote_servers(&s.remote_servers);
         self.models.set_provider_models(&s.provider_models);
+        self.models.set_models_off(&s.models_off);
         Ok(())
     }
 
@@ -1148,10 +1151,8 @@ impl AppState {
     pub async fn delete_all_local_data(self: &Arc<Self>) -> Vec<&'static str> {
         let mut failed = Vec::new();
         // A join waiting for confirmation on a Node must not record it afterwards.
-        crate::node::join_cancel(&self.node).await;
         // A sync round still running must end before its keys and tables are deleted.
-        crate::node_sync::stop_and_wait(self).await;
-        crate::node_activity_run::stop_and_wait(self).await;
+        crate::node_host::stop_for_delete_all(self).await;
         if !self.stop_all_and_wait(REPLY_STOP_TIMEOUT).await {
             tracing::warn!("some replies did not stop in time; deleting anyway");
             failed.push("an answer that was still being written (it may have been saved again)");
@@ -1267,7 +1268,7 @@ impl AppState {
             1 => out.push("1 tool-server secret or sign-in".into()),
             n => out.push(format!("{n} tool-server secrets or sign-ins")),
         }
-        if crate::node_role::is_active(self) {
+        if crate::node_host::role_active(self) {
             out.push("this computer's Node keys and licence".into());
         }
         KeychainEntries {
@@ -1332,7 +1333,7 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        match crate::node_sync::leave(self) {
+        match crate::node_host::leave_sync(self) {
             Ok(true) => {}
             // Some group keys may remain in the keychain: the same note as any key left.
             Ok(false) => keys_ok = false,
@@ -1342,7 +1343,7 @@ impl AppState {
             }
         }
         // A purchase still waiting for its payment (Settings › Plan).
-        if let Err(e) = self.keys.store.delete(&crate::plan::claim_id()) {
+        if let Err(e) = self.keys.store.delete(&crate::node_host::plan_claim_id()) {
             tracing::warn!("could not delete the waiting purchase: {e}");
             keys_ok = false;
         }
@@ -1353,7 +1354,7 @@ impl AppState {
         }
         // The Node role (ADR-0025): its keys, licence, database and folder, if this computer
         // holds it.
-        if let Err(e) = crate::node_role::delete_all(self) {
+        if let Err(e) = crate::node_host::delete_role(self) {
             tracing::warn!("could not delete the Node role: {e}");
             failed.push("this computer's Node role (its keys and data)");
         }
@@ -1392,6 +1393,7 @@ impl AppState {
                 if r.is_ok() {
                     self.models.set_remote_servers(&[]);
                     self.models.set_provider_models(&Default::default());
+                    self.models.set_models_off(&Default::default());
                 }
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");
@@ -2197,6 +2199,7 @@ impl AppState {
         provider_id: &str,
         secret: Secret,
         slots: Vec<(String, String)>,
+        choices: crate::commands::ModelChoices,
     ) {
         let mut m = lock(&self.removed_keys);
         m.retain(|_, k| k.at.elapsed() < KEY_UNDO_WINDOW);
@@ -2205,6 +2208,7 @@ impl AppState {
             RemovedKey {
                 secret,
                 slots,
+                choices,
                 at: Instant::now(),
             },
         );
@@ -2250,10 +2254,11 @@ impl AppState {
     }
 
     /// The removed key and the slots it was cleared from, if still within the window.
-    pub fn take_removed_key(&self, provider_id: &str) -> Option<(Secret, Vec<(String, String)>)> {
+    pub fn take_removed_key(&self, provider_id: &str) -> Option<RestoredKey> {
         let mut m = lock(&self.removed_keys);
         m.retain(|_, k| k.at.elapsed() < KEY_UNDO_WINDOW);
-        m.remove(provider_id).map(|k| (k.secret, k.slots))
+        m.remove(provider_id)
+            .map(|k| (k.secret, k.slots, k.choices))
     }
 }
 
@@ -2566,6 +2571,18 @@ mod tests {
             assert!(!st.is_generating(chat.id));
             let (st2, id) = (Arc::clone(&st), chat.id);
             let deleting = tokio::spawn(async move { st2.discard_incognito(id).await });
+            // Wait until the deletion has marked the chat (from then no answer can start): the
+            // spawned task may not have run yet when the clock says it has had time to.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !lock(&st.discarding).contains_key(&chat.id) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the deletion never began"
+                );
+                tokio::task::yield_now().await;
+            }
+            // It must not finish while the run holds the chat; waiting longer only gives a
+            // wrong deletion more time to show itself, it can't fail a right one.
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(
                 !deleting.is_finished(),
@@ -3101,7 +3118,7 @@ mod tests {
 
     /// "Delete all local data" removes the Node role too: its folder, keys and licence. Before
     /// that the keychain list names it, so the confirmation says what will go.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "commercial"))]
     #[test]
     fn wipe_local_data_removes_the_node_role_and_the_list_names_it() {
         use dn_node::config::SecretsConfig;

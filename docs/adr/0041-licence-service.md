@@ -138,13 +138,32 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 
 #### 4.3 Purchase
 
-1. The app calls `POST /v1/claim` `{}` and gets `{claim_id, claim_secret, checkout_url}`. It keeps both in its secret store until the licence is stored, so quitting during checkout loses nothing.
+1. The app calls `POST /v1/claim` `{node}` (its Node's public key; apps from before the binding send `{}`, §4.6) and gets `{claim_id, claim_secret, checkout_url}`. It keeps both in its secret store until the licence is stored, so quitting during checkout loses nothing.
 2. It opens `checkout_url` (on almend.ai, carrying only `claim_id`) in the default browser. The page runs the provider's checkout, which carries `claim_id` through to the webhook.
 3. The provider calls `POST /v1/webhook`. The service checks the provider's signature over the raw body and its timestamp (at most 5 minutes old), handles each event once (by event id), and on a completed payment signs a `pro` licence that ends at the paid period's end plus 14 days (§5), and links it to the claim.
-4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now** and at the next start. When the licence is there it gets `{licence, refresh_token}`, stores both, then confirms with `POST /v1/claim/done`; only then does the service delete the claim. If anything still goes wrong, the emailed file and Restore bring the licence back.
+4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now** and at the next start. When the licence is there it gets `{licence, refresh_token}`, stores both, then confirms with `POST /v1/claim/done`; only then does the service clear the claim, keeping only its id and when it was paid (6). If anything still goes wrong, the emailed file and Restore bring the licence back.
 5. The service also emails the licence file to the buyer, so it can be entered on a Node later. The receipt is the provider's.
 
-`claim_id` alone gets nothing: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
+6. Before the buy page opens a checkout it asks `GET /v1/claim/{claim_id}/paid`, which answers `{"state": "paid" | "unpaid" | "unknown"}` and nothing else, so a page reloaded after paying doesn't offer the checkout again. It needs no secret, so the claim id must be unguessable: the service makes it from 128 random bits, and the answer is limited to 30 a minute per network. Browsers let only almend.ai's pages read the answer, but that is a browser rule and doesn't stop other clients. What protects the buyer is that anyone holding a claim id learns paid, unpaid or unknown, and nothing else. The answer is never cached.
+7. A second payment for a claim that another subscription already paid (a checkout opened again) signs no licence. Before it signs or looks anything up, the service asks the provider to refund it in full and cancel its subscription, once each per payment and checking first, so it never refunds twice. Only a full refund of that payment, or a chargeback, counts as done, and only a cancellation that took effect, not one scheduled for later. A refund the provider rejects is asked for once more; if it is rejected again, a person has to refund it and tell the buyer the outcome (the buyer's mail only says it was asked for), and the alert says so. The buyer is told only once both the refund and the cancellation were asked for, retrying hourly until the mail goes (the alert names a buyer not yet told). The licence mailbox is alerted at once, then daily while a step fails, and from two days on until the provider confirms both. Money for one purchase is never kept twice without someone knowing. This works while the claim's paid marker lasts, 7 days from the payment.
+
+   **The gap after the marker:** a checkout for that claim paid more than 7 days after the first payment is neither blocked nor refunded. The claim is gone, so the payment is recorded as a purchase with no Node, under the buyer's address, and Restore turns it into a licence. Only the buy page's own memory of the purchase stops it.
+   - **Why that's acceptable:** it needs a week-old checkout link opened and paid again. The buyer gets the provider's receipt and can cancel or ask for a refund through the subscription page or hello@almend.ai, so the money isn't kept unseen.
+   - **What would close it:** keeping the claim's id and payment time for as long as its subscription runs, instead of 7 days. That is one more row per purchase, with no personal data in it.
+
+   **Which payment is kept:** of two payments for one claim, the one whose completed event reaches the service first gets the licence, and the other is refunded. Either way the buyer keeps one subscription and gets the other payment back in full.
+
+   **Two claims:** the check above is per claim. A second checkout from a new claim for the same Node is handled by the rule in §4.7: the service refuses the new claim, or refunds its payment, while that Node has a running subscription. The app also checks a claim before forgetting it (#1981).
+
+`claim_id` alone gets nothing but paid or not: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
+
+What the app must do with the claim. These are requirements for a later app change (#1981):
+
+- **One claim at a time.** No new claim while one is pending or paid on this computer. Stopping the wait first asks whether the claim was paid, and collects the licence if it was.
+- **Restarts and windows.** A restart, or a second window, never makes a second claim. A claim kept when the app quit is checked when the Plan screen opens.
+- **Offline.** While the service can't be reached, the screen never suggests paying again.
+- **Licence, not answer.** A paid answer alone never turns paid features on: only the signed licence, verified on the Node, does.
+- **Where the claim lives.** The claim id and secret are kept in the OS keychain only. They are removed when the licence is stored and the service confirms the claim is done, or when the person stops waiting and the claim is unpaid.
 
 #### 4.4 Renewal, cancellation, failed payments, refunds
 
@@ -161,7 +180,39 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 - `POST /v1/restore` `{email, code}` (a `restore` code) returns, for each active subscription bought with that address, its newest licence and a new refresh token. "No purchase found" otherwise.
 - `POST /v1/portal` `{refresh_token}` returns a short-lived link to the provider's customer page (cancel, change card, invoices), which the app opens in the browser.
 
-#### 4.6 What the service never does
+#### 4.6 Apps from before the Node binding (the transition)
+
+A licence can be bound to one Node: format 3 in `dn-licence` signs the Node's public key with the payload, and the app sends that key as `node` to `/trial`, `/claim`, `/refresh` and `/restore` (`/claim/status` uses the claim's). Moving a purchase to another Node (`/move`, at most 3 times in 12 months) always names the new Node. Apps released before the binding send no `node`. Until the transition ends they keep working:
+
+- **Without `node`**, the service signs format 2 (unbound) licences, to the end of the paid period plus the grace, as before. It never binds a purchase for such a request.
+- **A purchase already bound to a Node** answers an app without the binding with a refusal that says to update Almend from almend.ai, never with an unbound copy. This covers a paid claim whose licence was cleared when its purchase was bound.
+- **When a purchase is first bound**, its unbound licences are withdrawn (§2.4) in the same step. If any of them can't be withdrawn, for whatever reason, the binding is refused (the request fails as unavailable, to be tried again) and nothing changes, so an unbound and a bound licence for one purchase are never both valid.
+- **A counter** shows when the transition can end: requests without `node` to `/trial`, `/claim`, `/refresh` and `/restore`, counted per day and endpoint, with nothing else (§7). The service's operator can read it on the server; no endpoint serves it.
+
+**Why it must end:** the Node's check (`Licence::check_node`) accepts a licence with no binding, and the Node doesn't call it yet (#1812). So the binding is opt-in while unbound `pro` licences are still signed. Ending the transition means refusing unbound `pro` licences issued after a cut-off date, once the counter shows the old apps are gone. Until then the binding doesn't stop a licence from running on another Node. The app's side is that it refreshes at once with its Node when it holds an unbound paid licence (#1812).
+
+#### 4.7 One running subscription per Node
+
+A Node needs one subscription. A second one bills twice for nothing, so the service refuses it, whether it comes from a second claim, a checkout reopened later, or buying again by mistake. Plan changes go through the provider's subscription page (**Manage subscription** in Settings → Plan).
+
+- **Running** means anything that can bill again: active or trialing and paid (to the end of the paid period plus the grace), set to cancel but not yet at its date, a payment being retried (`past_due`), or paused. A subscription that was cancelled and has ended, one past its cancellation date, a refunded one, or one never paid doesn't count, and never blocks.
+- **`POST /v1/claim {node}`** for a Node with a running subscription answers 409 `already_paid`, with words for the case, which the released app shows as they are:
+  - active: the Node already has the plan, so a new purchase would be refunded; change the plan under Manage subscription;
+  - set to cancel: it runs until the date, in words; to keep it, undo the cancellation;
+  - a payment being retried: update the payment method;
+  - paused: resume it;
+  - each says a new purchase would be refunded. Every message is at most 300 characters, where the released app cuts.
+- **A first payment that gets through** (from a claim made before the Node's purchase was paid) is a second payment: no licence, and it is refunded and its subscription cancelled as in §4.3 step 7. A renewal is never caught, because it isn't a first payment. `/claim/status` for that claim answers `already_paid` too, and the claim is kept while its refund is, so the app never reads it as an expired checkout.
+- **No cap on a long block.** A retried payment or a pause blocks for as long as it lasts, since a cap could let two subscriptions bill. When one has blocked unchanged for 45 days, the licence mailbox is told once, with the provider's subscription id. It is told again only after the state changes and stays unchanged another 45 days.
+
+**What `/claim` reveals.** Anyone who sends a Node's public key learns whether that Node has a running subscription, its end date when it is set to cancel, and whether a payment is being retried or it is paused. Accepted: the message is the buyer's only guidance at the moment they would pay twice; the key isn't secret but isn't published either (it stays on the user's devices and the Node); and `/claim` is limited to 10 an hour per network (§4.1). If the Node's key ever leaves the user's machines, the privacy page says so.
+
+**What it doesn't cover:**
+
+- **Claims without a Node** (apps from before the binding, §4.6) can't be checked: two claims from such an app still become two subscriptions. The per-claim check of §4.3 still applies. This closes when the transition ends.
+- **Moving a purchase** (`/move`) onto a Node that already runs another subscription isn't checked yet; the move should be refused the same way (#1992).
+
+#### 4.8 What the service never does
 
 It never signs `founding`, `alpha` or licences without an end; never stores a card, a mail body or a chat; never calls a device; never learns which features a person uses.
 
@@ -169,7 +220,24 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 
 - **Checking a licence never needs the network.** The paid features run offline for as long as the file says.
 - **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
+- **Superseded in part:** licences can now be bound to one Node (format 3, §4.6). The binding isn't enforced yet; #1813 brings this section up to date.
 - **No device binding.** The licence names no device, because device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. How many devices a plan covers is a commercial rule and is not in the file. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
+
+#### 5.1 The clock
+
+A licence is checked against the Node's clock, so the Node keeps the clock from going back:
+
+- **The latest time seen** (`licence.seen` in the secret store) is written at every check (every five minutes), when the Node stops cleanly, and when a licence is added or refreshed. A clock more than a day behind it is refused; a smaller step back uses the latest time seen.
+- **Floors:** the time it checks against is never before the licence's signed `issued_at`, the times its devices last synced (as the Node's own clock recorded them), or its running time: the latest time seen at start plus the time it has run since, by a clock that setting the date doesn't move. So setting the clock back while it runs buys nothing, and restarting with the clock reset moves the time on by the time it ran, less up to five minutes for each abrupt stop (a crash, a power cut, a killed process).
+- **A missing record:** a licence kept without `licence.seen` (a reset secret store, a deleted entry) is held, its paid features paused and nothing deleted, until it is refreshed online or a licence is added. Either writes the record again, never earlier than the licence's signed `issued_at`. A refresh that brings the licence already kept brings no new signed time: the record is the clock, floored by that licence's `issued_at`. For an active subscription the service renews a licence once it is a week old, so that floor is at most about a week behind the service; for a cancelled one it can be older. Offline only, a held licence looks like one that can't be used. A Node that has never run (no database yet) writes the record at its first start, so one activated before adding wrote it isn't held.
+
+What it doesn't cover:
+
+- **Adding the same file again** after deleting the record lifts the hold offline. It is the way out for a licence without a refresh token, so it stays. It is a known limit, no stronger than wiping the secret store: the record then starts from the licence's `issued_at` and the devices' last syncs.
+- **Deleting the Node's database** as well, so the Node looks as if it never ran, does the same, and destroys the Node's data while doing it.
+- A Node kept offline whose whole secret store is put back from an older copy, or wiped and given the licence again, starts from that copy or from the licence's `issued_at`. No local check can tell that from a new install. A bound licence ends at most 60 days after it was issued, and renewals need the service.
+- The stored record isn't signed. Whoever can delete or replace it can also put back an older signed copy, so a signature would add work and stop nothing.
+- The devices' own clocks, as a floor reported by each device rather than recorded by the Node, are a separate issue.
 
 ### 6. Wiring it into the app
 
@@ -186,10 +254,14 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 
 | What the service keeps | Why | How long |
 |---|---|---|
-| Keyed hash of each address that had a trial, with the trial's issue id and dates | One trial per email | 3 years after the trial |
+| Keyed hash of each address that had a trial, with the trial's issue id and dates, and the Node it was bound to | One trial per email | 3 years after the trial |
 | A pending code: keyed hash of the address, hash of the code, tries, expiry | Confirming the address | 15 minutes |
-| Claim: `claim_id`, hash of `claim_secret`, the licence once paid (which names the buyer's address) | Getting the licence to the app | 24 hours unpaid; once paid, until the app confirms it, at most 7 days |
-| Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
+| Claim: `claim_id`, hash of `claim_secret`, the Node it was made for, the licence once paid (which names the buyer's address) | Getting the licence to the app | 24 hours unpaid (longer while its payment is being refunded under §4.7, as long as that row); once paid, until the app confirms it, at most 7 days |
+| A collected paid claim: `claim_id`, when it was made and when it was paid; its secret, licence, subscription and Node are cleared when the app collects it | Answering paid or not, and recognizing a second payment | 7 days after the payment |
+| A second payment for a paid claim: the provider's customer, payment and subscription ids, the `claim_id`, and when it arrived, was refunded and cancelled, and when the buyer was told and the licence mailbox alerted | Refunding it | Until it is refunded, its subscription cancelled and the buyer told, then 14 days |
+| Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens, the Node it is bound to, and when a long block was last told to the licence mailbox | Renewal, restore, withdrawal, one running subscription per Node | 2 years after the subscription ends |
+| A move of a purchase to another Node: the subscription and when | The limit of 3 moves in 12 months | 1 year |
+| Requests without a Node: per day and endpoint, a count and nothing else | Knowing when the transition (§4.6) can end | 1 year |
 | Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
 
 - **Not kept:** addresses in plain text (only for as long as it takes to send a code or a licence email or sign a licence, and inside a paid claim's licence until it is collected), names, card details, IP addresses, request logs, any app usage. Tax and payment records are the provider's, as merchant of record.

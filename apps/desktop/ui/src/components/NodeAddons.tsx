@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
+import { notInThisBuild } from "../buildFeatures";
 import { errorCode, errorMessage, type NodeAddonRow, type NodeAddons } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { AddonConsent } from "./AddonConsent";
 import { Badge, Button, InlineMessage, Skeleton, Switch } from "./primitives";
 import { useToast } from "./toast";
@@ -20,12 +22,12 @@ function dayText(unix: number): string {
 }
 
 /** Where a Node add-on's consent came from, in words (ADR-0014 §6a). */
-export function allowedFromText(row: NodeAddonRow): string | null {
+export function allowedFromText(row: NodeAddonRow, t: T): string | null {
   const from = row.allowed_from;
   if (from === null) return null;
   return from.removed
-    ? `Allowed from ${from.device}, which was removed. This no longer counts.`
-    : `Allowed from ${from.device} on ${dayText(from.at)}`;
+    ? t("addon-allowed-removed", { device: from.device })
+    : t("addon-allowed-from", { device: from.device, date: dayText(from.at) });
 }
 
 /**
@@ -35,13 +37,14 @@ export function allowedFromText(row: NodeAddonRow): string | null {
  */
 export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: boolean) => void }) {
   const toast = useToast();
+  const t = useT("devices");
   const [paused, setPaused] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [review, setReview] = useState<string | null>(null);
   const [announce, setAnnounce] = useState("");
   // The Node's name is only known once it has answered once.
-  const name = useRef("Your Node");
+  const name = useRef(t("addons-node-fallback"));
   const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
 
   const reload = useCallback(
@@ -54,7 +57,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         setLoad(value.addons.length === 0 ? { kind: "none" } : { kind: "ready", value });
         onFound?.(value.addons.length > 0);
       } catch (e) {
-        if (errorCode(e) === NODE_ADDONS_UNAVAILABLE) setLoad({ kind: "none" });
+        if (errorCode(e) === NODE_ADDONS_UNAVAILABLE || notInThisBuild(e)) setLoad({ kind: "none" });
         else setLoad({ kind: "unreachable", message: errorMessage(e), relay: errorCode(e) === "node_relay" });
       }
     },
@@ -75,7 +78,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
       .nodeAddonsSetPaused(v)
       .then((held) => {
         setPaused(held);
-        setAnnounce(held ? `Background jobs on ${node} paused` : `Background jobs on ${node} resumed`);
+        setAnnounce(held ? t("addons-paused-announce", { node }) : t("addons-resumed-announce", { node }));
       })
       .catch((e: unknown) => {
         toast({ tone: "error", title: errorMessage(e) });
@@ -87,11 +90,8 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
   const reviewing = load.kind === "ready" ? load.value.addons.find((a) => a.id === review) : undefined;
   return (
     <section className="card" aria-labelledby="node-addons-h" aria-busy={load.kind === "loading"} data-testid="node-addons">
-      <h3 id="node-addons-h">On {node}</h3>
-      <p className="dn-help">
-        Add-ons that run on {node}, also while this computer is off. What you allow here is signed by this computer and
-        checked on {node}.
-      </p>
+      <h3 id="node-addons-h">{t("addons-title", { node })}</h3>
+      <p className="dn-help">{t("addons-help", { node })}</p>
       {load.kind === "loading" && (
         <>
           <div className="row">
@@ -111,13 +111,13 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
           tone="warning"
           action={
             <Button size="sm" onClick={() => void reload()}>
-              Retry
+              {t("addons-retry")}
             </Button>
           }
         >
           {load.relay
             ? load.message
-            : `${node} isn't reachable right now, so its add-ons can't be shown or changed. ${load.message}`}
+            : t("addons-unreachable", { node, reason: load.message })}
         </InlineMessage>
       )}
       {load.kind === "ready" && (
@@ -127,9 +127,9 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
           )}
           {(load.value.jobs_paused || load.value.addons.some((a) => a.has_jobs)) && (
             <Switch
-              label="Pause all background jobs"
-              ariaLabel={`Pause all background jobs on ${node}`}
-              description={`Stops every job on ${node} until you turn it back on.`}
+              label={t("addons-pause")}
+              ariaLabel={t("addons-pause-label", { node })}
+              description={t("addons-pause-help", { node })}
               checked={paused}
               disabled={pausing}
               onCheckedChange={setPause}
@@ -140,26 +140,30 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
               <li key={a.id} className="row" data-testid={`node-addon-row-${a.id}`}>
                 <div className="row-main">
                   <span className="row-title">
-                    {a.name} <RowBadge row={a} />
+                    {a.name} <RowBadge row={a} t={t} />
                   </span>
                   <span className="dn-help">
                     {a.state === "not_running" && a.reason !== null
                       ? a.reason
-                      : (allowedFromText(a) ?? `Version ${a.version}`)}
+                      : (allowedFromText(a, t) ?? t("addon-version", { version: a.version }))}
                   </span>
                 </div>
                 <div className="row-actions">
                   <Button
                     variant="ghost"
                     size="sm"
-                    aria-label={`${a.needs_consent ? "Review" : "Open"} ${a.name} on ${node}`}
+                    aria-label={
+                      a.needs_consent
+                        ? t("addon-review-label", { name: a.name, node })
+                        : t("addon-open-label", { name: a.name, node })
+                    }
                     ref={(el) => {
                       if (el === null) reviewButtons.current.delete(a.id);
                       else reviewButtons.current.set(a.id, el);
                     }}
                     onClick={() => setReview(a.id)}
                   >
-                    {a.needs_consent ? "Review" : "Open"}
+                    {a.needs_consent ? t("addon-review") : t("addon-open")}
                   </Button>
                 </div>
               </li>
@@ -178,7 +182,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
           onDone={(answered) => {
             const id = reviewing.id;
             setReview(null);
-            if (answered) setAnnounce(`${reviewing.name} on ${node} saved`);
+            if (answered) setAnnounce(t("addon-saved-announce", { name: reviewing.name, node }));
             void reload(true);
             requestAnimationFrame(() => reviewButtons.current.get(id)?.focus());
           }}
@@ -191,9 +195,9 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
   );
 }
 
-function RowBadge({ row }: { row: NodeAddonRow }) {
-  if (row.state === "not_running") return <Badge tone="danger">Not running</Badge>;
-  if (row.state === "off") return <Badge>Off</Badge>;
-  if (row.needs_consent) return <Badge tone="warning">Needs your OK</Badge>;
+function RowBadge({ row, t }: { row: NodeAddonRow; t: T }) {
+  if (row.state === "not_running") return <Badge tone="danger">{t("addon-not-running")}</Badge>;
+  if (row.state === "off") return <Badge>{t("addon-off")}</Badge>;
+  if (row.needs_consent) return <Badge tone="warning">{t("addon-needs-ok")}</Badge>;
   return null;
 }

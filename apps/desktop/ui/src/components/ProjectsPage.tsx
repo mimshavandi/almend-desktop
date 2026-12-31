@@ -1,20 +1,14 @@
 import { Folder, FolderPlus, MoreHorizontal, Pin, Search, Settings, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Conversation, Id, ProjectSummary } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { DropdownMenu } from "./DropdownMenu";
-import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
-import { activityByProject, whenText } from "./projectActivity";
+import { Button, EmptyState, ICON, IconButton, InlineMessage, SEARCH_INPUT, Skeleton } from "./primitives";
+import { activityByProject } from "./projectActivity";
+import { counted, whenIn } from "./projectText";
 import type { ListState } from "./Sidebar";
 
 type Sort = "recent" | "name" | "created";
-
-const SORTS: { value: Sort; label: string }[] = [
-  { value: "recent", label: "Recent activity" },
-  { value: "name", label: "Name" },
-  { value: "created", label: "Date created" },
-];
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * Every project, found by name or instructions (#1141). Pinned projects come first and stay
@@ -44,6 +38,7 @@ export function ProjectsPage({
   onDelete: (p: ProjectSummary) => void;
   onRetry: () => void;
 }) {
+  const t = useT("projects");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
   const searchId = useId();
@@ -59,7 +54,7 @@ export function ProjectsPage({
     if (id === null) return;
     refocus.current = null;
     const p = projects.find((x) => x.id === id);
-    if (p !== undefined) setPinNote(`${pinned.includes(id) ? "Pinned" : "Unpinned"} ${p.name}`);
+    if (p !== undefined) setPinNote(pinned.includes(id) ? t("projects-pinned-note", { name: p.name }) : t("projects-unpinned-note", { name: p.name }));
     document.querySelector<HTMLElement>(`[data-pin-for="${id}"]`)?.focus();
   }, [pinned]);
   const activity = useMemo(() => activityByProject(projects, chats), [projects, chats]);
@@ -108,15 +103,15 @@ export function ProjectsPage({
       <div className="settings-column project-page" data-testid="projects-page">
         <div className="project-head">
           <h1 id="projects-page-h" className="project-title" ref={headingRef} tabIndex={-1}>
-            Projects
+            {t("projects-title")}
           </h1>
           <Button variant="primary" icon={<FolderPlus {...ICON} aria-hidden="true" />} onClick={onNew}>
-            New project
+            {t("projects-new")}
           </Button>
         </div>
 
         {state.kind === "loading" && (
-          <ul className="project-list" aria-busy="true" aria-label="Loading projects">
+          <ul className="project-list" aria-busy="true" aria-label={t("projects-loading")}>
             {[60, 45, 52].map((w) => (
               <li key={w} className="project-file">
                 <Skeleton width={`${w}%`} />
@@ -129,23 +124,23 @@ export function ProjectsPage({
             tone="error"
             action={
               <Button size="sm" onClick={onRetry}>
-                Retry
+                {t("projects-retry")}
               </Button>
             }
           >
-            Couldn't load projects. {state.message}
+            {t("projects-load-error", { reason: state.message })}
           </InlineMessage>
         )}
         {state.kind === "ready" && projects.length === 0 && (
           <EmptyState
-            title="No projects yet"
+            title={t("projects-empty-title")}
             action={
               <Button variant="primary" icon={<FolderPlus {...ICON} aria-hidden="true" />} onClick={onNew}>
-                New project
+                {t("projects-new")}
               </Button>
             }
           >
-            A project keeps related chats together, with files and instructions that apply to every chat in it.
+            {t("projects-what")}
           </EmptyState>
         )}
 
@@ -153,26 +148,25 @@ export function ProjectsPage({
           <>
             <div className="projects-tools">
               <div className="dn-field projects-search">
-                <label htmlFor={searchId}>Search projects</label>
+                <label htmlFor={searchId}>{t("projects-search-label")}</label>
                 <div className="projects-search-box">
                   <Search {...ICON} aria-hidden="true" />
                   <input
                     id={searchId}
                     type="search"
+                    {...SEARCH_INPUT}
                     value={query}
-                    placeholder="Name or instructions"
+                    placeholder={t("projects-search-placeholder")}
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </div>
               </div>
               <div className="dn-field">
-                <label htmlFor={sortId}>Sort by</label>
+                <label htmlFor={sortId}>{t("projects-sort-label")}</label>
                 <select id={sortId} className="dn-select" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
-                  {SORTS.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
+                  <option value="recent">{t("projects-sort-recent")}</option>
+                  <option value="name">{t("projects-sort-name")}</option>
+                  <option value="created">{t("projects-sort-created")}</option>
                 </select>
               </div>
             </div>
@@ -180,32 +174,34 @@ export function ProjectsPage({
               {pinNote}
             </span>
             <p className="dn-help" role="status">
-              {searching ? `${shown} of ${plural(projects.length, "project")}` : plural(projects.length, "project")}
+              {searching
+                ? t("projects-count-found", { matching: t.num(shown, { group: true }), ...counted(t, projects.length) })
+                : t("projects-count", counted(t, projects.length))}
             </p>
 
             {shown === 0 && (
               <EmptyState
-                title={`No projects match “${query.trim()}”`}
+                title={t("projects-no-match", { query: query.trim() })}
                 action={
-                  <Button onClick={() => setQuery("")}>Clear search</Button>
+                  <Button onClick={() => setQuery("")}>{t("projects-clear-search")}</Button>
                 }
               >
-                Try part of a name, or a word from the instructions.
+                {t("projects-no-match-help")}
               </EmptyState>
             )}
 
             {shown > 0 && searching && (
-              <ul className="project-rows" aria-label="Matching projects">
+              <ul className="project-rows" aria-label={t("projects-matching")}>
                 {[...pinnedRows, ...otherRows].map(row)}
               </ul>
             )}
             {shown > 0 && !searching && (
               <>
                 <h2 className="project-group" id="pinned-projects-h">
-                  Pinned
+                  {t("projects-pinned")}
                 </h2>
                 {pinnedRows.length === 0 ? (
-                  <p className="dn-help">Nothing pinned. Pin a project to keep it in the sidebar.</p>
+                  <p className="dn-help">{t("projects-nothing-pinned")}</p>
                 ) : (
                   <ul className="project-rows" aria-labelledby="pinned-projects-h">
                     {pinnedRows.map(row)}
@@ -214,7 +210,7 @@ export function ProjectsPage({
                 {otherRows.length > 0 && (
                   <>
                     <h2 className="project-group" id="other-projects-h">
-                      Other projects
+                      {t("projects-other")}
                     </h2>
                     <ul className="project-rows" aria-labelledby="other-projects-h">
                       {otherRows.map(row)}
@@ -247,6 +243,7 @@ function ProjectRow({
   onTogglePin: (p: ProjectSummary) => void | Promise<boolean>;
   onDelete: (p: ProjectSummary) => void;
 }) {
+  const t = useT("projects");
   return (
     <li className="project-row" data-testid="project-row">
       <Folder {...ICON} aria-hidden="true" />
@@ -255,12 +252,12 @@ function ProjectRow({
           {p.name}
         </button>
         <span className="dn-help">
-          {plural(p.chats, "chat")} · {plural(p.files, "file")} · Active {whenText(active)}
+          {t("projects-row-line", { chats: t("projects-count-chats", counted(t, p.chats)), files: t("projects-count-files", counted(t, p.files)), when: whenIn(t, active) })}
         </span>
       </div>
       <IconButton
         size="sm"
-        label={`Pin ${p.name}`}
+        label={t("projects-pin-label", { name: p.name })}
         aria-pressed={pinned}
         data-pin-for={p.id}
         className={pinned ? "pin-toggle is-pinned" : "pin-toggle"}
@@ -269,23 +266,23 @@ function ProjectRow({
         <Pin {...ICON} aria-hidden="true" />
       </IconButton>
       <DropdownMenu
-        label={`More actions for “${p.name}”`}
+        label={t("projects-more-actions", { name: p.name })}
         trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
         entries={[
           {
             kind: "item",
-            label: "Project settings",
+            label: t("projects-menu-settings"),
             icon: <Settings {...ICON} aria-hidden="true" />,
-            failure: "Couldn't open the project",
+            failure: t("projects-menu-settings-failed"),
             run: () => onOpenSettings(p.id),
           },
           { kind: "separator" },
           {
             kind: "item",
-            label: "Delete project",
+            label: t("projects-menu-delete"),
             icon: <Trash2 {...ICON} aria-hidden="true" />,
             danger: true,
-            failure: "Couldn't delete the project",
+            failure: t("projects-menu-delete-failed"),
             run: () => onDelete(p),
           },
         ]}

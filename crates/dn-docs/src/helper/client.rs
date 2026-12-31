@@ -318,6 +318,11 @@ impl Client {
                 if let Ok(frame) = reply.try_recv() {
                     return parse(frame);
                 }
+                // A helper that has just ended is gone from the list too, and its answer (or
+                // the end of its output) is still on its way to the reader thread: next turn.
+                if child.try_wait().ok().flatten().is_some() {
+                    continue;
+                }
                 // Memory that can't be watched can't be limited: not 0 bytes.
                 let _ = child.kill();
                 let _ = child.wait();

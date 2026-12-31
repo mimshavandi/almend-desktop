@@ -8,7 +8,7 @@
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
 - **A build with add-ons is a different build target.** It is not a runtime unlock that hides code in the open-source binary.
-- **The private repository depends on these crates by git tag.**
+- **The add-on repository depends on these crates by git tag.**
 
 The crate is an empty placeholder today.
 

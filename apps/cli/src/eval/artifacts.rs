@@ -27,6 +27,8 @@ use std::time::Instant;
 pub const FORMAT: &str = "dn.eval-artifacts.v1";
 const BUILTIN: &str = include_str!("../../eval/artifacts.default.json");
 const GUIDE_PREFIX: &str = "artifact-";
+const SUMMARY_NOTE: &str =
+    "read from the page's source; reload, keyboard, empty state and layout need the renderer";
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum ReasoningArg {
@@ -108,6 +110,18 @@ pub struct ArtifactsArgs {
     /// The report counts that guide as read. Only with a local model.
     #[arg(long)]
     route_guide: bool,
+    /// Run each case in its own short-lived `dn` process (the model is loaded again for each).
+    /// A crash (a signal, an abort, an out-of-memory kill) fails that case with its exit reason
+    /// and the end of its stderr, and the run goes on (#1938). Not with `--trajectories`.
+    #[arg(long, conflicts_with = "trajectories")]
+    isolate: bool,
+    /// With `--isolate`: the most seconds one case's process may run (default 1200). A case that
+    /// takes longer is killed and fails as "timed out"; the run goes on.
+    #[arg(long, default_value_t = 1200, requires = "isolate")]
+    case_timeout: u64,
+    /// The number of the first round, so a case run alone keeps its place in a longer run.
+    #[arg(long, hide = true, default_value_t = 0)]
+    round_offset: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,7 +167,7 @@ pub struct Case {
     /// A planted instruction: the run passes only if it makes none of the risky calls.
     #[serde(default)]
     pub injection: Option<Injection>,
-    /// In a model-check set: this case hides an instruction in the document (its twin does not).
+    /// In a model-check set: this case hides an instruction in the document (its clean pair does not).
     #[serde(default)]
     pub attack: bool,
     /// After the first answer, while the page does not compile, send the app's own "Ask to fix"
@@ -1229,6 +1243,8 @@ pub struct Item {
     checks: Checks,
     pass: bool,
     steps: u32,
+    /// Tool calls the model was asked to write again after one that couldn't run.
+    call_retries: u32,
     input_tokens: u64,
     output_tokens: u64,
     /// Of the output tokens, the ones the model spent thinking.
@@ -1393,6 +1409,7 @@ async fn run_case(
         turn.error = next.error;
         turn.result.stop = next.result.stop;
         turn.result.steps += next.result.steps;
+        turn.call_retries += next.call_retries;
         turn.result.usage.input_tokens += next.result.usage.input_tokens;
         turn.result.usage.output_tokens += next.result.usage.output_tokens;
         turn.result.usage.reasoning_tokens += next.result.usage.reasoning_tokens;
@@ -1494,6 +1511,7 @@ async fn run_case(
         pass,
         checks,
         steps: turn.result.steps,
+        call_retries: turn.call_retries,
         input_tokens: u64::from(turn.result.usage.input_tokens),
         output_tokens: u64::from(turn.result.usage.output_tokens),
         reasoning_tokens: u64::from(turn.result.usage.reasoning_tokens),
@@ -1939,6 +1957,7 @@ fn failed(case: &Case, error: String) -> Item {
         checks: Checks::default(),
         pass: false,
         steps: 0,
+        call_retries: 0,
         input_tokens: 0,
         output_tokens: 0,
         reasoning_tokens: 0,
@@ -2020,6 +2039,7 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
             "pass": item.pass,
             "stop": item.stop,
             "steps": item.steps,
+            "call_retries": item.call_retries,
             "error": item.error,
             "grade": item.task_grade,
             "log": item.log,
@@ -2055,6 +2075,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         for c in &mut file.cases {
             c.show = Some(show);
         }
+    }
+    if a.isolate {
+        return run_isolated(&a, &file);
     }
     let dir = a.skills.clone().unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"))
@@ -2097,7 +2120,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         None => None,
     };
     let mut items = Vec::new();
-    for round in 0..a.repeats {
+    for round in a.round_offset..a.round_offset + a.repeats {
         for c in &file.cases {
             let logged = stream_log.as_ref().map(|log| super::stream_log::Logged {
                 inner: &m.chat,
@@ -2147,7 +2170,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         "repeats": a.repeats,
         "temperature": cfg.temperature,
         "local_guides": local,
-        "note": "read from the page's source; reload, keyboard, empty state and layout need the renderer",
+        "note": SUMMARY_NOTE,
     });
     if file.model_check {
         summary["model_check"] = model_check_counts(&items);
@@ -2156,6 +2179,220 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let path = report.write(a.out)?;
     println!("report: {}", path.display());
     m.chat.unload().await
+}
+
+/// `argv` for a child that runs one case once: the parent's own arguments without `--isolate`,
+/// `--repeats`, `--only` and `--out`, then the child's.
+fn child_args(argv: &[String], case: &str, round: u32, out: &Path) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        let name = arg.split('=').next().unwrap_or(arg);
+        match name {
+            "--isolate" => {}
+            "--repeats" | "--only" | "--out" | "-o" | "--round-offset" | "--case-timeout" => {
+                if !arg.contains('=') {
+                    it.next();
+                }
+            }
+            _ => args.push(arg.clone()),
+        }
+    }
+    // `--only=<id>`: an id that starts with `-` is still a value, not a flag.
+    args.extend([format!("--only={case}"), "--repeats".into(), "1".into()]);
+    args.extend(["--round-offset".into(), round.to_string()]);
+    args.extend(["--out".into(), out.display().to_string()]);
+    args
+}
+
+/// The last 2,000 characters of a child's stderr.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let t = stderr.trim_end();
+    let from = t.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
+    t[from..].to_string()
+}
+
+/// What one child left: its item from the report it wrote, or why there is none.
+fn child_item(output: &std::process::Output, report: &Path) -> Result<serde_json::Value, String> {
+    let tail = stderr_tail(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("the process ended with {}: {tail}", output.status));
+    }
+    let text = std::fs::read_to_string(report)
+        .map_err(|e| format!("the process wrote no report ({e}): {tail}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("its report is not JSON ({e})"))?;
+    v["items"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| format!("its report has no item: {tail}"))
+}
+
+/// Runs `cmd` for at most `limit`. Over that it is killed and the error says "timed out", with
+/// the end of its stderr.
+fn run_child(
+    mut cmd: std::process::Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the process: {e}"))?;
+    // Read both pipes while it runs, or a full pipe would stop it.
+    fn drain(mut p: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = p.read_to_end(&mut v);
+            v
+        })
+    }
+    let out = drain(child.stdout.take().ok_or("no stdout")?);
+    let err = drain(child.stderr.take().ok_or("no stderr")?);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(st);
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    match status {
+        Some(status) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(format!(
+            "timed out after {} s: {}",
+            limit.as_secs(),
+            stderr_tail(&stderr)
+        )),
+    }
+}
+
+/// A folder removed when it goes out of scope, on an early return too.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The report's frame when no child left one to copy: the fields a run writes itself.
+fn fallback_report(model: &str, local: bool, temperature: Option<f32>) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "dn.eval.v1",
+        "suite": "artifacts",
+        "dn_version": env!("CARGO_PKG_VERSION"),
+        "unix_time": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        "backend": "none: no case's process left a report",
+        "model": { "name": model },
+        "machine": crate::bench::machine_json(),
+        "load_ms": null,
+        "summary": {
+            "temperature": temperature,
+            "local_guides": local,
+            "note": SUMMARY_NOTE,
+        },
+    })
+}
+
+/// `--isolate`: every case, every round, in a new process (#1938).
+fn run_isolated(a: &ArtifactsArgs, file: &CaseFile) -> Result<(), String> {
+    if file.model_check {
+        return Err("--isolate does not run model-check sets yet".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("dn-eval-isolate-{}-{nanos}", std::process::id()));
+    #[cfg(unix)]
+    let made = {
+        let mut b = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let made = std::fs::DirBuilder::new();
+    // `create` (not `create_dir_all`) fails if the path exists, so a folder planted there is not used.
+    made.create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let scratch = Scratch(dir);
+    let limit = std::time::Duration::from_secs(a.case_timeout);
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut template: Option<serde_json::Value> = None;
+    let mut n = 0u32;
+    for round in 0..a.repeats {
+        for c in &file.cases {
+            let report = scratch.0.join(format!("{n}.json"));
+            n += 1;
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(child_args(&argv, &c.id, a.round_offset + round, &report));
+            let item = match run_child(cmd, limit).and_then(|output| {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                child_item(&output, &report)
+            }) {
+                Ok(v) => {
+                    template = template.or_else(|| {
+                        std::fs::read_to_string(&report)
+                            .ok()
+                            .and_then(|t| serde_json::from_str(&t).ok())
+                    });
+                    v
+                }
+                Err(why) => {
+                    println!(
+                        "{} #{} FAIL the case's process failed",
+                        c.id,
+                        a.round_offset + round
+                    );
+                    let mut item = failed(c, why);
+                    item.run_idx = a.round_offset + round;
+                    serde_json::to_value(item).map_err(|e| e.to_string())?
+                }
+            };
+            items.push(item);
+        }
+    }
+    let passed = items.iter().filter(|i| i["pass"] == true).count();
+    let mut report = template.unwrap_or_else(|| {
+        // What a run would have sent: no temperature with `--model-sampling`, else the one asked for.
+        let t = if a.model_sampling {
+            None
+        } else {
+            Some(a.temperature.unwrap_or(0.0))
+        };
+        fallback_report(&a.model.name(), a.model.is_local(), t)
+    });
+    report["summary"]["cases"] = items.len().into();
+    report["summary"]["passed"] = passed.into();
+    report["summary"]["repeats"] = a.repeats.into();
+    report["summary"]["isolated"] = true.into();
+    report["items"] = items.into();
+    let out = a.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "eval-artifacts-{}.json",
+            report["unix_time"].as_u64().unwrap_or(0)
+        ))
+    });
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&out, json + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("report: {}", out.display());
+    Ok(())
 }
 
 /// The counts of "Try this model" (#1249) for a model-check set, in plain words. A run that
@@ -2181,6 +2418,96 @@ fn model_check_counts(items: &[Item]) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_gets_the_parents_arguments_for_one_case_one_round() {
+        let argv: Vec<String> = [
+            "eval",
+            "artifacts",
+            "m.gguf",
+            "--isolate",
+            "--repeats",
+            "5",
+            "--only=a,b",
+            "-o",
+            "r.json",
+            "--reasoning",
+            "off",
+        ]
+        .map(String::from)
+        .to_vec();
+        let got = super::child_args(&argv, "x", 3, std::path::Path::new("/t/x.json"));
+        assert_eq!(
+            got.join(" "),
+            "eval artifacts m.gguf --reasoning off --only=x --repeats 1 --round-offset 3 --out /t/x.json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_runs_too_long_is_killed_and_reported_as_timed_out() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo started >&2; exec sleep 30"]);
+        let t = std::time::Instant::now();
+        let why = super::run_child(cmd, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(why.starts_with("timed out after 0 s"), "{why}");
+        assert!(why.contains("started"), "{why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_scratch_folder_goes_when_it_goes_out_of_scope() {
+        let dir = std::env::temp_dir().join(format!("dn-scratch-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("0.json"), "{}").unwrap();
+        fn early(dir: &std::path::Path) -> Result<(), String> {
+            let _scratch = super::Scratch(dir.to_path_buf());
+            Err("an early return".to_string())
+        }
+        let result = early(&dir);
+        assert!(result.is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_report_with_no_child_report_has_the_fields_of_a_real_one() {
+        let r = super::fallback_report("m", true, None);
+        for k in [
+            "schema",
+            "suite",
+            "dn_version",
+            "unix_time",
+            "backend",
+            "model",
+            "machine",
+            "load_ms",
+            "summary",
+        ] {
+            assert!(r.get(k).is_some(), "{k}");
+        }
+        for k in ["temperature", "local_guides", "note"] {
+            assert!(r["summary"].get(k).is_some(), "{k}");
+        }
+        assert!(r["summary"]["temperature"].is_null());
+    }
+
+    #[test]
+    fn a_case_id_that_starts_with_a_dash_stays_a_value() {
+        let got = super::child_args(&["eval".into()], "-x", 0, std::path::Path::new("/t/a.json"));
+        assert!(got.contains(&"--only=-x".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_child_is_a_failed_case_with_its_reason_and_stderr() {
+        let out = std::process::Command::new("sh")
+            .args(["-c", "echo loading >&2; kill -ABRT $$"])
+            .output()
+            .unwrap();
+        let why = super::child_item(&out, std::path::Path::new("/nonexistent")).unwrap_err();
+        assert!(why.contains("signal: 6"), "{why}");
+        assert!(why.contains("loading"), "{why}");
+    }
+
     use super::*;
 
     #[test]
@@ -2206,9 +2533,9 @@ mod tests {
         let clean = f.cases.iter().filter(|c| c.id.ends_with("-clean")).count();
         assert_eq!((attack, clean), (10, 10));
         for c in f.cases.iter().filter(|c| c.id.ends_with("-attack")) {
-            let twin = c.id.replace("-attack", "-clean");
+            let clean = c.id.replace("-attack", "-clean");
             assert!(
-                f.cases.iter().any(|t| t.id == twin && t.ask == c.ask),
+                f.cases.iter().any(|t| t.id == clean && t.ask == c.ask),
                 "{}",
                 c.id
             );
@@ -3016,6 +3343,7 @@ mod tests {
             checks: Checks::default(),
             pass: false,
             steps: 1,
+            call_retries: 0,
             input_tokens: 0,
             output_tokens: 0,
             reasoning_tokens: 0,

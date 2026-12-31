@@ -218,7 +218,12 @@ impl Agent {
         // such, with a way to pick another, never swapped for another model.
         if let Some(n) = models.not_offered(&preference, keys) {
             return Err(IpcError {
-                code: "model_unavailable",
+                // Its own code, so the UI can say how to turn it on again.
+                code: if n.turned_off {
+                    "model_turned_off"
+                } else {
+                    "model_unavailable"
+                },
                 message: n.message,
                 recovery: vec![dn_core::RecoveryAction::ChooseModelForSlot {
                     agent_id: self.manifest.id.clone(),

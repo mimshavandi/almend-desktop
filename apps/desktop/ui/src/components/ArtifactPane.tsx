@@ -218,6 +218,15 @@ export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { cod
   }
 }
 
+/**
+ * Runs `wake` for a saved answer once the render the answer started is open (or failed to
+ * open). Until then the old render is still the live one: its held call would ask again, run,
+ * and take the artifact's one model request, so the new page would be told "busy" (#2004).
+ */
+export function wakeOnceOpen(opening: Promise<unknown>, wake: () => void): void {
+  void opening.then(wake, wake);
+}
+
 /** The theme the app forces (`data-theme` on the root), or the system's (ADR-0010 Amendment A). */
 export function appTheme(root: HTMLElement = document.documentElement): "system" | "light" | "dark" {
   const t = root.dataset["theme"];
@@ -252,12 +261,16 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   }, []);
   // Stable, because the permissions component runs it from an effect and again on cleanup: a new
   // function on each render would wake every held call each time the pane re-rendered.
+  // The newest render's open request, settled either way.
+  const opening = useRef<Promise<unknown>>(Promise.resolve());
+  const onAnswered = useCallback(() => wakeOnceOpen(opening.current, wake), [wake]);
   const onAnswerable = useCallback(
     (open: boolean) => {
       // An answerable notice is on screen. When it goes (Not now, a newer version), held calls
-      // are let go: they ask again and are refused.
+      // are let go: they ask again and are refused. After Keep or Allow the notice goes too,
+      // and then they wait for the new render like any answer.
       canPrompt.current = open;
-      if (!open) wake();
+      if (!open) wakeOnceOpen(opening.current, wake);
     },
     [wake],
   );
@@ -390,8 +403,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           // refused ("stale"), and the pane fetches the artifact again instead of running it.
           bridge: async (a, v) => {
             let ticket;
+            const open = sha256Hex(v.content).then((hash) => latest.current.api.artifactRenderOpen(a.id, v.n, hash, usesArtifactWebview));
+            opening.current = open;
             try {
-              ticket = await latest.current.api.artifactRenderOpen(a.id, v.n, await sha256Hex(v.content), usesArtifactWebview);
+              ticket = await open;
             } catch (e) {
               if ((e as { code?: unknown } | null)?.code === "stale") latest.current.onStale(a.id);
               throw e;
@@ -692,7 +707,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 const id = p.detail?.id;
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
-              onAnswered={wake}
+              onAnswered={onAnswered}
               onAnswerable={onAnswerable}
               onReload={() => void viewRef.current?.reload()}
             />

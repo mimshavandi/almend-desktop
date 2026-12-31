@@ -27,7 +27,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 8;
+pub const RULES: u32 = 9;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -1375,7 +1375,7 @@ fn effective_template(g: &Gguf, first: &Path) -> std::io::Result<Option<String>>
     }
 }
 
-/// The checks that need a reference (#421, the lead's decisions):
+/// The checks that need a reference (#421):
 ///
 /// - **Chat template.** A template identical to a known original (any catalogue model's)
 ///   needs no scan. One that differs from the original of the catalogue model this file is a

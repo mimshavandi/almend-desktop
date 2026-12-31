@@ -7,7 +7,7 @@ use crate::error::{ArtifactError, Result};
 use dn_core::Id;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// Calls an artifact may make a day (ADR-0024 §4.2, D-074).
+/// Calls an artifact may make a day (ADR-0024 §4.2).
 pub const DAILY_CALLS: u32 = 50;
 /// Tokens an artifact's calls may use a day, input and output together.
 pub const DAILY_TOKENS: u64 = 50_000;

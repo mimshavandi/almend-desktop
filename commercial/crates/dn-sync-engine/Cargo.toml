@@ -1,0 +1,36 @@
+[package]
+name = "dn-sync-engine"
+version.workspace = true
+edition.workspace = true
+license = "Elastic-2.0"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The sync engine between a person's devices and their Node: sync rounds, records, snapshots and shared spaces (ADR-0014, ADR-0035)"
+
+[dependencies]
+dn-core.workspace = true
+tracing.workspace = true
+hpke.workspace = true
+dn-sync.workspace = true
+aws-lc-rs.workspace = true
+dn-plugin-api.workspace = true
+dn-secrets.workspace = true
+dn-store.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio-rustls.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# The free iPhone core, for its tests that pair against a Node.
+dn-mobile = { path = "../../../crates/dn-mobile", version = "0.2.1" }
+dn-relay = { path = "../../../crates/dn-relay", version = "0.2.1", features = ["client", "server"] }
+dn-store.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "net", "time"] }
+
+[lints]
+workspace = true

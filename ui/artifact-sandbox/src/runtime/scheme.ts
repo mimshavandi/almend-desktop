@@ -124,6 +124,10 @@ export function followPageScheme(): void {
     for (const e of content()) {
       const v = sample(e, grounds, inks, bg);
       if (v === null) continue;
+      // A control on the app's own ground with no text (an icon button, a checkbox) says nothing
+      // about the page: counting it as "neither" would turn a card of text against two such
+      // buttons into a tie, and a tie keeps the dark scheme under white buttons (#1746).
+      if (v === "neutral" && e.matches(CONTROLS) && !e.textContent?.trim()) continue;
       known++;
       if (v === "light") light++;
       else if (v === "dark") dark++;

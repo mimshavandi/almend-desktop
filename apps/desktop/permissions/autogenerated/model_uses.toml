@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-model-uses"
+description = "Enables the model_uses command without any pre-configured scope."
+commands.allow = ["model_uses"]
+
+[[permission]]
+identifier = "deny-model-uses"
+description = "Denies the model_uses command without any pre-configured scope."
+commands.deny = ["model_uses"]

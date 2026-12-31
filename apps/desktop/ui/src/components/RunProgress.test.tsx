@@ -1,8 +1,10 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { textOf } from "../messages/useT";
 import { formatSize, formatWait, RunProgress, StreamNote } from "./RunProgress";
 
 const T0 = 1_700_000_000_000;
+const t = textOf("chat", "en");
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -17,10 +19,10 @@ const tick = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 
 describe("formatWait", () => {
   it("says seconds under a minute and minutes with seconds after", () => {
-    expect(formatWait(0)).toBe("0 seconds");
-    expect(formatWait(1000)).toBe("1 second");
-    expect(formatWait(42_900)).toBe("42 seconds");
-    expect(formatWait(134_000)).toBe("2 min 14 s");
+    expect(formatWait(0, t)).toBe("0 seconds");
+    expect(formatWait(1000, t)).toBe("1 second");
+    expect(formatWait(42_900, t)).toBe("42 seconds");
+    expect(formatWait(134_000, t)).toBe("2 min 14 s");
   });
 });
 
@@ -209,8 +211,8 @@ describe("StreamNote (#1541)", () => {
 
 describe("formatSize", () => {
   it("says bytes under 1 KB and KB with one decimal after", () => {
-    expect(formatSize(900)).toBe("900 bytes");
-    expect(formatSize(1024)).toBe("1.0 KB");
-    expect(formatSize(4300)).toBe("4.2 KB");
+    expect(formatSize(900, t)).toBe("900 bytes");
+    expect(formatSize(1024, t)).toBe("1.0 KB");
+    expect(formatSize(4300, t)).toBe("4.2 KB");
   });
 });
