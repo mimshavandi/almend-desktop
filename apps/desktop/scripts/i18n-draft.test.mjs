@@ -469,6 +469,49 @@ test("a new request after a rejected answer carries that answer, so the turns st
   }
 });
 
+test("a message turned down twice: the third request carries only the second answer, and the turns still alternate", async () => {
+  const s = await server([GOOD["open-files"], "copied = erste Antwort", "copied = zweite Antwort", GOOD.copied, GOOD.files]);
+  try {
+    const result = await draftArea(run({ endpoint: s.url }));
+    assert.equal(result.failed.length, 0);
+    assert.equal(s.seen.length, 5);
+    const second = s.seen[2].messages;
+    const third = s.seen[3].messages;
+    assert.equal(second.at(-2).content, "copied = erste Antwort");
+    assert.equal(third.at(-2).content, "copied = zweite Antwort");
+    // Not a growing history: the third request is as long as the second, and the first answer is gone.
+    assert.equal(third.length, second.length);
+    assert.equal(JSON.stringify(third).includes("erste Antwort"), false);
+    const roles = third.filter((m) => m.role !== "system").map((m) => m.role);
+    assert.deepEqual(roles, roles.map((_, i) => (i % 2 === 0 ? "user" : "assistant")));
+    assert.equal(roles.at(-1), "user");
+  } finally {
+    await s.close();
+  }
+});
+
+test("an empty answer is sent back as a placeholder, not as an empty turn that a strict server refuses", async () => {
+  const s = await server([GOOD["open-files"], "", GOOD.copied, GOOD.files]);
+  try {
+    const result = await draftArea(run({ endpoint: s.url }));
+    assert.equal(result.failed.length, 0);
+    const retry = s.seen[2].messages;
+    assert.equal(retry.at(-2).role, "assistant");
+    assert.equal(retry.at(-2).content, "(no reply)");
+    assert.match(retry.at(-1).content, /^That can't be used: /);
+    // A reply of spaces is empty too.
+    const t = await server([GOOD["open-files"], "  \n ", GOOD.copied, GOOD.files]);
+    try {
+      await draftArea(run({ endpoint: t.url }));
+      assert.equal(t.seen[2].messages.at(-2).content, "(no reply)");
+    } finally {
+      await t.close();
+    }
+  } finally {
+    await s.close();
+  }
+});
+
 test("a message the model never gets right means no text is returned, and the ids are reported", async () => {
   const s = await server([GOOD["open-files"], "nonsense", "nonsense", "nonsense", GOOD.files]);
   try {
