@@ -5,6 +5,9 @@
 # signature needs the updater's private key). `release-env` picks the one that runs. Linux
 # packages are not code-signed: the AppImage carries the updater's own signature.
 #
+# `ref` builds another commit than the run's own (release-add-platforms.yml builds a release
+# tag's commit from a run on main); empty builds the run's commit.
+#
 # Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
 # caller passes, the secrets of the job's own Environment included.
 name: build-linux
@@ -29,6 +32,10 @@ on:
         default: false
       channel:
         description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
+        type: string
+        default: ""
+      ref:
+        description: "The commit to build; empty for the run's own"
         type: string
         default: ""
 permissions:
@@ -60,6 +67,8 @@ jobs:
       TAURI_UPDATER_ARGS: ${{ inputs.updater && '--config tauri.updater.conf.json --config tauri.updater-key.conf.json' || '' }}
     steps: &linux-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22

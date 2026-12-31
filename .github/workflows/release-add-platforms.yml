@@ -1,0 +1,348 @@
+# Adds Windows and/or Linux to a release that is already out, built from the release tag's own
+# commit (docs/releasing.md, "Adding platforms to a release"). The macOS pipeline releases on its
+# own; this adds the other platforms later without a new version and without touching the files
+# already published.
+#
+# Started only by hand from `main` (Actions › release-add-platforms › Run workflow, "Use
+# workflow from" main), with the tag. A run on a tag would run that tag's workflow files, which
+# can't add to a release; this file runs from main and checks out the tag's commit to build it.
+#
+# Windows is published unsigned here, on purpose: build-windows.yml runs with
+# `authenticode: false`, so no step reads an eSigner secret, nothing is signed, and the build,
+# this workflow and the smoke test each fail if the installer carries a signature. Its file is
+# named `-windows-x64-unsigned-setup.exe`, it has no update signature and isn't in latest.json,
+# so an installed app is never offered it as an update. Linux is built as release-linux.yml
+# builds it; the AppImage's update signature goes into latest.json.
+#
+# The jobs:
+# - `meta` checks the run (main, a v* tag, a platform), the tag's commit (on main; tag, versions,
+#   CHANGELOG, catalogue and blocked-models signatures, at that commit) and the release (it is
+#   published, with latest.json and SHA256SUMS.txt, and none of the files to add).
+# - The builds run in the Environment `release` (its approval, and the updater key) and
+#   smoke-test what they build.
+# - `stage` checks the files (only the expected names; the Windows installer has no signature;
+#   every update signature matches the updater key), merges latest.json and SHA256SUMS.txt
+#   with what is published (scripts/release/add-platforms.mjs: nothing published changes,
+#   except the SHA256SUMS.txt line of latest.json when latest.json is replaced), writes the
+#   notes and uploads all of it as a workflow artifact. Nothing public changes.
+# - `attach` runs in the Environment `release`, so it waits for the maintainer's approval: that
+#   is the go to publish. It checks that the tag still names the built commit and that the
+#   release is what `stage` saw, uploads the new files (never replacing one), then replaces
+#   SHA256SUMS.txt and latest.json, adds the notes section, and checks that every other asset
+#   is unchanged.
+#
+# Every build gets `secrets: inherit` for the updater's private key (GitHub gives a job in a
+# called workflow only the secrets its caller passes, the secrets of the job's own Environment
+# included).
+name: release-add-platforms
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag, e.g. v0.2.1 (its release must be published)"
+        type: string
+        required: true
+      windows:
+        description: "Add Windows (NSIS installer, unsigned)"
+        type: boolean
+        default: true
+      linux:
+        description: "Add Linux (AppImage, deb, rpm)"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: release-add-platforms-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.t.outputs.version }}
+      sha: ${{ steps.c.outputs.sha }}
+      short: ${{ steps.c.outputs.short }}
+      prefix: ${{ steps.m.outputs.prefix }}
+    steps:
+      - name: Run from main, for a release tag, with a platform
+        env:
+          TAG: ${{ inputs.tag }}
+          WINDOWS: ${{ inputs.windows }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run this workflow from main (Use workflow from: main), not $GITHUB_REF"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          [ "$WINDOWS" = true ] || [ "$LINUX" = true ] || { echo "::error::choose Windows, Linux or both"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: the tag's commit must be on main.
+          fetch-depth: 0
+          persist-credentials: false
+      # The checks below run at the tag's commit, with its own scripts and files.
+      - id: c
+        name: The tag's commit, on main
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          sha="$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")"
+          [ -n "$sha" ] || { echo "::error::there is no tag $TAG"; exit 1; }
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA" \
+            || { echo "::error::$TAG ($sha) is not on main"; exit 1; }
+          git checkout --quiet --detach "$sha"
+          { echo "sha=$sha"; echo "short=${sha::7}"; } >> "$GITHUB_OUTPUT"
+          echo "Building $TAG at $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: t
+        name: The tag, the versions and the CHANGELOG agree
+        run: node scripts/release/tag-check.mjs "$TAG"
+        env:
+          TAG: ${{ inputs.tag }}
+      - run: node scripts/connect/check-signature.mjs
+      - run: node scripts/models/denylist.mjs check
+      - name: The release exists and has none of the files to add
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          WINDOWS: ${{ inputs.windows }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          set -euo pipefail
+          draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" \
+            || { echo "::error::there is no release for $TAG: this workflow adds to a published release"; exit 1; }
+          [ "$draft" = false ] || { echo "::error::the release of $TAG is a draft: publish it first, or add the platforms to the draft by hand"; exit 1; }
+          names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for f in latest.json SHA256SUMS.txt; do
+            grep -qxF -- "$f" <<< "$names" || { echo "::error::the release of $TAG has no $f"; exit 1; }
+          done
+          if [ "$WINDOWS" = true ] && grep -qF -- '-windows-' <<< "$names"; then echo "::error::the release of $TAG already has Windows files"; exit 1; fi
+          if [ "$LINUX" = true ] && grep -qF -- '-linux-' <<< "$names"; then echo "::error::the release of $TAG already has Linux files"; exit 1; fi
+      - id: m
+        env:
+          VERSION: ${{ steps.t.outputs.version }}
+        run: echo "prefix=Almend-Desktop-$VERSION" >> "$GITHUB_OUTPUT"
+
+  # No release without its update key: fail here, before any build. Names only, never values.
+  updater-key:
+    needs: meta
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      pubkey: ${{ steps.key.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The updater's private key, its password and its public key are set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/signing-check.mjs updater
+      - name: Pass the public key on
+        id: key
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: |
+          {
+            echo "pubkey<<EOF_PUBKEY"
+            printf '%s\n' "$ALMEND_UPDATER_PUBKEY"
+            echo "EOF_PUBKEY"
+          } >> "$GITHUB_OUTPUT"
+
+  windows:
+    if: inputs.windows
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-windows.yml
+    secrets: inherit
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      ref: ${{ needs.meta.outputs.sha }}
+      release-env: true
+      updater: true
+      # Unsigned on purpose: no eSigner secret is read and nothing is signed.
+      authenticode: false
+
+  linux:
+    if: inputs.linux
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-linux.yml
+    secrets: inherit
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      ref: ${{ needs.meta.outputs.sha }}
+      release-env: true
+      updater: true
+
+  # Everything that will be published, as a workflow artifact. Nothing public changes here.
+  stage:
+    needs: [meta, updater-key, windows, linux]
+    if: >-
+      !cancelled() && needs.meta.result == 'success' && needs.updater-key.result == 'success'
+      && (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows))
+      && (needs.linux.result == 'success' || (needs.linux.result == 'skipped' && !inputs.linux))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: The files, latest.json, SHA256SUMS.txt and the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PREFIX: ${{ needs.meta.outputs.prefix }}
+          SHA: ${{ needs.meta.outputs.sha }}
+          SHORT: ${{ needs.meta.outputs.short }}
+          WINDOWS: ${{ inputs.windows }}
+          LINUX: ${{ inputs.linux }}
+          WIN_MODE: ${{ needs.windows.outputs.mode }}
+          ALMEND_UPDATER_PUBKEY: ${{ needs.updater-key.outputs.pubkey }}
+        run: |
+          set -euo pipefail
+          mkdir -p smoke stage/files stage/published
+          mv dist/smoke-* smoke/
+          # What is published now: the two manifests, the notes, and every asset's id, name,
+          # size and digest (attach checks the release is still this before changing it).
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p latest.json -p SHA256SUMS.txt -D stage/published
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > stage/published/notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | [.id, .name, .size, .digest] | @tsv' | sort > stage/published/assets.tsv
+          win=""
+          if [ "$WINDOWS" = true ]; then
+            [ "$WIN_MODE" = unsigned ] || { echo "::error::the Windows build is '$WIN_MODE', not unsigned"; exit 1; }
+            built="dist/$PREFIX-windows-x64-setup.exe"
+            [ -f "$built" ] || { echo "::error::no Windows installer"; exit 1; }
+            [ ! -e "$built.sig" ] || { echo "::error::the unsigned Windows installer has an update signature"; exit 1; }
+            node scripts/release/add-platforms.mjs pe-unsigned "$built"
+            win="$PREFIX-windows-x64-unsigned-setup.exe"
+            mv "$built" "dist/$win"
+          fi
+          # Only the files this run adds.
+          for f in dist/*; do
+            n="$(basename "$f")"
+            case "$n" in
+              "$win") [ -n "$win" ] ;;
+              "$PREFIX-linux-x86_64.AppImage"|"$PREFIX-linux-x86_64.AppImage.sig"|"$PREFIX-linux-amd64.deb"|"$PREFIX-linux-x86_64.rpm") [ "$LINUX" = true ] ;;
+              *) false ;;
+            esac || { echo "::error::unexpected file: $n"; exit 1; }
+          done
+          (cd dist && sha256sum -- *) > added.sums
+          if [ "$LINUX" = true ]; then
+            # The AppImage's update signature is made with the key pair of ALMEND_UPDATER_PUBKEY.
+            node scripts/release/verify-sigs.mjs dist
+            node scripts/release/latest-json.mjs --tag "$TAG" --dir dist --repo "$GITHUB_REPOSITORY" --platforms linux-x86_64-appimage > added.json
+            node scripts/release/add-platforms.mjs merge-latest stage/published/latest.json added.json > stage/latest.json
+            node scripts/release/add-platforms.mjs merge-sums stage/published/SHA256SUMS.txt added.sums stage/latest.json > stage/SHA256SUMS.txt
+          else
+            node scripts/release/add-platforms.mjs merge-sums stage/published/SHA256SUMS.txt added.sums > stage/SHA256SUMS.txt
+          fi
+          notes=(--version "$VERSION" --commit "$SHORT")
+          [ -n "$win" ] && notes+=(--windows "$win")
+          [ "$LINUX" = true ] && notes+=(--linux)
+          { cat stage/published/notes.md; printf '\n'; node scripts/release/add-platforms.mjs notes "${notes[@]}"; } > stage/notes.md
+          mv dist/* stage/files/
+          {
+            echo "## $TAG: Windows and Linux staged (nothing published)"
+            echo
+            echo "Built from $SHA. Windows: ${WIN_MODE:-not added}."
+            echo
+            echo "### Files to add"
+            echo '```'
+            cat added.sums
+            echo '```'
+            echo "### latest.json (published → staged)"
+            echo '```diff'
+            diff -u stage/published/latest.json stage/latest.json 2>/dev/null || true
+            [ -f stage/latest.json ] || echo "(unchanged: no platform with an update signature added)"
+            echo '```'
+            echo "### SHA256SUMS.txt (published → staged)"
+            echo '```diff'
+            diff -u stage/published/SHA256SUMS.txt stage/SHA256SUMS.txt || true
+            echo '```'
+            echo "### Notes section added"
+            echo
+            diff <(cat stage/published/notes.md) stage/notes.md | sed -n 's/^> //p' || true
+            echo
+            echo "### Smoke tests"
+            echo '```'
+            cat smoke/*.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-add-${{ needs.meta.outputs.version }}
+          path: |
+            stage/
+            smoke/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The go to publish: the Environment `release` waits for the maintainer's approval.
+  attach:
+    needs: [meta, stage]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.stage.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Only scripts are needed; don't leave the write token in .git/config.
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-add-${{ needs.meta.outputs.version }}
+          path: add
+      - name: Attach the files, then replace SHA256SUMS.txt and latest.json, then the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.meta.outputs.sha }}
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          assets() { gh api "repos/$R/releases/tags/$TAG" --jq '.assets[] | [.id, .name, .size, .digest] | @tsv' | sort; }
+          # The tag still names the commit that was built, and the release is what stage saw.
+          [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$SHA" ] \
+            || { echo "::error::$TAG no longer points at $SHA, the commit this run built"; exit 1; }
+          assets > before.tsv
+          cmp -s before.tsv add/stage/published/assets.tsv \
+            || { echo "::error::the release of $TAG changed since this run staged it"; diff add/stage/published/assets.tsv before.tsv || true; exit 1; }
+          # New files first, so latest.json never lists a file that isn't there. Without
+          # --clobber, a name that exists fails instead of replacing it.
+          gh release upload "$TAG" -R "$R" add/stage/files/*
+          # Each replacement deletes the published file and uploads the new one in the same
+          # command; for those few seconds the file is missing (docs/releasing.md).
+          gh release upload "$TAG" -R "$R" --clobber add/stage/SHA256SUMS.txt
+          if [ -f add/stage/latest.json ]; then gh release upload "$TAG" -R "$R" --clobber add/stage/latest.json; fi
+          gh release edit "$TAG" -R "$R" --notes-file add/stage/notes.md
+          # Every asset that was there is unchanged (same id, size and digest), except the two
+          # manifests, and each published file is the staged one.
+          assets > after.tsv
+          grep -vP '\t(latest\.json|SHA256SUMS\.txt)\t' before.tsv > kept.tsv || true
+          while IFS= read -r line; do
+            grep -qxF -- "$line" after.tsv || { echo "::error::an asset changed: $line"; exit 1; }
+          done < kept.tsv
+          mkdir -p check
+          gh release download "$TAG" -R "$R" -p latest.json -p SHA256SUMS.txt -D check
+          cmp check/SHA256SUMS.txt add/stage/SHA256SUMS.txt || { echo "::error::the published SHA256SUMS.txt isn't the staged one"; exit 1; }
+          if [ -f add/stage/latest.json ]; then cmp check/latest.json add/stage/latest.json; else cmp check/latest.json add/stage/published/latest.json; fi \
+            || { echo "::error::the published latest.json isn't the expected one"; exit 1; }
+          for f in add/stage/files/*; do
+            n="$(basename "$f")"
+            gh release download "$TAG" -R "$R" -p "$n" -D check
+            cmp "check/$n" "$f" || { echo "::error::$n isn't the staged file"; exit 1; }
+          done
+          {
+            echo "## $TAG: Windows and Linux added"
+            echo
+            echo "Every asset that was published before is unchanged; latest.json and SHA256SUMS.txt are the staged ones."
+          } >> "$GITHUB_STEP_SUMMARY"
