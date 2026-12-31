@@ -686,6 +686,13 @@ describe("sync", () => {
 });
 
 describe("Settings › Devices: this computer's role", () => {
+  it("a trial with one day left says \"1 day\", not \"1 days\"", async () => {
+    const one = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 3_600 } as const;
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: one }) }).api);
+    expect(await screen.findByText(t("licence-trial-named", { plan: PLAN_NAME, count: 1, shown: "1" }))).toBeTruthy();
+    expect(screen.getByText(/trial, 1 day left$/)).toBeTruthy();
+  });
+
   const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 14 * 86_400 } as const;
 
   it("a computer that is the Node says so, with its licence", async () => {

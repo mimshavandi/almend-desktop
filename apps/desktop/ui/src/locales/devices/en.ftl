@@ -335,7 +335,7 @@ licence-trial-left =
        *[other] { $shown } days
     } left
 
-# A licence with no end. { $kind } is pro, founding, alpha or trial; { $plan } is the name of the paid plan.
+# A licence with no end. { $kind } is the kind of licence; { $plan } is the name of the paid plan.
 licence-no-end =
     { $kind ->
         [pro] { $plan }
@@ -344,7 +344,7 @@ licence-no-end =
        *[trial] Trial
     } licence
 
-# A licence with an end. { $kind } is pro, founding, alpha or trial; { $plan } is the name of the paid plan; { $date } is the day it ends.
+# A licence with an end. { $kind } is the kind of licence; { $plan } is the name of the paid plan; { $date } is the day it ends.
 licence-until =
     { $kind ->
         [pro] { $plan }
@@ -353,7 +353,7 @@ licence-until =
        *[trial] Trial
     } licence until { $date }
 
-# A licence that has ended. { $kind } is pro, founding, alpha or trial; { $plan } is the name of the paid plan; { $date } is the day it ended.
+# A licence that has ended. { $kind } is the kind of licence; { $plan } is the name of the paid plan; { $date } is the day it ended.
 licence-ended =
     { $kind ->
         [pro] { $plan }
