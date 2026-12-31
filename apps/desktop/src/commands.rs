@@ -2763,16 +2763,39 @@ pub async fn mark_mcp_tools_reviewed(
     .await
 }
 
-// ---- links in answers (T-SHELL-09)
+// ---- links (T-SHELL-09, #2033)
 
-/// Opens a link from an answer in the system browser after a native confirmation that shows
-/// the full URL. Returns whether it was opened (false: the user chose Cancel).
+/// Opens a link from an answer or other outside content in the system browser after a
+/// native confirmation that shows the site. Returns whether it was opened (false: the user
+/// chose Cancel).
 #[tauri::command]
 pub async fn open_link(app: tauri::AppHandle, url: String) -> IpcResult<bool> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    use tauri_plugin_opener::OpenerExt;
-    let u = crate::links::check_link(&url).map_err(|r| IpcError::invalid(r.0))?;
+    open_from(&app, crate::links::Caller::Content, &url).await
+}
+
+/// Opens an address from one of the app's own buttons: at once when it is on the trusted
+/// list (`links::TRUSTED_HOSTS`), otherwise after the same confirmation as `open_link`.
+#[tauri::command]
+pub async fn open_trusted_link(app: tauri::AppHandle, url: String) -> IpcResult<bool> {
+    open_from(&app, crate::links::Caller::AppButton, &url).await
+}
+
+async fn open_from(
+    app: &tauri::AppHandle,
+    caller: crate::links::Caller,
+    url: &str,
+) -> IpcResult<bool> {
+    let u = crate::links::check_link(url).map_err(|r| IpcError::invalid(r.0))?;
+    if crate::links::opens_without_asking(caller, &u) {
+        open_in_browser(app, &u)?;
+        return Ok(true);
+    }
+    confirm_and_open(app, u).await
+}
+
+async fn confirm_and_open(app: &tauri::AppHandle, u: url::Url) -> IpcResult<bool> {
     use tauri::Manager;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -2794,13 +2817,20 @@ pub async fn open_link(app: tauri::AppHandle, url: String) -> IpcResult<bool> {
     if !rx.await.unwrap_or(false) {
         return Ok(false);
     }
+    open_in_browser(app, &u)?;
+    Ok(true)
+}
+
+/// Hands a checked address to the system browser. The error isn't logged: it can quote the
+/// address, and a subscription page's address carries a sign-in token.
+pub(crate) fn open_in_browser(app: &tauri::AppHandle, u: &url::Url) -> IpcResult<()> {
+    use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(u.as_str(), None::<&str>)
-        .map_err(|e| {
-            tracing::warn!("could not open the browser: {e}");
+        .map_err(|_| {
+            tracing::warn!("could not open the browser");
             IpcError::new("unavailable", "Couldn't open your browser.")
-        })?;
-    Ok(true)
+        })
 }
 
 // ---- add a model from Hugging Face (T-INF-10)

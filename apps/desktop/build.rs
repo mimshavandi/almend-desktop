@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "performance_unload",
     "report_problem",
     "open_link",
+    "open_trusted_link",
     "list_mcp_servers",
     // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
     "sandbox_permission_status",
@@ -187,7 +188,7 @@ const COMMANDS: &[&str] = &[
     "plan_enter_licence",
     "plan_restore",
     "plan_refresh",
-    "plan_subscription_page",
+    "plan_open_subscription_page",
     "plan_reminder_shown",
     "set_provider_key",
     "add_remote_server",

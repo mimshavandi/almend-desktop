@@ -1547,7 +1547,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
   });
 
   it("a page that can't be opened says so", async () => {
-    await page(withLicence({ state: "missing" }), { openLink: async () => Promise.reject({ code: "x", message: "No browser." }) });
+    await page(withLicence({ state: "missing" }), { openTrustedLink: async () => Promise.reject({ code: "x", message: "No browser." }) });
     fireEvent.click(screen.getByRole("button", { name: "See licences" }));
     expect(await screen.findByText("Couldn't open the page. No browser.")).toBeTruthy();
     cleanup();
