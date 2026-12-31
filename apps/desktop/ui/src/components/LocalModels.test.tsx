@@ -45,6 +45,7 @@ function fake(initial: LocalModelRow) {
   };
   const api = {
     modelCheckResult: async () => null,
+    listHiddenLocalModels: async () => [],
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), [current]),
     removeLocalModel: async (id: string) => {

@@ -137,6 +137,10 @@ import type {
   AddonPermission,
   MissedRunRule,
   ModelSwitched,
+  LocalModelUse,
+  HiddenLocalModel,
+  CacheRemovalPreview,
+  CacheDeleted,
 } from "./types";
 
 interface Commands {
@@ -468,6 +472,12 @@ interface Commands {
   pause_download: { args: { modelId: string }; ret: null };
   remove_local_model: { args: { modelId: string }; ret: null };
   undo_remove_local_model: { args: { modelId: string }; ret: null };
+  local_model_use: { args: { modelId: string }; ret: LocalModelUse };
+  stop_using_local_model: { args: { modelId: string }; ret: string };
+  list_hidden_local_models: { args: Record<string, never>; ret: HiddenLocalModel[] };
+  use_local_model_again: { args: { key: string }; ret: null };
+  preview_cache_removal: { args: { modelId: string }; ret: CacheRemovalPreview };
+  delete_cache_local_model: { args: { modelId: string; token: string }; ret: CacheDeleted };
   cancel_download: { args: { modelId: string }; ret: null };
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
@@ -957,6 +967,26 @@ export const api = {
   removeLocalModel: (modelId: string) => call("remove_local_model", { modelId }),
   /** Undo for `removeLocalModel` within its window: the model and its tasks come back. */
   undoRemoveLocalModel: (modelId: string) => call("undo_remove_local_model", { modelId }),
+  /** Where a cache model is used right now: loaded in memory, and the tasks that have it chosen. */
+  localModelUse: (modelId: string) => call("local_model_use", { modelId }),
+  /**
+   * "Stop using in Almend" for a Hugging Face cache model: it leaves every list and the tasks
+   * that used it (they ask for a choice), and stays hidden after a restart. The file is not
+   * touched. Returns the key `useLocalModelAgain` takes. Refused while a reply uses it.
+   */
+  stopUsingLocalModel: (modelId: string) => call("stop_using_local_model", { modelId }),
+  /** Cache models that were stopped and are still in the cache. */
+  listHiddenLocalModels: () => call("list_hidden_local_models", {}),
+  /** Undo for `stopUsingLocalModel`: the model is listed again. */
+  useLocalModelAgain: (key: string) => call("use_local_model_again", { key }),
+  /** What deleting a cache model's files would do: its folder and the space freed. */
+  previewCacheRemoval: (modelId: string) => call("preview_cache_removal", { modelId }),
+  /**
+   * "Delete the file too": deletes a cache model's own files, only on this explicit call and
+   * only the plan `previewCacheRemoval` returned (its `token`, used once).
+   * Refused with nothing deleted when anything about the files is unexpected.
+   */
+  deleteCacheLocalModel: (modelId: string, token: string) => call("delete_cache_local_model", { modelId, token }),
   /** Cancels a catalogue download and deletes its partial file (#176). */
   cancelDownload: (modelId: string) => call("cancel_download", { modelId }),
   /**
