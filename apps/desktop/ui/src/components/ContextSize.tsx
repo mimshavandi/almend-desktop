@@ -6,13 +6,15 @@ import { TriangleAlert } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type ModelContext } from "../ipc/types";
+import { type T, useT } from "../messages/useT";
 import { Badge, Button, ICON, TextField } from "./primitives";
 
 const MIN = 1024;
 const MAX = 10_000_000;
-const INVALID = "Enter a whole number of tokens, from 1,024 to 10,000,000.";
 
-const fmt = (n: number) => n.toLocaleString("en-US");
+/** What a size that isn't a whole number in range is told. */
+export const invalidSize = (t: T) =>
+  t("limits-invalid", { min: t.num(MIN, { group: true }), max: t.num(MAX, { group: true }) });
 
 /** Where Settings › Models was opened for (a chat's "Set context size"), and who to tell
  * when a size is saved (the chat then offers Retry). */
@@ -57,6 +59,7 @@ export function ContextSize({
   /** Who reports sizes for this model ("Anthropic", a server's name). */
   provider: string;
 }) {
+  const t = useT("limits");
   const target = useContext(ContextSizeTarget);
   const focus = target.focus === modelRef;
   const box = useRef<HTMLDivElement>(null);
@@ -91,7 +94,7 @@ export function ContextSize({
   const save = async () => {
     const n = parseSize(text);
     if (n === null) {
-      setError(INVALID);
+      setError(invalidSize(t));
       return;
     }
     setSaving(true);
@@ -109,28 +112,23 @@ export function ContextSize({
   };
 
   if (!showField && ctx.tokens !== null) {
-    const from =
-      ctx.source === "user"
-        ? "you set this"
-        : ctx.source === "published"
-          ? "from Almend's list of published sizes"
-          : `from ${provider}`;
+    const source = ctx.source === "user" ? "user" : ctx.source === "published" ? "published" : "provider";
     return (
       <div ref={box} className="context-size">
         <span className="dn-help">
-          Reads up to {fmt(ctx.tokens)} tokens at once ({from}).
+          {t("limits-context-reads", { tokens: t.num(ctx.tokens, { group: true }), source, provider })}
         </span>
         {ctx.source === "user" && (
           <Button
             variant="ghost"
             size="sm"
-            aria-label={`Change context size for ${name}`}
+            aria-label={t("limits-context-change-label", { name })}
             onClick={() => {
               setText(String(ctx.tokens));
               setEditing(true);
             }}
           >
-            Change
+            {t("limits-context-change")}
           </Button>
         )}
       </div>
@@ -141,7 +139,7 @@ export function ContextSize({
     <div ref={box} className="context-size">
       {unknown && (
         <Badge tone="warning" icon={<TriangleAlert {...ICON} aria-hidden="true" />}>
-          Context size needed
+          {t("limits-context-needed")}
         </Badge>
       )}
       <form
@@ -153,7 +151,7 @@ export function ContextSize({
       >
         <TextField
           ref={input}
-          label="Context size"
+          label={t("limits-context-label")}
           inputMode="numeric"
           value={text}
           onChange={(e) => {
@@ -161,13 +159,13 @@ export function ContextSize({
             setError(null);
           }}
           error={error}
-          help="In tokens. Find it in the provider's documentation for this model. Almend uses it to fit long chats into what the model can read."
+          help={t("limits-context-help")}
         />
         <span className="context-size-unit" aria-hidden="true">
-          tokens
+          {t("limits-context-unit")}
         </span>
         <Button type="submit" loading={saving}>
-          Save
+          {t("limits-context-save")}
         </Button>
       </form>
     </div>
