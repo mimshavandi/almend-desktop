@@ -121,13 +121,16 @@ export function InlineMessage({
   tone,
   children,
   action,
+  dir,
 }: {
   tone: "info" | "warning" | "error" | "success";
   children: ReactNode;
   action?: ReactNode;
+  /** The direction of the whole message, icon and buttons included, when its text reads right to left. */
+  dir?: "ltr" | "rtl" | undefined;
 }) {
   return (
-    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"}>
+    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"} dir={dir}>
       {inlineIcons[tone]}
       <div className="dn-inline-body">{children}</div>
       {action}
@@ -175,6 +178,12 @@ type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id"> & {
   error?: string | null;
 };
 
+/**
+ * What every search field turns off: the system's autocomplete, autocorrect (its correction
+ * bubble covered the field, #1720), autocapitalise and spell check. A query is not prose.
+ */
+export const SEARCH_INPUT = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
+
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
   { label, help, error, className, ...rest },
   ref,
@@ -190,6 +199,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         id={id}
         aria-invalid={hasError || undefined}
         aria-describedby={hasError || help !== undefined ? describedBy : undefined}
+        {...(rest.type === "search" ? SEARCH_INPUT : {})}
         {...rest}
       />
       {hasError ? (

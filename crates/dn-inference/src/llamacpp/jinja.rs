@@ -16,7 +16,9 @@
 //! Rendering follows Hugging Face `transformers`: `trim_blocks` and `lstrip_blocks` on,
 //! Python string methods (`strip`, `startswith`, `split`, …) through minijinja-contrib's
 //! `pycompat`, and the variables `messages`, `add_generation_prompt`, `bos_token` and
-//! `eos_token`.
+//! `eos_token`. Hugging Face's `{% generation %}` / `{% endgeneration %}` tags, which mark
+//! the assistant's text for a training mask, pass their content through, as they do when
+//! `transformers` builds a prompt.
 
 use crate::prompt::Turn;
 use minijinja::syntax::SyntaxConfig;
@@ -93,7 +95,7 @@ impl ChatTemplate {
             ))
         });
         env.add_function("strftime_now", |fmt: String| strftime_now(&fmt));
-        env.add_template_owned(NAME, source.to_string())?;
+        env.add_template_owned(NAME, without_generation_tags(source))?;
         Ok(Self {
             env,
             bos: bos.to_string(),
@@ -126,6 +128,42 @@ impl ChatTemplate {
         }
         Ok(out)
     }
+}
+
+/// minijinja doesn't know Hugging Face's `{% generation %}` and `{% endgeneration %}` tags
+/// (a training mask: the text between them is what the model is trained to write). They
+/// don't change a prompt, so each becomes a comment that keeps the tag's `-` whitespace
+/// control and the `trim_blocks` handling of its line.
+fn without_generation_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(i) = rest.find("{%") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some((len, left, right)) = generation_tag(tail) {
+            out.push_str("{#");
+            out.push_str(if left { "-" } else { "" });
+            out.push(' ');
+            out.push_str(if right { "-" } else { "" });
+            out.push_str("#}");
+            rest = &tail[len..];
+        } else {
+            out.push_str("{%");
+            rest = &tail[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// If `tail` starts with a `generation` or `endgeneration` tag: its length, and whether it
+/// has `-` on the left and on the right.
+fn generation_tag(tail: &str) -> Option<(usize, bool, bool)> {
+    let end = tail.find("%}")?;
+    let body = &tail[2..end];
+    let (left, body) = body.strip_prefix('-').map_or((false, body), |b| (true, b));
+    let (right, body) = body.strip_suffix('-').map_or((false, body), |b| (true, b));
+    matches!(body.trim(), "generation" | "endgeneration").then_some((end + 2, left, right))
 }
 
 /// The prompts `source` builds for a range of chats, for the model check to scan (#421,
@@ -166,16 +204,26 @@ pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, S
         chats.push(turns);
         chats.push(with_system);
     }
-    // Unusual orders a real chat can have: an assistant first, two user turns in a row
-    // (merged tool results), a system message alone.
-    chats.push(vec!["assistant", "user"]);
+    // Unusual orders a real chat can have: two user turns in a row (merged tool results), a
+    // system message alone. Not an assistant turn first: every path that builds a chat starts
+    // it with the person's turn (compaction cuts at a user turn and keeps the summary in the
+    // system message; stored chats, resumed chats and the artifact bridge start with a user
+    // turn), so a template that wants alternation is not faulted for refusing one.
     chats.push(vec!["user", "user", "assistant", "user"]);
     chats.push(vec!["system"]);
     let mut out = Vec::new();
     for roles in &chats {
         let turns = masked(roles);
         for generation in [true, false] {
-            out.push(t.render_with(&turns, generation).map_err(|e| e.to_string()));
+            // As at runtime: a template that refuses the chat gets the merged turns.
+            let r = match t.render_with(&turns, generation) {
+                Err(TemplateError::Raised(_)) => match crate::prompt::retry_turns(&turns) {
+                    Some(m) => t.render_with(&m, generation),
+                    None => t.render_with(&turns, generation),
+                },
+                r => r,
+            };
+            out.push(r.map_err(|e| e.to_string()));
         }
     }
     out
@@ -391,7 +439,7 @@ mod tests {
             "<|begin|>",
             "<|end|>",
         );
-        assert_eq!(p.len(), 46);
+        assert_eq!(p.len(), 44);
         let p: Vec<String> = p.into_iter().map(Result::unwrap).collect();
         assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
         // The model's BOS and the runtime's placeholders, as at chat time.
@@ -419,6 +467,16 @@ mod tests {
         let ok = p.iter().filter(|r| r.is_ok()).count();
         let err = p.iter().filter(|r| r.is_err()).count();
         assert!(ok > 0 && err > 0, "{ok} rendered, {err} refused");
+    }
+
+    #[test]
+    fn probes_use_the_merged_turns_for_a_template_that_wants_alternation() {
+        let src = "{%- for m in messages -%}\
+            {%- if m.role != 'system' and (m.role == 'user') != (loop.index0 % 2 == 0) -%}{{ raise_exception('alternate') }}{%- endif -%}\
+            {{ m.role }}{%- endfor -%}";
+        let probes = render_probes(src, "", "");
+        // The chats with two user turns in a row render, joined.
+        assert!(probes.iter().all(Result::is_ok), "{probes:?}");
     }
 
     #[test]
@@ -516,5 +574,81 @@ mod tests {
         let out = t.render(&[turn("user", "  hi  ")]).unwrap();
         assert!(out.starts_with("<s>Today: 20"), "{out}");
         assert!(out.ends_with("|hi"));
+    }
+
+    #[test]
+    fn generation_tags_pass_their_content_through() {
+        // A synthetic template shaped like the ones that mark the assistant text.
+        let src = concat!(
+            "{%- for m in messages %}\n",
+            "{%- if m.role == 'assistant' %}\n",
+            "<a>\n",
+            "{%- generation %}\n",
+            "{{ m.content }}\n",
+            "{%- endgeneration %}\n",
+            "</a>\n",
+            "{%- else %}<u>{{ m.content }}</u>\n",
+            "{%- endif %}\n",
+            "{%- endfor %}\n",
+        );
+        let turns = [turn("user", "hi"), turn("assistant", "hello")];
+        let out = ChatTemplate::new(src, "", "")
+            .unwrap()
+            .render_with(&turns, false);
+        assert_eq!(out.unwrap(), "<u>hi</u><a>hello</a>");
+    }
+
+    #[test]
+    fn other_block_tags_are_left_alone() {
+        assert_eq!(
+            without_generation_tags("{% if x %}{%- generation -%}a{% endgeneration %}{% endif %}"),
+            "{% if x %}{#- -#}a{# #}{% endif %}"
+        );
+        assert_eq!(
+            without_generation_tags("{% set generation = 1 %}"),
+            "{% set generation = 1 %}"
+        );
+        assert_eq!(without_generation_tags("{%"), "{%");
+    }
+
+    #[test]
+    fn a_tag_that_is_not_generation_is_still_refused() {
+        for src in [
+            "{% foo %}x{% endfoo %}",
+            "{% generations %}x{% endgenerations %}",
+            "{% generation x %}x{% endgeneration %}",
+            "{% endgeneration extra %}",
+        ] {
+            let r = ChatTemplate::new(src, "", "");
+            assert!(matches!(r, Err(TemplateError::Syntax(_))), "{src}: {r:?}");
+        }
+    }
+
+    /// Muse Glimmer 1.5's chat template, `chat_template.jinja` in
+    /// `meta-models/Muse-Glimmer-1.5-30B` at 4bc2b4050e6e (Apache-2.0); the GGUF's copy is
+    /// byte-identical (SHA-256 `ea996e9c…`). It marks the assistant text with
+    /// `{%- generation %}` tags.
+    const MUSE: &str = include_str!("../../tests/fixtures/muse-glimmer-1.5-chat-template.jinja");
+
+    #[test]
+    fn the_muse_template_renders_and_the_generation_tags_leave_nothing() {
+        let turns = [
+            turn("system", "Be brief."),
+            turn("user", "Hi"),
+            turn("assistant", "Hello."),
+            turn("user", "Again"),
+        ];
+        let t = ChatTemplate::new(MUSE, "<|begin_of_text|>", "<|end_of_text|>").unwrap();
+        let out = t.render(&turns).unwrap();
+        // The assistant's earlier message is written as the template says, with the tags
+        // gone and its text intact; the prompt ends where the model writes.
+        assert!(
+            out.contains("<|start|>assistant to=user<|message|>Hello.<|eot|>"),
+            "{out}"
+        );
+        assert!(!out.contains("generation"), "{out}");
+        assert!(out.starts_with("<|begin_of_text|><|start|>system<|message|>"));
+        assert!(out.contains("<|start|>user<|message|>Again<|eot|>"));
+        assert!(out.ends_with("<|start|>assistant"), "{out}");
     }
 }

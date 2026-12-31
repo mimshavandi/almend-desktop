@@ -1,5 +1,6 @@
 // What the chat shows while an answer hasn't started (the fake model loads for ALMEND_FAKE_LOAD_MS
-// before each answer, and "take your time" holds its first word back), and that a retry after a
+// before each answer, and "take your time" holds its first word back), that an answer that goes
+// quiet after it began says so ("go quiet", #1541), and that a retry after a
 // stream that died starts at once and leaves the chat free. Runs against the dev fake model.
 
 import { $, $$, browser, expect } from "@wdio/globals";
@@ -57,18 +58,20 @@ async function waitForStatus(status, timeout = 60_000) {
 }
 
 describe("what the chat shows before an answer starts", () => {
-  it("shows the turn at once, says Loading then Thinking, and Stop is in the row", async () => {
+  it("shows the turn at once, says Loading then Thinking, and Stop is the message box's", async () => {
     await (await byTestId("new-chat")).waitForExist({ timeout: 60_000 });
     await (await byTestId("new-chat")).click();
     await send("Hello, take your time");
-    // The user's message and the answer's row are there before the model is, with Stop.
+    // The user's message and the answer's row are there before the model is, and the message
+    // box already offers Stop; the row has none of its own.
     await browser.waitUntil(async () => (await allByTestId("message-user")).length === 1, { timeout: 5_000 });
     await browser.waitUntil(async () => (await stage()) === "loading", {
       timeout: 5_000,
       timeoutMsg: "the row never said the model is loading",
     });
     expect(await textOf(await byTestId("run-progress"))).toContain("Loading");
-    await (await byTestId("run-stop")).waitForExist({ timeout: 2_000 });
+    await (await byTestId("stop-button")).waitForExist({ timeout: 2_000 });
+    expect(await (await byTestId("run-stop")).isExisting()).toBe(false);
     // Loaded; the first word is held back for seconds: Thinking, with the time so far.
     await browser.waitUntil(async () => (await stage()) === "waiting", {
       timeout: 10_000,
@@ -77,6 +80,23 @@ describe("what the chat shows before an answer starts", () => {
     expect(await textOf(await byTestId("run-progress"))).toContain("Thinking…");
     expect(await textOf(await byTestId("run-progress"))).toContain("so far");
     await waitForStatus("complete");
+  });
+
+  it("an answer that has started and then goes quiet says what is happening (#1541)", async () => {
+    // The fake says a few words, then sends nothing for 8 seconds, as a model does while it writes a long tool call.
+    await send("Please go quiet");
+    const note = await byTestId("stream-note");
+    await note.waitForExist({ timeout: 15_000, timeoutMsg: "the answer that went quiet showed nothing about it" });
+    expect(await note.getAttribute("data-stage")).toBe("quiet");
+    expect(await textOf(note)).toContain("Waiting for the model…");
+    expect(await textOf(note)).toContain("Nothing new for");
+    // The words that did arrive are still there, and the answer finishes; the note goes.
+    expect(await textOf(await lastAssistant())).toContain("Dev fake model");
+    await waitForStatus("complete");
+    await browser.waitUntil(async () => !(await (await byTestId("stream-note")).isExisting()), {
+      timeout: 10_000,
+      timeoutMsg: "the note stayed after the answer finished",
+    });
   });
 
   it("a retry after a stream that died starts at once and leaves the chat free", async () => {

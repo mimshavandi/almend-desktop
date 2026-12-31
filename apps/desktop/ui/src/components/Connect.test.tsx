@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { ConnectEntryView, ConnectView, McpServerStatus } from "../ipc/types";
 import { ConnectCard } from "./Connect";
@@ -77,6 +77,18 @@ const ui = (api: Api, live: McpServerStatus[] = [], onChanged = () => {}) =>
   );
 
 describe("ConnectCard", () => {
+  it("shows nothing about a Node in a build without the paid features", async () => {
+    const { api } = fake({ entries: [entry()] });
+    const nodeConnectServers = vi.fn(async () => {
+      throw { code: "not_in_this_build", message: "This copy of Almend was built without the paid features." };
+    });
+    ui({ ...api, nodeConnectServers } as unknown as Api);
+    const row = await screen.findByTestId("connect-row");
+    await waitFor(() => expect(nodeConnectServers).toHaveBeenCalled());
+    expect(row.textContent).not.toMatch(/Node/);
+    expect(screen.queryByText(/paid features/)).toBeNull();
+  });
+
   it("lists each service with who runs it, and Details says where data goes", async () => {
     const { api, calls } = fake({ entries: [entry()] });
     ui(api);

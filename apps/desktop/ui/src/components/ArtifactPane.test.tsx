@@ -3,7 +3,19 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, MAX_TABS, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex, splitTabs } from "./ArtifactPane";
+import {
+  ArtifactPane,
+  MAX_HELD_CALLS,
+  MAX_TABS,
+  NO_ARTIFACT_TOOLS,
+  appTheme,
+  askedCapabilities,
+  callUntilAnswered,
+  wakeOnceOpen,
+  sha256Hex,
+  splitTabs,
+  typeLabel,
+} from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -22,6 +34,87 @@ const props = {
   onClose: () => {},
   onStale: () => {},
 };
+
+describe("callUntilAnswered", () => {
+  const wait = { Err: { code: "awaiting_answer", message: "Waiting" } };
+
+  it("holds a call while the prompt is open and asks again after the answer", async () => {
+    const replies = [wait, { Ok: "stored" }];
+    const once = vi.fn(async () => replies.shift() as { Ok: string } | typeof wait);
+    let answer = () => {};
+    const nextAnswer = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+    const done = callUntilAnswered(once, nextAnswer, () => 0, () => true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(once).toHaveBeenCalledTimes(1);
+    expect(nextAnswer).toHaveBeenCalledTimes(1);
+    answer();
+    expect(await done).toEqual({ Ok: "stored" });
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses instead of holding when no prompt is open, and does not miss an answer given in flight", async () => {
+    const nextAnswer = vi.fn(async () => {});
+    const r = await callUntilAnswered(async () => wait, nextAnswer, () => 0, () => false);
+    expect(r).toMatchObject({ Err: { code: "not_allowed" } });
+    expect(nextAnswer).not.toHaveBeenCalled();
+    let count = 0;
+    const replies = [wait, { Ok: "x" }];
+    const once = async () => {
+      count += 1; // an answer lands while the first reply is on its way
+      return replies.shift() as { Ok: string } | typeof wait;
+    };
+    expect(await callUntilAnswered(once, nextAnswer, () => count, () => true)).toEqual({ Ok: "x" });
+    expect(nextAnswer).not.toHaveBeenCalled();
+  });
+
+  it("refuses at once once too many calls are held", async () => {
+    // The pane's own rule: a call is held only while fewer than MAX_HELD_CALLS are waiting.
+    const held = new Set<() => void>();
+    const hold = () => new Promise<void>((resolve) => held.add(resolve));
+    const canWait = () => held.size < MAX_HELD_CALLS;
+    for (let i = 0; i < MAX_HELD_CALLS; i++) void callUntilAnswered(async () => wait, hold, () => 0, canWait);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(held.size).toBe(MAX_HELD_CALLS);
+    const extra = await callUntilAnswered(async () => wait, hold, () => 0, canWait);
+    expect(extra).toMatchObject({ Err: { code: "not_allowed" } });
+    expect(held.size).toBe(MAX_HELD_CALLS);
+  });
+
+  it("returns the host's refusal as it is, without waiting", async () => {
+    const no = { Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } };
+    const nextAnswer = vi.fn(async () => {});
+    expect(await callUntilAnswered(async () => no, nextAnswer, () => 0, () => true)).toEqual(no);
+    expect(nextAnswer).not.toHaveBeenCalled();
+  });
+});
+
+describe("wakeOnceOpen", () => {
+  // #2004: Keep starts a new render and saves the answer. A held call woken before the new
+  // render is open still finds the old one live, runs, and the new page is told "busy".
+  it("wakes held calls only after the new render is open", async () => {
+    let opened!: () => void;
+    const log: string[] = [];
+    wakeOnceOpen(new Promise<void>((r) => (opened = r)), () => log.push("wake"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(log).toEqual([]);
+    opened();
+    await vi.waitFor(() => expect(log).toEqual(["wake"]));
+  });
+
+  it("wakes them too when the render could not be opened, so none is held for good", async () => {
+    const log: string[] = [];
+    wakeOnceOpen(Promise.reject(new Error("stale")), () => log.push("wake"));
+    await vi.waitFor(() => expect(log).toEqual(["wake"]));
+  });
+});
+
+describe("typeLabel", () => {
+  it("calls an svg artifact a drawing, never an image", () => {
+    expect(typeLabel({ kind: "svg" })).toBe("Drawing (SVG)");
+  });
+});
 
 describe("appTheme", () => {
   it("is the system's unless the app forces light or dark", () => {

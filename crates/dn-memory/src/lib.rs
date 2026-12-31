@@ -1,5 +1,5 @@
 //! dn-memory — the memory store (ADR-0020 §4.1, #346): the explicit memory layer, one
-//! host-owned list for chats and add-ons. Added with the owner's approval (2026-11-28) as an
+//! host-owned list for chats and add-ons. Added after review (2026-11-28) as an
 //! amendment to ADR-0001's crate list.
 //!
 //! It owns its `memory_*` tables through [`migrations`] and works on the
@@ -29,6 +29,7 @@
 
 pub mod chats;
 pub mod extract;
+pub mod find;
 pub mod read;
 #[macro_use]
 mod store;
@@ -111,6 +112,14 @@ CREATE INDEX memory_items_tagged ON memory_items (id) WHERE origins IS NOT NULL;
 "#,
         // ADR-0020 §4.3: entities, aliases and typed links.
         map::MIGRATION,
+        // ADR-0046 §4.1: the checked quote, on the source it was found in.
+        r#"
+ALTER TABLE memory_sources ADD COLUMN quote TEXT;
+ALTER TABLE memory_sources ADD COLUMN quote_start INTEGER;
+ALTER TABLE memory_sources ADD COLUMN quote_end INTEGER;
+"#,
+        // ADR-0046 slice 2: when the person last edited a memory (the Edited tag).
+        "ALTER TABLE memory_items ADD COLUMN edited_at INTEGER;",
     ]
 }
 

@@ -8,6 +8,8 @@ function load(name: RendererName): Promise<string> {
   switch (name) {
     case "markdown":
       return import("runtime:markdown").then((m) => m.default);
+    case "drawing":
+      return import("runtime:drawing").then((m) => m.default);
     case "mermaid":
       return import("runtime:mermaid").then((m) => m.default);
     case "react":

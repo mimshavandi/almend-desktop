@@ -478,7 +478,13 @@ fn a_list_that_is_too_large_or_damaged_is_refused() {
 
 #[test]
 fn the_labels_differ_so_no_signature_passes_as_another_kind() {
-    let labels = [SIGNING_LABEL, CERT_LABEL, WITHDRAW_LABEL, REVOKE_LABEL];
+    let labels = [
+        SIGNING_LABEL,
+        BOUND_SIGNING_LABEL,
+        CERT_LABEL,
+        WITHDRAW_LABEL,
+        REVOKE_LABEL,
+    ];
     for (i, a) in labels.iter().enumerate() {
         for b in &labels[i + 1..] {
             assert_ne!(a, b);
@@ -486,4 +492,270 @@ fn the_labels_differ_so_no_signature_passes_as_another_kind() {
         }
     }
     assert!(REVOKED_KEYS.is_empty());
+}
+
+// --- Format 3: bound to a Node ---
+
+const NODE_KEY: &str = "d67d9f0671ee0857f342c01200934c044546fffc9981ca28072b7769423cf523";
+
+fn binding() -> Binding {
+    Binding {
+        node: NODE_KEY.into(),
+        max_computers: 2,
+        max_phones: 1,
+    }
+}
+
+impl Setup {
+    fn bound_file(&self, payload: &Payload, binding: &Binding) -> String {
+        let sig = self
+            .issuing
+            .sign(&bound_signing_bytes(payload, binding).unwrap());
+        write_bound_file(payload, binding, &self.cert, &sig).unwrap()
+    }
+}
+
+#[test]
+fn a_bound_licence_checks_out_and_works_only_on_its_own_node() {
+    let s = setup();
+    let p = pro("P-1", T0 + DAY, 35);
+    let file = s.bound_file(&p, &binding());
+    let value: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(value["format"], FORMAT_BOUND);
+    let licence = verify(file.as_bytes(), &s.roots()).unwrap();
+    assert_eq!(licence.payload, p);
+    assert_eq!(licence.binding, Some(binding()));
+    assert_eq!(licence.check_node(NODE_KEY), Ok(()));
+    assert_eq!(licence.check_node(&NODE_KEY.to_uppercase()), Ok(()));
+    let other = "0".repeat(64);
+    assert_eq!(licence.check_node(&other), Err(LicenceError::OtherNode));
+    assert!(
+        LicenceError::OtherNode
+            .to_string()
+            .contains("belongs to another Node")
+    );
+}
+
+#[test]
+fn an_unbound_licence_names_no_node() {
+    let s = setup();
+    let licence = verify(s.file(&pro("P-1", T0, 30)).as_bytes(), &s.roots()).unwrap();
+    assert_eq!(licence.binding, None);
+    assert_eq!(licence.check_node(NODE_KEY), Ok(()));
+}
+
+#[test]
+fn the_binding_is_signed_with_the_payload() {
+    let s = setup();
+    let file = s.bound_file(&pro("P-1", T0, 35), &binding());
+    let base: Value = serde_json::from_str(&file).unwrap();
+    for (path, new) in [
+        ("max_computers", Value::from(3)),
+        ("max_phones", Value::from(5)),
+        ("node", Value::from("0".repeat(64))),
+    ] {
+        let mut v = base.clone();
+        v["binding"][path] = new;
+        assert_eq!(
+            verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+            Err(LicenceError::Signature),
+            "{path}"
+        );
+    }
+    let mut v = base.clone();
+    v["payload"]["licensee"] = "someone@example.com".into();
+    assert_eq!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Signature)
+    );
+}
+
+#[test]
+fn an_unbound_signature_can_t_be_passed_off_as_bound() {
+    // A format 2 file plus a binding added afterwards: the payload-only signature doesn't
+    // cover the binding, and the labels differ, so it fails.
+    let s = setup();
+    let mut v: Value = serde_json::from_str(&s.file(&pro("P-1", T0, 35))).unwrap();
+    v["format"] = FORMAT_BOUND.into();
+    v["binding"] = serde_json::to_value(binding()).unwrap();
+    assert_eq!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Signature)
+    );
+}
+
+#[test]
+fn formats_and_bindings_must_go_together() {
+    let s = setup();
+    let bound: Value =
+        serde_json::from_str(&s.bound_file(&pro("P-1", T0, 35), &binding())).unwrap();
+    let mut v = bound.clone();
+    v.as_object_mut().unwrap().remove("binding");
+    assert!(matches!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Damaged(_))
+    ));
+    let mut v = bound.clone();
+    v["format"] = FORMAT_CERTIFIED.into();
+    assert!(matches!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Damaged(_))
+    ));
+    let mut v = bound.clone();
+    v.as_object_mut().unwrap().remove("cert");
+    assert!(matches!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Damaged(_))
+    ));
+    let mut v = bound.clone();
+    v["binding"]["extra"] = 1.into();
+    assert!(matches!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Signature | LicenceError::Damaged(_))
+    ));
+    let mut v = bound;
+    v["format"] = 4.into();
+    assert_eq!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::NewerFormat(4))
+    );
+}
+
+#[test]
+fn a_binding_must_name_a_node_key_and_sane_limits_and_the_licence_must_end() {
+    let p = pro("P-1", T0, 35);
+    let bad = [
+        Binding {
+            node: NODE_KEY.to_uppercase(),
+            ..binding()
+        },
+        Binding {
+            node: NODE_KEY[..62].into(),
+            ..binding()
+        },
+        Binding {
+            node: format!("{}zz", &NODE_KEY[..62]),
+            ..binding()
+        },
+        Binding {
+            max_computers: 0,
+            ..binding()
+        },
+        Binding {
+            max_computers: MAX_DEVICES + 1,
+            ..binding()
+        },
+        Binding {
+            max_phones: MAX_DEVICES + 1,
+            ..binding()
+        },
+    ];
+    for b in bad {
+        assert!(
+            matches!(bound_signing_bytes(&p, &b), Err(LicenceError::Damaged(_))),
+            "{b:?}"
+        );
+    }
+    let open_ended = Payload {
+        expires_at: None,
+        ..p
+    };
+    assert!(matches!(
+        bound_signing_bytes(&open_ended, &binding()),
+        Err(LicenceError::Damaged(_))
+    ));
+    assert!(
+        bound_signing_bytes(
+            &pro("P-1", T0, 35),
+            &Binding {
+                max_phones: 0,
+                ..binding()
+            }
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_bound_licence_still_obeys_the_certificate_and_withdrawals() {
+    let s = setup();
+    // Longer than the certificate allows for `pro`.
+    let too_long = pro("P-1", T0, 381);
+    let sig = s
+        .issuing
+        .sign(&bound_signing_bytes(&too_long, &binding()).unwrap());
+    let file = write_bound_file(&too_long, &binding(), &s.cert, &sig).unwrap();
+    assert!(matches!(
+        verify(file.as_bytes(), &s.roots()),
+        Err(LicenceError::NotCovered(_))
+    ));
+    let file = s.bound_file(&pro("P-2", T0 + DAY, 35), &binding());
+    let list = Withdrawals::write(&[], &[withdrawal(&s, &["P-2"])]).unwrap();
+    let list = Withdrawals::read(&list, &s.roots()).unwrap();
+    assert_eq!(
+        verify_with(file.as_bytes(), &s.roots(), &list),
+        Err(LicenceError::Withdrawn)
+    );
+}
+
+#[test]
+fn a_null_binding_is_refused_in_every_format() {
+    let s = setup();
+    for file in [
+        s.file(&pro("P-1", T0, 30)),
+        s.bound_file(&pro("P-1", T0, 35), &binding()),
+    ] {
+        let mut v: Value = serde_json::from_str(&file).unwrap();
+        v["binding"] = Value::Null;
+        assert!(matches!(
+            verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+            Err(LicenceError::Damaged(_))
+        ));
+    }
+}
+
+#[test]
+fn the_limits_hold_at_their_edges_and_numbers_must_be_whole() {
+    let s = setup();
+    let p = pro("P-1", T0, 35);
+    let widest = Binding {
+        max_computers: MAX_DEVICES,
+        max_phones: MAX_DEVICES,
+        ..binding()
+    };
+    let licence = verify(s.bound_file(&p, &widest).as_bytes(), &s.roots()).unwrap();
+    assert_eq!(licence.binding, Some(widest));
+    let single = Binding {
+        max_computers: 1,
+        max_phones: 0,
+        ..binding()
+    };
+    assert!(verify(s.bound_file(&p, &single).as_bytes(), &s.roots()).is_ok());
+    // A float or a negative number fails the signature or the parse, never reads as a limit.
+    let base: Value = serde_json::from_str(&s.bound_file(&p, &binding())).unwrap();
+    for bad in [Value::from(2.0), Value::from(-1)] {
+        let mut v = base.clone();
+        v["binding"]["max_computers"] = bad;
+        assert!(verify(&serde_json::to_vec(&v).unwrap(), &s.roots()).is_err());
+    }
+}
+
+#[test]
+fn a_bound_licence_needs_a_certificate_and_a_whole_signature() {
+    let s = setup();
+    let p = pro("P-1", T0, 35);
+    // Signed by the root itself, without a certificate.
+    let sig = s.root.sign(&bound_signing_bytes(&p, &binding()).unwrap());
+    let mut v: Value =
+        serde_json::from_str(&write_bound_file(&p, &binding(), &s.cert, &sig).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("cert");
+    v["key"] = "root-1".into();
+    assert!(matches!(
+        verify(&serde_json::to_vec(&v).unwrap(), &s.roots()),
+        Err(LicenceError::Damaged(_))
+    ));
+    assert_eq!(
+        write_bound_file(&p, &binding(), &s.cert, &[0u8; 63]),
+        Err(LicenceError::Signature)
+    );
 }

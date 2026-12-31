@@ -562,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn twin_monitors_with_one_name_are_told_apart_by_position() {
+    fn same_model_monitors_with_one_name_are_told_apart_by_position() {
         let screens = [
             screen("DELL U2720Q", 0, 0, 2560, 1400, 1.0),
             screen("DELL U2720Q", 2560, 0, 2560, 1400, 1.0),

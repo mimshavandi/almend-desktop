@@ -3,6 +3,7 @@ import { CloudConsentDialog } from "./CloudConsentDialog";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus, type OwnAppInput } from "../ipc/types";
+import { NOT_IN_THIS_BUILD } from "../buildFeatures";
 import { ConnectOnNode, type NodeState } from "./ConnectOnNode";
 import { OwnAppSetup } from "./OwnAppSetup";
 import { Badge, Button, ICON, InlineMessage, Skeleton } from "./primitives";
@@ -43,8 +44,10 @@ export function ConnectCard({
       setNode({ kind: "ok", node: n.node, servers: n.servers });
     } catch (e) {
       const code = (e as { code?: string } | null)?.code;
-      // No Node paired, or one too old to take services: nothing about Nodes is shown.
-      if (code === undefined || code === "node_not_paired" || code === "node_version") setNode({ kind: "none" });
+      // No Node paired, one too old to take services, or none in this build: nothing about
+      // Nodes is shown.
+      if (code === undefined || code === "node_not_paired" || code === "node_version" || code === NOT_IN_THIS_BUILD)
+        setNode({ kind: "none" });
       else setNode({ kind: "offline", node: "your Node" });
     }
   }, [api]);

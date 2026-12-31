@@ -2,7 +2,7 @@
  * Sentences of Settings › About › Privacy copied exactly from `docs/user/privacy.md`, the
  * privacy text (#402). `App.test.tsx` checks they're still in that file word
  * for word, and that every "Where your data goes" section there has a row in Settings, so the
- * two can't drift apart. Change the wording in privacy.md first, with the owner's approval.
+ * two can't drift apart. Change the wording in privacy.md first, after review.
  */
 
 /** "Model providers you add a key for" (privacy.md, approved with #158). */

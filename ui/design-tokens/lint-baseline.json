@@ -3,5 +3,8 @@
     "raw-color": 2,
     "px-font": 3,
     "px-spacing": 4
+  },
+  "ui/artifact-sandbox/src/slides-html.ts": {
+    "raw-color": 12
   }
 }

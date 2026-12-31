@@ -11,7 +11,8 @@ const many = (n: number): ModelCatalog => {
   const ids = Array.from({ length: n }, (_, i) => `hfcache/o${i}/Model${i}-GGUF/Model${i}-Q4_K_M`);
   return {
     models: ids.map((id) => ({ model_ref: `local:${id}`, label: id, source: "local", capabilities: ["chat"], available: true, note: null })),
-    local_models: ids.map((id, i) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo: `o${i}/Model${i}-GGUF`, quant: "Q4_K_M" })),
+    local_models: ids.map((id, i) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo: `o${i}/Model${i}-GGUF`, quant: "Q4_K_M", size: 4e9, params_b: 7, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 5e9, n_ctx: 4096, split: false } })),
+    compute: null,
     providers: [],
     remote_servers: [],
   } as unknown as ModelCatalog;
@@ -34,14 +35,18 @@ describe("the model picker with many models (owner report: the list ran off the 
         onOpenChange={() => {}}
         onPick={() => {}}
         onSetDefault={() => {}}
+        backgroundModel={null}
+        onSetBackground={() => {}}
         onSetUp={() => {}}
       />,
     );
     const menu = await screen.findByRole("menu");
-    expect(menu.className).toContain("dn-menu");
+    expect(menu.closest(".dn-menu")).not.toBeNull();
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(15);
     // Keyboard: End reaches the last entry (the browser scrolls a focused item into view).
-    fireEvent.keyDown(menu, { key: "End" });
+    const first = screen.getAllByRole("menuitemradio")[0]!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "End" });
     const last = screen.getAllByRole("menuitem").at(-1);
     expect(document.activeElement).toBe(last);
   });

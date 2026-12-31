@@ -39,7 +39,16 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Accepted |
 | [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Accepted |
 | [0035](0035-shared-spaces.md) | Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device | Accepted |
+| [0036](0036-app-language.md) | App language: a Language setting, the whole app translated in phases, right to left throughout | Accepted (decisions 2 and 5 amended by [0048](0048-localization-without-native-speakers.md): native review becomes community and paid review for the listed pages) |
 | [0037](0037-more-connectors-brokers-and-registry.md) | More connectors: a larger signed catalogue | Accepted |
 | [0038](0038-local-data-encryption.md) | Encrypting Almend's own local data: what it would protect against, and what we would build | Accepted |
 | [0039](0039-curated-local-model-catalogue.md) | Local models come from a curated, tested catalogue; every other model comes by connection | Accepted |
+| [0040](0040-artifact-design-spec.md) | A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings | Accepted |
 | [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |
+| [0042](0042-two-licences-one-repository.md) | Two licences in one repository: free code under PolyForm Shield, paid code under the Elastic License 2.0, unlocked by the licence key | Accepted |
+| [0043](0043-automations.md) | Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat | Accepted |
+| [0045](0045-shared-load.md) | Shared load: a person's own computers share model work | Accepted |
+| [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Accepted |
+| [0047](0047-files-in-chat.md) | Files in the chat: a request for a file gives a file card with Download, made from typed data | Accepted |
+| [0048](0048-localization-without-native-speakers.md) | Localization without in-house native speakers: Fluent, machine translation with guardrails, automatic QA, community corrections | Proposed |
+| [0049](0049-compatible-interface.md) | Other programs use the person's models through OpenAI- and Ollama-compatible endpoints, as Open Model Link's compatibility profile | Accepted |

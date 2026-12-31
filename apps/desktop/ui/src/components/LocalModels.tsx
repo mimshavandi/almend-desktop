@@ -7,13 +7,16 @@
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { errorMessage, type HiddenLocalModel, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
+import { CacheModelDialog, SearchModelLoss } from "./CacheModelDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
 import { ModelCheck } from "./ModelCheck";
 import { onHubDownloadFinished, pauseHubDownload, startHubDownload, useHubDownloads } from "../hubDownloads";
@@ -71,7 +74,7 @@ const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_press
  * person put them there, so they are not ranked. Plain code over the fit result and the size. */
 export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
   const key = (r: LocalModelRow): [number, number, number] =>
-    r.origin === "hf_cache"
+    r.origin === "hf_cache" && !r.on_list
       ? [3, 0, 0]
       : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
   return [...rows].sort((a, b) => {
@@ -105,6 +108,7 @@ export function LocalModelsCard({
   onLinkClosed?: () => void;
 }) {
   const [rows, setRows] = useState<LocalModelRow[]>(initial);
+  const copies = fileCopies(rows);
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const [announce, setAnnounce] = useState("");
@@ -115,6 +119,35 @@ export function LocalModelsCard({
   const fresh = useRef<Set<string>>(new Set());
   const prev = useRef<Map<string, string>>(new Map(initial.map((r) => [r.id, r.state.state])));
   const wasRemoving = useRef<Set<string>>(new Set(initial.filter((r) => r.removing === true).map((r) => r.id)));
+
+  // Cache models the person stopped using (#1965), with "Use again". Read again when the list
+  // changes: stopping one removes its row.
+  const [hidden, setHidden] = useState<HiddenLocalModel[]>([]);
+  const [hiddenError, setHiddenError] = useState<string | null>(null);
+  const [hiddenTry, setHiddenTry] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    api
+      .listHiddenLocalModels()
+      .then((h) => {
+        if (!alive) return;
+        setHidden(h);
+        setHiddenError(null);
+      })
+      .catch((e: unknown) => alive && setHiddenError(errorMessage(e)));
+    return () => {
+      alive = false;
+    };
+  }, [api, rows.length, hiddenTry]);
+  const useAgain = (m: HiddenLocalModel) =>
+    api
+      .useLocalModelAgain(m.key)
+      .then(() => {
+        setHiddenTry((n) => n + 1);
+        onReady();
+        toast({ tone: "success", title: `${m.name} is used again` });
+      })
+      .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
 
   // Almend's list of blocked models (#1248): say when this build can't block, or its list is old.
   const [list, setList] = useState<DenylistStatus | null>(null);
@@ -188,6 +221,20 @@ export function LocalModelsCard({
       }),
     [],
   );
+  // The search model is missing: say so at the top, with Download (#1966).
+  const missingSearch = rows.find(
+    (r) => r.built_in === true && (r.state.state === "not_downloaded" || r.state.state === "failed") && r.removing !== true,
+  );
+  // One click starts one download: the button waits until the app answers.
+  const [startingSearch, setStartingSearch] = useState(false);
+  const downloadSearch = () => {
+    if (missingSearch === undefined || startingSearch) return;
+    setStartingSearch(true);
+    api
+      .downloadModel(missingSearch.id)
+      .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }))
+      .finally(() => setStartingSearch(false));
+  };
   const runHub = (d: Parameters<typeof startHubDownload>[1], from = 0) => startHubDownload(api, d, from);
   const closeDialog = () => {
     setAdding(false);
@@ -243,6 +290,7 @@ export function LocalModelsCard({
         <AddFromHub
           api={api}
           {...(link !== null ? { link } : {})}
+          compute={compute}
           onClose={closeDialog}
           isDownloading={(key) => hub[key]?.kind === "running"}
           onDownload={(d) => {
@@ -331,19 +379,67 @@ export function LocalModelsCard({
         </InlineMessage>
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
+      {missingSearch !== undefined && (
+        <div data-testid="search-model-missing">
+          <InlineMessage
+            tone="warning"
+            action={
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Download {...ICON} aria-hidden="true" />}
+                loading={startingSearch}
+                disabled={startingSearch}
+                onClick={() => downloadSearch()}
+              >
+                {missingSearch.state.state === "failed" ? "Try again" : "Download"}
+              </Button>
+            }
+          >
+            {missingSearch.state.state === "failed"
+              ? `The search model couldn't be downloaded: ${missingSearch.state.message} `
+              : `The search model isn't on this computer (${formatBytes(missingSearch.size)}). `}
+            It lets Almend search project files and chats by meaning, not only by the exact words. Until it is back, project files
+            aren't searched. Files that are already indexed keep their search data; after the download only files added meanwhile
+            are processed, and nothing is rebuilt.
+          </InlineMessage>
+        </div>
+      )}
       {bestFitFirst(rows)
-        .filter((r) => r.origin !== "hf_cache")
+        .filter((r) => !(r.origin === "hf_cache" && !r.on_list))
         .map((r) => (
-          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
         ))}
-      {rows.some((r) => r.origin === "hf_cache") && (
+      {rows.some((r) => r.origin === "hf_cache" && !r.on_list) && (
         <>
           <h3 className="local-found">Found on this computer</h3>
           {rows
-            .filter((r) => r.origin === "hf_cache")
+            .filter((r) => r.origin === "hf_cache" && !r.on_list)
             .map((r) => (
-              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} copies={copies} compute={compute} />
             ))}
+        </>
+      )}
+      {hiddenError !== null && <InlineMessage tone="warning">Couldn't read the models you stopped using. {hiddenError}</InlineMessage>}
+      {hidden.length > 0 && (
+        <>
+          <h3 className="local-found">Stopped using</h3>
+          <p className="dn-help">Still in your Hugging Face cache; Almend doesn't list or use them.</p>
+          {hidden.map((m) => (
+            <div key={m.key} className="row" data-testid="hidden-model">
+              <div className="row-main">
+                <span className="row-title">{cachedName(m.repo) || m.name}</span>
+                <span className="dn-help">
+                  {m.name} · {formatBytes(m.size)}
+                </span>
+              </div>
+              <div className="row-actions">
+                <Button size="sm" aria-label={`Use ${m.name} again`} onClick={() => void useAgain(m)}>
+                  Use again
+                </Button>
+              </div>
+            </div>
+          ))}
         </>
       )}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
@@ -353,21 +449,38 @@ export function LocalModelsCard({
   );
 }
 
+/** The name a row is shown under: a file found in the cache is its repository's name. */
+const shownName = (r: LocalModelRow) => (r.built_in === true ? "Search model" : r.origin === "hf_cache" && !r.on_list ? cachedName(r.repo) || r.name : r.name);
+
+/** The copies of a model on this computer, to compare with each other: the files that are ready, per model and size class. */
+export function fileCopies(rows: LocalModelRow[]): FileCopy[] {
+  return rows
+    .filter((r) => r.state.state === "ready" && r.removing !== true && r.built_in !== true)
+    .map((r) => ({ id: r.id, group: `${shownName(r)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }));
+}
+
 function LocalModelRowView({
   api,
   row,
   onChanged,
+  copies,
+  compute,
 }: {
   api: Api;
   row: LocalModelRow;
   /** The model's tasks or availability changed (Remove, Undo): refresh pickers. */
   onChanged: () => void;
+  /** The files on this computer, for saying how this one differs from its other copies (#1726). */
+  copies: FileCopy[];
+  compute: LocalCompute | null;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const s = row.state;
   const fit = FIT[row.fit.status];
   const nameId = `local-${row.id}`;
+  const file: FileCopy = { id: row.id, group: `${shownName(row)}|${Math.round(row.params_b)}`, quant: row.quant, size: row.size };
+  const plain = plainLabels(copies).get(row.id);
 
   const act = async (f: () => Promise<unknown>) => {
     setBusy(true);
@@ -404,6 +517,36 @@ function LocalModelRowView({
         action: { label: "Undo", onAction: undo },
       });
     });
+  // A model in the Hugging Face cache has its own dialog (#1965): stop using it, or delete it.
+  const inCache = row.origin === "hf_cache";
+  const [cacheDialog, setCacheDialog] = useState(false);
+  const stopped = (key: string) => {
+    setCacheDialog(false);
+    onChanged();
+    toast({
+      tone: "info",
+      title: `${row.name} is no longer used in Almend`,
+      duration: REMOVE_UNDO_MS,
+      action: {
+        label: "Use again",
+        onAction: () =>
+          void api
+            .useLocalModelAgain(key)
+            .then(() => {
+              onChanged();
+              toast({ tone: "success", title: `${row.name} is used again` });
+            })
+            .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) })),
+      },
+    });
+  };
+  const deleted = (done: { freed: number }) => {
+    setCacheDialog(false);
+    onChanged();
+    toast({ tone: "success", title: `${row.name} deleted from the cache (${formatBytes(done.freed)} freed)` });
+  };
+  // The search model is removed only after the person has read what stops working (#1966).
+  const [confirmSearch, setConfirmSearch] = useState(false);
   const removing = row.removing === true;
   const blockedId = `local-${row.id}-blocked`;
 
@@ -449,14 +592,14 @@ function LocalModelRowView({
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.origin === "hf_cache" ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {shownName(row)}
           {row.recommended && (
             <>
               {" "}
               <RecommendedBadge />
             </>
           )}
-          {row.origin !== "catalog" && (
+          {!row.on_list && (
             <>
               {" "}
               <NotOnListBadge />
@@ -469,6 +612,34 @@ function LocalModelRowView({
             </>
           )}
         </span>
+        {row.built_in !== true && (
+          <span className="dn-help mf-sub">
+            <span>{[plain, formatBytes(row.size)].filter((x) => x !== undefined).join(" · ")}</span>
+            <FileTip
+              kind="button"
+              id={`${idPart(nameId)}-details`}
+              label={`About this file: ${shownName(row)}${plain === undefined ? "" : `, ${plain.split(" · ")[0]}`}`}
+              details={fileDetails({
+                name: shownName(row),
+                quant: row.quant,
+                size: row.size,
+                paramsB: row.params_b > 0 ? row.params_b : null,
+                fit: row.fit,
+                compute,
+                // Only a copy that is compared in the list has a sentence about it.
+                compare: copies.some((c) => c.id === row.id) ? compareSentence(file, copies) : null,
+              })}
+            />
+          </span>
+        )}
+        {row.built_in === true && (
+          <>
+            <span className="dn-help">Built in · used for project search</span>
+            <span className="dn-help">
+              {row.name} · {formatBytes(row.size)}
+            </span>
+          </>
+        )}
         {blocked && (
           <span className="dn-help" data-testid="blocked-note">
             Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
@@ -485,7 +656,7 @@ function LocalModelRowView({
                 </>
               ) : null}
             </span>
-            <span className="dn-help">{notOnListNote(row.repo)}</span>
+            {!row.on_list && <span className="dn-help">{notOnListNote(row.repo)}</span>}
           </>
         )}
         <span className="local-meta">
@@ -536,7 +707,7 @@ function LocalModelRowView({
         {s.state === "ready" && !removing && !blocked && row.traits?.kind === "chat" && (
           <ModelCheck api={api} modelId={row.id} modelName={row.name} />
         )}
-        {s.state === "ready" && !removing && row.remove_blocked !== null && (
+        {s.state === "ready" && !removing && !inCache && row.remove_blocked !== null && (
           <span className="dn-help" id={blockedId}>
             {row.remove_blocked}
           </span>
@@ -551,7 +722,7 @@ function LocalModelRowView({
             aria-describedby={nameId}
             {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
-            Download model
+            {row.built_in === true ? "Download" : "Download model"}
           </Button>
         )}
         {s.state === "failed" && !blocked && (
@@ -566,14 +737,13 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            {!blocked && <SetDefault modelRef={row.model_ref} name={row.name} />}
             <IconButton
               size="sm"
-              label="Remove model"
-              aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
-              disabled={busy || row.remove_blocked !== null}
-              {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
-              onClick={() => void remove()}
+              label={inCache ? "Stop using or delete" : "Remove model"}
+              aria-label={inCache ? `Stop using or delete ${row.name} (${formatBytes(row.size)})` : `Remove ${shownName(row)} (${formatBytes(row.size)})`}
+              disabled={busy || (!inCache && row.remove_blocked !== null)}
+              {...(!inCache && row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
+              onClick={() => (inCache ? setCacheDialog(true) : row.built_in === true ? setConfirmSearch(true) : void remove())}
             >
               <Trash2 {...ICON} aria-hidden="true" />
             </IconButton>
@@ -643,6 +813,38 @@ function LocalModelRowView({
             {cancelButton}
           </>,
         )}
+      {cacheDialog && (
+        <CacheModelDialog
+          api={api}
+          row={row}
+          name={shownName(row)}
+          format={formatBytes}
+          onClose={() => setCacheDialog(false)}
+          onStopped={stopped}
+          onDeleted={deleted}
+        />
+      )}
+      {confirmSearch && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => {
+            if (!o) setConfirmSearch(false);
+          }}
+          title="Remove the search model?"
+          confirmLabel="Remove search model"
+          busy={busy}
+          onConfirm={() => {
+            setConfirmSearch(false);
+            void remove();
+          }}
+        >
+          <SearchModelLoss />
+          <p>
+            Chats keep working. Almend doesn't download it again by itself. To get it back, use Download on the Search
+            model at the top of this list ({formatBytes(row.size)}). You can also undo for a few seconds after removing it.
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

@@ -4,6 +4,7 @@
 import * as RToast from "@radix-ui/react-toast";
 import { X } from "lucide-react";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useT } from "../messages/useT";
 import { ICON } from "./primitives";
 
 export interface ToastSpec {
@@ -33,6 +34,8 @@ export function useToast() {
 const MAX = 3;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  // `t` below is a toast; the app's own text is `tc`.
+  const tc = useT("common");
   const [toasts, setToasts] = useState<Live[]>([]);
   // Mirror of `toasts` so callbacks run outside state updaters (StrictMode runs
   // updaters twice; an onExpire in there would fire twice).
@@ -98,7 +101,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 </button>
               </RToast.Action>
             )}
-            <RToast.Close className="dn-iconbtn dn-iconbtn-sm" aria-label="Dismiss">
+            <RToast.Close className="dn-iconbtn dn-iconbtn-sm" aria-label={tc("toast-dismiss")}>
               <X {...ICON} aria-hidden="true" />
             </RToast.Close>
           </RToast.Root>

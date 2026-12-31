@@ -55,6 +55,8 @@ export interface Facts {
   approvalSeen: boolean;
   /** This build has dictation. Left out of the list when it doesn't. */
   hasDictation: boolean;
+  /** This build has the Node (the paid features). Left out of the list when it doesn't. */
+  hasNode: boolean;
 }
 
 /** Why an item is Later: a key of the tour text's `card.reasons`. */
@@ -88,7 +90,7 @@ export function derivedDone(f: Facts): ItemId[] {
 
 /** Which items this build has (a feature it lacks is left out, never shown as Later). */
 export function itemsFor(f: Facts): ItemId[] {
-  return ITEMS.filter((id) => id !== "dictate" || f.hasDictation);
+  return ITEMS.filter((id) => (id !== "dictate" || f.hasDictation) && (id !== "node" || f.hasNode));
 }
 
 /** The checklist: each item's state, with one "next" at most (the first open item). */

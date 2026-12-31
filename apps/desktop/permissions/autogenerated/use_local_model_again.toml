@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-use-local-model-again"
+description = "Enables the use_local_model_again command without any pre-configured scope."
+commands.allow = ["use_local_model_again"]
+
+[[permission]]
+identifier = "deny-use-local-model-again"
+description = "Denies the use_local_model_again command without any pre-configured scope."
+commands.deny = ["use_local_model_again"]

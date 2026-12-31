@@ -36,6 +36,7 @@ async fn smoke(mut cfg: ProviderConfig, model: &str) {
     let p = build(cfg).expect("build");
     p.validate().await.expect("validate");
     let mut s = p.chat(ChatRequest {
+        thinking: None,
         model: model.parse().unwrap(),
         messages: vec![ChatMessage::text(
             Role::User,

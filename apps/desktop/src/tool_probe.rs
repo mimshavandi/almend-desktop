@@ -18,6 +18,7 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The request: one tool that needs no arguments and a question only it answers.
 pub fn request(model: ModelRef) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model,
         messages: vec![ChatMessage::text(
             Role::User,
@@ -148,7 +149,7 @@ impl Store {
     }
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

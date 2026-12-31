@@ -13,8 +13,31 @@ pub const DEFAULT_PROSE_CALLERS: &[&str] = &[
     "artifact.*",
     "document.*",
     "report.*",
-    "twin.reply",
 ];
+
+/// Prose callers added at start-up by code outside this repository (a private add-on's own
+/// caller tags), on top of [`DEFAULT_PROSE_CALLERS`].
+static REGISTERED_PROSE_CALLERS: std::sync::RwLock<Vec<String>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Adds callers whose output is prose for the user, for every [`ReasoningPolicy`] made after
+/// this. Entries ending in `.*` match a prefix. Call it once at start-up, before any provider
+/// is built.
+pub fn register_prose_callers<I, S>(callers: I)
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut registered = REGISTERED_PROSE_CALLERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for c in callers {
+        let c = c.into();
+        if !registered.contains(&c) {
+            registered.push(c);
+        }
+    }
+}
 
 /// Callers that write long artifacts: they think, but at the lowest level, since reasoning
 /// shares the output limit with the file. Entries ending in `.*` match a prefix.
@@ -47,6 +70,13 @@ impl Default for ReasoningPolicy {
             prose_callers: DEFAULT_PROSE_CALLERS
                 .iter()
                 .map(|s| s.to_string())
+                .chain(
+                    REGISTERED_PROSE_CALLERS
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .cloned(),
+                )
                 .collect(),
             low_callers: DEFAULT_LOW_CALLERS.iter().map(|s| s.to_string()).collect(),
         }
@@ -103,6 +133,12 @@ fn matches_caller(list: &[String], caller: &str) -> bool {
     })
 }
 
+/// The `reasoning_effort` an OpenAI reasoning model gets for a request that shouldn't
+/// think. `none` and `minimal` are taken only by some models, and OpenAI's current pages
+/// don't confirm which ones for the models offered here; every reasoning model takes
+/// `low`, so that is sent.
+pub const OPENAI_LOWEST_EFFORT: &str = "low";
+
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
@@ -138,11 +174,29 @@ pub fn is_reasoning_model(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use dn_core::model::ModelRef;
 
+    #[test]
+    fn callers_registered_at_start_up_are_prose_for_policies_made_after() {
+        assert!(!ReasoningPolicy::default().is_prose_caller("addon-registry-test.reply"));
+        register_prose_callers(["addon-registry-test.reply", "addon-registry-test.reply"]);
+        let p = ReasoningPolicy::default();
+        assert!(p.is_prose_caller("addon-registry-test.reply"));
+        assert!(p.is_prose_caller("chat.reply"));
+        assert_eq!(
+            p.prose_callers
+                .iter()
+                .filter(|c| *c == "addon-registry-test.reply")
+                .count(),
+            1
+        );
+    }
+
     fn req(caller: &str, reasoning: Reasoning, schema: bool) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: ModelRef::Local {
                 model_id: "x".into(),
             },

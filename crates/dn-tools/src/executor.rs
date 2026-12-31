@@ -49,6 +49,8 @@ pub struct CallContext {
     pub origins: dn_core::origin::Origins,
     /// For a held call a device answered: that device's name when it answered (#940).
     pub via_device: Option<String>,
+    /// The chat is incognito: the call's result is never put in the activity list.
+    pub incognito: bool,
 }
 
 /// Who a call comes from.
@@ -148,6 +150,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -162,6 +165,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -253,6 +257,8 @@ pub struct Executor {
     /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
     /// failed; saved again on the next read and at the start of the next turn.
     unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// What each chat read, as hashes of runs of words (#514).
+    read_text: crate::outbound::ReadText,
     /// How long one call of an add-on's in-process tool may run before it is stopped.
     in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
@@ -412,6 +418,9 @@ fn activity_write(
 ) -> crate::activity_writer::Write {
     // Once, not on each try.
     let redacted = crate::redact::redact(entry.arguments.clone());
+    // The same removal of anything shaped like a key or token, for a result.
+    let mut entry = entry;
+    entry.output = entry.output.take().and_then(crate::redact::redact);
     Box::new(move |c, keep| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
@@ -632,6 +641,7 @@ impl Executor {
         Self {
             clients: RwLock::default(),
             unsaved_reads: Mutex::default(),
+            read_text: Default::default(),
             in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
@@ -929,7 +939,7 @@ impl Executor {
     /// tier, and for an add-on tool also the tier it declared, whichever is higher. Its
     /// handler's `Host` follows the declared tier, so a user who lowers the tool's tier
     /// doesn't let a lower-tier handler reach that access through it.
-    fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
+    pub(crate) fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
         let declared = cap
             .server_id
             .strip_prefix("plugin:")
@@ -1649,6 +1659,29 @@ impl Executor {
                 _ => serde_json::Value::Null,
             },
         };
+        // What the tool returned, with the server's own secrets taken out (the same rule as the
+        // arguments: unknown secrets keep nothing). Never for an incognito chat.
+        let output_origins = result
+            .as_ref()
+            .map(|done| done.output.origins.clone())
+            .unwrap_or_default();
+        let output = match result {
+            Ok(done) if !ctx.incognito => {
+                let value = activity::bound_output(serde_json::json!({
+                    "content": done.output.content,
+                    "structured_content": done.output.structured_content,
+                }));
+                match (&trace.cap, self.client(&server_id)) {
+                    (None, _) => None,
+                    (Some(_), Some(c)) => c.scrub_value(value),
+                    (Some(cap), None) => match self.resolve(&cap.id).map(|c| self.target(&c)) {
+                        Some(Ok(Target::InProcess(_))) => Some(value),
+                        _ => None,
+                    },
+                }
+            }
+            _ => None,
+        };
         let tag = self
             .rd(&self.tagged)
             .and_then(|t| t.get(&server_id).cloned());
@@ -1672,9 +1705,12 @@ impl Executor {
             outcome,
             reason,
             arguments,
-            origins: ctx.origins.clone(),
+            // What the result itself carries counts too: a tool can return a data-ruled
+            // service's content without being that service's server.
+            origins: ctx.origins.union(&output_origins),
             via_device: ctx.via_device.clone(),
             ledger_key: trace.ledger_key.clone(),
+            output,
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -1730,6 +1766,7 @@ impl Executor {
             origins: call.origins,
             via_device: None,
             ledger_key: None,
+            output: None,
         };
         self.activity.queue(
             &call.tool,
@@ -1875,6 +1912,18 @@ impl Executor {
         );
     }
 
+    /// A document was attached to the chat: its text is third-party text, so the chat's later
+    /// calls ask like after any outside content, for good (ADR-0033 §3.5).
+    pub fn note_document_read(&self, scope: &str, name: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::Document,
+                name: name.into(),
+            },
+        );
+    }
+
     /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
     /// record is an error: the caller must not run the chat's calls on standing choices.
     pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
@@ -1886,9 +1935,32 @@ impl Executor {
         Ok(())
     }
 
+    /// `to` has read what `from` read: text found in another chat carries its outside reads
+    /// with it (ADR-0033 §3.5). Returns whether `from` had read any.
+    pub fn carry_reads(&self, from: &str, to: &str) -> Result<bool, CoreError> {
+        self.load_reads(from)?;
+        let sources = self.gate.reads(from);
+        for s in &sources {
+            self.note_read(to, s.clone());
+        }
+        Ok(!sources.is_empty())
+    }
+
+    /// Remembers outside text the chat has, such as a document's (as hashes, in memory
+    /// only), so a call that copies a run of it asks, however short its arguments.
+    pub fn remember_read_text(&self, scope: &str, text: &str) {
+        self.read_text.remember(scope, text);
+    }
+
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
+    }
+
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
+        self.read_text.forget_all();
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1896,11 +1968,28 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
-    /// What the chat read from outside before this call, when that makes a call of `risk`
-    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
-    /// its own scope and its own rules (ADR-0013).
-    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
-        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+    /// Whether what the chat read from outside makes `call` ask again (see `read_before`).
+    pub(crate) fn would_ask_after_reads(
+        &self,
+        ctx: &CallContext,
+        risk: RiskTier,
+        call: &ToolCall,
+    ) -> bool {
+        !self.read_before(ctx, risk, call).is_empty()
+    }
+
+    /// What the chat read from outside before this call, when that makes the call ask again:
+    /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
+    /// could carry that content or a secret out (#514). An add-on's call has its own scope
+    /// and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier, call: &ToolCall) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat
+            && (risk > RiskTier::LowWrite
+                || (risk == RiskTier::Read
+                    && (crate::outbound::may_carry_data_out(&call.arguments)
+                        || self.read_text.is_saturated(&ctx.scope())
+                        || self.read_text.repeats_in(&ctx.scope(), &call.arguments))))
+        {
             self.gate.reads(&ctx.scope())
         } else {
             Vec::new()
@@ -1915,11 +2004,10 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        approval_required: bool,
+        read: Vec<ReadSource>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1931,7 +2019,7 @@ impl Executor {
             policy,
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
-            approval_required,
+            approval_required: cap.spec.approval_required,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -2010,11 +2098,14 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // What the chat read that makes this call ask again, worked out once: what it read
+        // while a card was open doesn't change why this call was asked.
+        let read_before = self.read_before(ctx, cap.spec.risk, call);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
             job_auto
-                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                || (read_before.is_empty()
                     && self
                         .gate
                         .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
@@ -2169,11 +2260,9 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
-                // Read before the card opens: what the chat read while it was open doesn't
-                // change why this call was asked.
-                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
+                let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(ctx, &cap, call, policy, read_before, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2436,11 +2525,25 @@ impl Executor {
         if ctx.origin == CallOrigin::Chat
             && result.as_ref().map_or_else(
                 |e| e.kind == ToolErrorKind::ToolFailed,
-                |o| !o.text().is_empty() || o.structured_content.is_some(),
+                |o| !o.read_text().is_empty() || o.structured_content.is_some(),
             )
         {
             let source = self.read_source_of(&cap);
             self.note_read(&scope, source);
+            match &result {
+                Ok(o) => {
+                    self.read_text.remember(&scope, &o.read_text());
+                    if let Some(v) = &o.structured_content {
+                        self.read_text.remember_value(&scope, v);
+                    }
+                }
+                // A server's error text reaches the model too.
+                Err(e) => {
+                    if let Some(m) = &e.model_message {
+                        self.read_text.remember(&scope, m);
+                    }
+                }
+            }
         }
         result.map(|output| ToolOutcome {
             capability_id: id,
@@ -2478,6 +2581,7 @@ impl Executor {
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         self.gate.forget_reads(&scope);
+        self.read_text.forget(&scope);
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2731,6 +2835,34 @@ impl Executor {
             activity::list(c, filter, limit)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
+    }
+
+    /// Calls `each` on every row `filter` matches, newest first, a page at a time (the lock
+    /// is let go between pages). For a summary and an export; `filter.before_id` is ignored.
+    pub fn activity_for_each(
+        &self,
+        filter: &activity::Filter,
+        each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        self.activity_pages(filter, 500, each)
+    }
+
+    fn activity_pages(
+        &self,
+        filter: &activity::Filter,
+        page_size: usize,
+        mut each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        let mut f = filter.clone();
+        f.before_id = None;
+        loop {
+            let page = self.activity_list(&f, page_size)?;
+            page.iter().for_each(&mut each);
+            match page.last() {
+                Some(last) if page.len() == page_size => f.before_id = Some(last.id),
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Copies a page of a paired Node's activity rows (#940): see
@@ -3455,6 +3587,7 @@ mod busy_retry_tests {
             origins: dn_core::origin::Origins::new(),
             via_device: None,
             ledger_key: None,
+            output: None,
         }
     }
 
@@ -3508,6 +3641,23 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An export or a summary reads every matching row, a page at a time, newest first.
+    #[test]
+    fn every_row_is_visited_across_pages_newest_first() {
+        let (exec, _other, dir) = setup_with_writer();
+        for n in 0..5 {
+            exec.write_activity_for_test(activity_entry(&format!("row{n}")));
+        }
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let mut seen = Vec::new();
+        exec.activity_pages(&activity::Filter::default(), 2, |e| {
+            seen.push(e.capability_id.clone())
+        })
+        .unwrap();
+        assert_eq!(seen, ["row4", "row3", "row2", "row1", "row0"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3640,8 +3790,14 @@ mod busy_retry_tests {
     fn rows_beyond_the_queue_are_counted_not_waited_for() {
         let (exec, _other, dir) = setup_with_writer();
         let go = stall_writer(&exec);
+        // Rows that write nothing: the test counts queued rows, not how fast a disk is.
         for n in 0..300 {
-            exec.write_activity_for_test(activity_entry(&format!("r{n}")));
+            exec.activity.queue(
+                &format!("r{n}"),
+                None,
+                exec.activity.epoch(),
+                Box::new(|_, _| Ok(false)),
+            );
         }
         // 256 fit behind the stalled one; the rest are counted at once.
         assert_eq!(exec.activity_unrecorded(), 300 - 256);

@@ -34,7 +34,7 @@ pub(crate) async fn annotate(inner: &Inner, models: &mut [ModelInfo], owned_by: 
             lm_studio(inner, &root, models).await;
         }
         ServerFamily::Ollama => ollama(inner, &root, models).await,
-        ServerFamily::LlamaCpp => {
+        ServerFamily::LlamaCpp | ServerFamily::Strata => {
             llama_cpp(inner, &root, models).await;
         }
         ServerFamily::Vllm => {}

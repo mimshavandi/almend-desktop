@@ -197,6 +197,7 @@ async fn chat_once(
 ) -> Result<ChatRun, String> {
     let t0 = Instant::now();
     let mut s = model.chat(ChatRequest {
+        thinking: None,
         model: model_ref.clone(),
         messages: vec![ChatMessage::text(Role::User, chat_prompt(n_prompt, run))],
         tools: vec![],
@@ -219,9 +220,11 @@ async fn chat_once(
             // The benchmark never asks for the provider's own search.
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::ToolCallRefused { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     let end = Instant::now();

@@ -1,11 +1,13 @@
-// What an answer in a project chat was given from the project's files (#116, knowledge.rs).
+// What an answer was given from the project's files and the chat's attached documents (#116,
+// knowledge.rs).
 // The sources come from the retrieval itself, recorded when the turn started, not from what
 // the model wrote, so a citation can't be invented. Shown under the answer: the file and line
-// range of each excerpt, and, when no embedding model is installed, that the search was
-// keyword-only and how to get better results (the reduced mode is labelled, never silent).
+// range of each excerpt, and, when the search model isn't downloaded, that the project's files
+// weren't searched and where to get it (no keyword stand-in, #1667).
 
 import { useCallback, useEffect, useState } from "react";
 import type { Id, KnowledgeStatus, MessageSources } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { progressText } from "./BetterSearch";
 import { Button, InlineMessage } from "./primitives";
 
@@ -21,9 +23,6 @@ export function configureSources(load: Loader, status?: StatusLoader): void {
   statusLoader = status ?? null;
 }
 
-export const KEYWORD_ONLY =
-  "Keyword search. Add the embedding model in Settings › Models for better results.";
-
 type State =
   | { kind: "loading" }
   | { kind: "none" }
@@ -31,10 +30,12 @@ type State =
   | { kind: "error" };
 
 export function Sources({ messageId }: { messageId: Id }) {
+  const t = useT("chat");
   const [state, setState] = useState<State>({ kind: "loading" });
   // Keyword-only answers: whether the search model is on its way (download or embedding).
   const [progress, setProgress] = useState<string | null>(null);
-  const keyword = state.kind === "ready" && state.sources.mode === "keyword";
+  // The project's files weren't searched (no search model): said even when attached documents were read.
+  const keyword = state.kind === "ready" && state.sources.project_unsearched === true;
   useEffect(() => {
     if (!keyword || statusLoader === null) return;
     let live = true;
@@ -74,7 +75,7 @@ export function Sources({ messageId }: { messageId: Id }) {
     case "loading":
       return (
         <div className="sources sources-loading" aria-busy="true" data-testid="sources-loading">
-          Loading sources…
+          {t("sources-loading")}
         </div>
       );
     case "error":
@@ -84,37 +85,53 @@ export function Sources({ messageId }: { messageId: Id }) {
             tone="error"
             action={
               <Button size="sm" onClick={() => load()}>
-                Try again
+                {t("try-again")}
               </Button>
             }
           >
-            The sources for this answer couldn't be loaded.
+            {t("sources-error")}
           </InlineMessage>
         </div>
       );
     case "ready": {
-      const { citations, mode } = state.sources;
+      const { citations } = state.sources;
+      const leftOut = state.sources.documents_left_out ?? 0;
       return (
-        <section className="sources" aria-label="Sources from this project's files" data-testid="sources">
-          {citations.length === 0 ? (
+        <section className="sources" aria-label={t("sources-label")} data-testid="sources">
+          {leftOut > 0 && (
+            <div data-testid="sources-left-out">
+              <InlineMessage tone="warning">
+                {t("sources-left-out", { count: leftOut, shown: t.num(leftOut, { group: true }) })}
+              </InlineMessage>
+            </div>
+          )}
+          {citations.length === 0 && (leftOut > 0 || keyword) ? null : citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
-              No passages in this project's files matched this question.
+              {t("sources-empty")}
             </p>
           ) : (
             <ol className="sources-list">
               {citations.map((c) => (
                 <li key={c.label} data-testid="source">
-                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>{" "}
-                  <span className="sources-lines">
-                    {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
-                  </span>
+                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>
+                  {/* A document's lines are lines of its extracted text, not of the page: not shown. */}
+                  {c.document !== true && (
+                    <>
+                      {" "}
+                      <span className="sources-lines">
+                        {c.start_line === c.end_line
+                          ? t("source-line", { line: t.num(c.start_line) })
+                          : t("source-lines", { start: t.num(c.start_line), end: t.num(c.end_line) })}
+                      </span>
+                    </>
+                  )}
                 </li>
               ))}
             </ol>
           )}
-          {mode === "keyword" && (
+          {keyword && (
             <p className="sources-mode" data-testid="sources-keyword-only">
-              {progress ?? KEYWORD_ONLY}
+              {progress ?? t("sources-keyword-only")}
             </p>
           )}
         </section>
