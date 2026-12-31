@@ -5,17 +5,19 @@
 import { useEffect, useId, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { DEFAULT_ANSWER_TOKEN_LIMIT, errorMessage, type Settings } from "../ipc/types";
-import { parseSize } from "./ContextSize";
+import { useT } from "../messages/useT";
+import { invalidSize, parseSize } from "./ContextSize";
 import { Button, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
 
-const INVALID = "Enter a whole number of tokens, from 1,024 to 10,000,000.";
+// The text of the field: digits and commas only, which is what parseSize reads in every language.
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** Roughly how many words `tokens` are: three quarters of a word to a token, to 100. */
 export const wordsFor = (tokens: number) => Math.max(100, Math.round((tokens * 0.75) / 100) * 100);
 
 export function AnswerLimit({ api }: { api: Api }) {
+  const t = useT("limits");
   const toast = useToast();
   const headingId = useId();
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -55,7 +57,7 @@ export function AnswerLimit({ api }: { api: Api }) {
       setSettings(stored);
       setText(fmt(stored.answer_token_limit ?? DEFAULT_ANSWER_TOKEN_LIMIT));
       setError(null);
-      toast({ tone: "success", title: "Limit saved. It applies from the next answer." });
+      toast({ tone: "success", title: t("limits-saved-toast") });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -66,7 +68,7 @@ export function AnswerLimit({ api }: { api: Api }) {
   const commit = () => {
     if (settings === null || saving) return;
     if (typed === null) {
-      setError(INVALID);
+      setError(invalidSize(t));
       return;
     }
     if (typed === saved) {
@@ -79,10 +81,10 @@ export function AnswerLimit({ api }: { api: Api }) {
 
   return (
     <section className="card" aria-labelledby={headingId} id="limits">
-      <h2 id={headingId}>Limits</h2>
+      <h2 id={headingId}>{t("limits-title")}</h2>
       {loadError !== null ? (
         <p className="dn-help" role="alert">
-          Couldn't read the limit. {loadError}
+          {t("limits-load-error", { reason: loadError })}
         </p>
       ) : settings === null ? (
         <Skeleton width="16rem" />
@@ -96,7 +98,7 @@ export function AnswerLimit({ api }: { api: Api }) {
         >
           <div className="row-main">
             <TextField
-              label="Tokens for one answer"
+              label={t("limits-answer-label")}
               inputMode="numeric"
               value={text}
               onChange={(e) => {
@@ -106,7 +108,7 @@ export function AnswerLimit({ api }: { api: Api }) {
               onBlur={commit}
               error={error}
               disabled={saving}
-              help={`About ${fmt(wordsFor(typed ?? saved))} words. Answers that reach it stop and keep what they wrote.`}
+              help={t("limits-answer-help", { words: t.num(wordsFor(typed ?? saved), { group: true }) })}
             />
           </div>
           <div className="row-actions">
@@ -114,7 +116,7 @@ export function AnswerLimit({ api }: { api: Api }) {
               disabled={saving || settings.answer_token_limit === undefined}
               onClick={() => void write(undefined)}
             >
-              Reset to default
+              {t("limits-reset")}
             </Button>
           </div>
         </form>
