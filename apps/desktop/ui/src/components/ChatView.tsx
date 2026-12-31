@@ -19,7 +19,6 @@ import {
   type StoredMessage,
   type UnknownOutcome,
 } from "../ipc/types";
-import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
 import { focusFound, markPhrase, markWords } from "../foundMarks";
 import { textWords } from "../searchMatch";
@@ -564,7 +563,7 @@ export function ChatView(p: Props) {
                 </Button>
               }
             >
-              {AI_FIRST_RUN_NOTICE}
+              {t("ai-first-run-notice")}
             </InlineMessage>
           ) : null}
           {!p.ready && p.catalog !== null && p.catalog.keychain.state !== "ok" ? (
@@ -866,7 +865,7 @@ export function ChatView(p: Props) {
         <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
       )}
       <p id="composer-disclosure" className="composer-disclosure">
-        {AI_DISCLOSURE}
+        {t("ai-disclosure")}
       </p>
     </section>
   );

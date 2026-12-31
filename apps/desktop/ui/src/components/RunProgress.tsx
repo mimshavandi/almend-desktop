@@ -108,6 +108,7 @@ export function StreamNote({
   approval?: boolean;
 }) {
   const t = useT("chat");
+  const tc = useT("tools");
   const now = useNow();
   if (activity === null) return null;
   const idle = now - activity.lastAt;
@@ -121,7 +122,7 @@ export function StreamNote({
     : approval
       ? t("run-approval")
       : writing !== null
-        ? t("stream-tool", { doing: toolDoing(writing.name) })
+        ? t("stream-tool", { doing: toolDoing(writing.name, tc) })
         : thinking
           ? t("run-thinking")
           : t("run-waiting-model");
