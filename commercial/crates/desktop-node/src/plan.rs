@@ -102,6 +102,11 @@ async fn store_licence(
     licence: String,
     refresh_token: Option<String>,
 ) -> IpcResult<()> {
+    // Tests can't sign a licence this crate's check accepts; they stand in here.
+    #[cfg(test)]
+    if let Some(stored) = tests::stored_in_test(&licence) {
+        return stored;
+    }
     if !crate::node_role::is_active(state) {
         crate::node_role::activate(state, licence).await?;
         if let Some(token) = refresh_token {
@@ -327,6 +332,7 @@ async fn stop(state: &AppState, service: &LicenceService) -> IpcResult<bool> {
     };
     let Ok(claim) = serde_json::from_str::<KeptClaim>(text.expose()) else {
         // A damaged record can't be asked about; removing it is the only way out.
+        tracing::warn!("a damaged record of a waiting purchase was removed from the keychain");
         forget_claim(state)?;
         return Ok(false);
     };
@@ -471,6 +477,26 @@ mod tests {
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// What tests stored as a licence: text starting `test-licence ` stands in for a signed
+    /// licence, which this crate's tests can't make.
+    static STORED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn stored_in_test(licence: &str) -> Option<IpcResult<()>> {
+        licence.starts_with("test-licence ").then(|| {
+            STORED.lock().unwrap().push(licence.to_owned());
+            Ok(())
+        })
+    }
+
+    fn stored(licence: &str) -> usize {
+        STORED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| *l == licence)
+            .count()
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// What the fake licence service was asked.
@@ -658,6 +684,81 @@ mod tests {
             assert_eq!(e.code, ipc);
             assert_eq!(e.message, "Words from the service.");
             assert!(!kept(&st), "{code}");
+        }
+    }
+
+    /// Check now on a paid claim: the licence is stored, then the claim forgotten and the
+    /// service told it was collected.
+    #[tokio::test]
+    async fn check_now_collects_a_paid_licence() {
+        let st = crate::test_host::in_memory();
+        keep(&st);
+        let (service, asked) = fake_service((
+            200,
+            r#"{"state":"ready","licence":"test-licence check","refresh_token":"t"}"#,
+        ))
+        .await;
+        assert!(check(&st, &service).await.unwrap());
+        assert_eq!(stored("test-licence check"), 1);
+        assert!(!kept(&st));
+        assert_eq!(asked.done.load(Ordering::SeqCst), 1);
+    }
+
+    /// Stop waiting on a paid claim collects its licence instead of forgetting the claim.
+    #[tokio::test]
+    async fn stop_waiting_collects_a_paid_licence() {
+        let st = crate::test_host::in_memory();
+        keep(&st);
+        let (service, asked) = fake_service((
+            200,
+            r#"{"state":"ready","licence":"test-licence stop","refresh_token":"t"}"#,
+        ))
+        .await;
+        assert!(stop(&st, &service).await.unwrap());
+        assert_eq!(stored("test-licence stop"), 1);
+        assert!(!kept(&st));
+        assert_eq!(asked.done.load(Ordering::SeqCst), 1);
+    }
+
+    /// Stopped after the licence was stored and before the claim was forgotten, the next check
+    /// collects the same licence again; storing it twice is allowed (`dn_node::licence::add`
+    /// refuses only a licence that ends earlier than the one in use).
+    #[tokio::test]
+    async fn a_licence_collected_twice_is_stored_twice_and_the_claim_goes() {
+        let st = crate::test_host::in_memory();
+        let (service, _) = fake_service((
+            200,
+            r#"{"state":"ready","licence":"test-licence twice","refresh_token":"t"}"#,
+        ))
+        .await;
+        keep(&st);
+        assert!(check(&st, &service).await.unwrap());
+        keep(&st);
+        assert!(check(&st, &service).await.unwrap());
+        assert_eq!(stored("test-licence twice"), 2);
+        assert!(!kept(&st));
+    }
+
+    /// Any other answer keeps the claim: a server error, a refusal that isn't one, and an
+    /// answer in an unexpected form. Only `unknown_claim`, `already_paid` and `other_node`
+    /// forget it.
+    #[tokio::test]
+    async fn other_answers_keep_the_claim() {
+        for answer in [
+            (500, "oops"),
+            (503, r#"{"error":"unavailable"}"#),
+            (404, "not found"),
+            (200, "{not json"),
+            (200, r#"{"state":"something new"}"#),
+        ] {
+            let st = crate::test_host::in_memory();
+            keep(&st);
+            let (service, asked) = fake_service(answer).await;
+            assert!(check(&st, &service).await.is_err(), "{answer:?}");
+            assert!(kept(&st), "check, {answer:?}");
+            assert!(stop(&st, &service).await.is_err(), "{answer:?}");
+            assert!(kept(&st), "stop, {answer:?}");
+            assert_eq!(asked.done.load(Ordering::SeqCst), 0);
         }
     }
 

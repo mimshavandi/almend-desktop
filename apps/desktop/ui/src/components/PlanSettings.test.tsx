@@ -355,6 +355,7 @@ describe("The end-of-trial reminder", () => {
 });
 
 describe("Settings › Plan: one purchase at a time (#1981)", () => {
+  const UPGRADE = /^Upgrade to .+, opens your browser$/;
   const paid = () =>
     active(
       { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: now() + 379 * DAY },
@@ -416,7 +417,7 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
     // Check now says the same, without retrying quietly.
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: UPGRADE })).toHaveProperty("disabled", true);
     expect(calls).not.toContainEqual(["buy"]);
   });
 
@@ -428,7 +429,7 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
       },
     } as Partial<Api>);
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Upgrade to Pro, opens your browser" }));
+    fireEvent.click(await screen.findByRole("button", { name: UPGRADE }));
     expect(await screen.findByText(words)).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Check now" })[0]!);
     await waitFor(() => expect(calls).toContainEqual(["refresh"]));
