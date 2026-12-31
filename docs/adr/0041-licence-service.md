@@ -150,11 +150,15 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 5. The service also emails the licence file to the buyer, so it can be entered on a Node later. The receipt is the provider's.
 
 6. Before the buy page opens a checkout it asks `GET /v1/claim/{claim_id}/paid`, which answers `{"state": "paid" | "unpaid" | "unknown"}` and nothing else, so a page reloaded after paying doesn't offer the checkout again. It needs no secret, so the claim id must be unguessable: the service makes it from 128 random bits, and the answer is limited to 30 a minute per network. Browsers let only almend.ai's pages read the answer, but that is a browser rule and doesn't stop other clients. What protects the buyer is that anyone holding a claim id learns paid, unpaid or unknown, and nothing else. The answer is never cached.
-7. A second payment for a claim that another subscription already paid (a checkout opened again) signs no licence. The service asks the provider to refund it in full and cancel its subscription, once each per payment and checking first, so it never refunds twice. It tells the buyer, and alerts the licence mailbox at once, then daily while a step fails and until the provider confirms both. Money for one purchase is never kept twice without someone knowing. This works while the claim's paid marker lasts, 7 days from the payment.
+7. A second payment for a claim that another subscription already paid (a checkout opened again) signs no licence. Before it signs or looks anything up, the service asks the provider to refund it in full and cancel its subscription, once each per payment and checking first, so it never refunds twice. Only a full refund of that payment counts as done, and only a cancellation that took effect, not one scheduled for later. A refund the provider rejects is asked for once more, then left to a person. It tells the buyer, retrying hourly until the mail goes, and alerts the licence mailbox at once, then daily while a step fails and until the provider confirms both. Money for one purchase is never kept twice without someone knowing. This works while the claim's paid marker lasts, 7 days from the payment.
 
    **The gap after the marker:** a checkout for that claim paid more than 7 days after the first payment is neither blocked nor refunded. The claim is gone, so the payment is recorded as a purchase with no Node, under the buyer's address, and Restore turns it into a licence. Only the buy page's own memory of the purchase stops it.
    - **Why that's acceptable:** it needs a week-old checkout link opened and paid again. The buyer gets the provider's receipt and can cancel or ask for a refund through the subscription page or hello@almend.ai, so the money isn't kept unseen.
    - **What would close it:** keeping the claim's id and payment time for as long as its subscription runs, instead of 7 days. That is one more row per purchase, with no personal data in it.
+
+   **Which payment is kept:** of two payments for one claim, the one whose completed event reaches the service first gets the licence, and the other is refunded. Either way the buyer keeps one subscription and gets the other payment back in full.
+
+   **Two claims:** the check is per claim. A second checkout started from a new claim (after stopping the wait for a purchase that was in fact paid) isn't caught: it becomes a second subscription and a second licence for the same Node. Closing it takes both sides. The service refuses a new claim, and treats a first payment as a second one, when that Node already has a running paid subscription. The app checks a claim before forgetting it (#1981).
 
 `claim_id` alone gets nothing but paid or not: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
 
@@ -226,7 +230,7 @@ What it doesn't cover:
 | A pending code: keyed hash of the address, hash of the code, tries, expiry | Confirming the address | 15 minutes |
 | Claim: `claim_id`, hash of `claim_secret`, the licence once paid (which names the buyer's address) | Getting the licence to the app | 24 hours unpaid; once paid, until the app confirms it, at most 7 days |
 | A collected paid claim: `claim_id` and when it was paid, nothing else | Answering paid or not, and recognizing a second payment | 7 days after the payment |
-| A second payment for a paid claim: the provider's payment and subscription ids, the `claim_id`, and when it arrived, was refunded and the licence mailbox was alerted | Refunding it | Until it is refunded, then 14 days |
+| A second payment for a paid claim: the provider's payment and subscription ids, the `claim_id`, and when it arrived, was refunded and the licence mailbox was alerted | Refunding it | Until it is refunded and its subscription cancelled, then 14 days |
 | Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
 | Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
 
