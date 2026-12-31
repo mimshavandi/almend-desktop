@@ -1,6 +1,6 @@
 # Artifact self-test: the model checks its page before handing it over
 
-Design card for #2048. It changes no code. Words in quotes are the exact interface text.
+Design card for #2048, accepted on 1 Jan 2027, with [ADR-0024 Amendment H](../adr/0024-artifacts-target-architecture.md#amendment-h-accepted-2027-01-01-the-model-tests-its-artifact-before-handover). It changes no code. Words in quotes are the exact interface text.
 
 ## What goes wrong today (read from main)
 
@@ -37,11 +37,11 @@ Rules:
 - After `artifact_create`, `artifact_rewrite` or `artifact_update` on a page that runs code, the tool result adds: "Not tested yet. Call artifact_test before you say it works."
 - The guide tells the model: test, read `errors`, fix with `artifact_update`, test again. **At most 3 fix rounds per artifact in a turn.** A round that leaves the same first error and the same text is not repeated: the loop stops there.
 - A test that passes ends the loop. A test that cannot finish (the frame does not start) says so and counts as failed.
-- The 3 rounds are inside one model turn. The pane's own repair messages (the "Artifact … reported problems" message the app sends for HTML and Mermaid) are **removed**; React's line-based repair stays as the first try while a page is in view, because it saves only a page that compiles.
+- The 3 rounds are inside one model turn. The pane's own automatic repair for HTML and Mermaid (the "Artifact … reported problems" message the app sends) is **removed**. React's line-based repair stays as the first try while a page is in view, because it saves only a page that compiles.
 
 ## What is claimed, and by whom
 
-The app, not the model, says whether the page was tested. Under the reply, for each artifact the turn changed:
+The app, not the model, says whether the page was tested. Under every reply that makes or changes an artifact, one line for each artifact it changed:
 
 | Result of the last test of the latest version | Line under the reply |
 |---|---|
@@ -71,9 +71,9 @@ Applies to `artifact_update` and `artifact_rewrite` on an existing artifact. The
 
 These refusals follow the existing retry rule: one retry, with the message above.
 
-## Amendment E to ADR-0024 (proposed)
+## ADR-0024 Amendment H
 
-Adds `artifact_test` to the model's tools (§3), a hidden test webview on every platform (the Windows child webview's design, §6), the three-round bound, the app-written status line and the four validator refusals. It changes nothing in the sandbox's isolation: the test frame has the same CSP, no capability, no network and a bridge that answers "not available while testing". Threat model: a page can now run once without anyone looking, so a page that does something only when unwatched (a timer that loads a payload) runs in the same frame as before and gets the same refusals; the report it returns is untrusted text and goes to the model inside the existing ARTIFACT_REPORT block.
+The decision and its threat model are in the ADR (Amendment H). In short: `artifact_test` joins the model's tools, a hidden test webview renders the page on every platform, the loop is bounded at 3 rounds, the app writes the result line, and the validator makes the four refusals above.
 
 ## Checks before it ships
 
@@ -83,9 +83,13 @@ Adds `artifact_test` to the model's tools (§3), a hidden test webview on every 
 4. A reply that says "works" with a failed test shows "Not working yet" under it.
 5. The same eval cases as the artifact eval run with the tool on and off; the share of pages that run must rise and the share of replies that claim success over a failed test must be 0.
 
-## Questions for the decision
+## Decisions (1 Jan 2027)
 
-1. **Remove the pane's automatic repair for HTML and Mermaid** (the in-turn loop replaces it)? The card says yes.
-2. **3 fix rounds** per artifact per turn: enough, or 2 to match today?
-3. **Hidden webview on macOS:** WKWebView may not run a page that is not in a window. The first step is a spike: if it cannot run hidden, the test frame is drawn off-screen at 1×1 px behind the pane. Say if that is acceptable.
-4. **Reply under the answer:** is the app-written line wanted on every artifact turn, or only when the test failed or never ran?
+1. The pane's automatic repair for HTML and Mermaid is removed.
+2. Up to 3 fix rounds per artifact per turn.
+3. The hidden webview on macOS is settled by a spike first. One approach ships: if the spike shows a hidden webview cannot run the page, a 1×1 px off-screen frame becomes the only way, and no second path is kept beside it.
+4. The result line shows under every reply that makes or changes an artifact.
+
+## Build order
+
+Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the spike, the validator refusals, the `artifact_test` tool, the in-turn loop and result line, then removing the pane's repair.

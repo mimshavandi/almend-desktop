@@ -1273,3 +1273,20 @@ A6 becomes four steps, each behind its own screens:
 9. **Rollout G1 to G4 as in G.10?** Accepted: yes.
 
 Screens for each step are in the Design System entry **SlidesEditor** (the deck in the pane, editing a slide, the sorter, present mode with the presenter view, the export dialog and the themes, each in light and dark), with a card that shows all twelve themes in their fonts.
+
+## Amendment H (accepted, 2027-01-01): the model tests its artifact before handover
+
+**Status:** Accepted, 1 Jan 2027. Screens and words: [`docs/design/artifact-selftest.md`](../design/artifact-selftest.md). Issue: #2048. This amendment changes no code; the build follows in small steps.
+
+**Problem.** A page that fails is found by the person, not before handover. The sandbox's script errors lose their details on macOS, repair lives in the pane and not in the model's turn, nothing checks that an HTML page is a page, and the model's "it works" has no result behind it.
+
+**Decision.**
+1. **`artifact_test`**, a read-only tool beside `artifact_view`. It renders the latest version in a hidden webview of the kind Windows uses for artifacts (no capability, token-checked routes), waits for the page to settle, and returns: rendered, document (HTML), mounted (React), the errors with message, file, line and the lines around it, what the sandbox blocked, and the version tested. The bridge answers every request with a fixed "not available while testing"; a page that waits for a permission is reported as needing it, not as an error. Types: `html`, `react`, `svg`, `mermaid`; the others say "nothing to run".
+2. **The loop runs inside the turn:** at most 3 fix rounds per artifact; a round that leaves the same first error stops it. The pane's automatic repair for HTML and Mermaid is removed; React's line-based repair stays.
+3. **The app writes the result line** under every reply that makes or changes an artifact: tested and passed, not working yet (with the first error and Ask to fix), or not tested. The model's wording is never trusted over it.
+4. **Ask to fix stays only as the last resort,** after the rounds fail, or for a page the person edited or opened from an earlier chat.
+5. **The validator refuses a fix that changes the page's shape** (`artifact_update`, `artifact_rewrite`): an HTML page that is only script, a change of type, a React page without a default export, and a fix that removes more than 60% of the lines.
+6. **Whether the webview can be hidden** on macOS is settled by a spike first. One way ships; no second path is kept beside it.
+
+**Threat model.** The test frame has the same CSP, no capability and no network as the pane's frame; its bridge answers nothing. A page now runs once without anyone watching, in the same frame and with the same refusals as when it is shown. What it reports is untrusted text and goes to the model inside the existing ARTIFACT_REPORT block.
+
