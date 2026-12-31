@@ -43,6 +43,20 @@ export const TEXT_PROPS: ReadonlySet<string> = new Set([
   "tooltip",
   "emptyText",
   "unavailable",
+  "help",
+  "text",
+  "detail",
+  "summary",
+  "subtitle",
+  "advice",
+  "intro",
+  "note",
+  "toast",
+  "failure",
+  "groupLabel",
+  "triggerNote",
+  "confirmLabel",
+  "cancelLabel",
 ]);
 
 /** Calls whose string arguments are shown: `toast(…)`, `toast.error(…)`. */
@@ -55,6 +69,9 @@ const hasLetter = (s: string) => /\p{L}{2}/u.test(s);
 
 /** A capital letter, a word, a space, another word: how a message starts (`Couldn't save it.`). */
 const SENTENCE = /^\p{Lu}\p{L}*['’]?\p{L}*\s+\p{L}/u;
+
+/** One capitalised word (`Cancel`): a label kept in a constant or returned from a function. */
+const WORD = /^\p{Lu}\p{Ll}+$/u;
 
 /** The strings an expression can evaluate to, through `?:`, `&&`, `||`, `??`, `+` and templates. */
 function stringsOf(e: Node | null | undefined, out: { node: Node; text: string }[] = [], quasi?: (q: Node) => void): { node: Node; text: string }[] {
@@ -157,6 +174,19 @@ export function findHardcoded(source: string, file: string): Finding[] {
           if (typeof node.value === "string" && SENTENCE.test(node.value) && !seen.has(node)) add(node, "sentence", node.value);
           break;
         }
+        case "VariableDeclarator":
+        case "ReturnStatement": {
+          // `const LABEL = "Cancel"`, `return "Cancel"`: one word is not a sentence, but it reaches the screen.
+          for (const x of stringsOf((node.type === "VariableDeclarator" ? node.init : node.argument) as Node | null)) {
+            if (WORD.test(x.text)) add(x.node, node.type === "VariableDeclarator" ? "constant" : "return", x.text);
+          }
+          break;
+        }
+        case "ArrowFunctionExpression": {
+          const body = node.body as Node;
+          if (body.type !== "BlockStatement") for (const x of stringsOf(body)) if (WORD.test(x.text)) add(x.node, "return", x.text);
+          break;
+        }
         case "TemplateElement": {
           const cooked = (node.value as { cooked: string | null }).cooked;
           if (cooked !== null && SENTENCE.test(cooked) && !seen.has(node)) add(node, "sentence", cooked);
@@ -182,13 +212,41 @@ export function findHardcoded(source: string, file: string): Finding[] {
 /** The names a screen gives its text function: `const t = useT("sidebar")`, and `tc` for a second area. */
 const TEXT_FUNCTION = /^(?:t|tc)$/;
 
+export interface MessageCall {
+  line: number;
+  /** The function called: `t` or `tc`. */
+  name: string;
+  /** The ids the call can ask for (both arms of `t(ok ? "saved" : "failed")`). */
+  ids: string[];
+  /** The id is not written out in full (`t(id)`, `` t(`x-${k}`) ``): nothing can check it. */
+  dynamic: boolean;
+}
+
+/** Whether an expression is a string written out in full, or a choice between such strings. */
+function isWritten(e: Node): boolean {
+  switch (e.type) {
+    case "Literal":
+      return typeof e.value === "string";
+    case "TemplateLiteral":
+      return (e.expressions as Node[]).length === 0;
+    case "ConditionalExpression":
+      return isWritten(e.consequent as Node) && isWritten(e.alternate as Node);
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSNonNullExpression":
+      return isWritten(e.expression as Node);
+    default:
+      return false;
+  }
+}
+
 /**
- * The message ids a file asks for: `t("new-chat")`, `t.attr("step", "title")`, and both arms of
- * `t(ok ? "saved" : "failed")`. An id built at run time can't be found; write it out in full.
+ * The calls a file makes to its text function: `t("new-chat")`, `t.attr("step", "title")`, and both
+ * arms of `t(ok ? "saved" : "failed")`. An id built at run time is reported as `dynamic`.
  */
-export function usedMessageIds(source: string, file: string): string[] {
+export function messageCalls(source: string, file: string): MessageCall[] {
   const ast = parseAst(source, { lang: file.endsWith("x") ? "tsx" : "ts" }) as unknown as Node;
-  const ids = new Set<string>();
+  const calls: MessageCall[] = [];
   const visit = (n: unknown): void => {
     if (Array.isArray(n)) return n.forEach(visit);
     if (n === null || typeof n !== "object") return;
@@ -196,16 +254,55 @@ export function usedMessageIds(source: string, file: string): string[] {
     if (node.type === "CallExpression") {
       const callee = node.callee as Node;
       const first = (node.arguments as Node[])[0];
-      const direct = callee.type === "Identifier" && TEXT_FUNCTION.test(callee.name as string);
-      const attr =
-        callee.type === "MemberExpression" &&
-        (callee.object as Node).type === "Identifier" &&
-        TEXT_FUNCTION.test((callee.object as Node).name as string) &&
-        (callee.property as Node).name === "attr";
-      if ((direct || attr) && first !== undefined) for (const s of stringsOf(first)) ids.add(s.text);
+      let name: string | null = null;
+      if (callee.type === "Identifier") name = callee.name as string;
+      else if (callee.type === "MemberExpression" && (callee.object as Node).type === "Identifier" && (callee.property as Node).name === "attr") {
+        name = (callee.object as Node).name as string;
+      }
+      if (name !== null && TEXT_FUNCTION.test(name) && first !== undefined) {
+        const line = source.slice(0, node.start).split("\n").length;
+        calls.push({ line, name, ids: stringsOf(first).map((x) => x.text), dynamic: !isWritten(first) });
+      }
     }
     for (const key of Object.keys(node)) visit(node[key]);
   };
   visit(ast);
-  return [...ids].sort();
+  return calls;
+}
+
+/** The ids a file asks for, once each. */
+export function usedMessageIds(source: string, file: string): string[] {
+  return [...new Set(messageCalls(source, file).flatMap((c) => c.ids))].sort();
+}
+
+export interface TextDeclaration {
+  line: number;
+  /** The name given to the text function. */
+  name: string;
+  /** The area it reads, or null when it isn't written out as a string. */
+  area: string | null;
+}
+
+/** `const t = useT("sidebar")` and `const t = textOf("chat", lang)`: which name reads which area. */
+export function textDeclarations(source: string, file: string): TextDeclaration[] {
+  const ast = parseAst(source, { lang: file.endsWith("x") ? "tsx" : "ts" }) as unknown as Node;
+  const found: TextDeclaration[] = [];
+  const visit = (n: unknown): void => {
+    if (Array.isArray(n)) return n.forEach(visit);
+    if (n === null || typeof n !== "object") return;
+    const node = n as Node;
+    if (node.type === "VariableDeclarator") {
+      const init = node.init as Node | null;
+      const id = node.id as Node;
+      const callee = init?.type === "CallExpression" ? (init.callee as Node) : null;
+      if (id.type === "Identifier" && callee?.type === "Identifier" && (callee.name === "useT" || callee.name === "textOf")) {
+        const first = ((init as Node).arguments as Node[])[0];
+        const area = first?.type === "Literal" && typeof first.value === "string" ? first.value : null;
+        found.push({ line: source.slice(0, node.start).split("\n").length, name: id.name as string, area });
+      }
+    }
+    for (const key of Object.keys(node)) visit(node[key]);
+  };
+  visit(ast);
+  return found;
 }
