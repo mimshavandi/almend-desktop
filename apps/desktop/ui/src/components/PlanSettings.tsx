@@ -572,8 +572,8 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
             {trial
               ? `Your trial ended on ${dateText(licence.ended_at)}.`
               : `${PLAN_NAME} ended on ${dateText(licence.ended_at)}.`}{" "}
-            Your Node and sync are paused. Nothing was deleted, and everything picks up where it stopped when you get{" "}
-            {PLAN_NAME}.
+            Your Node and sync are paused. Nothing was deleted, and everything picks up where it stopped when you{" "}
+            {BUY_OPEN ? `get ${PLAN_NAME}` : "enter a licence or restore a purchase"}.
           </InlineMessage>
           <Adds paused />
         </>

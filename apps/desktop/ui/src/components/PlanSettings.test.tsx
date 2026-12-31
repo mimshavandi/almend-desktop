@@ -479,6 +479,19 @@ describe("Purchases closed for now (#2006)", () => {
     expect(await screen.findByRole("button", { name: "Start 14-day trial" })).toBeTruthy();
   });
 
+  it("an ended licence points to entering or restoring one", async () => {
+    const { api } = fakeApi(active({ state: "ended", kind: "trial", licensee: "j", ended_at: now() - DAY }));
+    show(api);
+    expect(await screen.findByText(/picks up where it stopped when you enter a licence or restore a purchase\./)).toBeTruthy();
+  });
+
+  it("a purchase already made is still checked and collected", async () => {
+    const { api } = fakeApi({ ...free, waiting_for_payment: true });
+    show(api);
+    expect(await screen.findByRole("button", { name: "Check now" })).toBeTruthy();
+    expect(screen.queryByRole("button", purchase)).toBeNull();
+  });
+
   it("the end-of-trial reminder says what pauses and offers no purchase", async () => {
     const end = now() + 2 * DAY;
     const { api, calls } = fakeApi(active({ state: "valid", kind: "trial", licensee: "j", expires_at: end }));
