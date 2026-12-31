@@ -392,9 +392,11 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
   it("offline, a kept purchase says there's nothing more to pay and offers no checkout", async () => {
     const view: PlanView = { ...free, waiting_for_payment: true };
     const unreachable = { code: "plan_unreachable", message: "Can't reach almend.ai." };
+    let online = true;
     const { api, calls } = fakeApi(view, {
       planView: async () => view,
       planCheckPayment: async () => {
+        if (online) return false;
         throw unreachable;
       },
       planCancelPayment: async () => {
@@ -403,10 +405,16 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
       },
     } as Partial<Api>);
     show(api);
-    expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" })).toHaveProperty("disabled", true);
+    // Reachable when the screen opens: still waiting. Then almend.ai goes away.
+    expect(await screen.findByText(/Still waiting for the payment/)).toBeTruthy();
+    expect(screen.queryByText(/there's nothing more to pay/)).toBeNull();
+    online = false;
     fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
     await waitFor(() => expect(calls).toContainEqual(["cancel"]));
+    expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy();
+    // Check now says the same, without retrying quietly.
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(await screen.findByText(/there's nothing more to pay/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Upgrade to Pro, opens your browser" })).toHaveProperty("disabled", true);
     expect(calls).not.toContainEqual(["buy"]);

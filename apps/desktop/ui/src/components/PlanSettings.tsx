@@ -123,7 +123,8 @@ export function PlanSettings({ api }: { api: Api }) {
 
   // Asks whether the payment arrived; true when waiting is over (it arrived, or a problem
   // needs the person). One question at a time.
-  const checking = useRef(false);
+  // The ask in flight, so a second asker waits for its answer instead of guessing.
+  const checking = useRef<Promise<boolean> | null>(null);
   const arrived = useCallback(async () => {
     setCheckout("done");
     const view = await refresh();
@@ -154,29 +155,34 @@ export function PlanSettings({ api }: { api: Api }) {
     [refresh],
   );
 
-  const checkPayment = useCallback(async () => {
-    if (checking.current) return false;
-    checking.current = true;
-    try {
-      if (await api.planCheckPayment()) {
-        await arrived();
+  const checkPayment = useCallback((): Promise<boolean> => {
+    if (checking.current !== null) return checking.current;
+    const ask = (async () => {
+      try {
+        if (await api.planCheckPayment()) {
+          await arrived();
+          return true;
+        }
+      } catch (e) {
+        // Not reaching almend.ai for a moment doesn't end the wait; the next ask tries again.
+        if (errorCode(e) === "plan_unreachable" && Date.now() < pollUntil.current) return false;
+        await failed(e);
         return true;
+      } finally {
+        checking.current = null;
       }
-    } catch (e) {
-      // Not reaching almend.ai for a moment doesn't end the wait; the next ask tries again.
-      if (errorCode(e) === "plan_unreachable" && Date.now() < pollUntil.current) return false;
-      await failed(e);
-      return true;
-    } finally {
-      checking.current = false;
-    }
-    return false;
+      return false;
+    })();
+    checking.current = ask;
+    return ask;
   }, [api, arrived, failed]);
 
   const [notYet, setNotYet] = useState(false);
   const checkNowPayment = async () => {
     setProblem(null);
     if (checkout === "offline") setCheckout("slow");
+    // Asked by the person: not reaching almend.ai is said at once, not retried quietly.
+    pollUntil.current = 0;
     setNotYet(false);
     setBusy(true);
     try {
@@ -209,6 +215,8 @@ export function PlanSettings({ api }: { api: Api }) {
       const code = errorCode(e);
       if (code !== null && REFUSED.has(code)) setRefused(errorMessage(e));
       else setProblem(errorMessage(e));
+      // Refused because a purchase is already kept (another window): show it.
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -218,7 +226,10 @@ export function PlanSettings({ api }: { api: Api }) {
   const cancelCheckout = async () => {
     setProblem(null);
     setBusy(true);
+    pollUntil.current = 0;
     try {
+      // An ask already in flight finishes first; if it brought the licence, there's nothing to stop.
+      if (checking.current !== null && (await checking.current)) return;
       if (await api.planCancelPayment()) {
         await arrived();
       } else {
