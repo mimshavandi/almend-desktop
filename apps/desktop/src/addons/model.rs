@@ -38,7 +38,7 @@ use dn_addons::model::{header, tokens_so_far};
 
 /// The help under "Use your models" on the consent screen and the add-on's page, as
 /// approved in the Design System (v49, ModelSlots v80). Only a model on this computer counts as local
-/// (`ModelRef::Local`). The UI's copy (`addonText.ts`) is kept the same by a test.
+/// (`ModelRef::Local`). The UI's copy (the `addons` catalogue) is kept the same by a test.
 pub const CONSENT_TEXT: &str = "Can use your Chat and Background models. It may send what it \
 reads to them. With \u{201c}Local models only\u{201d} on, it uses only models on this computer.";
 
@@ -730,9 +730,9 @@ mod tests {
     /// The help the consent screen and the add-on's page show is the app's, word for word.
     #[test]
     fn the_ui_shows_the_consent_text_word_for_word() {
-        let ui = include_str!("../../ui/src/components/addonText.ts");
-        let quoted = format!("\"{CONSENT_TEXT}\"");
-        assert!(ui.contains(&quoted), "addonText.ts must say {quoted}");
+        let ui = include_str!("../../ui/src/locales/addons/en.ftl");
+        let line = format!("addons-help-models = {CONSENT_TEXT}\n");
+        assert!(ui.contains(&line), "the addons catalogue must say {line}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
