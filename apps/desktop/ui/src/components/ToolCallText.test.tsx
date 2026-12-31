@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolFailure } from "../ipc/types";
+import { textOf } from "../messages/useT";
 import { firstLine, ToolCallCard, type ToolAttempt, type ToolCallStatus, toolDoing, toolHead } from "./ToolCards";
 
 // Every word of the tool call card, its head, its attempts and what a screen reader is told,
@@ -198,24 +199,25 @@ describe("what the opened card says", () => {
 });
 
 describe("the plain words for a call", () => {
+  const t = textOf("tools", "en");
   it("names the app's own tools and says what it is writing", () => {
-    expect(toolHead("artifact_create")).toEqual({ label: "Create artifact", raw: "artifact_create", server: null });
-    expect(toolHead("artifact_rewrite").label).toBe("Rewrite artifact");
-    expect(toolHead("artifact_update").label).toBe("Edit artifact");
-    expect(toolHead("artifact_guide").label).toBe("Read the artifact guide");
-    expect(toolHead("mcp__files__write_file")).toEqual({ label: "write_file", raw: null, server: "files" });
-    expect(toolHead("web_search")).toEqual({ label: "web_search", raw: null, server: null });
-    expect(toolDoing("artifact_create")).toBe("Writing the artifact");
-    expect(toolDoing("artifact_rewrite")).toBe("Rewriting the artifact");
-    expect(toolDoing("artifact_update")).toBe("Editing the artifact");
-    expect(toolDoing("artifact_guide")).toBe("Reading the artifact guide");
-    expect(toolDoing("mcp__files__write_file")).toBe("Writing a call to write_file");
-    expect(toolDoing("web_search")).toBe("Writing a call to web_search");
+    expect(toolHead("artifact_create", t)).toEqual({ label: "Create artifact", raw: "artifact_create", server: null });
+    expect(toolHead("artifact_rewrite", t).label).toBe("Rewrite artifact");
+    expect(toolHead("artifact_update", t).label).toBe("Edit artifact");
+    expect(toolHead("artifact_guide", t).label).toBe("Read the artifact guide");
+    expect(toolHead("mcp__files__write_file", t)).toEqual({ label: "write_file", raw: null, server: "files" });
+    expect(toolHead("web_search", t)).toEqual({ label: "web_search", raw: null, server: null });
+    expect(toolDoing("artifact_create", t)).toBe("Writing the artifact");
+    expect(toolDoing("artifact_rewrite", t)).toBe("Rewriting the artifact");
+    expect(toolDoing("artifact_update", t)).toBe("Editing the artifact");
+    expect(toolDoing("artifact_guide", t)).toBe("Reading the artifact guide");
+    expect(toolDoing("mcp__files__write_file", t)).toBe("Writing a call to write_file");
+    expect(toolDoing("web_search", t)).toBe("Writing a call to web_search");
   });
 
   it("takes the first line of a tool's message, or says there is none", () => {
-    expect(firstLine("\n \n  hello  \nmore")).toBe("hello");
-    expect(firstLine("")).toBe("No message from the tool.");
-    expect(firstLine("  \n ")).toBe("No message from the tool.");
+    expect(firstLine("\n \n  hello  \nmore", t)).toBe("hello");
+    expect(firstLine("", t)).toBe("No message from the tool.");
+    expect(firstLine("  \n ", t)).toBe("No message from the tool.");
   });
 });
