@@ -195,8 +195,15 @@ export function LocalModelsCard({
   const missingSearch = rows.find(
     (r) => r.built_in === true && (r.state.state === "not_downloaded" || r.state.state === "failed") && r.removing !== true,
   );
+  // One click starts one download: the button waits until the app answers.
+  const [startingSearch, setStartingSearch] = useState(false);
   const downloadSearch = () => {
-    if (missingSearch !== undefined) void api.downloadModel(missingSearch.id).catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+    if (missingSearch === undefined || startingSearch) return;
+    setStartingSearch(true);
+    api
+      .downloadModel(missingSearch.id)
+      .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }))
+      .finally(() => setStartingSearch(false));
   };
   const runHub = (d: Parameters<typeof startHubDownload>[1], from = 0) => startHubDownload(api, d, from);
   const closeDialog = () => {
@@ -347,13 +354,24 @@ export function LocalModelsCard({
           <InlineMessage
             tone="warning"
             action={
-              <Button size="sm" variant="primary" icon={<Download {...ICON} aria-hidden="true" />} onClick={() => downloadSearch()}>
-                Download
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Download {...ICON} aria-hidden="true" />}
+                loading={startingSearch}
+                disabled={startingSearch}
+                onClick={() => downloadSearch()}
+              >
+                {missingSearch.state.state === "failed" ? "Try again" : "Download"}
               </Button>
             }
           >
-            The search model isn't on this computer ({formatBytes(missingSearch.size)}). It lets Almend search project files and
-            chats by meaning, not only by the exact words. Until it is back, project files aren't searched.
+            {missingSearch.state.state === "failed"
+              ? `The search model couldn't be downloaded: ${missingSearch.state.message} `
+              : `The search model isn't on this computer (${formatBytes(missingSearch.size)}). `}
+            It lets Almend search project files and chats by meaning, not only by the exact words. Until it is back, project files
+            aren't searched. Files that are already indexed keep their search data; after the download only files added meanwhile
+            are processed, and nothing is rebuilt.
           </InlineMessage>
         </div>
       )}
@@ -642,7 +660,7 @@ function LocalModelRowView({
             <IconButton
               size="sm"
               label="Remove model"
-              aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
+              aria-label={`Remove ${shownName(row)} (${formatBytes(row.size)})`}
               disabled={busy || row.remove_blocked !== null}
               {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
               onClick={() => (row.built_in === true ? setConfirmSearch(true) : void remove())}

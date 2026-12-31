@@ -284,6 +284,21 @@
       "license": "apache-2.0",
       "notes": "Multilingual embeddings for dn-knowledge.",
       "tokenizer_sha256": "e2275539d99a1c9068b51eadf2cc494acbdebe901e3ca1656f3fd18cdde1f95a"
+    },
+    {
+      "id": "nomic-embed-text-v1.5-q4_k_m",
+      "name": "Nomic Embed Text v1.5",
+      "repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+      "revision": "0188c9bf409793f810680a5a431e7b899c46104c",
+      "file": "nomic-embed-text-v1.5.Q4_K_M.gguf",
+      "size": 84106624,
+      "sha256": "d4e388894e09cf3816e8b0896d81d265b55e7a9fff9ab03fe8bf4ef5e11295ac",
+      "quant": "Q4_K_M",
+      "params_b": 0.137,
+      "capabilities": ["embedding"],
+      "license": "apache-2.0",
+      "notes": "Older English embedding model, no longer the default (v2 replaces it). Small and fast; weak across languages.",
+      "tokenizer_sha256": "ac7332a42f690f76db1b27de5a849b92b64cbb612c8fe81b2d38d43b238e629b"
     }
   ]
 }

@@ -268,7 +268,7 @@ describe("On this device: the download controls are icon buttons on the progress
     const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
     const { api, calls } = fake(r);
     ui(api, r);
-    fireEvent.click(await screen.findByRole("button", { name: /^Remove Nomic Embed Text v2 MoE/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Search model (371 MB)" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("Project files are no longer searched");
     expect(dialog.textContent).toContain("only the words you type");
@@ -284,7 +284,7 @@ describe("On this device: the download controls are icon buttons on the progress
     const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
     const { api, calls } = fake(r);
     ui(api, r);
-    fireEvent.click(await screen.findByRole("button", { name: /^Remove Nomic Embed Text v2 MoE/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Search model (371 MB)" }));
     await screen.findByRole("alertdialog");
     await waitFor(() => expect((screen.getByRole("button", { name: "Remove search model" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Remove search model" }));
@@ -299,6 +299,68 @@ describe("On this device: the download controls are icon buttons on the progress
     expect(top.textContent).toContain("search project files and chats by meaning");
     fireEvent.click(within(top).getByRole("button", { name: "Download" }));
     await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("a failed download shows the reason and a retry, and the retry downloads again", async () => {
+    const r = row(
+      { state: "failed", message: "The download didn't match its checksum.", done: 10, total: 370_828_256 },
+      { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 },
+    );
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("couldn't be downloaded");
+    expect(top.textContent).toContain("The download didn't match its checksum.");
+    expect(within(top).queryByRole("button", { name: "Download" })).toBeNull();
+    fireEvent.click(within(top).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("the notice says existing search data stays and nothing is rebuilt", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("keep their search data");
+    expect(top.textContent).toContain("nothing is rebuilt");
+  });
+
+  it("a second Download click while the first is starting does nothing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api, calls } = fake(r);
+    let release: () => void = () => {};
+    (api as unknown as { downloadModel: (id: string) => Promise<null> }).downloadModel = (id) => {
+      calls.push(`download ${id}`);
+      return new Promise((res) => (release = () => res(null)));
+    };
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    const btn = within(top).getByRole("button", { name: "Download" });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(calls).toEqual(["download qwen3-8b"]);
+    await act(async () => release());
+  });
+
+  it("the notice is hidden while the model is being removed, and gone once it is back", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true });
+    const { api, send } = fake(r);
+    ui(api, r);
+    await screen.findByTestId("search-model-missing");
+    send({ ...r, removing: true });
+    await waitFor(() => expect(screen.queryByTestId("search-model-missing")).toBeNull());
+    send({ ...r, removing: false });
+    await screen.findByTestId("search-model-missing");
+    send({ ...r, state: { state: "ready" } });
+    await waitFor(() => expect(screen.queryByTestId("search-model-missing")).toBeNull());
+  });
+
+  it("the Remove button on the search model row is named Search model too", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByRole("button", { name: "Remove Search model (371 MB)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Nomic Embed Text v2 MoE/ })).toBeNull();
   });
 
   it("no notice about the search model while it is there", async () => {
