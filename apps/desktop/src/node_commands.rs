@@ -221,7 +221,7 @@ pub async fn plan_check_payment(state: AppStateRef<'_>) -> IpcResult<bool> {
 }
 
 #[tauri::command]
-pub async fn plan_cancel_payment(state: AppStateRef<'_>) -> IpcResult<()> {
+pub async fn plan_cancel_payment(state: AppStateRef<'_>) -> IpcResult<bool> {
     plan::plan_cancel_payment(&host(&state)).await
 }
 
