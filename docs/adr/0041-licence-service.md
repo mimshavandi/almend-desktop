@@ -143,7 +143,7 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 
 #### 4.3 Purchase
 
-1. The app calls `POST /v1/claim` `{}` and gets `{claim_id, claim_secret, checkout_url}`. It keeps both in its secret store until the licence is stored, so quitting during checkout loses nothing.
+1. The app calls `POST /v1/claim` `{node}` (its Node's public key; apps from before the binding send `{}`, §4.6) and gets `{claim_id, claim_secret, checkout_url}`. It keeps both in its secret store until the licence is stored, so quitting during checkout loses nothing.
 2. It opens `checkout_url` (on almend.ai, carrying only `claim_id`) in the default browser. The page runs the provider's checkout, which carries `claim_id` through to the webhook.
 3. The provider calls `POST /v1/webhook`. The service checks the provider's signature over the raw body and its timestamp (at most 5 minutes old), handles each event once (by event id), and on a completed payment signs a `pro` licence that ends at the paid period's end plus 14 days (§5), and links it to the claim.
 4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now** and at the next start. When the licence is there it gets `{licence, refresh_token}`, stores both, then confirms with `POST /v1/claim/done`; only then does the service clear the claim, keeping only its id and when it was paid (6). If anything still goes wrong, the emailed file and Restore bring the licence back.
@@ -191,8 +191,8 @@ A licence can be bound to one Node: format 3 in `dn-licence` signs the Node's pu
 
 - **Without `node`**, the service signs format 2 (unbound) licences, to the end of the paid period plus the grace, as before. It never binds a purchase for such a request.
 - **A purchase already bound to a Node** answers an app without the binding with a refusal that says to update Almend from almend.ai, never with an unbound copy. This covers a paid claim whose licence was cleared when its purchase was bound.
-- **When a purchase is first bound**, its unbound licences are withdrawn (§2.4) in the same step. If one of them can't be withdrawn, the binding is refused (the request fails as unavailable, to be tried again) and nothing changes, so an unbound and a bound licence for one purchase are never both valid.
-- **A counter** shows when the transition can end: requests without `node` to `/trial`, `/claim`, `/refresh` and `/restore`, counted per day and endpoint, with nothing else (§7). The service's operator reads it with a command on the server; no endpoint serves it.
+- **When a purchase is first bound**, its unbound licences are withdrawn (§2.4) in the same step. If any of them can't be withdrawn, for whatever reason, the binding is refused (the request fails as unavailable, to be tried again) and nothing changes, so an unbound and a bound licence for one purchase are never both valid.
+- **A counter** shows when the transition can end: requests without `node` to `/trial`, `/claim`, `/refresh` and `/restore`, counted per day and endpoint, with nothing else (§7). The service's operator can read it on the server; no endpoint serves it.
 
 **Why it must end:** the Node's check (`Licence::check_node`) accepts a licence with no binding, and the Node doesn't call it yet (#1812). So the binding is opt-in while unbound `pro` licences are still signed. Ending the transition means refusing unbound `pro` licences issued after a cut-off date, once the counter shows the old apps are gone. Until then the binding doesn't stop a licence from running on another Node. The app's side is that it refreshes at once with its Node when it holds an unbound paid licence (#1812).
 
@@ -200,7 +200,7 @@ A licence can be bound to one Node: format 3 in `dn-licence` signs the Node's pu
 
 A Node needs one subscription. A second one bills twice for nothing, so the service refuses it, whether it comes from a second claim, a checkout reopened later, or buying again by mistake. Plan changes go through the provider's subscription page (**Manage subscription** in Settings → Plan).
 
-- **Running** means anything that can bill again: active and paid (to the end of the paid period plus the grace), set to cancel but not yet at its date, a payment being retried (`past_due`), or paused. A subscription that was cancelled and has ended, one past its cancellation date, a refunded one, or one never paid doesn't count, and never blocks.
+- **Running** means anything that can bill again: active or trialing and paid (to the end of the paid period plus the grace), set to cancel but not yet at its date, a payment being retried (`past_due`), or paused. A subscription that was cancelled and has ended, one past its cancellation date, a refunded one, or one never paid doesn't count, and never blocks.
 - **`POST /v1/claim {node}`** for a Node with a running subscription answers 409 `already_paid`, with words for the case, which the released app shows as they are:
   - active: the Node already has the plan, so a new purchase would be refunded; change the plan under Manage subscription;
   - set to cancel: it runs until the date, in words; to keep it, undo the cancellation;
@@ -215,7 +215,7 @@ A Node needs one subscription. A second one bills twice for nothing, so the serv
 **What it doesn't cover:**
 
 - **Claims without a Node** (apps from before the binding, §4.6) can't be checked: two claims from such an app still become two subscriptions. The per-claim check of §4.3 still applies. This closes when the transition ends.
-- **Moving a purchase** (`/move`) onto a Node that already runs another subscription isn't checked yet; the move should be refused the same way. Tracked as a follow-up in the licence service.
+- **Moving a purchase** (`/move`) onto a Node that already runs another subscription isn't checked yet; the move should be refused the same way (#1992).
 
 #### 4.8 What the service never does
 
@@ -225,6 +225,7 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 
 - **Checking a licence never needs the network.** Almend Mesh runs offline for as long as the file says.
 - **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
+- **Superseded in part:** licences can now be bound to one Node (format 3, §4.6). The binding isn't enforced yet; #1813 brings this section up to date.
 - **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for Almend Mesh, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
 
 #### 5.1 The clock
