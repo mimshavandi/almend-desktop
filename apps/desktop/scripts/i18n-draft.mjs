@@ -23,7 +23,7 @@
 //     `messages/check.ts` and a person has read the wording that matters (consent, approvals,
 //     deletes); this script never changes that list.
 
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,9 +46,13 @@ export const LANGUAGE_NAMES = {
   ja: "Japanese",
 };
 
+/** Whether the script has a name for the language (an own property: `constructor` is not one). */
+const known = (lang) => Object.hasOwn(LANGUAGE_NAMES, lang);
+
 /**
- * The languages whose text uses the zero-width joiners (U+200C, U+200D) to shape words. Everywhere
- * else an invisible character in a draft is refused.
+ * The languages whose text uses the zero-width non-joiner (U+200C) to shape words: Persian spells
+ * some words with it. Everywhere else an invisible character in a draft is refused, and so is
+ * the zero-width joiner (U+200D) everywhere.
  */
 const JOINER_LANGUAGES = new Set(["fa"]);
 
@@ -62,7 +66,8 @@ const INVISIBLE = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u316
 /** A text for the terminal with its control characters written out, so a model's reply can't drive the terminal. */
 const shown = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" ? " " : `\\u{${c.codePointAt(0).toString(16)}}`));
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+// Only the literal loopback addresses: a name such as `localhost` is whatever the resolver says it is.
+const LOOPBACK = new Set(["127.0.0.1", "[::1]"]);
 
 /** The endpoint's base URL, or an error when it isn't a server on this computer. */
 export function loopbackEndpoint(endpoint) {
@@ -74,7 +79,7 @@ export function loopbackEndpoint(endpoint) {
   }
   if (url.protocol !== "http:" || !LOOPBACK.has(url.hostname) || url.username !== "" || url.password !== "") {
     throw new Error(
-      `--endpoint ${endpoint} is not a server on this computer. Drafts come from a model that runs here: use http://127.0.0.1:<port>/v1`,
+      `--endpoint ${endpoint} is not a server on this computer. Drafts come from a model that runs here: use http://127.0.0.1:<port>/v1 (or http://[::1]:<port>/v1); a name, even localhost, is not accepted`,
     );
   }
   return url.toString().replace(/\/+$/, "");
@@ -117,19 +122,67 @@ function exprSig(e) {
   }
 }
 
-const LEAVES = new Set(["VariableReference", "MessageReference", "TermReference", "FunctionReference", "StringLiteral", "NumberLiteral"]);
-
-/** Every placeable a node uses (variable, term or message reference, function call, literal), however deep. */
-function placeablesIn(node, found = new Set()) {
+/** Every `$variable` a node uses, however deep. */
+function variablesIn(node, found = new Set()) {
   if (Array.isArray(node)) {
-    for (const n of node) placeablesIn(n, found);
+    for (const n of node) variablesIn(n, found);
   } else if (node !== null && typeof node === "object") {
-    // A variant's key is a plural form or a number to match, not a placeable.
-    if (node.type === "Variant") return placeablesIn(node.value, found);
-    if (LEAVES.has(node.type)) found.add(exprSig(node));
-    for (const [key, value] of Object.entries(node)) if (key !== "span") placeablesIn(value, found);
+    if (node.type === "VariableReference") found.add(node.id.name);
+    for (const [key, value] of Object.entries(node)) if (key !== "span") variablesIn(value, found);
   }
   return found;
+}
+
+/** The key of a variant: a plural category or a name (text) or an exact number (written as text). */
+const keyOf = (variant) => (variant.key.type === "NumberLiteral" ? variant.key.value : variant.key.name);
+
+/**
+ * The placeables of one pattern at its own level, sorted (so the order in the sentence doesn't
+ * matter and a repeated one counts twice). A select expression counts as `select(<selector>)`; its
+ * variants are recorded in `selects`, each with its own placeables.
+ */
+function levelOf(pattern, selects) {
+  const top = [];
+  const add = (e) => {
+    if (e.type === "Placeable") return add(e.expression);
+    if (e.type !== "SelectExpression") return void top.push(exprSig(e));
+    const selector = exprSig(e.selector);
+    top.push(`select(${selector})`);
+    const entry = { selector, keys: e.variants.map(keyOf), default: keyOf(e.variants.find((v) => v.default) ?? e.variants[0]), variants: [] };
+    selects.push(entry);
+    for (const v of e.variants) entry.variants.push({ key: keyOf(v), top: levelOf(v.value, selects) });
+  };
+  for (const el of pattern.elements) if (el.type === "Placeable") add(el.expression);
+  return top.sort();
+}
+
+/**
+ * What a message is made of, without its text: whether it has a value of its own, its attributes,
+ * and the placeables of the value, of each attribute and of every variant of every select.
+ */
+function shapeOf(entry) {
+  const selects = [];
+  const value = entry.value === null ? null : levelOf(entry.value, selects);
+  const attrs = entry.attributes.map((a) => ({ name: a.id.name, top: levelOf(a.value, selects) }));
+  return { value, attrs, selects };
+}
+
+function countsOf(list) {
+  const counts = new Map();
+  for (const x of list) counts.set(x, (counts.get(x) ?? 0) + 1);
+  return counts;
+}
+
+/** Says which placeables are missing, added or used a different number of times. */
+function diffTops(wanted, have, problems, where = "") {
+  const w = countsOf(wanted);
+  const h = countsOf(have);
+  for (const [sig, n] of w) {
+    const k = h.get(sig) ?? 0;
+    if (k === 0) problems.push(`{ ${sig} } is missing${where}`);
+    else if (k !== n) problems.push(`{ ${sig} } is used ${k} time(s)${where}, the English uses it ${n}`);
+  }
+  for (const sig of h.keys()) if (!w.has(sig)) problems.push(`{ ${sig} } is not in the English${where}; only the text may differ`);
 }
 
 /** The text elements of a node, joined. */
@@ -144,22 +197,6 @@ function textIn(node, found = []) {
   return found;
 }
 
-/** The select expressions of a node, however deep. */
-function selectsIn(node, found = []) {
-  if (Array.isArray(node)) {
-    for (const n of node) selectsIn(n, found);
-  } else if (node !== null && typeof node === "object") {
-    if (node.type === "SelectExpression") found.push(node);
-    for (const [key, value] of Object.entries(node)) if (key !== "span") selectsIn(value, found);
-  }
-  return found;
-}
-
-/** The keys of a select expression's variants: plural categories (names) or exact numbers. */
-const keysOf = (select) => select.variants.map((v) => (v.key.type === "NumberLiteral" ? v.key.value : v.key.name));
-
-const variablesOf = (placeables) => new Set([...placeables].filter((s) => /^\$[\w-]+$/.test(s)).map((s) => s.slice(1)));
-
 /** Where a message's source starts: its comment, when it has one. */
 const startOf = (entry) => Math.min(entry.span.start, entry.comment?.span.start ?? entry.span.start);
 
@@ -172,18 +209,18 @@ export function readMessages(source) {
   for (const entry of parse(source, {}).body) {
     if (entry.type === "Junk") throw new Error(`the English has a syntax error: ${entry.content.split("\n")[0]}`);
     if (entry.type !== "Message") continue;
-    const placeables = placeablesIn(entry.value);
-    for (const a of entry.attributes) placeablesIn(a.value, placeables);
-    const selects = selectsIn(entry);
+    const shape = shapeOf(entry);
+    const placeables = new Set([...(shape.value ?? []), ...shape.attrs.flatMap((a) => a.top), ...shape.selects.flatMap((x) => [x.selector, ...x.variants.flatMap((v) => v.top)])]);
     messages.push({
       id: entry.id.name,
       comment: entry.comment?.content ?? "",
       source: source.slice(entry.id.span.start, entry.span.end),
-      variables: variablesOf(placeables),
+      variables: variablesIn(entry),
       placeables,
+      shape,
       attributes: entry.attributes.map((a) => a.id.name),
-      selects: selects.map(keysOf),
-      selectors: selects.map((s) => exprSig(s.selector)),
+      selects: shape.selects.map((x) => x.keys),
+      selectors: shape.selects.map((x) => x.selector),
       text: textIn(entry).join("\n"),
     });
   }
@@ -205,6 +242,17 @@ export function cleanReply(reply) {
 
 const TAG = /<\/?[A-Za-z][^<>]*>/g;
 const ADDRESS = /(?:\b(?:https?|ftp|file|data|javascript|vbscript|mailto|tel|sms|blob):|\/\/|\bwww\.)[^\s)»”"']*/gi;
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+const BARE_DOMAIN = /\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/[^\s)»”"']*)?/gi;
+const MARKDOWN_LINK = /\[[^\]\n]*\]\([^)\n]*\)/g;
+
+/** Every web address, domain, e-mail address and Markdown link in a text, with the fullwidth forms written plainly. */
+function addressesIn(text) {
+  const plain = text.normalize("NFKC").replace(/[\u3002\uFF61]/g, ".");
+  const all = [ADDRESS, EMAIL, BARE_DOMAIN, MARKDOWN_LINK].flatMap((re) => [...plain.matchAll(re)].map((m) => m[0].toLowerCase()));
+  // A domain inside a longer address is the same address, said once.
+  return new Set(all.filter((a) => !all.some((b) => b !== a && b.includes(a))));
+}
 const ENTITY = /&#?\w+;/g;
 
 /** What the text of a draft may not have that the English doesn't: invisible characters, markup, addresses. */
@@ -212,21 +260,20 @@ function textProblems(english, text, lang) {
   const problems = [];
   const mine = new Set(english.text);
   const odd = [...new Set([...text])].filter(
-    (ch) => INVISIBLE.test(ch) && ch !== "\n" && !mine.has(ch) && !(JOINER_LANGUAGES.has(lang) && (ch === "\u200c" || ch === "\u200d")),
+    (ch) => INVISIBLE.test(ch) && ch !== "\n" && !mine.has(ch) && !(JOINER_LANGUAGES.has(lang) && ch === "\u200c"),
   );
   if (odd.length > 0) {
     problems.push(
       `it has invisible or control characters (${odd.map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`).join(", ")}); write the text without them` +
-        (JOINER_LANGUAGES.has(lang) ? " (U+200C and U+200D are fine in this language)" : ""),
+        (JOINER_LANGUAGES.has(lang) ? " (U+200C is fine in this language)" : ""),
     );
   }
   const tags = (s) => (s.match(TAG) ?? []).slice().sort().join(" ");
   if (tags(text) !== tags(english.text)) problems.push(`the markup must be the English's: ${tags(english.text) || "none"}`);
   const rest = (s) => s.replace(TAG, "");
   if (/[<>]/.test(rest(text)) && !/[<>]/.test(rest(english.text))) problems.push("it has a stray < or >");
-  const addresses = (s) => new Set(s.match(ADDRESS) ?? []);
-  const allowed = addresses(english.text);
-  for (const a of addresses(text)) if (!allowed.has(a)) problems.push(`the address ${a} is not in the English; write no address that the English doesn't have`);
+  const allowed = addressesIn(english.text);
+  for (const a of addressesIn(text)) if (!allowed.has(a)) problems.push(`the address, domain or link ${a} is not in the English; write none that the English doesn't have`);
   const entities = new Set(english.text.match(ENTITY) ?? []);
   for (const e of text.match(ENTITY) ?? []) if (!entities.has(e)) problems.push(`${e} is HTML; write the character itself`);
   return problems;
@@ -238,13 +285,54 @@ function written(message, comment) {
   return serialize(new Resource([message]), {}).trim();
 }
 
+/** What differs in the structure of a reply: value, attributes, selects and the placeables of each variant. */
+function shapeProblems(en, mine, lang) {
+  const problems = [];
+  if ((en.value === null) !== (mine.value === null)) {
+    problems.push(en.value === null ? "the message has attributes only: give it no text of its own" : "the message has text of its own: write it");
+  } else if (en.value !== null) {
+    diffTops(en.value, mine.value, problems);
+  }
+  if (en.attrs.length === mine.attrs.length) {
+    en.attrs.forEach((a, i) => {
+      if (a.name === mine.attrs[i].name) diffTops(a.top, mine.attrs[i].top, problems, ` in .${a.name}`);
+    });
+  }
+  if (mine.selects.length !== en.selects.length) {
+    problems.push(`the message has ${en.selects.length} select expression(s), the reply has ${mine.selects.length}`);
+    return problems;
+  }
+  mine.selects.forEach((select, i) => {
+    const want = en.selects[i];
+    if (select.selector !== want.selector) problems.push(`select expression ${i + 1} must pick on { ${want.selector} }, not { ${select.selector} }`);
+    if (select.default !== want.default) problems.push(`the default variant (the one marked *) of select expression ${i + 1} must be [${want.default}], not [${select.default}]`);
+    const isPlural = want.keys.every((k) => PLURAL.has(k));
+    if (isPlural) {
+      const need = pluralCategories(lang);
+      const missing = need.filter((c) => !select.keys.includes(c));
+      const extra = select.keys.filter((k) => !need.includes(k));
+      if (missing.length > 0) problems.push(`the plural forms of ${lang} are ${need.join(", ")}; ${missing.join(", ")} missing`);
+      if (extra.length > 0) problems.push(`${extra.join(", ")} is not a plural form of ${lang}`);
+    } else if (select.keys.join() !== want.keys.join()) {
+      problems.push(`the select keeps its keys: ${want.keys.join(", ")}`);
+    }
+    for (const v of select.variants) {
+      const same = (x) => x.top.join("\u0000") === v.top.join("\u0000");
+      const fits = isPlural ? want.variants.some(same) : want.variants.some((x) => x.key === v.key && same(x));
+      if (!fits) problems.push(`in the variant [${v.key}] the placeables must be ${isPlural ? "those of one of the English variants" : `those of the English [${v.key}]`}`);
+    }
+  });
+  return problems;
+}
+
 /**
  * Checks a model's answer against the English message. Returns the message as Fluent text (written
  * from the parsed message, with `comment` as its comment), or the reasons it can't be used (each one
- * is told to the model on the next try).
+ * is told to the model on the next try). `clean: false` takes the text as it is, with no fence or
+ * reasoning block taken off first: for a message already in a file, which is checked as it will be written.
  */
-export function validateDraft(english, reply, lang, comment = null) {
-  const text = cleanReply(reply);
+export function validateDraft(english, reply, lang, comment = null, { clean = true } = {}) {
+  const text = clean ? cleanReply(reply) : reply.trim();
   const problems = [];
   const parsed = parse(text, {});
   const messages = parsed.body.filter((e) => e.type === "Message");
@@ -257,34 +345,9 @@ export function validateDraft(english, reply, lang, comment = null) {
     if (draft.id.name !== english.id) problems.push(`the id must stay ${english.id}, not ${draft.id.name}`);
     const attrs = draft.attributes.map((a) => a.id.name);
     if (attrs.join() !== english.attributes.join()) problems.push(`the attributes must be ${english.attributes.join(", ") || "none"}`);
-
-    // Only the text may differ: the same variables, references, function calls and literals.
-    const have = placeablesIn(draft.value);
-    for (const a of draft.attributes) placeablesIn(a.value, have);
-    for (const s of english.placeables) if (!have.has(s)) problems.push(`{ ${s} } is missing`);
-    for (const s of have) if (!english.placeables.has(s)) problems.push(`{ ${s} } is not in the English; only the text may differ`);
-
-    const selects = selectsIn(draft);
-    if (selects.length !== english.selects.length) {
-      problems.push(`the message has ${english.selects.length} select expression(s), the reply has ${selects.length}`);
-    } else {
-      selects.forEach((select, i) => {
-        const wanted = english.selects[i];
-        const on = exprSig(select.selector);
-        if (on !== english.selectors[i]) problems.push(`select expression ${i + 1} must pick on { ${english.selectors[i]} }, not { ${on} }`);
-        const isPlural = wanted.every((k) => PLURAL.has(k));
-        const keys = keysOf(select);
-        if (isPlural) {
-          const need = pluralCategories(lang);
-          const missing = need.filter((c) => !keys.includes(c));
-          const extra = keys.filter((k) => !need.includes(k));
-          if (missing.length > 0) problems.push(`the plural forms of ${lang} are ${need.join(", ")}; ${missing.join(", ")} missing`);
-          if (extra.length > 0) problems.push(`${extra.join(", ")} is not a plural form of ${lang}`);
-        } else if (keys.join() !== wanted.join()) {
-          problems.push(`the select keeps its keys: ${wanted.join(", ")}`);
-        }
-      });
-    }
+    // Only the text may differ: the same variables, references, function calls and literals, the
+    // same number of times, in the same selects with the same default variant.
+    problems.push(...shapeProblems(english.shape, shapeOf(draft), lang));
     problems.push(...textProblems(english, textIn(draft).join("\n"), lang));
   }
   return problems.length > 0 ? { problems } : { text: written(draft, comment) };
@@ -375,7 +438,7 @@ async function ask(endpoint, model, messages, post) {
 /** The text above the first message of a catalogue: what the area is. */
 function headerOf(source) {
   return parse(source, {})
-    .body.filter((e) => e.type === "ResourceComment")
+    .body.filter((e) => e.type === "ResourceComment" || e.type === "Comment")
     .map((e) => e.content)
     .join("\n");
 }
@@ -385,13 +448,31 @@ function headerOf(source) {
 
 const reviewed = (comment) => /^\s*reviewed\b/i.test(comment ?? "");
 
-/** The messages of the language's file as it is now: id, source (with its comment) and whether a person has read it. */
-function readExisting(source) {
+/**
+ * The messages of the language's file as it is now: id, comment, source (with its comment) and
+ * whether a person has read it. A rewrite keeps messages and the file's own header and nothing else,
+ * so a file that has anything more (a term, a group or standalone comment, a note of a person's own at
+ * the top, the same id twice) is refused instead of losing it.
+ */
+function readExisting(source, lang) {
   const found = new Map();
+  const header = `${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl`;
+  const refuse = (what) => {
+    throw new Error(`the existing file has ${what}, which a rewrite would drop: this step keeps messages and its own header only. Take it out of the file, or edit the file by hand; nothing is overwritten`);
+  };
   for (const entry of parse(source, {}).body) {
     if (entry.type === "Junk") throw new Error(`the existing file has a syntax error near: ${entry.content.split("\n")[0]}. Fix it first; nothing is overwritten`);
+    if (entry.type === "Term") refuse(`the term -${entry.id.name}`);
+    if (entry.type === "GroupComment") refuse("a ## group comment");
+    if (entry.type === "Comment") refuse("a # comment of its own");
+    if (entry.type === "ResourceComment") {
+      if (!entry.content.startsWith(header)) refuse("a ### note of its own");
+      continue;
+    }
     if (entry.type !== "Message") continue;
-    found.set(entry.id.name, { source: source.slice(startOf(entry), entry.span.end).trim(), reviewed: reviewed(entry.comment?.content) });
+    if (found.has(entry.id.name)) refuse(`the id ${entry.id.name} twice`);
+    const comment = entry.comment?.content ?? null;
+    found.set(entry.id.name, { source: source.slice(startOf(entry), entry.span.end).trim(), comment, reviewed: reviewed(comment) });
   }
   return found;
 }
@@ -403,12 +484,12 @@ function readExisting(source) {
  * Returns the catalogue's text, which is `null` when any message failed, so nothing partial is written.
  */
 export async function draftArea({ english, existing, lang, guide, endpoint, model, licence, only, redraft = false, tries = 3, post = postLocal, today = new Date() }) {
-  if (LANGUAGE_NAMES[lang] === undefined) throw new Error(`no language ${lang}: use ${Object.keys(LANGUAGE_NAMES).join(", ")}`);
+  if (!known(lang)) throw new Error(`no language ${lang}: use ${Object.keys(LANGUAGE_NAMES).join(", ")}`);
   const base = loopbackEndpoint(endpoint);
   const by = `${plainLine("model", model)} (${plainLine("licence", licence)})`;
   const messages = readMessages(english);
   const header = headerOf(english);
-  const old = existing === undefined ? new Map() : readExisting(existing);
+  const old = existing === undefined ? new Map() : readExisting(existing, lang);
   if (only !== undefined) {
     const have = new Set(messages.map((m) => m.id));
     if (only.some((id) => !have.has(id))) throw new Error(`no such message: ${only.filter((id) => !have.has(id)).join(", ")}`);
@@ -428,7 +509,13 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
     let text;
     for (let attempt = 0; attempt < tries && text === undefined; attempt++) {
       const turns = problems.length === 0 ? prompt : [...prompt, { role: "user", content: `That can't be used: ${problems.join("; ")}. Reply again with the one corrected message.` }];
-      const result = validateDraft(message, await ask(base, model, turns, post), lang, provenance);
+      let answer;
+      try {
+        answer = await ask(base, model, turns, post);
+      } catch (e) {
+        throw new Error(`${message.id}: ${e.message}`);
+      }
+      const result = validateDraft(message, answer, lang, provenance);
       if (result.text !== undefined) text = result.text;
       else problems = result.problems;
     }
@@ -448,11 +535,13 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
     }
     const was = old.get(message.id);
     if (was === undefined) continue;
-    const check = validateDraft(message, was.source, lang);
-    if (check.problems !== undefined) {
-      stale.push({ id: message.id, reviewed: was.reviewed, problems: check.problems });
+    // The message is checked as it is in the file and written from what was parsed, with its comment.
+    const check = validateDraft(message, was.source, lang, was.comment, { clean: false });
+    const hidden = was.comment !== null && INVISIBLE.test(was.comment.replace(/\n/g, "")) ? ["its comment has invisible or control characters"] : [];
+    if (check.problems !== undefined || hidden.length > 0) {
+      stale.push({ id: message.id, reviewed: was.reviewed, problems: [...(check.problems ?? []), ...hidden] });
     } else {
-      parts.push(was.source);
+      parts.push(check.text);
       kept += 1;
     }
   }
@@ -461,8 +550,8 @@ export async function draftArea({ english, existing, lang, guide, endpoint, mode
 
   const clean = failed.length === 0 && stale.length === 0 && !orphans.some((o) => o.reviewed);
   const top = [
-    `## ${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl with docs/localization/${lang}.md by a model that ran on this computer.`,
-    "## A draft until a person has read it. A message a person has read gets a comment that starts with \"reviewed\" (who and when): the draft step never replaces it.",
+    `### ${LANGUAGE_NAMES[lang]} (${lang}), drafted from en.ftl with docs/localization/${lang}.md by a model that ran on this computer.`,
+    "### A draft until a person has read it. A message a person has read gets a comment that starts with \"reviewed\" (who and when): the draft step never replaces it.",
   ];
   return {
     text: clean ? `${top.join("\n")}\n\n${parts.join("\n\n")}\n` : null,
@@ -489,7 +578,7 @@ export function areasIn(localesDir) {
 export function resolveOutput({ localesDir, area, lang, out }) {
   const areas = areasIn(localesDir);
   if (!areas.includes(area)) throw new Error(`--area ${area} is not an area: use ${areas.join(", ")}`);
-  if (LANGUAGE_NAMES[lang] === undefined) throw new Error(`--lang ${lang} is not a language to draft: use ${Object.keys(LANGUAGE_NAMES).join(", ")}`);
+  if (!known(lang)) throw new Error(`--lang ${lang} is not a language to draft: use ${Object.keys(LANGUAGE_NAMES).join(", ")}`);
   const target = out === undefined ? join(localesDir, area, `${lang}.ftl`) : resolve(out);
   const root = realpathSync(localesDir);
   let dir;
@@ -505,17 +594,36 @@ export function resolveOutput({ localesDir, area, lang, out }) {
   return join(dir, basename(target));
 }
 
-/** Writes the whole file or none of it: to a temporary file next to it, then a rename. */
-export function writeWhole(path, text) {
+/**
+ * Writes the whole file or none of it: to a temporary file next to it, then a rename. `expected` is
+ * the file's text when the run read it (`null` when there was none): it is read again just before
+ * the rename, and a file that changed in the meantime (a person marked a message reviewed) is not
+ * replaced.
+ */
+export function writeWhole(path, text, { expected } = {}) {
   const temporary = `${path}.${process.pid}.tmp`;
-  let made = false;
+  // Fails with EEXIST, and touches nothing, when something else already has this name.
+  const fd = openSync(temporary, "wx");
   try {
-    writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
-    made = true;
+    writeSync(fd, text, null, "utf8");
+    closeSync(fd);
+  } catch (e) {
+    try {
+      closeSync(fd);
+    } catch {
+      // already closed
+    }
+    rmSync(temporary, { force: true });
+    throw e;
+  }
+  try {
+    if (expected !== undefined) {
+      const now = existsSync(path) ? readFileSync(path, "utf8") : null;
+      if (now !== expected) throw new Error(`${path} changed while the model was drafting (a person may have marked a message reviewed); nothing was written. Run it again`);
+    }
     renameSync(temporary, path);
   } catch (e) {
-    // Only a file this call made is removed.
-    if (made) rmSync(temporary, { force: true });
+    rmSync(temporary, { force: true });
     throw e;
   }
 }
@@ -541,9 +649,11 @@ export async function runCli(argv, { localesDir = LOCALES, repoDir = REPO, log =
   const target = resolveOutput({ localesDir, area: values.area, lang: values.lang, out: values.out });
   const guidePath = join(repoDir, "docs", "localization", `${values.lang}.md`);
   if (!existsSync(guidePath)) throw new Error(`no style guide and glossary for ${values.lang}: write ${guidePath} first`);
+  // The file as it is now; it is read again just before it is replaced.
+  const before = existsSync(target) ? readFileSync(target, "utf8") : null;
   const result = await draftArea({
     english: readFileSync(join(localesDir, values.area, "en.ftl"), "utf8"),
-    existing: existsSync(target) ? readFileSync(target, "utf8") : undefined,
+    existing: before ?? undefined,
     lang: values.lang,
     guide: readFileSync(guidePath, "utf8"),
     endpoint: values.endpoint,
@@ -562,7 +672,7 @@ export async function runCli(argv, { localesDir = LOCALES, repoDir = REPO, log =
     log(`nothing written: ${target} is as it was`);
     return 1;
   }
-  writeWhole(target, result.text);
+  writeWhole(target, result.text, { expected: before });
   log(`${result.drafted} message(s) drafted, ${result.kept} kept, in ${target}`);
   return 0;
 }
