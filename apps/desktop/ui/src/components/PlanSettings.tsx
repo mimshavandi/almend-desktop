@@ -10,7 +10,7 @@ import { errorCode, errorMessage, type NodeLicence, type NodeOverview, type Plan
 import { Dialog } from "./Dialog";
 import { dateText, daysLeft } from "./NodeSettings";
 import { Badge, Button, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
-import { PLAN_NAME, PLAN_SHORT } from "../plan";
+import { BUY_OPEN, PLAN_NAME, PLAN_SHORT } from "../plan";
 import { PurchaseRefused, PurchaseWait, type Wait } from "./PurchaseWait";
 import { useToast } from "./toast";
 
@@ -285,18 +285,19 @@ export function PlanSettings({ api }: { api: Api }) {
   }
 
   const { view, overview } = load;
-  const getPlan = (label = `Upgrade to ${PLAN_SHORT}`, primary = true) => (
-    <Button
-      variant={primary ? "primary" : "secondary"}
-      icon={<OpensBrowser />}
-      loading={busy}
-      disabled={busy || checkout === "waiting" || view.waiting_for_payment}
-      aria-label={`${label}, opens your browser`}
-      onClick={() => void buy()}
-    >
-      {label}
-    </Button>
-  );
+  const getPlan = (label = `Upgrade to ${PLAN_SHORT}`, primary = true) =>
+    BUY_OPEN && (
+      <Button
+        variant={primary ? "primary" : "secondary"}
+        icon={<OpensBrowser />}
+        loading={busy}
+        disabled={busy || checkout === "waiting" || view.waiting_for_payment}
+        aria-label={`${label}, opens your browser`}
+        onClick={() => void buy()}
+      >
+        {label}
+      </Button>
+    );
   const enter = (
     <Button variant="ghost" onClick={() => setEntering(true)}>
       Enter a licence
@@ -898,8 +899,10 @@ export function usePlanReminder(api: Api, openPlan: () => void, answering: boole
           duration: Infinity,
           title: ended
             ? "Your trial has ended. Your Node and sync are paused. Nothing was deleted."
-            : `Your trial ends on ${shortDate(end)}. Upgrade to ${PLAN_SHORT} to keep your Node and sync running. Nothing is deleted either way.`,
-          action: { label: `Upgrade to ${PLAN_SHORT}`, onAction: openPlan },
+            : BUY_OPEN
+              ? `Your trial ends on ${shortDate(end)}. Upgrade to ${PLAN_SHORT} to keep your Node and sync running. Nothing is deleted either way.`
+              : `Your trial ends on ${shortDate(end)}. Your Node and sync pause then. Nothing is deleted.`,
+          ...(BUY_OPEN && { action: { label: `Upgrade to ${PLAN_SHORT}`, onAction: openPlan } }),
         });
       })
       // A plan that can't be read shows its error on the Plan screen; the reminder waits

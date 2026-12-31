@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { NodeLicence, NodeOverview, PlanView } from "../ipc/types";
 import { PlanSettings, usePlanReminder } from "./PlanSettings";
@@ -7,6 +7,15 @@ import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
+
+// Purchases are closed for now (#2006). These tests keep them open, except the block that says.
+const buy = vi.hoisted(() => ({ open: true }));
+vi.mock("../plan", async (actual) => ({
+  ...(await actual<typeof import("../plan")>()),
+  get BUY_OPEN() {
+    return buy.open;
+  },
+}));
 
 globalThis.ResizeObserver ??= class {
   observe() {}
@@ -434,5 +443,52 @@ describe("Settings › Plan: one purchase at a time (#1981)", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Check now" })[0]!);
     await waitFor(() => expect(calls).toContainEqual(["refresh"]));
     expect(screen.getAllByRole("button", { name: "Restore a purchase" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Purchases closed for now (#2006)", () => {
+  beforeEach(() => {
+    buy.open = false;
+  });
+  afterEach(() => {
+    buy.open = true;
+  });
+  const purchase = { name: /^(Upgrade|Renew) .*opens your browser$/ };
+
+  it("the next build offers no purchase", async () => {
+    expect((await vi.importActual<typeof import("../plan")>("../plan")).BUY_OPEN).toBe(false);
+  });
+
+  it("no Upgrade or Renew on any state, and the rest of the Plan screen stays", async () => {
+    const states: PlanView[] = [
+      free,
+      active({ state: "valid", kind: "trial", licensee: "jo@example.com", expires_at: now() + 9 * DAY }),
+      active({ state: "ended", kind: "trial", licensee: "jo@example.com", ended_at: now() - DAY }),
+      active({ state: "ended", kind: "pro", licensee: "jo@example.com", ended_at: now() - DAY }),
+    ];
+    for (const view of states) {
+      const { api } = fakeApi(view);
+      const r = show(api);
+      expect(await screen.findByRole("button", { name: "Restore a purchase" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Enter a licence" })).toBeTruthy();
+      expect(screen.queryByRole("button", purchase)).toBeNull();
+      r.unmount();
+    }
+    const { api } = fakeApi(free);
+    show(api);
+    expect(await screen.findByRole("button", { name: "Start 14-day trial" })).toBeTruthy();
+  });
+
+  it("the end-of-trial reminder says what pauses and offers no purchase", async () => {
+    const end = now() + 2 * DAY;
+    const { api, calls } = fakeApi(active({ state: "valid", kind: "trial", licensee: "j", expires_at: end }));
+    render(
+      <ToastProvider>
+        <Reminder api={api} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText(/^Your trial ends on .*\. Your Node and sync pause then\. Nothing is deleted\.$/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Upgrade/ })).toBeNull();
+    expect(calls).toContainEqual(["shown", `${end}:ending`]);
   });
 });
