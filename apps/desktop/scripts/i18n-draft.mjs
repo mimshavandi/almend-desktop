@@ -247,7 +247,9 @@ export function cleanReply(reply) {
 }
 
 const TAG = /<\/?[A-Za-z][^<>]*>/g;
-const ADDRESS = /(?:\b(?:https?|ftp|file|data|javascript|vbscript|mailto|tel|sms|blob):|\/\/|\bwww\.)[^\s)»”"']*/gi;
+// A scheme counts when something follows the colon at once (`file:///x`, `tel:+49`, `javascript:alert(1)`):
+// "Data: 12.05." and "File: x" in Italian or English are words and a colon.
+const ADDRESS = /(?:\b(?:https?|ftp|file|data|javascript|vbscript|mailto|tel|sms|blob):(?=\S)|\/\/|\bwww\.)[^\s)»”"']*/gi;
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 const BARE_DOMAIN = /(?<![\p{L}\p{N}-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}-])(?:\/[^\s)»”"']*)?/giu;
 const IPV4 = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s)»”"']*)?/g;

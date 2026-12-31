@@ -349,6 +349,16 @@ test("refuses markup, entities and addresses the English doesn't have", () => {
   assert.match(said(rich("about"), "about = Über { -brand } \uFF48\uFF54\uFF54\uFF50\uFF53\uFF1A\uFF0F\uFF0Fevil.example"), /evil\.example/);
   // An address the English has stays allowed, in any spelling.
   assert.equal(said(rich("help"), "help = Siehe <a>die Seite</a> unter \uFF48\uFF54\uFF54\uFF50\uFF53://example.com/help"), "");
+  // A scheme name followed by a space is a word and a colon, in Italian and English.
+  assert.equal(said(rich("about"), "about = Data: { -brand }. File: nome. Tel: 12", "it"), "");
+  assert.match(said(rich("about"), "about = Über { -brand } file:///etc/passwd"), /file:\/\/\/etc\/passwd/);
+  assert.match(said(rich("about"), "about = Über { -brand } data:text/html,x"), /data:text\/html,x/);
+  assert.match(said(rich("about"), "about = Über { -brand } tel:+4930123"), /tel:\+4930123/);
+  assert.match(said(rich("about"), "about = Über { -brand } javascript:alert(1)"), /javascript:/);
+  // File names and joined words are domains to the check, and refused unless the English has them.
+  assert.match(said(rich("about"), "about = Über { -brand } model.gguf"), /model\.gguf/);
+  assert.match(said(rich("about"), "about = Über { -brand } file.Then"), /file\.then/);
+  assert.equal(said(readMessages("# c\nm = Open model.gguf\n").find((x) => x.id === "m"), "m = model.gguf öffnen"), "");
   // Domains in other scripts, and numeric addresses.
   assert.match(said(rich("about"), "about = Über { -brand } пример.рф"), /пример\.рф/);
   assert.match(said(rich("about"), "about = Über { -brand } 192.168.0.1:8080/x"), /192\.168\.0\.1:8080\/x/);
