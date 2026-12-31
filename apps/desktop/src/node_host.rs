@@ -84,7 +84,7 @@ pub fn stop_at_exit(state: &Arc<AppState>) {
 pub async fn stop_for_delete_all(state: &Arc<AppState>) {
     let h = host(state);
     almend_desktop_node::node::join_cancel(&state.node).await;
-    almend_desktop_node::node_run::stop(&*h).await;
+    almend_desktop_node::node_run::block_for_delete(&*h).await;
     almend_desktop_node::node_sync::stop_and_wait(&h).await;
     almend_desktop_node::node_activity_run::stop_and_wait(&h).await;
 }

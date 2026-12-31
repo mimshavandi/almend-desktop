@@ -53,6 +53,17 @@ pub async fn stop(state: &AppState) {
     state.node().run.stop().await;
 }
 
+/// Delete all: stops the Node and refuses any start (the one the app's launch may still have
+/// on its way included) until [`deletion_over`].
+pub async fn block_for_delete(state: &AppState) {
+    state.node().run.block().await;
+}
+
+/// The deletion ended, whether or not it removed the role.
+pub fn deletion_over(state: &AppState) {
+    state.node().run.allow();
+}
+
 /// When the app opens: starts the Node only if devices are already paired with it. A Node
 /// nobody paired stays off.
 pub fn resume(state: &Arc<AppState>) {

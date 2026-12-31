@@ -2040,7 +2040,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It turns on when you pair your first device or turn on a background job.
+      It listens only while Almend is open, and only once devices are paired with it.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2055,7 +2055,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It turns on when you pair your first device or turn on a background job.
+      It listens only while Almend is open, and only once devices are paired with it.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2073,7 +2073,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       Off. Nothing is listening yet.
-      It turns on when you pair your first device or turn on a background job.
+      It listens only while Almend is open, and only once devices are paired with it.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2090,7 +2090,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> trial, 14 days left
       Network
       Off. Nothing is listening yet.
-      It turns on when you pair your first device or turn on a background job.
+      It listens only while Almend is open, and only once devices are paired with it.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2104,7 +2104,7 @@ describe("Settings › Devices: this computer's role", () => {
       <plan> trial, 9 days left
       Network
       Off. Nothing is listening yet.
-      It turns on when you pair your first device or turn on a background job.
+      It listens only while Almend is open, and only once devices are paired with it.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2190,7 +2190,7 @@ describe("Settings › Devices: this computer's role", () => {
       Licensed to Jo Rivera
       Network
       On. This computer is listening for your devices.
-      It runs only while Almend is open.
+      It runs only while Almend is open. The first time, macOS may ask whether Almend may accept incoming connections.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.

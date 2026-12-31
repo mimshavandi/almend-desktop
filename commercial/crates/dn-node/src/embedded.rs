@@ -36,6 +36,8 @@ struct Running {
 #[derive(Default)]
 pub struct Embedded {
     slot: Mutex<Option<Running>>,
+    /// Set while the Node's data is being deleted: nothing starts until it is lifted.
+    blocked: std::sync::atomic::AtomicBool,
 }
 
 impl Embedded {
@@ -51,6 +53,11 @@ impl Embedded {
         models: &dyn BackgroundModels,
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().await;
+        // Checked under the lock a stop takes, so a start that was already past it is stopped
+        // by `block` and a later one is refused.
+        if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the Node's data is being deleted".into());
+        }
         if let Some(running) = slot.as_ref() {
             if !running.task.is_finished() {
                 return Ok(());
@@ -67,6 +74,20 @@ impl Embedded {
         let task = tokio::spawn(node.serve(stop.clone()));
         *slot = Some(Running { stop, task });
         Ok(())
+    }
+
+    /// Stops the Node and refuses every start until [`Embedded::allow`]: for Delete all, so
+    /// a start that was already on its way can't run on a folder that is being deleted.
+    pub async fn block(&self) {
+        self.blocked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stop().await;
+    }
+
+    /// Lets the Node start again (the deletion is over).
+    pub fn allow(&self) {
+        self.blocked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Whether a Node is listening now.
@@ -121,10 +142,11 @@ mod tests {
     }
 
     fn folder() -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
-            "almend-embedded-{}-{}",
+            "ae-{}-{}",
             std::process::id(),
-            dn_store::now_ms()
+            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&base).unwrap();
         base
@@ -188,6 +210,63 @@ mod tests {
         let err = start(&e, &base.join("node")).await.unwrap_err();
         assert!(!err.is_empty());
         assert!(!e.is_on().await);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Stopping ends the connections already accepted: a client that is mid-handshake is cut,
+    /// so nothing of the Node keeps the database or the keys after stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_ends_the_connections_already_accepted() {
+        use tokio::io::AsyncReadExt;
+        let base = folder();
+        let dir = make_node(&base);
+        // The Node listens on a port of its own choosing: find it from its config file.
+        let mut config = crate::config::NodeConfig::load(&dir).unwrap();
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        config.listen = format!("127.0.0.1:{port}").parse().unwrap();
+        config.replace(&dir).unwrap();
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        // Let the Node accept it and wait for the handshake.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        e.stop().await;
+        let mut buf = [0u8; 64];
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                match client.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "a connection outlived the Node");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// While the Node's data is being deleted nothing starts, whether it was asked before or
+    /// after; once the deletion is over it starts again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_starts_while_the_data_is_being_deleted() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        e.block().await;
+        assert!(!e.is_on().await);
+        let err = start(&e, &dir).await.unwrap_err();
+        assert!(err.contains("being deleted"), "{err}");
+        assert!(!e.is_on().await);
+        e.allow();
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        e.stop().await;
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

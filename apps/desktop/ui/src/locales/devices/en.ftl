@@ -700,13 +700,13 @@ fact-network = Network
 network-off = Off. Nothing is listening yet.
 
 # Says when the Node turns on.
-network-off-help = It turns on when you pair your first device or turn on a background job.
+network-off-help = It listens only while Almend is open, and only once devices are paired with it.
 
 # Says the Node is listening for the person's devices.
 network-on = On. This computer is listening for your devices.
 
 # Says how long the Node runs.
-network-on-help = It runs only while Almend is open.
+network-on-help = It runs only while Almend is open. The first time, macOS may ask whether Almend may accept incoming connections.
 
 # Name of the line that says where the Node's data is kept.
 fact-data = Your data

@@ -155,16 +155,18 @@ pub fn is_active(state: &AppState) -> bool {
 }
 
 /// "Delete all local data" for the role: the Node's keys, licence, database and folder. Blocking
-/// (the keychain). Nothing happens when this computer holds no role. The app doesn't run the
-/// Node yet; when it does, it must stop it before this.
+/// (the keychain). Nothing happens when this computer holds no role. The Node is stopped and
+/// kept from starting before this (`node_run::block_for_delete`); this lifts that when done.
 pub fn delete_all(state: &AppState) -> Result<(), String> {
-    match state.data_dir() {
+    let done = match state.data_dir() {
         Some(d) => {
             forget_pending(state);
             dn_node::role::delete_all(&d.join("node"), &|k| std::env::var_os(k))
         }
         None => Ok(()),
-    }
+    };
+    crate::node_run::deletion_over(state);
+    done
 }
 
 /// Where the role stands. Reads the keychain, so it runs off the async threads.

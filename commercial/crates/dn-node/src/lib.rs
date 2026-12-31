@@ -569,6 +569,9 @@ impl Node {
             licence_stop.clone(),
         ));
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        // Every connection's handler, so stopping ends them: none keeps the database, the keys
+        // or the secret store after the Node stopped.
+        let mut handlers = tokio::task::JoinSet::new();
         let base = Arc::new(StatusBase {
             name: self.name,
             store: self.store,
@@ -607,6 +610,8 @@ impl Node {
             ))
         };
         loop {
+            // Handlers that finished are collected, so the set doesn't grow.
+            while handlers.try_join_next().is_some() {}
             let accepted = tokio::select! {
                 () = stop.notified() => break,
                 accepted = self.listener.accept() => accepted,
@@ -653,11 +658,13 @@ impl Node {
                 signins: self.signins.clone(),
                 tools: self.tools.clone(),
             };
-            tokio::spawn(async move {
+            handlers.spawn(async move {
                 handle(stream, peer, &shared).await;
                 drop(permit);
             });
         }
+        handlers.abort_all();
+        while handlers.join_next().await.is_some() {}
         #[cfg(unix)]
         control.abort();
         licence_stop.notify_one();
