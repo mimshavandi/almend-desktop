@@ -78,6 +78,9 @@ pub struct NodeState {
     pub sync: crate::node_sync::SyncControl,
     /// Copying the Node's activity rows (crate::node_activity_run).
     pub activity: crate::node_activity_run::Control,
+    /// This computer's own Node, when it holds the role and has a reason to run it
+    /// (crate::node_run).
+    pub run: dn_node::embedded::Embedded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

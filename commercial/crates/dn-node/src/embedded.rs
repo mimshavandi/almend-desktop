@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Elastic-2.0
+//! The Node running inside a desktop app (ADR-0025 §1, A1).
+//!
+//! A computer that holds the role has the Node's folder but, until it has a reason to, no
+//! running Node: nothing listens on the network, no mailbox is owned, no job runs. The app
+//! starts the Node through [`Embedded`] when a device is first paired from this computer (or
+//! at launch, when devices are already paired), and stops it when the app closes or the role
+//! is deleted. Nothing is kept running behind the person's back: the Node runs only while the
+//! app is open (ADR-0025 §1).
+//!
+//! [`Embedded`] holds one Node at most. Starting is a no-op while one runs; a Node that
+//! stopped by itself (it failed after starting) is reported once, with its reason, and the
+//! next start makes a new one.
+
+use crate::Node;
+use crate::addons::BackgroundModels;
+use crate::config;
+use dn_plugin_api::Plugin;
+use dn_secrets::server;
+use dn_sync::devices::{DeviceKind, DeviceList};
+use std::ffi::OsString;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinHandle;
+
+/// How long stopping waits for the Node to finish before it lets go of the task.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct Running {
+    stop: Arc<Notify>,
+    task: JoinHandle<Result<(), String>>,
+}
+
+/// The Node of this app, if it runs.
+#[derive(Default)]
+pub struct Embedded {
+    slot: Mutex<Option<Running>>,
+}
+
+impl Embedded {
+    /// Starts the Node whose folder is `data_dir`, unless one already runs. Fails with the
+    /// reason (a missing role, a locked secret store, a port in use); nothing is replaced
+    /// or fallen back to, and a failed start leaves nothing running.
+    pub async fn start(
+        &self,
+        data_dir: &Path,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+        env: server::Env<'_>,
+        addons: Vec<Arc<dyn Plugin>>,
+        models: &dyn BackgroundModels,
+    ) -> Result<(), String> {
+        let mut slot = self.slot.lock().await;
+        if let Some(running) = slot.as_ref() {
+            if !running.task.is_finished() {
+                return Ok(());
+            }
+        }
+        // A Node that ended by itself: say why once, then make a new one.
+        if let Some(done) = slot.take() {
+            if let Ok(Err(reason)) = done.task.await {
+                eprintln!("dn node: the Node stopped: {reason}");
+            }
+        }
+        let node = Node::start_with_models(data_dir, vars, env, addons, models).await?;
+        let stop = Arc::new(Notify::new());
+        let task = tokio::spawn(node.serve(stop.clone()));
+        *slot = Some(Running { stop, task });
+        Ok(())
+    }
+
+    /// Whether a Node is listening now.
+    pub async fn is_on(&self) -> bool {
+        self.slot
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|r| !r.task.is_finished())
+    }
+
+    /// Stops the Node and waits for it to let go of its port, its control socket and its
+    /// database. Does nothing when none runs.
+    pub async fn stop(&self) {
+        let Some(running) = self.slot.lock().await.take() else {
+            return;
+        };
+        running.stop.notify_one();
+        let mut task = running.task;
+        if tokio::time::timeout(STOP_WAIT, &mut task).await.is_err() {
+            task.abort();
+        }
+    }
+}
+
+/// Whether the Node in `data_dir` has a device paired with it (anything but the Node
+/// itself): the reason to start it when the app opens. A Node that has never started has no
+/// database and so none.
+pub fn has_paired_devices(data_dir: &Path) -> Result<bool, String> {
+    let db = data_dir.join(config::DATABASE_FILE);
+    if !db.exists() {
+        return Ok(false);
+    }
+    let conn =
+        dn_store::open_connection(&db).map_err(|e| format!("couldn't read the Node: {e}"))?;
+    let members = DeviceList::members(&conn)
+        .map_err(|e| format!("couldn't read the Node's device list: {e}"))?;
+    Ok(members.iter().any(|d| d.kind != DeviceKind::Node))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::addons::NoModels;
+    use crate::config::SecretsConfig;
+    use crate::licence;
+    use crate::role::{Activation, activate};
+    use dn_sync::identity::DeviceKeys;
+
+    fn no_env(_: &str) -> Option<OsString> {
+        None
+    }
+
+    fn folder() -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "almend-embedded-{}-{}",
+            std::process::id(),
+            dn_store::now_ms()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn make_node(base: &Path) -> std::path::PathBuf {
+        let dir = base.join("node");
+        let holder = DeviceKeys::generate().unwrap().id();
+        let a = Activation {
+            data_dir: &dir,
+            name: "My desktop".into(),
+            holder,
+            listen: "127.0.0.1:0".parse().unwrap(),
+            time_zone: "Europe/Berlin".into(),
+            secrets: SecretsConfig::InsecurePlaintext,
+        };
+        activate(&a, &licence::test_key::pro(), &no_env, crate::now_secs()).unwrap();
+        dir
+    }
+
+    async fn start(e: &Embedded, dir: &Path) -> Result<(), String> {
+        e.start(dir, Vec::new(), &no_env, Vec::new(), &NoModels)
+            .await
+    }
+
+    /// Nothing runs until asked; starting twice makes one Node; stopping lets go of the
+    /// control socket and the Node starts again afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_node_runs_only_between_start_and_stop() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        assert!(!e.is_on().await);
+        assert!(!has_paired_devices(&dir).unwrap());
+
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        assert!(dir.join(crate::control::SOCKET_FILE).exists());
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        // Started once: its own entry only, nobody paired.
+        assert!(!has_paired_devices(&dir).unwrap());
+
+        e.stop().await;
+        assert!(!e.is_on().await);
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        let t1 = std::time::Instant::now();
+        e.stop().await;
+        // Stopping right after starting doesn't wait out the limit (a lost stop signal did).
+        assert!(t1.elapsed() < STOP_WAIT / 2, "{:?}", t1.elapsed());
+        e.stop().await;
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder with no role can't start a Node, and says so.
+    #[tokio::test]
+    async fn a_folder_with_no_role_starts_nothing() {
+        let base = folder();
+        let e = Embedded::default();
+        let err = start(&e, &base.join("node")).await.unwrap_err();
+        assert!(!err.is_empty());
+        assert!(!e.is_on().await);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

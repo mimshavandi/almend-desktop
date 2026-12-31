@@ -1835,7 +1835,7 @@ export function createMockApi(): Api {
       planCheckCode(code);
       if (email.trim() === "had@example.com")
         throw { code: "plan_already_had_trial", message: "This email has already had a trial." };
-      planView = { ...planView, node: { role: "active", licence: { state: "valid", kind: "trial", licensee: email.trim(), expires_at: planNow() + 14 * 86_400 } } };
+      planView = { ...planView, node: { role: "active", network: false, licence: { state: "valid", kind: "trial", licensee: email.trim(), expires_at: planNow() + 14 * 86_400 } } };
       return planView;
     },
     planBuy: async () => {
@@ -1848,7 +1848,7 @@ export function createMockApi(): Api {
         ...planView,
         waiting_for_payment: false,
         from_service: true,
-        node: { role: "active", licence: { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: planNow() + 379 * 86_400 } },
+        node: { role: "active", network: false, licence: { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: planNow() + 379 * 86_400 } },
         subscription: { state: "active", renews_at: planNow() + 365 * 86_400, checked_at: planNow() },
       };
       return true;

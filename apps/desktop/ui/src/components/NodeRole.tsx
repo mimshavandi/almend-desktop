@@ -180,6 +180,7 @@ export function ThisNode({
   made,
   onCloseMade,
   licence,
+  network,
 }: {
   t: T;
   computer: string;
@@ -187,6 +188,8 @@ export function ThisNode({
   onCloseMade: () => void;
   /** The licence row's value, as the page shows a licence everywhere else. */
   licence: ReactNode;
+  /** The Node is listening now. */
+  network: boolean;
 }) {
   return (
     <>
@@ -214,6 +217,11 @@ export function ThisNode({
           </dd>
           <dt>{t("fact-licence")}</dt>
           {licence}
+          <dt>{t("fact-network")}</dt>
+          <dd>
+            {network ? t("network-on") : t("network-off")}
+            <div className="dn-help">{network ? t("network-on-help") : t("network-off-help")}</div>
+          </dd>
           <dt>{t("fact-data")}</dt>
           <dd>
             {isMac ? t("data-mac") : t("data-other")}

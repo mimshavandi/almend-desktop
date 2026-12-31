@@ -70,6 +70,13 @@ pub fn start(state: &Arc<AppState>) {
     let h = host(state);
     almend_desktop_node::node_sync::start(&h);
     almend_desktop_node::node_activity_run::start(&h);
+    // A Node that already has devices paired with it runs with the app.
+    almend_desktop_node::node_run::resume(&h);
+}
+
+/// The app is closing: this computer's own Node stops and lets go of its port and database.
+pub fn stop_at_exit(state: &Arc<AppState>) {
+    tauri::async_runtime::block_on(almend_desktop_node::node_run::stop(&*host(state)));
 }
 
 /// First step of Delete all: a join waiting on a Node records nothing afterwards, and a sync
@@ -77,6 +84,7 @@ pub fn start(state: &Arc<AppState>) {
 pub async fn stop_for_delete_all(state: &Arc<AppState>) {
     let h = host(state);
     almend_desktop_node::node::join_cancel(&state.node).await;
+    almend_desktop_node::node_run::stop(&*h).await;
     almend_desktop_node::node_sync::stop_and_wait(&h).await;
     almend_desktop_node::node_activity_run::stop_and_wait(&h).await;
 }

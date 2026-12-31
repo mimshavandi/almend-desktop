@@ -2008,7 +2008,7 @@ describe("Settings › Devices: this computer's role", () => {
       licensee: "Jo Rivera",
       expires_at: days === null ? null : Math.floor((NOW + days * 86_400_000 - 3_600_000) / 1000),
     }) as const;
-  const active = (l: ReturnType<typeof licence>) => ({ role: "active" as const, licence: l });
+  const active = (l: ReturnType<typeof licence>) => ({ role: "active" as const, licence: l, network: false });
   const seen2: Record<string, string> = {};
 
   it.each<[string, HowNodeMade | null, ReturnType<typeof licence>]>([
@@ -2038,6 +2038,9 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> licence
       Licensed to Jo Rivera
+      Network
+      Off. Nothing is listening yet.
+      It turns on when you pair your first device or turn on a background job.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2050,6 +2053,9 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
+      Network
+      Off. Nothing is listening yet.
+      It turns on when you pair your first device or turn on a background job.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2065,6 +2071,9 @@ describe("Settings › Devices: this computer's role", () => {
       Licence
       <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
+      Network
+      Off. Nothing is listening yet.
+      It turns on when you pair your first device or turn on a background job.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2079,6 +2088,9 @@ describe("Settings › Devices: this computer's role", () => {
       MacBook Pro (this computer)
       Licence
       <plan> trial, 14 days left
+      Network
+      Off. Nothing is listening yet.
+      It turns on when you pair your first device or turn on a background job.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2090,6 +2102,9 @@ describe("Settings › Devices: this computer's role", () => {
       MacBook Pro (this computer)
       Licence
       <plan> trial, 9 days left
+      Network
+      Off. Nothing is listening yet.
+      It turns on when you pair your first device or turn on a background job.
       Your data
       Chats kept for your other devices are sealed on this computer
       Their key is in the system keychain.
@@ -2159,6 +2174,27 @@ describe("Settings › Devices: this computer's role", () => {
       Pair with a Node on another computer
       [aria-label] Notifications (F8)",
       }
+    `);
+  });
+
+  it("the Node while it listens", async () => {
+    await page(none, { nodeRole: async () => ({ ...active(licence("pro", 365)), network: true }) });
+    expect(shown()).toMatchInlineSnapshot(`
+      "Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> licence until 31 Dec 2027
+      Licensed to Jo Rivera
+      Network
+      On. This computer is listening for your devices.
+      It runs only while Almend is open.
+      Your data
+      Chats kept for your other devices are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)"
     `);
   });
 

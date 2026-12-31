@@ -686,6 +686,17 @@ describe("sync", () => {
 });
 
 describe("Settings › Devices: this computer's role", () => {
+  it("the Network row says off until the Node listens, then on", async () => {
+    const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 9 * 86_400 } as const;
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
+    expect(await screen.findByText(t("network-off"))).toBeTruthy();
+    expect(screen.getByText(t("network-off-help"))).toBeTruthy();
+    cleanup();
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: true }) }).api);
+    expect(await screen.findByText(t("network-on"))).toBeTruthy();
+    expect(screen.getByText(t("network-on-help"))).toBeTruthy();
+  });
+
   it("Discard forgets the kept licence and the page goes back to no Node", async () => {
     let kept = true;
     const discard = vi.fn(async () => {
@@ -705,7 +716,7 @@ describe("Settings › Devices: this computer's role", () => {
 
   it("a trial with one day left says \"1 day\", not \"1 days\"", async () => {
     const one = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 3_600 } as const;
-    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: one }) }).api);
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: one, network: false }) }).api);
     expect(await screen.findByText(t("licence-trial-named", { plan: PLAN_NAME, count: 1, shown: "1" }))).toBeTruthy();
     expect(screen.getByText(/trial, 1 day left$/)).toBeTruthy();
   });
@@ -713,7 +724,7 @@ describe("Settings › Devices: this computer's role", () => {
   const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 14 * 86_400 } as const;
 
   it("a computer that is the Node says so, with its licence", async () => {
-    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial }) }).api);
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
     expect(await screen.findByRole("heading", { name: /Your Node/ })).toBeTruthy();
     expect(screen.getByText(t("ready-lead"))).toBeTruthy();
     expect(screen.getByText(t("ready-computer", { name: "MacBook Pro" }))).toBeTruthy();
@@ -725,13 +736,13 @@ describe("Settings › Devices: this computer's role", () => {
 
   it("says once that a trial has just made this computer the Node", async () => {
     markNodeMade("trial");
-    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial }) }).api);
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
     const banner = await screen.findByRole("status");
     expect(banner.textContent).toContain(t("made-title"));
     fireEvent.click(within(banner).getByRole("button", { name: t("made-close") }));
     expect(screen.queryByRole("status")).toBeNull();
     cleanup();
-    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial }) }).api);
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
     await screen.findByRole("heading", { name: /Your Node/ });
     expect(screen.queryByRole("status")).toBeNull();
   });
@@ -744,7 +755,7 @@ describe("Settings › Devices: this computer's role", () => {
         nodeRole: async () => role,
         nodeRoleRetry: async () => {
           retried += 1;
-          role = { role: "active", licence: trial };
+          role = { role: "active", licence: trial, network: false };
           return role;
         },
       }).api,

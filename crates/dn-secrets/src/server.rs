@@ -96,7 +96,7 @@ pub struct StoreReport {
 }
 
 /// Reads environment variables; a parameter so tests don't touch the real environment.
-pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
+pub type Env<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 
 /// Opens the store the Node was installed with. A store that can't be opened is an error
 /// that says why; nothing else is tried.

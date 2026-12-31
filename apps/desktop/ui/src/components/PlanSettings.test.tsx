@@ -38,7 +38,7 @@ const noNode: NodeOverview = {
 };
 
 function active(licence: NodeLicence, over: Partial<PlanView> = {}): PlanView {
-  return { ...free, node: { role: "active", licence }, ...over };
+  return { ...free, node: { role: "active", licence, network: false }, ...over };
 }
 
 function fakeApi(view: PlanView, over: Partial<Api> = {}) {

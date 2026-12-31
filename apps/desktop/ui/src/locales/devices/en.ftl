@@ -693,6 +693,21 @@ ready-computer = { $name } (this computer)
 # Name of the line that shows the Node's computer.
 fact-computer = Computer
 
+# Name of the line that says whether the Node listens for other devices.
+fact-network = Network
+
+# Says the Node is not listening yet.
+network-off = Off. Nothing is listening yet.
+
+# Says when the Node turns on.
+network-off-help = It turns on when you pair your first device or turn on a background job.
+
+# Says the Node is listening for the person's devices.
+network-on = On. This computer is listening for your devices.
+
+# Says how long the Node runs.
+network-on-help = It runs only while Almend is open.
+
 # Name of the line that says where the Node's data is kept.
 fact-data = Your data
 

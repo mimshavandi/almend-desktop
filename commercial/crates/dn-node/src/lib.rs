@@ -34,6 +34,7 @@ mod held_messages;
 pub mod control;
 #[cfg(unix)]
 pub mod delete;
+pub mod embedded;
 pub mod licence;
 pub mod licence_service;
 pub mod role;
@@ -748,7 +749,9 @@ async fn licence_loop(
 ) -> Result<(), String> {
     type Jobs = (Arc<Notify>, tokio::task::JoinHandle<dn_jobs::Result<()>>);
     async fn stop_jobs(jobs: Jobs, scheduler: &Scheduler) -> Result<(), String> {
-        jobs.0.notify_waiters();
+        // One stored wake-up, not a wake-up for whoever waits now: a stop that arrives before the
+        // scheduler first waits (the app quits right after starting the Node) is not lost.
+        jobs.0.notify_one();
         scheduler.cancel_current();
         match jobs.1.await {
             Ok(Ok(())) => Ok(()),

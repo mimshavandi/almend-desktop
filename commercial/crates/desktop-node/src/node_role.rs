@@ -32,7 +32,12 @@ pub enum RoleView {
     NotActive,
     /// This computer is the Node. `licence.state` is `ended` once the licence lapses: the
     /// role, keys and data stay, and a new licence resumes it.
-    Active { licence: Status },
+    Active {
+        licence: Status,
+        /// The Node is listening now. It is off until a device is paired from this computer
+        /// or was paired before, and while the app is closed (ADR-0025 A1).
+        network: bool,
+    },
     /// A licence was received (a trial, a purchase or a restore) but the Node couldn't be set
     /// up. The licence is kept, so nothing is lost and the person can try again.
     Failed {
@@ -102,7 +107,10 @@ fn now() -> i64 {
 fn view(state: RoleState) -> RoleView {
     match state {
         RoleState::NotActive => RoleView::NotActive,
-        RoleState::Active { licence, .. } => RoleView::Active { licence },
+        RoleState::Active { licence, .. } => RoleView::Active {
+            licence,
+            network: false,
+        },
     }
 }
 
@@ -165,7 +173,11 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
     let view = tokio::task::spawn_blocking(move || read(&dir))
         .await
         .map_err(|e| IpcError::new("node_role", e.to_string()))??;
-    with_kept(state, view)
+    let mut view = with_kept(state, view)?;
+    if let RoleView::Active { network, .. } = &mut view {
+        *network = state.node().run.is_on().await;
+    }
+    Ok(view)
 }
 
 /// `view` as the page shows it: a Node on this computer clears a stale kept licence (its read
@@ -511,6 +523,7 @@ mod tests {
         .unwrap();
         let active = RoleView::Active {
             licence: Status::Missing,
+            network: false,
         };
         assert_eq!(with_kept(&state, active.clone()).unwrap(), active);
         assert!(read_pending(&state).unwrap().is_none());
