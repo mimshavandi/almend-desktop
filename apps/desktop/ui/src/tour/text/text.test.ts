@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LANGS, type Lang } from "../../i18n";
 import { ITEMS } from "../model";
 import { ACTION } from "../steps";
-import { AI_FIRST_RUN_NOTICE } from "../../ai";
+import { textOf } from "../../messages/useT";
 import { tourText } from "./index";
 
 const en = tourText("en");
@@ -138,10 +138,11 @@ describe("the tour's text in every language", () => {
   });
 
   it("start.help translates the AI notice as it is today: change the notice, change all six", () => {
-    expect(AI_FIRST_RUN_NOTICE).toBe(
+    const notice = textOf("chat", "en")("ai-first-run-notice");
+    expect(notice).toBe(
       "Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.",
     );
-    expect(tourText("en").start.help.startsWith(AI_FIRST_RUN_NOTICE)).toBe(true);
+    expect(tourText("en").start.help.startsWith(notice)).toBe(true);
   });
 
   it("English is the approved text, unchanged", () => {

@@ -809,3 +809,11 @@ retry-replaces = Replaces the answer. This chat switches to the model you choose
 
 # Mark beside the model that made this answer, in that list. It starts with a "·" that separates it from the model's name.
 retry-this-model = · This answer's model
+
+## The notices that say the answers come from an AI model (EU AI Act, Art. 50). A translation of either must be read and approved by a person who reads that language before it is used.
+
+# The line under the message box that is always there. It tells the person that the answers come from the AI model they chose and can be wrong. It is also read out with the message box.
+ai-disclosure = Answers come from the AI model you chose and can be wrong. Check important facts.
+
+# The notice shown once, the first time Almend starts, until the person dismisses it. "AI models you choose" means a model running on this computer or one from a provider the person adds a key for. The same sentence begins the first line of the tour (the message start-help of the tour catalogue): keep the two the same.
+ai-first-run-notice = Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.
