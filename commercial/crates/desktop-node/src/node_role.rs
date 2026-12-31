@@ -351,6 +351,7 @@ mod tests {
     /// A licence kept for a failed set-up shows as `Failed` with the cause, survives reading,
     /// and is dropped by Delete all. A licence that won't do is refused and keeps nothing.
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Node isn't available on Windows yet (#261)")]
     async fn a_kept_licence_shows_as_failed_and_delete_all_drops_it() {
         let base = folder("kept");
         std::fs::create_dir_all(&base).unwrap();
