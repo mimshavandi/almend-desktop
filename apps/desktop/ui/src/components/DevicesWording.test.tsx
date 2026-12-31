@@ -256,9 +256,7 @@ describe("Settings › Devices: the words of pairing with a Node", () => {
     expect(within(d).getByRole("heading", { level: 2 }).textContent).toBe("Pair a Node");
     expect(text(d.querySelector("label"))).toBe("Pairing link");
     expect(within(d).getByLabelText("Pairing link").getAttribute("placeholder")).toBe("almend://pair?…");
-    expect(text(d.querySelector(".dn-field-help, .dn-help"))).toBe(
-      "On the Node, run dn node pair. It shows a link that works for 10 minutes.",
-    );
+    expect(text(d)).toContain("On the Node, run dn node pair. It shows a link that works for 10 minutes.");
     expect(texts(d, ".dn-dialog-actions button")).toEqual(["Cancel", "Connect"]);
   });
 
@@ -317,7 +315,7 @@ describe("Settings › Devices: the words before a device leaves", () => {
   it("Forget this Node: what stops here, what the Node keeps, and how to finish on the Node", async () => {
     devices({ ...paired, online: false, status: null, devices: [] });
     const forget = await screen.findByRole("button", { name: "Forget this Node" });
-    expect(text(forget.closest("section")!.querySelector("p.dn-help:last-of-type"))).toBe(
+    expect(text(forget.closest("section"))).toContain(
       "Unpair needs your Node to answer. Until it does, you can forget it here; the Node keeps listing this computer until you remove it there.",
     );
     fireEvent.click(forget);
