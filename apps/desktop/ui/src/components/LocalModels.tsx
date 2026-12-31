@@ -15,7 +15,7 @@ import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
-import { CacheModelDialog } from "./CacheModelDialog";
+import { CacheModelDialog, SearchModelLoss } from "./CacheModelDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
 import { ModelCheck } from "./ModelCheck";
@@ -838,12 +838,7 @@ function LocalModelRowView({
             void remove();
           }}
         >
-          <p>Without the search model:</p>
-          <ul>
-            <li>Project files are no longer searched, so answers in a project can't use them.</li>
-            <li>Search in the sidebar finds only the words you type, not what a chat is about.</li>
-            <li>Add-ons that embed text stop working until it is back.</li>
-          </ul>
+          <SearchModelLoss />
           <p>
             Chats keep working. Almend doesn't download it again by itself. To get it back, use Download on the Search
             model at the top of this list ({formatBytes(row.size)}). You can also undo for a few seconds after removing it.
