@@ -123,7 +123,9 @@ test("the notes say Windows is unsigned, what SmartScreen shows, and how updates
   assert.match(n, /More info\*\*, then \*\*Run anyway/);
   assert.match(n, /no automatic trust/);
   assert.match(n, /never offered as an update/);
-  assert.match(n, /next version that has a signed Windows installer/);
+  assert.match(n, /Couldn't get the update information from GitHub\. Try again later\./);
+  assert.match(n, /no Windows entry yet/);
+  assert.match(n, /only the AppImage has an entry/);
   assert.match(n, /demios-desktop/);
   assert.doesNotMatch(notesSection({ version: "0.2.1", commit: "c", linux: true }), /SmartScreen/);
   assert.throws(() => notesSection({ version: "0.2.1", commit: "c" }), /no platform/);

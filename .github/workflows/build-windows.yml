@@ -61,6 +61,9 @@ on:
       mode:
         description: "signed or unsigned; empty without `release-env`"
         value: ${{ jobs.windows-signed.outputs.mode }}
+      sums:
+        description: "sha256sum lines of the files in the artifact, smoke-test output left out; empty without `release-env`"
+        value: ${{ jobs.windows-signed.outputs.sums }}
 permissions:
   contents: read
 env:
@@ -469,6 +472,22 @@ jobs:
           $log += "nsis silent uninstall: app removed=$(-not (Test-Path $exe)), local data kept=$kept"
 
           $log | Tee-Object -FilePath out/smoke-windows.txt
+      # The SHA-256 of each file the build hands on (not the smoke-test output), so a caller can
+      # check what it downloads against what was built and tested.
+      - name: Checksums of the built files
+        id: sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF_SUMS"
+            cd out
+            for f in *; do
+              case "$f" in smoke-*) continue ;; esac
+              sha256sum -- "$f" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /'
+            done
+            echo "EOF_SUMS"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -486,6 +505,7 @@ jobs:
     outputs:
       # signed, or unsigned.
       mode: ${{ steps.sign.outputs.mode }}
+      sums: ${{ steps.sums.outputs.sums }}
     runs-on: windows-latest
     timeout-minutes: 90
     env: *windows-env

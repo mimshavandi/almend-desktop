@@ -30,7 +30,7 @@
 # - `attach` runs in the Environment `release`, so it waits for the maintainer's approval: that
 #   is the go to publish. It checks that the tag still names the built commit and that the
 #   release (its assets and notes) is what `stage` saw, uploads the new files (never replacing one), then replaces
-#   SHA256SUMS.txt and latest.json, replaces the notes, and checks that every other asset
+#   latest.json and SHA256SUMS.txt, replaces the notes, and checks that every other asset
 #   is unchanged.
 #
 # Every build gets `secrets: inherit` for the updater's private key (GitHub gives a job in a
@@ -206,11 +206,26 @@ jobs:
           WINDOWS: ${{ inputs.windows }}
           LINUX: ${{ inputs.linux }}
           WIN_MODE: ${{ needs.windows.outputs.mode }}
+          WIN_SUMS: ${{ needs.windows.outputs.sums }}
+          LINUX_SUMS: ${{ needs.linux.outputs.sums }}
           ALMEND_UPDATER_PUBKEY: ${{ needs.updater-key.outputs.pubkey }}
         run: |
           set -euo pipefail
           mkdir -p smoke stage/files stage/published
           mv dist/smoke-* smoke/
+          # The downloaded files are the ones the build jobs built and tested: same names, same
+          # SHA-256 as each job reported.
+          norm() { sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' | grep -v '^$' | sort -k2; }
+          expected=""
+          if [ "$WINDOWS" = true ]; then expected+="$WIN_SUMS"$'\n'; fi
+          if [ "$LINUX" = true ]; then expected+="$LINUX_SUMS"$'\n'; fi
+          expected="$(printf '%s' "$expected" | norm)"
+          actual="$( (cd dist && sha256sum -- *) | norm)"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::the downloaded files aren't the ones the builds reported"
+            diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
+            exit 1
+          fi
           # What is published now: the two manifests, the notes, and every asset's id, name,
           # size and digest (attach checks the release is still this before changing it).
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p latest.json -p SHA256SUMS.txt -D stage/published
@@ -286,7 +301,8 @@ jobs:
           path: |
             stage/
             smoke/
-          retention-days: 14
+          # Long enough to finish or undo a failed attach by hand (docs/releasing.md).
+          retention-days: 30
           if-no-files-found: error
 
   # The go to publish: the Environment `release` waits for the maintainer's approval.
@@ -306,7 +322,7 @@ jobs:
         with:
           name: release-add-${{ needs.meta.outputs.version }}
           path: add
-      - name: Attach the files, then replace SHA256SUMS.txt and latest.json, then the notes
+      - name: Attach the files, then replace latest.json and SHA256SUMS.txt, then the notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -327,9 +343,11 @@ jobs:
           # --clobber, a name that exists fails instead of replacing it.
           gh release upload "$TAG" -R "$R" add/stage/files/*
           # Each replacement deletes the published file and uploads the new one in the same
-          # command; for those few seconds the file is missing (docs/releasing.md).
-          gh release upload "$TAG" -R "$R" --clobber add/stage/SHA256SUMS.txt
+          # command; for those few seconds the file is missing (docs/releasing.md). latest.json
+          # first, then SHA256SUMS.txt, which lists its hash. If this step fails partway, see
+          # docs/releasing.md for finishing or undoing it from the stage artifact.
           if [ -f add/stage/latest.json ]; then gh release upload "$TAG" -R "$R" --clobber add/stage/latest.json; fi
+          gh release upload "$TAG" -R "$R" --clobber add/stage/SHA256SUMS.txt
           gh release edit "$TAG" -R "$R" --notes-file add/stage/notes.md
           # Every asset that was there is unchanged (same id, size and digest), except the two
           # manifests, and each published file is the staged one.

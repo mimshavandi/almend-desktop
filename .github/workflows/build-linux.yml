@@ -38,6 +38,10 @@ on:
         description: "The commit to build; empty for the run's own"
         type: string
         default: ""
+    outputs:
+      sums:
+        description: "sha256sum lines of the files in the artifact, smoke-test output left out; empty without `release-env`"
+        value: ${{ jobs.linux-release.outputs.sums }}
 permissions:
   contents: read
 env:
@@ -254,6 +258,22 @@ jobs:
           grep -E "^rpm: " rpm.txt >> smoke.txt
           cp rpm.txt "$out/smoke-linux-rpm.txt"
           cp smoke.txt "$out/smoke-linux.txt"
+      # The SHA-256 of each file the build hands on (not the smoke-test output), so a caller can
+      # check what it downloads against what was built and tested.
+      - name: Checksums of the built files
+        id: sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF_SUMS"
+            cd out
+            for f in *; do
+              case "$f" in smoke-*) continue ;; esac
+              sha256sum -- "$f" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /'
+            done
+            echo "EOF_SUMS"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installer-linux-x64
@@ -266,6 +286,8 @@ jobs:
   linux-release:
     if: ${{ inputs.release-env }}
     environment: release
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env: *linux-env

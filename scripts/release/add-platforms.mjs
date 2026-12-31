@@ -142,6 +142,10 @@ export function releaseBody(published, section) {
   return `${base}${eol}${section.replace(/\r?\n/g, eol)}`;
 }
 
+// What the app shows when the update information has no entry for its platform and package
+// (apps/desktop/src/updates.rs: the updater's TargetsNotFound is shown as `update_unreachable`).
+const UPDATE_ERROR = "Couldn't get the update information from GitHub. Try again later.";
+
 /** The notes section for the platforms added to a release. */
 export function notesSection({ version, commit, windows, linux }) {
   if (!windows && !linux) throw new Error("notes: no platform");
@@ -153,13 +157,13 @@ export function notesSection({ version, commit, windows, linux }) {
     out.push(
       `**Windows is not signed.** The installer \`${windows}\` has no code signature, so Windows can't tell who made it and gives it no automatic trust. When you open it, Microsoft Defender SmartScreen shows "Windows protected your PC" with the publisher "Unknown publisher"; to install anyway, select **More info**, then **Run anyway**. Your browser may also warn that the file isn't commonly downloaded.`,
       "",
-      "Updates must be signed, so this installer is never offered as an update. In this Windows build, **Check for updates** offers the next version that has a signed Windows installer.",
+      `Updates must be signed, so this installer is never offered as an update. Until a version with a signed Windows installer is out, **Check for updates** in this Windows build says "${UPDATE_ERROR}", because the update information has no Windows entry yet; download newer versions from this releases page. Once there is a signed Windows installer, Check for updates offers it.`,
       "",
     );
   }
   if (linux) {
     out.push(
-      "**Linux:** an AppImage, a `.deb` and an `.rpm`. Linux packages aren't code-signed. The AppImage updates itself, and its updates are signed with the app's update key; the `.deb` and `.rpm` are updated by installing the new package. They replace the 0.1.0 preview's `demios-desktop` package.",
+      `**Linux:** an AppImage, a \`.deb\` and an \`.rpm\`. Linux packages aren't code-signed. The AppImage updates itself, and its updates are signed with the app's update key. The \`.deb\` and \`.rpm\` are updated by installing the new package; in them, **Check for updates** says "${UPDATE_ERROR}", because only the AppImage has an entry in the update information. They replace the 0.1.0 preview's \`demios-desktop\` package.`,
       "",
     );
   }
