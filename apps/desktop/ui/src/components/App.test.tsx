@@ -779,7 +779,7 @@ function fakeApi() {
     planStartTrial: async () => { throw new Error("not in this test"); },
     planBuy: async () => { throw new Error("not in this test"); },
     planCheckPayment: async () => false,
-    planCancelPayment: async () => null,
+    planCancelPayment: async () => false,
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },

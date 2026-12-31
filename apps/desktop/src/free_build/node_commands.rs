@@ -199,7 +199,7 @@ pub async fn plan_check_payment(_state: AppStateRef<'_>) -> IpcResult<bool> {
 }
 
 #[tauri::command]
-pub async fn plan_cancel_payment(_state: AppStateRef<'_>) -> IpcResult<()> {
+pub async fn plan_cancel_payment(_state: AppStateRef<'_>) -> IpcResult<bool> {
     Err(not_in_this_build())
 }
 
