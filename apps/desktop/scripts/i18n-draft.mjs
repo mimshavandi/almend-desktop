@@ -123,6 +123,7 @@ export function validateDraft(english, reply, lang) {
   const junk = parsed.body.filter((e) => e.type === "Junk");
   if (junk.length > 0) problems.push(`the Fluent syntax is wrong near: ${junk[0].content.split("\n")[0]}`);
   if (messages.length !== 1) problems.push(`reply with exactly one message, not ${messages.length}`);
+  if (parsed.body.some((e) => e.type !== "Message" && e.type !== "Junk")) problems.push("reply with the message only: no comment lines and no terms");
   const draft = messages[0];
   if (draft !== undefined) {
     if (draft.id.name !== english.id) problems.push(`the id must stay ${english.id}, not ${draft.id.name}`);
@@ -191,6 +192,8 @@ export function buildPrompt({ lang, header, message, before, after, guide }) {
 async function ask(endpoint, model, messages, fetchImpl) {
   const response = await fetchImpl(`${endpoint}/chat/completions`, {
     method: "POST",
+    // A redirect could carry the text to another computer.
+    redirect: "error",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model, messages, temperature: 0, seed: 1, max_tokens: 1200, stream: false }),
   });

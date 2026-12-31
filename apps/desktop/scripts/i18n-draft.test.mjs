@@ -27,7 +27,7 @@ test("only a server on this computer is allowed", () => {
   assert.equal(loopbackEndpoint("http://127.0.0.1:8080/v1/"), "http://127.0.0.1:8080/v1");
   assert.equal(loopbackEndpoint("http://localhost:11434/v1"), "http://localhost:11434/v1");
   assert.equal(loopbackEndpoint("http://[::1]:8080/v1"), "http://[::1]:8080/v1");
-  for (const bad of ["https://api.example.com/v1", "http://192.168.1.20:8080/v1", "https://127.0.0.1/v1", "not a url"]) {
+  for (const bad of ["https://api.example.com/v1", "http://192.168.1.20:8080/v1", "https://127.0.0.1/v1", "http://localhost.example.com/v1", "http://127.0.0.1@example.com/v1", "not a url"]) {
     assert.throws(() => loopbackEndpoint(bad), /endpoint/, bad);
   }
 });
@@ -60,6 +60,8 @@ test("says what is wrong with an answer", () => {
   assert.match(said("copied", "copied = { $name } { $other }"), /\$other \} is not in the English/);
   assert.match(said("copied", "kopiert = { $name }"), /id must stay copied/);
   assert.match(said("copied", "copied = a\nopen-files = b"), /exactly one message/);
+  assert.match(said("copied", "## note\n\ncopied = { $name }"), /message only/);
+  assert.match(said("copied", "-term = x\ncopied = { $name }"), /message only/);
   assert.match(said("copied", "copied = { $name"), /syntax is wrong/);
   assert.match(said("files", "files = { $shown } { $count }"), /select expression/);
   assert.match(said("files", "files = { $count ->\n    [one] { $shown }\n   *[few] { $shown }\n  }"), /other missing|few is not/);
