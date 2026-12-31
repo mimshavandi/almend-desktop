@@ -3,26 +3,22 @@
 
 import { FileDown, FolderInput, FolderPlus, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { Id, ProjectSummary } from "../ipc/types";
+import type { T } from "../messages/useT";
 import type { MenuEntry } from "./DropdownMenu";
 import { ICON } from "./primitives";
 
 /** The longest chat name the store keeps. */
 export const TITLE_MAX = 200;
 
-/** Why an incognito chat has no Pin: it is gone when it closes. */
-export const INCOGNITO_NO_PIN = "Incognito chats can't be pinned";
-
 /** Why a name can't be saved, or `null` when it can. */
-export function titleError(title: string): string | null {
-  return title === "" || title.length > TITLE_MAX ? `A chat name is 1–${TITLE_MAX} characters.` : null;
+export function titleError(title: string, t: T): string | null {
+  return title === "" || title.length > TITLE_MAX ? t("title-invalid", { max: t.num(TITLE_MAX) }) : null;
 }
 
 /** Said to screen readers in the Move to project submenu (it was the composer picker's description). */
-export function moveDescription(projects: ProjectSummary[], projectId: Id | null): string {
+export function moveDescription(projects: ProjectSummary[], projectId: Id | null, t: T): string {
   const chosen = projects.find((x) => x.id === projectId);
-  return chosen === undefined
-    ? "This chat isn't in a project. Choose one to give it that project's instructions."
-    : `In ${chosen.name}. Its instructions apply from the next message.`;
+  return chosen === undefined ? t("move-description-none") : t("move-description-in", { project: chosen.name });
 }
 
 export interface ChatMenuOptions {
@@ -39,7 +35,7 @@ export interface ChatMenuOptions {
   onExport: () => void | Promise<void>;
   onDelete: () => void;
   /** Pin or unpin the chat; absent: no entry. */
-  pin?: { pinned: boolean; onToggle: () => void | Promise<void>; unavailable?: string | undefined } | undefined;
+  pin?: { pinned: boolean; onToggle: () => void | Promise<void> } | undefined;
   /** Where focus goes after Delete (the trigger may be gone). */
   afterDelete?: (() => HTMLElement | null) | undefined;
   /** Rename and Delete need a saved chat: the reason they are off for a new one. */
@@ -49,13 +45,13 @@ export interface ChatMenuOptions {
 }
 
 /** Pin or Unpin, Rename, Move to project ▸ (No project, the projects, New project…), Export chat…, Delete. */
-export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
+export function chatMenuEntries(t: T, o: ChatMenuOptions): MenuEntry[] {
   const exportEntry: MenuEntry = {
     kind: "item",
-    label: "Export chat…",
+    label: t("menu-export"),
     icon: <FileDown {...ICON} aria-hidden="true" />,
     disabled: o.unsaved,
-    failure: "Couldn't export the chat",
+    failure: t("export-failed"),
     run: o.onExport,
   };
   const pin: MenuEntry[] =
@@ -64,32 +60,33 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
       : [
           {
             kind: "item",
-            label: o.pin.pinned ? "Unpin" : "Pin",
+            label: t(o.pin.pinned ? "menu-unpin" : "menu-pin"),
             icon: o.pin.pinned ? <PinOff {...ICON} aria-hidden="true" /> : <Pin {...ICON} aria-hidden="true" />,
-            disabled: o.unsaved ?? o.pin.unavailable,
-            failure: o.pin.pinned ? "Couldn't unpin the chat" : "Couldn't pin the chat",
+            // An incognito chat can't be pinned: it is gone when it closes.
+            disabled: o.unsaved ?? (o.incognito === true ? t("pin-incognito") : undefined),
+            failure: t(o.pin.pinned ? "unpin-failed" : "pin-failed"),
             run: o.pin.onToggle,
           },
         ];
   const move: MenuEntry = {
       kind: "choice",
-      label: "Move to project",
+      label: t("menu-move"),
       icon: <FolderInput {...ICON} aria-hidden="true" />,
-      groupLabel: "Project",
+      groupLabel: t("menu-project-group"),
       value: o.projectId ?? "",
-      options: [{ value: "", label: "No project" }, ...o.projects.map((x) => ({ value: x.id, label: x.name }))],
+      options: [{ value: "", label: t("menu-no-project") }, ...o.projects.map((x) => ({ value: x.id, label: x.name }))],
       showValue: true,
       hideValue: "",
-      description: moveDescription(o.projects, o.projectId),
-      failure: "Couldn't move the chat",
+      description: moveDescription(o.projects, o.projectId, t),
+      failure: t("move-failed"),
       onChoose: (v: string) => o.onMove(v === "" ? null : v),
       extra:
         o.onNewProject === undefined
           ? undefined
           : {
-              label: "New project…",
+              label: t("menu-new-project"),
               icon: <FolderPlus {...ICON} aria-hidden="true" />,
-              failure: "Couldn't open a new project",
+              failure: t("new-project-failed"),
               run: o.onNewProject,
             },
   };
@@ -97,10 +94,10 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
     ...pin,
     {
       kind: "item",
-      label: "Rename",
+      label: t("menu-rename"),
       icon: <Pencil {...ICON} aria-hidden="true" />,
       disabled: o.unsaved,
-      failure: "Couldn't rename the chat",
+      failure: t("rename-failed"),
       run: o.onRename,
       focusAfter: o.renameField,
     },
@@ -108,11 +105,11 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
     { kind: "separator" },
     {
       kind: "item",
-      label: "Delete",
+      label: t("menu-delete"),
       icon: <Trash2 {...ICON} aria-hidden="true" />,
       danger: true,
       disabled: o.unsaved,
-      failure: "Couldn't delete the chat",
+      failure: t("delete-failed"),
       run: o.onDelete,
       focusAfter: o.afterDelete,
     },

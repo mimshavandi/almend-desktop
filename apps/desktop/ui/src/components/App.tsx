@@ -54,7 +54,6 @@ import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
@@ -1985,7 +1984,6 @@ function Shell({
               onTogglePin={() => {
                 if (activeConversation !== undefined) void togglePinChat(activeConversation);
               }}
-              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
