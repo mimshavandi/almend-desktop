@@ -6,6 +6,7 @@
 import { Download, FileX, LoaderCircle, Table2, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import type { DownloadResult, Id, StoredMessage } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ICON, IconButton } from "./primitives";
 import { useToast } from "./toast";
@@ -76,6 +77,7 @@ export function FileCard({
   callId: string;
   version?: FileVersion | undefined;
 }) {
+  const t = useT("chat");
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState<string[] | null>(null);
@@ -83,7 +85,7 @@ export function FileCard({
   const file = fileOf(args);
   const shown: FileState =
     state === "running" ? "generating" : state === "error" ? "failed" : file === null ? "missing" : "ready";
-  const name = file?.name ?? "File";
+  const name = file?.name ?? t("file-card-name-default");
 
   const save = async (confirmed: boolean) => {
     if (download === null) throw new Error("configureFiles was not called");
@@ -93,7 +95,7 @@ export function FileCard({
       const r = await download(conversationId, messageId, callId, confirmed);
       if (r.status === "confirm") setAsking(r.services);
     } catch (e) {
-      toast({ tone: "error", title: (e as { message?: string }).message ?? "Couldn't save the file." });
+      toast({ tone: "error", title: (e as { message?: string }).message ?? t("file-save-failed") });
     } finally {
       setBusy(false);
     }
@@ -116,14 +118,14 @@ export function FileCard({
         <span className="file-card-name" title={name}>
           <span className="file-card-stem">{name.replace(/(\.[^.]+)$/, "")}</span>
           <span className="file-card-ext">{name.match(/(\.[^.]+)$/)?.[1] ?? ""}</span>
-          {version !== undefined && <span className="file-card-version">v{version.n}</span>}
+          {version !== undefined && <span className="file-card-version">{t("file-card-version", { n: t.num(version.n) })}</span>}
         </span>
-        {shown === "failed" && <span className="file-card-line">Couldn't make this file.</span>}
-        {shown === "missing" && <span className="file-card-line">This file is no longer here.</span>}
+        {shown === "failed" && <span className="file-card-line">{t("file-card-failed")}</span>}
+        {shown === "missing" && <span className="file-card-line">{t("file-card-missing")}</span>}
       </span>
       {(shown === "ready" || shown === "generating") && (
         <IconButton
-          label={`Download ${name}`}
+          label={t("file-card-download", { name })}
           ref={button}
           disabled={shown === "generating"}
           aria-busy={busy || undefined}
@@ -136,8 +138,8 @@ export function FileCard({
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(o) => !o && setAsking(null)}
-        title={`Download ${name}?`}
-        confirmLabel="Download"
+        title={t("file-download-title", { name })}
+        confirmLabel={t("file-download-confirm")}
         returnFocusTo={button}
         confirmVariant="primary"
         onConfirm={() => {
@@ -145,10 +147,7 @@ export function FileCard({
           void save(true);
         }}
       >
-        <p>
-          This file has data from {(asking ?? []).join(", ")}. The saved file won't expire or be removed when you
-          disconnect.
-        </p>
+        <p>{t("file-download-services", { services: t.list(asking ?? []) })}</p>
       </ConfirmDialog>
     </li>
   );
@@ -156,8 +155,9 @@ export function FileCard({
 
 /** A group of file cards: a list named "Files". */
 export function FileList({ children }: { children: React.ReactNode }) {
+  const t = useT("chat");
   return (
-    <ul className="file-list" aria-label="Files">
+    <ul className="file-list" aria-label={t("file-list-label")}>
       {children}
     </ul>
   );

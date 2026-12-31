@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { Id, KnowledgeStatus, MessageSources } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { progressText } from "./BetterSearch";
 import { Button, InlineMessage } from "./primitives";
 
@@ -22,8 +23,6 @@ export function configureSources(load: Loader, status?: StatusLoader): void {
   statusLoader = status ?? null;
 }
 
-export const KEYWORD_ONLY = "The project's files weren't searched: project search needs its search model. Download it from the project's Files.";
-
 type State =
   | { kind: "loading" }
   | { kind: "none" }
@@ -31,6 +30,7 @@ type State =
   | { kind: "error" };
 
 export function Sources({ messageId }: { messageId: Id }) {
+  const t = useT("chat");
   const [state, setState] = useState<State>({ kind: "loading" });
   // Keyword-only answers: whether the search model is on its way (download or embedding).
   const [progress, setProgress] = useState<string | null>(null);
@@ -75,7 +75,7 @@ export function Sources({ messageId }: { messageId: Id }) {
     case "loading":
       return (
         <div className="sources sources-loading" aria-busy="true" data-testid="sources-loading">
-          Loading sources…
+          {t("sources-loading")}
         </div>
       );
     case "error":
@@ -85,11 +85,11 @@ export function Sources({ messageId }: { messageId: Id }) {
             tone="error"
             action={
               <Button size="sm" onClick={() => load()}>
-                Try again
+                {t("try-again")}
               </Button>
             }
           >
-            The sources for this answer couldn't be loaded.
+            {t("sources-error")}
           </InlineMessage>
         </div>
       );
@@ -97,19 +97,17 @@ export function Sources({ messageId }: { messageId: Id }) {
       const { citations } = state.sources;
       const leftOut = state.sources.documents_left_out ?? 0;
       return (
-        <section className="sources" aria-label="Sources from the files" data-testid="sources">
+        <section className="sources" aria-label={t("sources-label")} data-testid="sources">
           {leftOut > 0 && (
             <div data-testid="sources-left-out">
               <InlineMessage tone="warning">
-                {leftOut === 1
-                  ? "A passage of your documents didn't fit in what this model can read at once, so the answer didn't see it."
-                  : `${leftOut} passages of your documents didn't fit in what this model can read at once, so the answer didn't see them.`}
+                {t("sources-left-out", { count: leftOut, shown: t.num(leftOut, { group: true }) })}
               </InlineMessage>
             </div>
           )}
           {citations.length === 0 && (leftOut > 0 || keyword) ? null : citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
-              No passages in the files matched this question.
+              {t("sources-empty")}
             </p>
           ) : (
             <ol className="sources-list">
@@ -121,7 +119,9 @@ export function Sources({ messageId }: { messageId: Id }) {
                     <>
                       {" "}
                       <span className="sources-lines">
-                        {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
+                        {c.start_line === c.end_line
+                          ? t("source-line", { line: t.num(c.start_line) })
+                          : t("source-lines", { start: t.num(c.start_line), end: t.num(c.end_line) })}
                       </span>
                     </>
                   )}
@@ -131,7 +131,7 @@ export function Sources({ messageId }: { messageId: Id }) {
           )}
           {keyword && (
             <p className="sources-mode" data-testid="sources-keyword-only">
-              {progress ?? KEYWORD_ONLY}
+              {progress ?? t("sources-keyword-only")}
             </p>
           )}
         </section>
