@@ -255,6 +255,12 @@ const COMMANDS: &[&str] = &[
     "pause_download",
     "remove_local_model",
     "undo_remove_local_model",
+    "local_model_use",
+    "stop_using_local_model",
+    "list_hidden_local_models",
+    "use_local_model_again",
+    "preview_cache_removal",
+    "delete_cache_local_model",
     "cancel_download",
     "check_model_tools",
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).

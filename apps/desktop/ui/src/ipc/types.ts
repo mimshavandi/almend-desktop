@@ -716,7 +716,7 @@ export interface LocalModelRow {
   fit: FitView;
   /** What the model is for (T-INF-26); null when unknown. */
   traits: ModelTraits | null;
-  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
+  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. A model in the Hugging Face cache has its own bin dialog instead. */
   remove_blocked: string | null;
   /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
   blocked?: { reason: string; listed: string } | null;
@@ -2311,3 +2311,37 @@ export type CheckEvent =
   | { kind: "finished"; result: CheckResult }
   | { kind: "stopped" }
   | { kind: "failed"; message: string };
+
+/** Where a Hugging Face cache model is used right now (the bin's dialog, #1965). */
+export interface LocalModelUse {
+  /** Loaded in memory at this moment. */
+  loaded: boolean;
+  /** The tasks (as Settings names them) that have it chosen. */
+  tasks: string[];
+}
+
+/** A cache model the person stopped using; its file is still in the cache. */
+export interface HiddenLocalModel {
+  key: string;
+  name: string;
+  repo: string;
+  size: number;
+}
+
+/** What deleting a cache model's files would do. */
+export interface CacheRemovalPreview {
+  /** One-time token: `deleteCacheLocalModel` removes exactly this plan, once, within minutes. */
+  token: string;
+  /** The model's files. */
+  files: string[];
+  folder: string;
+  /** Bytes freed; a file another revision or repository of the cache uses stays. */
+  freed: number;
+  /** Files kept because something else in the cache uses them. */
+  shared_kept: number;
+}
+
+export interface CacheDeleted {
+  freed: number;
+  removed: number;
+}
