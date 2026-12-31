@@ -214,7 +214,7 @@ What it doesn't cover:
 | A pending code: keyed hash of the address, hash of the code, tries, expiry | Confirming the address | 15 minutes |
 | Claim: `claim_id`, hash of `claim_secret`, the licence once paid (which names the buyer's address) | Getting the licence to the app | 24 hours unpaid; once paid, until the app confirms it, at most 7 days |
 | A collected paid claim: `claim_id` and when it was paid, nothing else | Answering paid or not, and recognizing a second payment | 7 days after the payment |
-| A second payment for a paid claim: the provider's payment and subscription ids, the `claim_id`, and when it arrived, was refunded and the owner was reminded | Refunding it | Until it is refunded, then 14 days |
+| A second payment for a paid claim: the provider's payment and subscription ids, the `claim_id`, and when it arrived, was refunded and the licence mailbox was alerted | Refunding it | Until it is refunded, then 14 days |
 | Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
 | Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
 
