@@ -566,7 +566,7 @@ describe("Plan keeps itself current (#2034)", () => {
     );
   const refreshes = (calls: unknown[][]) => calls.filter((c) => c[0] === "refresh").length;
 
-  it("a refund seen on open drops Pro to Free without restarting the app", async () => {
+  it("a refund seen on open drops the paid plan to Free without restarting the app", async () => {
     const withdrawn = active(
       { state: "unusable", reason: "it was withdrawn (a refund or a replacement)" } as NodeLicence,
       { from_service: true, subscription: { state: "ended", checked_at: now() } },
