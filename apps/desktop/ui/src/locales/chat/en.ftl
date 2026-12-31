@@ -227,8 +227,8 @@ skill-said-chosen = Skill { $name } chosen
 # Chip in the message box showing the chat's skill. { $name } is the skill's name.
 skill-chip = Skill: { $name }
 
-# Added to that chip when the chat's skill no longer exists. The space at the start is on purpose: it follows the name.
-skill-chip-missing = { " · missing" }
+# Chip in the message box when the chat's skill no longer exists (the chip has a dashed border). { $name } is the skill's name.
+skill-chip-missing = Skill: { $name } · missing
 
 # Screen-reader name of the chip's button. { $name } is the skill's name.
 skill-chip-label = Skill: { $name }. Change skill
@@ -242,8 +242,11 @@ skill-remove-label = Remove skill { $name }
 # Description of the chip for screen readers when the chat's skill no longer exists. { $name } is the skill's name.
 skill-missing-help = The skill “{ $name }” chosen for this chat was removed or didn't load. Choose another skill or No skill.
 
-# Description of the chip for screen readers. { $description } is what the skill does, or nothing; then comes this sentence.
-skill-help = { $description } Applies from the next answer. It never skips a tool approval.
+# Description of the chip for screen readers. { $has } is "yes" when the skill has a description, "no" when it has none; { $description } is that description, as the skill wrote it.
+skill-help = { $has ->
+    [yes] { $description } Applies from the next answer. It never skips a tool approval.
+   *[no] Applies from the next answer. It never skips a tool approval.
+  }
 
 ### Messages and answers
 
@@ -331,11 +334,25 @@ summary-show = Show summary
 # Explanation under the divider once the summary is shown.
 summary-help = The messages above are kept in full. The model reads this summary instead, so it may miss details from them. Mention a detail again if it matters.
 
-# One line shown in place of a message the app sent to have the model repair an artifact. { $what } names the kind of error, { $n } of { $of } is the attempt.
-fix-auto = Fixing { $what } error ({ $n } of { $of })…
+# One line shown in place of a message the app sent to have the model repair an artifact. { $kind } is what the artifact is (page, app, diagram, image, document or code), { $n } of { $of } is the attempt. Write each kind as a whole sentence.
+fix-auto = { $kind ->
+    [page] Fixing a page error ({ $n } of { $of })…
+    [app] Fixing an app error ({ $n } of { $of })…
+    [diagram] Fixing a diagram error ({ $n } of { $of })…
+    [image] Fixing an image error ({ $n } of { $of })…
+    [document] Fixing a document error ({ $n } of { $of })…
+   *[code] Fixing code error ({ $n } of { $of })…
+  }
 
-# The same line when the person asked for the repair. { $what } names the kind of error.
-fix-asked = Asked to fix { $what } error
+# The same line when the person asked for the repair. { $kind } is what the artifact is, as above.
+fix-asked = { $kind ->
+    [page] Asked to fix a page error
+    [app] Asked to fix an app error
+    [diagram] Asked to fix a diagram error
+    [image] Asked to fix an image error
+    [document] Asked to fix a document error
+   *[code] Asked to fix code error
+  }
 
 # Summary of the folded report of that repair, which the person can open.
 fix-details = Details

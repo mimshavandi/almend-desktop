@@ -27,15 +27,47 @@ export function shownLang(area: Area, lang: Lang): Lang {
 
 const cache = new Map<string, T>();
 
+/** What has been reported, so a message that fails on every render says so once. */
+const reported = new Set<string>();
+
+/**
+ * A message that can't be read (not in the catalogue, a variable not given) must not take the
+ * screen down with it: the screen shows the message's id, which says what is missing, and the
+ * problem is logged once. The ratchet (`converted.test.ts`) and the catalogue check make this a
+ * mistake that fails CI before it can reach a person.
+ */
+function readable(id: string, read: () => string): string {
+  try {
+    return read();
+  } catch (e) {
+    const what = e instanceof Error ? e.message : String(e);
+    if (!reported.has(what)) {
+      reported.add(what);
+      console.error(`Text missing: ${what}`);
+    }
+    return id;
+  }
+}
+
 /** The text of an area in `lang`, as `useT` returns it. */
 export function textOf(area: Area, lang: Lang): T {
   const shown = shownLang(area, lang);
   const key = `${area}/${shown}`;
   let t = cache.get(key);
   if (t === undefined) {
-    const m = messages(area, shown);
-    t = Object.assign((id: string, args?: Args) => m.text(id, args), {
-      attr: (id: string, name: string, args?: Args) => m.attr(id, name, args),
+    // A catalogue that can't be read at all shows ids too, and says why once.
+    let m: ReturnType<typeof messages> | Error;
+    try {
+      m = messages(area, shown);
+    } catch (e) {
+      m = e instanceof Error ? e : new Error(String(e));
+    }
+    const read = (): ReturnType<typeof messages> => {
+      if (m instanceof Error) throw m;
+      return m;
+    };
+    t = Object.assign((id: string, args?: Args) => readable(id, () => read().text(id, args)), {
+      attr: (id: string, name: string, args?: Args) => readable(`${id}.${name}`, () => read().attr(id, name, args)),
       num: (n: number, options?: NumOptions) => num(n, shown, options),
       list: (items: readonly string[]) => new Intl.ListFormat(localeOf(shown), { style: "long", type: "conjunction" }).format(items),
       lang: shown,
