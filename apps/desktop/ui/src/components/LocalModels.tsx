@@ -7,7 +7,7 @@
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { errorMessage, type HiddenLocalModel, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
 import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy } from "../modelFiles";
 import { FileTip } from "./FileTip";
@@ -15,6 +15,7 @@ import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
+import { CacheModelDialog } from "./CacheModelDialog";
 import { Dialog } from "./Dialog";
 import { ModelCheck } from "./ModelCheck";
 import { onHubDownloadFinished, pauseHubDownload, startHubDownload, useHubDownloads } from "../hubDownloads";
@@ -117,6 +118,35 @@ export function LocalModelsCard({
   const fresh = useRef<Set<string>>(new Set());
   const prev = useRef<Map<string, string>>(new Map(initial.map((r) => [r.id, r.state.state])));
   const wasRemoving = useRef<Set<string>>(new Set(initial.filter((r) => r.removing === true).map((r) => r.id)));
+
+  // Cache models the person stopped using (#1965), with "Use again". Read again when the list
+  // changes: stopping one removes its row.
+  const [hidden, setHidden] = useState<HiddenLocalModel[]>([]);
+  const [hiddenError, setHiddenError] = useState<string | null>(null);
+  const [hiddenTry, setHiddenTry] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    api
+      .listHiddenLocalModels()
+      .then((h) => {
+        if (!alive) return;
+        setHidden(h);
+        setHiddenError(null);
+      })
+      .catch((e: unknown) => alive && setHiddenError(errorMessage(e)));
+    return () => {
+      alive = false;
+    };
+  }, [api, rows.length, hiddenTry]);
+  const useAgain = (m: HiddenLocalModel) =>
+    api
+      .useLocalModelAgain(m.key)
+      .then(() => {
+        setHiddenTry((n) => n + 1);
+        onReady();
+        toast({ tone: "success", title: `${m.name} is used again` });
+      })
+      .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
 
   // Almend's list of blocked models (#1248): say when this build can't block, or its list is old.
   const [list, setList] = useState<DenylistStatus | null>(null);
@@ -349,6 +379,28 @@ export function LocalModelsCard({
             ))}
         </>
       )}
+      {hiddenError !== null && <InlineMessage tone="warning">Couldn't read the models you stopped using. {hiddenError}</InlineMessage>}
+      {hidden.length > 0 && (
+        <>
+          <h3 className="local-found">Stopped using</h3>
+          <p className="dn-help">Still in your Hugging Face cache; Almend doesn't list or use them.</p>
+          {hidden.map((m) => (
+            <div key={m.key} className="row" data-testid="hidden-model">
+              <div className="row-main">
+                <span className="row-title">{cachedName(m.repo) || m.name}</span>
+                <span className="dn-help">
+                  {m.name} · {formatBytes(m.size)}
+                </span>
+              </div>
+              <div className="row-actions">
+                <Button size="sm" aria-label={`Use ${m.name} again`} onClick={() => void useAgain(m)}>
+                  Use again
+                </Button>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
@@ -424,6 +476,34 @@ function LocalModelRowView({
         action: { label: "Undo", onAction: undo },
       });
     });
+  // A model in the Hugging Face cache has its own dialog (#1965): stop using it, or delete it.
+  const inCache = row.origin === "hf_cache";
+  const [cacheDialog, setCacheDialog] = useState(false);
+  const stopped = (key: string) => {
+    setCacheDialog(false);
+    onChanged();
+    toast({
+      tone: "info",
+      title: `${row.name} is no longer used in Almend`,
+      duration: REMOVE_UNDO_MS,
+      action: {
+        label: "Use again",
+        onAction: () =>
+          void api
+            .useLocalModelAgain(key)
+            .then(() => {
+              onChanged();
+              toast({ tone: "success", title: `${row.name} is used again` });
+            })
+            .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) })),
+      },
+    });
+  };
+  const deleted = (done: { freed: number }) => {
+    setCacheDialog(false);
+    onChanged();
+    toast({ tone: "success", title: `${row.name} deleted from the cache (${formatBytes(done.freed)} freed)` });
+  };
   const removing = row.removing === true;
   const blockedId = `local-${row.id}-blocked`;
 
@@ -577,7 +657,7 @@ function LocalModelRowView({
         {s.state === "ready" && !removing && !blocked && row.traits?.kind === "chat" && (
           <ModelCheck api={api} modelId={row.id} modelName={row.name} />
         )}
-        {s.state === "ready" && !removing && row.remove_blocked !== null && (
+        {s.state === "ready" && !removing && !inCache && row.remove_blocked !== null && (
           <span className="dn-help" id={blockedId}>
             {row.remove_blocked}
           </span>
@@ -609,11 +689,11 @@ function LocalModelRowView({
           <>
             <IconButton
               size="sm"
-              label="Remove model"
-              aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
-              disabled={busy || row.remove_blocked !== null}
-              {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
-              onClick={() => void remove()}
+              label={inCache ? "Stop using or delete" : "Remove model"}
+              aria-label={inCache ? `Stop using or delete ${row.name} (${formatBytes(row.size)})` : `Remove ${row.name} (${formatBytes(row.size)})`}
+              disabled={busy || (!inCache && row.remove_blocked !== null)}
+              {...(!inCache && row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
+              onClick={() => (inCache ? setCacheDialog(true) : void remove())}
             >
               <Trash2 {...ICON} aria-hidden="true" />
             </IconButton>
@@ -683,6 +763,17 @@ function LocalModelRowView({
             {cancelButton}
           </>,
         )}
+      {cacheDialog && (
+        <CacheModelDialog
+          api={api}
+          row={row}
+          name={shownName(row)}
+          format={formatBytes}
+          onClose={() => setCacheDialog(false)}
+          onStopped={stopped}
+          onDeleted={deleted}
+        />
+      )}
     </div>
   );
 }

@@ -5269,7 +5269,12 @@ mod tests {
         assert_eq!(ext[0].entry.id, "hfcache/org/M/M-Q8_0");
         assert_eq!(ext[0].origin, ModelOrigin::HfCache);
         assert_eq!(ext[0].entry.quant, "Q8_0");
-        assert!(ext[0].entry.notes.contains("never changes it"));
+        assert!(
+            ext[0]
+                .entry
+                .notes
+                .contains("changes nothing in the cache unless you choose to delete it")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -2166,8 +2166,9 @@ pub async fn local_model_use(state: AppStateRef<'_>, model_id: String) -> IpcRes
 /// "Stop using in Almend" (ADR-0027): the model leaves the lists, the chat model menu and the
 /// tasks that used it (they ask for a choice, never switch quietly), and stays hidden after a
 /// restart. Its file isn't touched. Refused, with nothing changed, while a reply uses it.
+/// Returns the key "Use again" takes.
 #[tauri::command]
-pub async fn stop_using_local_model(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {
+pub async fn stop_using_local_model(state: AppStateRef<'_>, model_id: String) -> IpcResult<String> {
     let local = local(&state)?;
     let key = local
         .stop_using(&model_id)
@@ -2179,7 +2180,7 @@ pub async fn stop_using_local_model(state: AppStateRef<'_>, model_id: String) ->
         let _ = local.use_again(&key);
         return Err(e);
     }
-    Ok(())
+    Ok(key)
 }
 
 /// Cache models the person stopped using that are still in the cache ("Use again").

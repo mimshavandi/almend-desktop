@@ -57,7 +57,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 |---|---|
 | Models folder | **Remove** on a model (with Undo); **Delete all**. A cancelled download leaves a `.part` file so it can resume; no sweep of old ones was found (*to check*). One such file is 14 GB on the maintainer's Mac. |
 | Speech models (`speech/` in the models folder) | removable; recordings are never kept |
-| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never deletes from it; it is not Almend's to trim |
+| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never trims it; it deletes a model's files only when the person chooses "Delete the file too" for that model and confirms (rule 10) |
 | Sandbox run folders | removed when the run ends; a sweep exists for leftovers after a crash, but a call from the running app was not found (*to check*) |
 | Chat and project file copies | with the chat or project; **Delete all** |
 | Prompt cache | in memory only; nothing is written to disk (#611 is about memory) |
@@ -90,7 +90,7 @@ These come first; every keep rule below gives way to them.
 7. **A lapsed licence deletes nothing** (ADR-0014 §9a). No trimming rule may depend on licence state.
 8. **Delete all means all.** Anything this ADR adds (the log file, cleared-space bookkeeping, a trim journal) is covered by **Delete all local data** and by the Node's delete-all.
 9. **No content in logs, diagnostics or crash files** (ADR-0022 §5), and no secret anywhere but the keychain.
-10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend.
+10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend. The one deletion in the cache is a single model's own files, on that model's bin: "Stop using in Almend" is the main choice and leaves the file; "Delete the file too" is a second choice with its own confirmation that names the folder, the size, and that other programs using the cache lose the model. It deletes only that model's files (a file another model in the cache uses stays), never follows a path out of the cache, and refuses with nothing deleted when anything about the files is unexpected.
 11. **Nothing is trimmed silently.** Anything an automatic rule removes that the person might want is announced once (what and how much), and where it makes sense can be undone for a short time; the exception is data that only exists to be thrown away (stale partial files, leftover temporary folders).
 
 ## 3. Keep rules, by store

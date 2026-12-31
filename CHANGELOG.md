@@ -6,6 +6,10 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+### Changed
+
+- **Models from your Hugging Face cache:** the bin on such a model used to do nothing. It now opens a choice: "Stop using in Almend" (the file stays in your cache; the model leaves the lists and the chat model menu, stays hidden after a restart, and comes back from "Stopped using" with "Use again"), or "Delete the file too", which asks again, names the folder and the size, and says that other programs using the cache lose the model. Tasks that used the model ask you to choose another one; nothing switches on its own ([#1965](https://github.com/mimshavandi/almend-desktop/issues/1965)).
+
 ## [0.2.1] - 2026-12-30
 
 Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
