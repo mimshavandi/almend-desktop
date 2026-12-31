@@ -55,8 +55,8 @@ export function RateLimitedMessage({
   const waiting = !switched && at !== null && now < at;
   useEffect(() => {
     if (at === null || Date.now() >= at) return;
-    const t = window.setTimeout(() => setNow(Date.now()), at - Date.now());
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setNow(Date.now()), at - Date.now());
+    return () => window.clearTimeout(timer);
   }, [at]);
   const detail = limitDetail(limit, t);
   return (
@@ -83,7 +83,7 @@ export function RateLimitedMessage({
       }
     >
       {t("limit-line", {
-        has: detail === null ? "no" : "yes",
+        hasDetail: detail === null ? "no" : "yes",
         message,
         detail: detail ?? "",
         reset: at !== null ? t("limit-resets-at", { time: clock(at) }) : t("limit-resets-unknown"),

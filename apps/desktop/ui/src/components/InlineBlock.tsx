@@ -6,6 +6,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { BlockAction, BlockCheck, InlineBlockComponent } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { Button, Select } from "./primitives";
 
 /** The tool whose calls are blocks. */
@@ -31,6 +32,7 @@ export function InlineBlock({
   /** Sends the person's click; resolves false if it did not start. Absent: nothing is clickable. */
   onAction?: ((a: BlockAction) => Promise<boolean>) | undefined;
 }) {
+  const t = useT("chat");
   const [res, setRes] = useState<BlockCheck | null>(null);
   const [now, setNow] = useState<Record<string, string> | "click" | null>(null);
   const stored = used === undefined ? null : Object.keys(used).length === 0 ? "click" : used;
@@ -46,7 +48,7 @@ export function InlineBlock({
         live &&
         setRes({
           component: null,
-          problems: [`The check failed: ${String(e)}`],
+          problems: [t("block-check-failed", { error: String(e) })],
         }),
     );
     return () => {
@@ -69,13 +71,14 @@ export function InlineBlock({
 }
 
 function BlockError({ problems }: { problems: string[] }) {
+  const t = useT("chat");
   return (
     <div
       className="ib ib-status ib-status-error"
       role="alert"
       data-testid="inline-block-error"
     >
-      <div className="ib-title">This block couldn’t be shown</div>
+      <div className="ib-title">{t("block-error-title")}</div>
       <ul className="ib-problems">
         {problems.map((p, i) => (
           <li key={i}>{p}</li>
@@ -97,6 +100,7 @@ function Block({
   /** Sent in this window just now (not a reloaded record): focus moves to "Sent". */
   justSent: boolean;
 }) {
+  const t = useT("chat");
   switch (c.component) {
     case "Chart":
       return <ChartBlock c={c} />;
@@ -168,14 +172,13 @@ function Block({
     }
     case "ProgressBar": {
       const frac = Math.min(Math.max(c.value / c.max, 0), 1);
-      const unit = c.unit !== undefined ? ` ${c.unit}` : "";
+      const amount = { hasUnit: c.unit !== undefined ? "yes" : "no", value: String(c.value), max: String(c.max), unit: c.unit ?? "" };
       return (
         <div className="ib ib-progress" data-testid="inline-block-progress">
           <div className="ib-progress-head">
             <span>{c.label}</span>
             <span className="ib-progress-num">
-              {c.value} / {c.max}
-              {unit}
+              {t("block-progress-shown", amount)}
             </span>
           </div>
           <div
@@ -185,7 +188,7 @@ function Block({
             aria-valuemin={0}
             aria-valuemax={c.max}
             aria-valuenow={c.value}
-            aria-valuetext={`${c.value} of ${c.max}${unit}`}
+            aria-valuetext={t("block-progress-spoken", amount)}
           >
             <div className="ib-progress-fill" style={{ width: `${frac * 100}%` }} />
           </div>
@@ -224,6 +227,7 @@ function ChartBlock({
 }: {
   c: Extract<InlineBlockComponent, { component: "Chart" }>;
 }) {
+  const t = useT("chat");
   const W = 360;
   const H = 180;
   const pad = 28;
@@ -233,7 +237,10 @@ function ChartBlock({
   const n = c.points.length;
   const x = (i: number) => pad + (W - pad * 2) * (n === 1 ? 0.5 : i / (n - 1));
   const y = (v: number) => H - pad - ((H - pad * 2) * (v - min)) / span;
-  const label = `${c.title ?? "Chart"}: ${c.points.map((p) => `${p.label} ${p.value}${c.unit ?? ""}`).join(", ")}`;
+  const label = t("block-chart-label", {
+    title: c.title ?? t("block-chart-default"),
+    points: t.list(c.points.map((p) => t("block-chart-point", { label: p.label, value: String(p.value), unit: c.unit ?? "" }))),
+  });
   return (
     <figure className="ib ib-chart" data-testid="inline-block-chart">
       {c.title !== undefined && (
@@ -304,8 +311,7 @@ function ChartBlock({
                 style={{ background: PALETTE[i % PALETTE.length] ?? "" }}
               />
             )}
-            {p.label}: {p.value}
-            {c.unit ?? ""}
+            {t("block-legend-point", { label: p.label, value: String(p.value), unit: c.unit ?? "" })}
           </li>
         ))}
       </ul>
@@ -353,13 +359,14 @@ function Pie({
 
 /** "Sent". After a send in this window it takes focus: the button it replaces is disabled now. */
 function SentMark({ focus }: { focus: boolean }) {
+  const t = useT("chat");
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (focus) ref.current?.focus();
   }, [focus]);
   return (
     <span className="ib-sent" ref={ref} tabIndex={-1}>
-      Sent
+      {t("block-sent")}
     </span>
   );
 }
@@ -375,6 +382,7 @@ function FormBlock({
   sent: Record<string, string> | null;
   justSent: boolean;
 }) {
+  const t = useT("chat");
   const uid = useId();
   const [v, setV] = useState<Record<string, string>>({});
   const shown = sent ?? v;
@@ -386,7 +394,7 @@ function FormBlock({
       className="ib ib-form"
       data-testid="inline-block-form"
       role="group"
-      aria-label={c.title ?? "Form"}
+      aria-label={c.title ?? t("block-form-default")}
     >
       {c.title !== undefined && <div className="ib-title">{c.title}</div>}
       {c.fields.map((f) => {
@@ -408,8 +416,8 @@ function FormBlock({
                 value={v[f.name] ?? ""}
                 aria-required={f.required === true}
                 groups={[{ label: "", options: (f.options ?? []).map((o) => ({ value: o, label: o })) }]}
-                placeholder="Choose"
-                emptyText="No choices"
+                placeholder={t("block-choose")}
+                emptyText={t("block-no-choices")}
                 onValueChange={(x) => setV({ ...v, [f.name]: x })}
               />
             ) : (
@@ -424,7 +432,7 @@ function FormBlock({
           </div>
         );
       })}
-      <div className="ib-note">This goes to the chat’s model.</div>
+      <div className="ib-note">{t("block-form-note")}</div>
       <div className="ib-actions">
         <Button
           size="sm"

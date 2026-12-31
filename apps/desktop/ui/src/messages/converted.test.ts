@@ -27,6 +27,13 @@ const CONVERTED: Record<string, Names> = {
   "components/AnswerSteps.tsx": { t: "chat" },
   "components/RunProgress.tsx": { t: "chat" },
   "components/RateLimited.tsx": { t: "chat" },
+  "components/Sources.tsx": { t: "chat" },
+  "components/WebSources.tsx": { t: "chat" },
+  "components/SearchSuggestions.tsx": { t: "chat" },
+  "components/FileCard.tsx": { t: "chat" },
+  "components/InlineBlock.tsx": { t: "chat" },
+  "components/ChatAttachments.tsx": { t: "chat" },
+  "components/RetryButton.tsx": { t: "chat" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
