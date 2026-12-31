@@ -5,6 +5,20 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage } from "./primitives";
 
+/** What stops working without the search model (#1966); its remove dialogs all say it (#1995). */
+export function SearchModelLoss() {
+  return (
+    <>
+      <p>Without the search model:</p>
+      <ul>
+        <li>Project files are no longer searched, so answers in a project can't use them.</li>
+        <li>Search in the sidebar finds only the words you type, not what a chat is about.</li>
+        <li>Add-ons that embed text stop working until it is back.</li>
+      </ul>
+    </>
+  );
+}
+
 /**
  * The bin on a model in the Hugging Face cache (#1965, ADR-0027). Two choices, the safe one
  * first: "Stop using in Almend" leaves the file where it is; "Delete the file too" deletes the
@@ -108,6 +122,11 @@ export function CacheModelDialog({
         testId="cache-model-dialog"
       >
         <div className="cache-dialog">
+          {row.built_in === true && (
+            <div className="dn-help">
+              <SearchModelLoss />
+            </div>
+          )}
           {useError !== null && <InlineMessage tone="warning">Couldn't check where it is used. {useError}</InlineMessage>}
           {use === null && useError === null && <p className="dn-help">Checking where it is used…</p>}
           {inUse && (
@@ -173,6 +192,7 @@ export function CacheModelDialog({
             {preview.files.join(", ")}
           </p>
         )}
+        {row.built_in === true && <SearchModelLoss />}
         <p>Other programs that use this cache lose the model too. You can download it again later.</p>
         {preview !== null && preview.shared_kept > 0 && (
           <p>
