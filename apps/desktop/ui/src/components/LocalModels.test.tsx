@@ -1,5 +1,5 @@
 // Remove with Undo and Cancel download on the On this device rows (#176).
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { DownloadState, LocalModelEvent, LocalModelRow } from "../ipc/types";
@@ -242,8 +242,10 @@ describe("On this device: the download controls are icon buttons on the progress
     ui(api, r);
     expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
     expect(screen.queryByText("Recommended")).toBeNull();
-    expect(screen.getByRole("button", { name: "Download" }).textContent).toBe("Download");
-    expect(screen.queryByRole("button", { name: "Download model" })).toBeNull();
+    // Download on the row (the notice at the top has its own).
+    const inRow = within(screen.getByTestId("local-model-row"));
+    expect(inRow.getByRole("button", { name: "Download" }).textContent).toBe("Download");
+    expect(inRow.queryByRole("button", { name: "Download model" })).toBeNull();
   });
 
   it("the built-in search model after the download has no Download or Retry", async () => {
@@ -252,6 +254,59 @@ describe("On this device: the download controls are icon buttons on the progress
     ui(api, r);
     expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^(Download|Retry)/ })).toBeNull();
+  });
+
+  it("the search model is named by its job, with the model's name second", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Search model")).toBeTruthy();
+    expect(screen.getByText("Nomic Embed Text v2 MoE · 371 MB")).toBeTruthy();
+  });
+
+  it("removing the search model asks first, lists what stops working and how to get it back", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove Nomic Embed Text v2 MoE/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("Project files are no longer searched");
+    expect(dialog.textContent).toContain("only the words you type");
+    expect(dialog.textContent).toContain("Add-ons that embed text stop working");
+    expect(dialog.textContent).toContain("doesn't download it again by itself");
+    expect(dialog.textContent).toContain("use Download on the Search model");
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls).toEqual([]);
+  });
+
+  it("confirming removes the search model", async () => {
+    const r = row({ state: "ready" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove Nomic Embed Text v2 MoE/ }));
+    await screen.findByRole("alertdialog");
+    await waitFor(() => expect((screen.getByRole("button", { name: "Remove search model" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Remove search model" }));
+    await waitFor(() => expect(calls).toEqual(["remove qwen3-8b"]));
+  });
+
+  it("a missing search model is shown at the top with Download and what it is for", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, name: "Nomic Embed Text v2 MoE", size: 370_828_256 });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const top = await screen.findByTestId("search-model-missing");
+    expect(top.textContent).toContain("search project files and chats by meaning");
+    fireEvent.click(within(top).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("no notice about the search model while it is there", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    await screen.findByText("Search model");
+    expect(screen.queryByTestId("search-model-missing")).toBeNull();
   });
 
   it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {

@@ -3753,7 +3753,7 @@ mod tests {
         assert_eq!(traits("qwen3-8b-q4_k_m").label, "Chat · Tools");
         // Only chat models are checked; nothing is sent for an embedding model.
         let err = lm
-            .check_tools("nomic-embed-text-v1.5-q4_k_m")
+            .check_tools("nomic-embed-text-v2-moe-q5_k_m")
             .await
             .unwrap_err();
         assert!(
@@ -4959,7 +4959,7 @@ mod tests {
         assert_eq!(label("qwen3-8b-q4_k_m").as_deref(), Some("Chat · Tools"));
         assert_eq!(label("phi-4-mini-instruct-q4_k_m").as_deref(), Some("Chat"));
         assert_eq!(
-            label("nomic-embed-text-v1.5-q4_k_m").as_deref(),
+            label("nomic-embed-text-v2-moe-q5_k_m").as_deref(),
             Some("Embedding")
         );
     }
