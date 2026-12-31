@@ -393,11 +393,38 @@ jobs:
         # (an empty one leaves it locked, and every keychain call then waits on an unlock
         # prompt nobody can answer). secret-tool checks it answers before the specs run.
         run: |
+          # TEMPORARY (#1895, remove before merge): a watchdog that, for every almend-desktop
+          # process alive for more than 100 s, prints all its threads' backtraces once, and the
+          # session bus's names with their owners' pids, to find why a later launch hangs.
+          sudo apt-get install -y -qq gdb > /dev/null
+          cat > "$RUNNER_TEMP/watchdog.sh" <<'WATCHDOG'
+          seen=" "
+          while sleep 20; do
+            for pid in $(pgrep -x almend-desktop || true); do
+              age=$(ps -o etimes= -p "$pid" | tr -d " ")
+              case "$seen" in *" $pid "*) continue ;; esac
+              [ "${age:-0}" -gt 100 ] || continue
+              seen="$seen$pid "
+              echo "::group::WATCHDOG almend-desktop pid $pid, alive ${age}s"
+              ps -o pid,ppid,etimes,stat,args -p "$pid"
+              echo "-- session bus names and owner pids:"
+              for n in $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames | grep -o 'string "[^"]*"' | cut -d'"' -f2); do
+                owner=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID "string:$n" 2>/dev/null | awk '/uint32/{print $2}')
+                echo "$n pid=${owner:-?}"
+              done
+              echo "-- threads:"
+              sudo timeout 60 gdb -p "$pid" -batch -nx -ex "set pagination off" -ex "info threads" -ex "thread apply all bt 40" 2>&1 | grep -v "^\[New LWP\|^Reading symbols\|^Downloading" || true
+              echo "::endgroup::"
+            done
+          done
+          WATCHDOG
           dbus-run-session -- bash -euo pipefail -c '
             printf "e2e-throwaway" | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
             printf "ok" | timeout 15 secret-tool store --label="e2e keyring check" almend-e2e check
             test "$(timeout 15 secret-tool lookup almend-e2e check)" = ok
             timeout 15 secret-tool clear almend-e2e check
+            bash "$RUNNER_TEMP/watchdog.sh" &
+            trap "kill $! 2> /dev/null || true" EXIT
             xvfb-run -a npm test
           '
 
