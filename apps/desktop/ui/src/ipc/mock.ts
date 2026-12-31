@@ -1852,7 +1852,7 @@ export function createMockApi(): Api {
     },
     planCancelPayment: async () => {
       planView = { ...planView, waiting_for_payment: false };
-      return null;
+      return false;
     },
     planEnterLicence: async () => {
       throw { code: "node_licence", message: "That licence can't be used: the licence isn't valid. Nothing was changed." };
