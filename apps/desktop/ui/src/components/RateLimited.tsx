@@ -5,6 +5,7 @@
 import { RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RecoveryAction } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { Button, ICON, InlineMessage } from "./primitives";
 
 export type RateLimit = Extract<RecoveryAction, { action: "rate_limited" }>;
@@ -14,18 +15,20 @@ export function resetAt(limit: RateLimit, receivedAt: number): number | null {
   return limit.resets_in_seconds === null ? null : receivedAt + limit.resets_in_seconds * 1000;
 }
 
-export function limitDetail(limit: RateLimit): string | null {
-  const unit = limit.kind === "requests" ? "requests" : limit.kind === "tokens" ? "tokens" : null;
-  if (limit.used !== null && limit.of !== null && unit !== null) {
-    return `Used ${limit.used.toLocaleString()} of ${limit.of.toLocaleString()} ${unit}.`;
+export function limitDetail(limit: RateLimit, t: T): string | null {
+  const requests = limit.kind === "requests";
+  if (limit.used !== null && limit.of !== null && (requests || limit.kind === "tokens")) {
+    const amount = { used: t.num(limit.used, { group: true }), of: t.num(limit.of, { group: true }) };
+    return requests ? t("limit-used-requests", amount) : t("limit-used-tokens", amount);
   }
-  if (unit === "requests") return "The request limit is reached.";
-  if (unit === "tokens") return "The token limit is reached.";
+  if (requests) return t("limit-reached-requests");
+  if (limit.kind === "tokens") return t("limit-reached-tokens");
   return null;
 }
 
-function clock(t: number): string {
-  return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** A time of day, written the way the computer's clock is set (12 or 24 hours), not by the language. */
+function clock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 export function RateLimitedMessage({
@@ -46,6 +49,7 @@ export function RateLimitedMessage({
   /** The chat has another model now (#878): sending again doesn't wait for this limit. */
   switched?: boolean;
 }) {
+  const t = useT("chat");
   const at = resetAt(limit, receivedAt);
   const [now, setNow] = useState(() => Date.now());
   const waiting = !switched && at !== null && now < at;
@@ -54,7 +58,7 @@ export function RateLimitedMessage({
     const t = window.setTimeout(() => setNow(Date.now()), at - Date.now());
     return () => window.clearTimeout(t);
   }, [at]);
-  const detail = limitDetail(limit);
+  const detail = limitDetail(limit, t);
   return (
     <InlineMessage
       tone="warning"
@@ -67,20 +71,23 @@ export function RateLimitedMessage({
               disabled={waiting}
               onClick={onRetry}
             >
-              {switched ? "Send again" : waiting ? `Retry at ${clock(at)}` : "Try again"}
+              {switched ? t("limit-send-again") : waiting ? t("limit-retry-at", { time: clock(at) }) : t("try-again")}
             </Button>
           )}
           {onChooseModel !== undefined && !switched && (
             <Button size="sm" variant="ghost" onClick={onChooseModel}>
-              Choose another model
+              {t("choose-another-model")}
             </Button>
           )}
         </>
       }
     >
-      {message}
-      {detail !== null && ` ${detail}`}
-      {at !== null ? ` It resets at ${clock(at)}.` : " It doesn't say when it resets."}
+      {t("limit-line", {
+        has: detail === null ? "no" : "yes",
+        message,
+        detail: detail ?? "",
+        reset: at !== null ? t("limit-resets-at", { time: clock(at) }) : t("limit-resets-unknown"),
+      })}
     </InlineMessage>
   );
 }

@@ -25,4 +25,14 @@ describe("the app's languages", () => {
     expect(num(42, "fa")).toBe("۴۲");
     expect(num(41.6, "fa")).toBe("۴۲");
   });
+
+  it("separates thousands and keeps decimals only when asked", () => {
+    expect(num(1840, "en", { group: true })).toBe("1,840");
+    expect(num(1840, "en", {})).toBe("1840");
+    expect(num(1_464_800, "en", { decimals: 1 })).toBe("1464800.0");
+    expect(num(4300 / 1024, "en", { decimals: 1 })).toBe("4.2");
+    expect(num(1840, "fa", { group: true })).toBe("۱٬۸۴۰");
+    expect(num(4.2, "ar", { decimals: 1 })).toBe("٤٫٢");
+    expect(num(1840, "de", { group: true })).toBe("1.840");
+  });
 });

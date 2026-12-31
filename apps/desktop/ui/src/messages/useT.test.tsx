@@ -31,8 +31,8 @@ describe("the text a screen reads", () => {
       "Asked to fix code error",
     ]);
     expect(t("skill-chip-missing", { name: "Summarize" })).toBe("Skill: Summarize · missing");
-    expect(t("skill-help", { has: "yes", description: "Shortens text." })).toBe("Shortens text. Applies from the next answer. It never skips a tool approval.");
-    expect(t("skill-help", { has: "no", description: "" })).toBe("Applies from the next answer. It never skips a tool approval.");
+    expect(t("skill-help", { hasDescription: "yes", description: "Shortens text." })).toBe("Shortens text. Applies from the next answer. It never skips a tool approval.");
+    expect(t("skill-help", { hasDescription: "no", description: "" })).toBe("Applies from the next answer. It never skips a tool approval.");
   });
 
   it("shows a message's id, and logs once, when the message can't be read, so the screen stays up", () => {
