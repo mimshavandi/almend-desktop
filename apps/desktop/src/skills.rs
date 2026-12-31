@@ -122,10 +122,20 @@ pub struct Library {
 
 impl Library {
     pub fn set_pending_import(&self, p: Option<PathBuf>) {
-        *self
-            .pending_import
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = p;
+        let old = std::mem::replace(
+            &mut *self
+                .pending_import
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            p.clone(),
+        );
+        // A zip that was unpacked for a pick that is now over is not left behind.
+        if let Some(old) = old
+            && Some(&old) != p.as_ref()
+            && let Some(user) = self.user_dir()
+        {
+            crate::skill_import::discard_extracted(&old, user);
+        }
     }
 
     pub fn take_pending_import(&self) -> Option<PathBuf> {
@@ -273,6 +283,16 @@ impl Library {
         Arc::clone(&self.loaded.read().unwrap_or_else(|p| p.into_inner()))
     }
 
+    /// Whether a built-in skill, or a built-in guide, already has this name.
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        dn_artifacts::protocol::builtin_guide(name).is_some()
+            || self
+                .current()
+                .skills
+                .iter()
+                .any(|k| k.source == SkillSource::Builtin && k.skill.name == name)
+    }
+
     pub fn list(&self) -> Vec<SkillInfo> {
         self.current().skills.iter().map(|s| s.info()).collect()
     }
@@ -311,7 +331,9 @@ impl Library {
                 _ => s.skill.instructions.clone(),
             }),
             None => {
-                let names: Vec<String> = std::iter::once(dn_artifacts::protocol::GUIDE_DOC.into())
+                let names: Vec<String> = dn_artifacts::protocol::BUILTIN_GUIDES
+                    .iter()
+                    .map(|(n, _)| (*n).to_owned())
                     .chain(self.guides().into_iter().map(|g| g.0))
                     .collect();
                 Err(format!(
@@ -408,7 +430,7 @@ fn scan_skill(
 /// Why a person's skill of this name can't load, apart from what is in its files: a built-in
 /// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
 fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
-    if name == dn_artifacts::protocol::GUIDE_DOC {
+    if dn_artifacts::protocol::builtin_guide(name).is_some() {
         return Some(format!(
             "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
         ));
@@ -703,6 +725,53 @@ mod tests {
         assert!(fix.contains("artifact_rewrite") && fix.contains("150"));
     }
 
+    /// Asking to write, draft or jot down a standalone piece to keep or send is a request for an
+    /// artifact, as much as "make" is; a question or an explanation still gets a chat answer.
+    #[test]
+    fn the_design_rule_counts_write_draft_and_jot_down_as_requests_for_an_artifact() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for short in [false, true] {
+            let text = lib.guide("artifact-design", short).unwrap();
+            for word in [
+                "write", "draft", "jot down", "note", "letter", "report", "plan",
+            ] {
+                assert!(text.contains(word), "{word} (short={short})");
+            }
+            assert!(
+                text.contains("A question"),
+                "questions stay chat answers (short={short})"
+            );
+            assert!(text.contains("can you make images?"), "short={short}");
+        }
+    }
+
+    /// The checklist template starts from the items the brief asks for when nothing is saved, so
+    /// the page holds the list and not only the reply; a saved list (even an empty one) wins.
+    #[test]
+    fn the_checklist_template_seeds_the_requested_items_only_when_nothing_is_saved() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for short in [false, true] {
+            let text = lib.guide("artifact-checklist", short).unwrap();
+            assert!(text.contains("const SEED: Item[] = ["), "short={short}");
+            assert!(
+                text.contains("if (raw === null) return SEED;"),
+                "short={short}"
+            );
+            assert!(
+                !text.contains("raw ? JSON.parse(raw) : []"),
+                "short={short}"
+            );
+            // The saved empty list stays empty: only `null` seeds.
+            assert!(!text.contains("if (!raw) return SEED"), "short={short}");
+            assert!(text.contains("SEED"), "short={short}");
+        }
+        // The design guide's short form is capped for the preload, so only the full one says it.
+        let design = lib.guide("artifact-design", false).unwrap();
+        assert!(design.contains("in your reply"));
+    }
+
     /// A skill with `allowed-tools: []` leaves the chat with no tools at all, the artifact tools
     /// included. The two guides are chosen in the composer to make artifacts, so they keep them:
     /// with none, a local model writes its `<tool_call>` as plain text and nothing is made.
@@ -928,7 +997,10 @@ mod tests {
         // Another skill, a path and the crate's own guide name are not served from here.
         for name in ["notes", "../notes", "artifact-doc", ""] {
             let e = lib.guide(name, false).unwrap_err();
-            assert!(e.contains("Guides: artifact-doc, artifact-recipe."), "{e}");
+            assert!(
+                e.contains("Guides: artifact-doc, artifact-slides, artifact-recipe."),
+                "{e}"
+            );
         }
         // A person's skill can't take the reserved name.
         assert!(

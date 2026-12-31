@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-build-features"
+description = "Enables the build_features command without any pre-configured scope."
+commands.allow = ["build_features"]
+
+[[permission]]
+identifier = "deny-build-features"
+description = "Denies the build_features command without any pre-configured scope."
+commands.deny = ["build_features"]

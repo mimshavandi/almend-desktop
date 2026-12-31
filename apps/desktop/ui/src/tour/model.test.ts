@@ -12,6 +12,7 @@ const none: Facts = {
   artifactOpened: false,
   approvalSeen: false,
   hasDictation: true,
+  hasNode: true,
 };
 const fresh: TourState = { status: "started", done: [], hidden: false, collapsed: false };
 const kinds = (t: TourState, f: Facts) => Object.fromEntries(checklist(t, f).map((i) => [i.id, i.state.kind]));
@@ -59,6 +60,8 @@ describe("the tour checklist", () => {
     expect(ids(none)).toContain("dictate");
     expect(ids({ ...none, hasDictation: false })).not.toContain("dictate");
     expect(itemsFor({ ...none, hasDictation: false })).toHaveLength(ITEMS.length - 1);
+    expect(ids(none)).toContain("node");
+    expect(ids({ ...none, hasNode: false })).not.toContain("node");
   });
 
   it("an answer is kept: what was done stays done, whatever the facts say now", () => {

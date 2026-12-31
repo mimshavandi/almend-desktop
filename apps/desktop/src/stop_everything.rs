@@ -161,8 +161,8 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
     state.refusing.store(false, Ordering::SeqCst);
     // The Node last: it may take its whole wait, and everything here is already stopped.
     let node = match tokio::time::timeout(NODE_TOTAL, async {
-        let was = crate::addons::commands::node_jobs_paused(state, NODE_LOOK_SECS).await;
-        crate::addons::commands::set_node_paused(state, true, NODE_ANSWER_SECS)
+        let was = crate::node_host::node_jobs_paused(state, NODE_LOOK_SECS).await;
+        crate::node_host::set_node_paused(state, true, NODE_ANSWER_SECS)
             .await
             .map(|paused| (paused, was))
     })

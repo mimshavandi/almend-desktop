@@ -82,15 +82,36 @@ async function sizeWindow() {
  */
 async function settleStart() {
   const { browser } = await import("@wdio/globals");
-  await browser.waitUntil(
-    async () =>
-      browser.execute(
-        () =>
-          document.querySelector('[data-testid="new-chat"]') !== null ||
-          document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
-      ),
-    { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog" },
-  );
+  const shown = () =>
+    browser.execute(
+      () =>
+        document.querySelector('[data-testid="new-chat"]') !== null ||
+        document.querySelector('[data-testid="recovery-key-dialog"]') !== null ||
+        document.querySelector('[data-testid="getting-ready"]') !== null,
+    );
+  await browser.waitUntil(shown, {
+    timeout: 60_000,
+    timeoutMsg: "the app showed neither its sidebar, the recovery key dialog nor Getting ready",
+  });
+  // A new data dir has no search model yet, so the app opens on Getting ready. The specs run
+  // without it (they never download a model), so this presses Skip for now, as a person would.
+  const skipped = await browser.execute(() => {
+    const skip = document.querySelector('[data-testid="getting-ready-skip"]');
+    skip?.click();
+    return skip !== null;
+  });
+  if (skipped) {
+    console.log("getting ready: chose Skip for now");
+    await browser.waitUntil(
+      async () =>
+        browser.execute(
+          () =>
+            document.querySelector('[data-testid="new-chat"]') !== null ||
+            document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
+        ),
+      { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog after Skip for now" },
+    );
+  }
   const dismissed = await browser.execute(() => {
     const dialog = document.querySelector('[data-testid="recovery-key-dialog"]');
     const notNow = dialog && [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not now");

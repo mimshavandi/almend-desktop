@@ -17,6 +17,7 @@ import type {
   ChatFile,
   ProjectFile,
   Settings,
+  StartNotice,
   ThinkingLevel,
   TourState,
   StoredMessage,
@@ -233,7 +234,7 @@ function fakeApi() {
       card_url: "https://huggingface.co/org/tiny",
       notes: "",
       state: { state: "not_downloaded" },
-      fit: { status: "caution", estimated: true, reason: "Fits, with little memory left for other apps.", suggested_quant: null },
+      fit: { status: "caution", estimated: true, reason: "Fits, with little memory left for other apps.", suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false },
       traits: null,
       remove_blocked: null,
     },
@@ -305,9 +306,11 @@ function fakeApi() {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
-    knowledgeStatus: async () => ({ offer: "ask", model: null, embedding: null }),
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
+    knowledgeStatus: async () => ({ setup: false, model: null, embedding: null }),
     titlebarDoubleClick: async () => null,
-    knowledgeOffer: async () => null,
+    knowledgeDownload: async () => null,
+    knowledgeSkipSetup: async () => null,
     blockCheck: async () => ({ component: null, problems: [] }),
     listBlockSends: async () => [],
     sendBlockAction: async () => { throw new Error("not used"); },
@@ -371,10 +374,21 @@ function fakeApi() {
       links.push(url);
       return true;
     },
+    openTrustedLink: async (url) => {
+      links.push(url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       reports.push([kind, messageId ?? null]);
       return null;
     },
+    performanceMachine: async () => ({ chip: "", cores_logical: 8, cores_physical: 8, memory_bytes: 16 * 2 ** 30, unified_memory: false, system: "", disk_free_bytes: null }),
+    performanceSample: async () => ({ cpu_percent: null, memory_bytes: 2 ** 30, total_memory_bytes: 16 * 2 ** 30, battery: null, battery_unreadable: false }),
+    performanceDisk: async () => ({ models_bytes: 0, data_bytes: 0, partial: false }),
+    performanceStop: async () => null,
+    performanceLoadedModels: async () => [],
+    performanceGpus: async () => [],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.length,
       artifacts: artifacts.length,
@@ -499,6 +513,9 @@ function fakeApi() {
       throw { code: "invalid", message: "not in this test" };
     },
     keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemorySource: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
     dismissMemory: async () => {
@@ -681,6 +698,7 @@ function fakeApi() {
     openSkillsFolder: async () => null,
     cancelSkillImport: async () => null,
     pickSkillFolder: async () => null,
+    pickSkillZip: async () => null,
     importPickedSkill: async () => {
       throw new Error("not used");
     },
@@ -703,6 +721,12 @@ function fakeApi() {
       if (c) c.title = text;
       const sk = chatSkills.get(cid);
       return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
+    },
+    sendRepairMessage: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
+    },
+    saveArtifactRepair: async () => {
+      throw { code: "invalid_input", message: "No repair in this test." };
     },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
@@ -732,6 +756,7 @@ function fakeApi() {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tourState,
     setTour: async (t) => {
       tourState = t;
@@ -759,11 +784,11 @@ function fakeApi() {
     planStartTrial: async () => { throw new Error("not in this test"); },
     planBuy: async () => { throw new Error("not in this test"); },
     planCheckPayment: async () => false,
-    planCancelPayment: async () => null,
+    planCancelPayment: async () => false,
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },
-    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planOpenSubscriptionPage: async () => { throw new Error("not in this test"); },
     planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
@@ -774,6 +799,8 @@ function fakeApi() {
     checkRemoteServer: async () => ({ state: "connected", models: 0 }) as const,
     modelContext: async () => ({ tokens: 200000, source: "published" }) as const,
     setNativeWebSearch: async () => null,
+    setModelsOn: async () => null,
+    modelUses: async () => ({}),
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
@@ -806,6 +833,12 @@ function fakeApi() {
     },
     removeLocalModel: async () => null,
     undoRemoveLocalModel: async () => null,
+    localModelUse: async () => ({ loaded: false, tasks: [] }),
+    stopUsingLocalModel: async () => "k",
+    listHiddenLocalModels: async () => [],
+    useLocalModelAgain: async () => null,
+    previewCacheRemoval: async () => ({ token: "t", files: ["m.gguf"], folder: "/cache/models--o--n", freed: 1, shared_kept: 0 }),
+    deleteCacheLocalModel: async () => ({ freed: 1, removed: 1 }),
     cancelDownload: async () => null,
     checkModelTools: async () => ({ kind: "chat", tool_support: "supported", source: "checked", label: "Chat · Tools" }),
     ...noAddons,
@@ -853,6 +886,7 @@ function fakeApi() {
     },
     deleteArtifact: async () => null,
     restoreArtifact: async () => null,
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async () => ({ status: "cancelled", made_safe: false }),
     getArtifact: async (_cid, aid) => {
       const a = artifacts.find((x) => x.id === aid);
@@ -958,7 +992,7 @@ describe("App", () => {
     act(() => {
       emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
       emit({ type: "text_delta", message_id: assistantId, offset: 0, text: "Made it." });
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const card = await screen.findByTestId("artifact-card");
     expect(card.textContent).toContain("Fake artifact");
@@ -980,6 +1014,45 @@ describe("App", () => {
     });
     await waitFor(() => expect(shown.artifacts.at(-1)?.versions.length).toBe(2));
     expect(shown.opts?.allowNetwork?.("art-1")).toBe(false);
+  });
+
+  // An answer whose create call worked, then the artifact as the store reports it.
+  async function madeArtifact(version: Record<string, unknown>, getFails: boolean) {
+    const { api, emit, artifacts } = fakeApi();
+    if (getFails) api.getArtifact = async () => { throw { code: "corrupt", message: "Its stored text can't be read." }; };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const conv = "id-1";
+    const assistantId = "id-3";
+    artifacts.push({
+      id: "art-1",
+      conversation_id: conv,
+      artifact_type: { kind: "html" },
+      title: "Fake artifact",
+      versions: [
+        { n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: assistantId, created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake", ...version },
+      ],
+    } as never);
+    act(() => {
+      emit({ type: "tool_call_started", message_id: assistantId, call_id: "c1", name: "artifact_create", arguments: {} });
+      emit({ type: "tool_call_finished", message_id: assistantId, call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "art-1", title: "Fake artifact", version: 1 }), failure: null });
+      emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
+    });
+  }
+
+  it("shows the card of a created artifact whose version names no message (saved by an older build or after a restart)", async () => {
+    await madeArtifact({ message_id: null }, false);
+    const card = await screen.findByTestId("artifact-card");
+    expect(card.textContent).toContain("Fake artifact");
+  });
+
+  it("says so, next to the call, when the artifact cannot be loaded, instead of showing nothing", async () => {
+    await madeArtifact({}, true);
+    expect(await screen.findByText(/“Fake artifact” couldn't be loaded\. Its stored text can't be read\./)).toBeTruthy();
+    expect(screen.queryByTestId("artifact-card")).toBeNull();
   });
 
   it("adds a tab for each artifact, keeps the others when one is opened again, and closes tabs with their ×", async () => {
@@ -1139,7 +1212,7 @@ describe("App", () => {
     });
     expect((await screen.findByText("there")).tagName).toBe("STRONG");
     act(() => {
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
@@ -1161,7 +1234,7 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
     act(() => {
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
@@ -1173,7 +1246,7 @@ describe("App", () => {
 
   it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
     const { api, emit, msgs } = fakeApi();
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
     render(<App api={api} />);
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
     const box = screen.getByLabelText("Message");
@@ -1376,7 +1449,7 @@ describe("App", () => {
     await screen.findByRole("button", { name: "Stop answer" });
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     const answer = await screen.findByTestId("message-assistant");
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
@@ -1416,7 +1489,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "an answer" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     // Wait until the chat has settled (the list reloads after the answer ends).
     await waitFor(() => expect(screen.getByRole("button", { name: "private question" })).toBeTruthy());
@@ -1445,6 +1518,7 @@ describe("App", () => {
         card_url: "https://huggingface.co/org/Tiny-GGUF",
         selected: "Tiny-Q8_0",
         fit_unknown: false,
+        params_b: null,
         traits: null,
         variants: [
           { name: "Tiny-Q4_K_M", quant: "Q4_K_M", total_size: 1e9, parts: 1, verifiable: true, fit: null, downloaded: null, progress: null },
@@ -1548,7 +1622,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Where?" })).toBeTruthy());
     const before = window.location.href;
@@ -2097,7 +2171,7 @@ describe("App", () => {
     });
   });
 
-  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
   it("shows the turn at once and says Loading <model>, then Thinking; the message box's stop works at each stage", async () => {
     const { api, emit } = fakeApi();
@@ -2359,7 +2433,7 @@ describe("App", () => {
   });
 
   describe("Retry keeps the answer before it, and Retry with another model", () => {
-    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
 
     /** Opens the arrow's menu the way a keyboard does. */
     async function openRetryMenu() {
@@ -2832,34 +2906,6 @@ describe("App", () => {
     expect(deletes).toBe(1);
   });
 
-  it("the Project search slot is a picker like Chat; while empty it says search uses keywords", async () => {
-    const { api } = fakeApi();
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "embed", label: "Project search", description: "Finds passages by meaning.", capability: "embedding" as const };
-      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, slots: [...c.slots, slot], models: [...c.models, v2] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    const picker = await screen.findByRole("combobox", { name: "Project search" });
-    expect(picker.textContent).toContain("Not set");
-    expect(screen.getByText("No model chosen: project files are searched by keywords.")).toBeTruthy();
-    // No separate offer or card: the model is downloaded and chosen like any other.
-    expect(screen.queryByText(/Recommended:/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Project search" })).toBeNull();
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Nomic Embed Text v2 MoE · Q5_K_M" }));
-    await waitFor(() => expect(screen.queryByText("No model chosen: project files are searched by keywords.")).toBeNull());
-    expect((await api.getSettings()).slots["embed"]).toBe("local:nomic-embed-text-v2-moe-q5_k_m");
-    // One line in the select; the full name is its tooltip and stays in the text.
-    const chosen = screen.getByRole("combobox", { name: "Project search" });
-    expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
-    expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
-  });
-
   it("Settings › Models sets the thinking level for new chats from the levels of the New chats model (#1548)", async () => {
     const { api } = fakeApi();
     const list = api.listModels;
@@ -2891,42 +2937,11 @@ describe("App", () => {
     const { api } = fakeApi();
     render(<App api={api} />);
     await openSettings("Models");
-    await screen.findByText("Model for each task");
+    await screen.findByRole("tab", { name: "On this device" });
     expect(screen.queryByRole("combobox", { name: "Thinking level for new chats" })).toBeNull();
-  });
-
-  it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {
-    const { api } = fakeApi();
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, slot] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    const picker = await screen.findByRole("combobox", { name: "Background" });
-    expect(picker.textContent).toContain("Not set");
-    expect(screen.getByText("No model chosen: background jobs that need one wait and say why.")).toBeTruthy();
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /dev-fake|Dev/i }));
-    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBeTruthy());
-    expect(screen.queryByText("No model chosen: background jobs that need one wait and say why.")).toBeNull();
-  });
-
-  it("a Background model that is gone shows a warning in its row", async () => {
-    const { api } = fakeApi();
-    await api.updateSettings({ slots: { chat: "local:dev-fake", fast: "local:deleted-model" }, telemetry_enabled: false, ai_notice_seen: true });
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, slot] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    expect(await screen.findByText(/deleted-model isn.t available any more\. Choose another; background jobs wait until then\./)).toBeTruthy();
+    // The pickers for tasks are gone from Settings: each task's model is chosen in a chat's model menu.
+    expect(screen.queryByText("Model for each task")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
   });
 
   it("recommended catalogue models carry a Recommended chip, from the catalogue's flag", async () => {
@@ -2954,68 +2969,11 @@ describe("App", () => {
     expect(screen.getByLabelText("Message").getAttribute("placeholder")).toBe("Choose a model for Chat to start chatting");
     const buttons = screen.getAllByRole("button", { name: "Choose a model" });
     expect(buttons).toHaveLength(2);
+    // The choice is made in the chat's own model menu, not in Settings.
     fireEvent.click(buttons[0]!);
-    const chat = await screen.findByRole("combobox", { name: "Chat" });
-    expect(chat.textContent).toContain("Not set");
+    expect(await screen.findByRole("menu", { name: "Model for this chat" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
     expect(document.body.textContent).not.toContain("automatically");
-  });
-
-  it("'Set as default' sets the task's model, confirms it, and the row says it's the default", async () => {
-    const f = fakeApi();
-    const { api } = f;
-    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
-    f.localRows[0]!.state = { state: "ready" };
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    // One task suits it here (the fake has one chat slot): a button that names the task.
-    const use = await screen.findByRole("button", { name: "Use for new chats (Tiny Model)" });
-    expect(use.textContent).toBe("Use for new chats");
-    fireEvent.click(use);
-    expect(await screen.findByText("New chats will use Tiny Model")).toBeTruthy();
-    expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
-    expect(await screen.findByText("Default for new chats")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Use for new chats (Tiny Model)" })).toBeNull();
-    // A provider's models, once its key is saved, have it too.
-    fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    // Its models open in a dialog from the row's Models icon.
-    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" }));
-    await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
-  });
-
-  it("a provider's model, with Chat and Background both open, has one Default for… menu", async () => {
-    const f = fakeApi();
-    const { api } = f;
-    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
-    const list = api.listModels;
-    api.listModels = async () => {
-      const c = await list();
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
-    };
-    render(<App api={api} />);
-    await openSettings("Models");
-    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
-    const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
-    expect(trigger.textContent).toBe("Default for…");
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: "Enter" });
-    const items = await screen.findAllByRole("menuitem");
-    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
-    fireEvent.click(items[1]!);
-    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBe("byok:openai:gpt-5"));
-    // Chat is still open: the row now has a button that names it.
-    expect(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" })).toBeTruthy();
-    expect(screen.getByText("Default for Background")).toBeTruthy();
   });
 
   // Provider rows (#1138): one row per model, the warning once per provider, the menu named for what it does.
@@ -3038,8 +2996,6 @@ describe("App", () => {
       const c = await list();
       return {
         ...c,
-        // Chat and Background both open, so each usable model has the menu.
-        slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
         models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
         providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const, models_error: null, models_listing: false }],
       };
@@ -3055,17 +3011,17 @@ describe("App", () => {
     expect(screen.getAllByText(new RegExp(`^${note}`.replace(/\./g, "\\.")))).toHaveLength(1);
     expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
     expect(screen.getByText("Models that search the web.")).toBeTruthy();
-    // Each usable model has its own switch and a Default for… menu, and the label is in its row.
+    // Each usable model has its own switch, and the label is in its row.
     const a = within(rows[0]!);
     const sw = await a.findByRole("switch", { name: "Search the web with Claude A" });
-    expect(a.getByRole("button", { name: "Default for… (Claude A)" })).toBeTruthy();
     expect(await within(rows[1]!).findByRole("switch", { name: "Search the web with Claude B" })).toBeTruthy();
     // The switch is in the model's row, not inside its name column.
     expect(sw.closest(".model-row-name")).toBeNull();
     expect(sw.closest("[data-testid=provider-model]")).toBe(rows[0]);
-    // A model that isn't usable has no switch and no menu.
+    // A model that isn't usable has no switch.
     expect(within(rows[2]!).queryByRole("switch")).toBeNull();
-    expect(within(rows[2]!).queryByRole("button", { name: /^Default for/ })).toBeNull();
+    // The rows have no "default" control: the task of a model is chosen in a chat's model menu.
+    expect(within(rows[0]!).queryByRole("button", { name: /default|Use for/i })).toBeNull();
     // No reminder while off; one line once on, tied to the switch.
     expect(screen.queryByText(/unchecked/)).toBeNull();
     fireEvent.click(sw);
@@ -3079,8 +3035,7 @@ describe("App", () => {
     const { api } = fakeApi();
     render(<App api={api} />);
     await openSettings("Models");
-    expect(await screen.findByText("Model for each task")).toBeTruthy();
-    expect(screen.getByLabelText("Chat")).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "On this device" })).toBeTruthy();
     // On this device is the first tab; the models folder is shown there.
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("Downloaded models are stored in /tmp/models")).toBeTruthy();
@@ -3302,6 +3257,81 @@ describe("App", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Connect a model" })[0]!);
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  describe("the no-model notice follows what can answer, not only the Chat slot (#1664)", () => {
+    const row = (ref: string, label: string, available: boolean) => ({
+      model_ref: ref,
+      label,
+      source: ref.startsWith("local:") ? ("local" as const) : ("byok" as const),
+      capabilities: ["chat" as const],
+      available,
+      note: null,
+      thinking_levels: [],
+      thinking_always_on: false,
+    });
+    const LOCAL = "local:qwen3-8b";
+    const CLOUD = "byok:anthropic:claude-haiku-5-5";
+
+    /** An app where `models` are listed, the Chat slot holds `slot`, and one chat has `own` as its model. */
+    async function open(models: ReturnType<typeof row>[], slot: string, own: string | null) {
+      const { api } = fakeApi();
+      api.appInfo = async () => ({ version: "0.1.0", dev_fake_model: false, data_dir: null, models_dir: null, updates: "off" });
+      await api.updateSettings({ slots: slot === "" ? {} : { chat: slot }, telemetry_enabled: false, ai_notice_seen: true });
+      const list = api.listModels;
+      api.listModels = async () => ({ ...(await list()), models, chat_model: null });
+      const conv = await api.createConversation(null);
+      if (own !== null) await api.setChatModel(conv.id, own);
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByLabelText("Message");
+    }
+    const composer = () => screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    it("provider key only: a chat on that provider's model has no notice, the Chat slot's local model being missing", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], LOCAL, CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("an id the earlier version saved for the Chat slot and this one doesn't list blocks nothing, and Settings has no picker to show it in", async () => {
+      const OLD = "local:hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M";
+      await open([row("local:qwen3-30b-a3b-q4_k_m", "Qwen3 30B A3B", true), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], OLD, CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      await openSettings("Models");
+      // "Model not found" is said in a chat's own model menu, for that chat's model (ModelTasks, #1667).
+      await screen.findByRole("tab", { name: "On this device" });
+      expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
+    });
+
+    it("local model only: no notice, and the composer is on", async () => {
+      await open([row(LOCAL, "Qwen3 8B", true)], LOCAL, LOCAL);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("both: a chat on the cloud model has no notice though the Chat slot is empty", async () => {
+      await open([row(LOCAL, "Qwen3 8B", true), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], "", CLOUD);
+      await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(screen.queryByText("Choose a model for Chat.")).toBeNull();
+    });
+
+    it("neither: nothing can answer, so it says no model is connected", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", false)], LOCAL, null);
+      expect(await screen.findByText(/No model connected/)).toBeTruthy();
+      expect(composer().disabled).toBe(true);
+    });
+
+    it("a model can answer but the Chat slot's is gone and the chat has none of its own: it asks for a choice, not a download", async () => {
+      await open([row(LOCAL, "Qwen3 8B", false), row(CLOUD, "Anthropic · claude-haiku-5-5", true)], LOCAL, null);
+      expect(await screen.findByText("Choose a model for Chat.")).toBeTruthy();
+      expect(screen.queryByText(/No model connected/)).toBeNull();
+      expect(composer().disabled).toBe(true);
+    });
   });
 
   it("shows an approval card with the exact arguments and never auto-allows", async () => {
@@ -3548,6 +3578,40 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /write_file/ }));
     expect(await screen.findByText("Wrote 1 file.")).toBeTruthy();
     expect(screen.getByText("Saved.")).toBeTruthy();
+  });
+
+  it("shows the card of a stored answer's artifact while no model is connected, and the card opens it", async () => {
+    const f = fakeApi();
+    f.api.appInfo = async () => ({ version: "0.1.0", dev_fake_model: false, data_dir: null, models_dir: null, updates: "off" });
+    const c = await f.api.createConversation();
+    const base = {
+      conversation_id: c.id,
+      tool_call_id: null,
+      // A model id this build does not know.
+      model: "byok:anthropic:claude-haiku-5-5",
+      status: "complete" as const,
+      error: null,
+      created_at: 1,
+      updated_at: 1,
+    };
+    f.msgs.set(c.id, [
+      { ...base, id: "u", role: "user", content: [{ type: "text", text: "make a game" }], tool_calls: [], finish_reason: null },
+      { ...base, id: "a1", role: "assistant", content: [{ type: "text", text: "Made it." }], tool_calls: [{ id: "call_1", name: "artifact_create", arguments: {} }], finish_reason: "stop" },
+      { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: JSON.stringify({ ok: true, id: "art-1", title: "Gravity Flip", version: 1 }) }], tool_calls: [], finish_reason: null },
+    ]);
+    f.artifacts.push({
+      id: "art-1",
+      conversation_id: c.id,
+      artifact_type: { kind: "html" },
+      title: "Gravity Flip",
+      versions: [{ n: 1, content: "<h1>x</h1>", author: "model", parent_n: null, message_id: "a1", created_at: "2026-11-24T10:00:00Z", model: null }],
+    } as never);
+    render(<App api={f.api} />);
+    // The app believes no model is available, and the card is there all the same.
+    expect(await screen.findByText(/No model connected/)).toBeTruthy();
+    const card = await screen.findByTestId("artifact-card");
+    expect(card.textContent).toContain("Gravity Flip");
+    expect(screen.getByRole("button", { name: "Open Gravity Flip" })).toBeTruthy();
   });
 
   it("shows the token-limit note of a run that ended on tool results, with Change limit (#1252)", async () => {
@@ -4301,7 +4365,7 @@ describe("Projects", () => {
     projects.push(proj("p1", "Thesis"));
     convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    const inProject = await within(screen.getByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ });
+    const inProject = await within(await screen.findByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ });
     expect(inProject.textContent).toBe("In project· Thesis");
     expect(screen.getByRole("button", { name: "Loose" }).textContent).toBe("Loose");
   });
@@ -4333,7 +4397,7 @@ describe("Projects", () => {
     projects.push(proj("p1", "Thesis"));
     convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    expect(await within(screen.getByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ })).toBeTruthy();
+    expect(await within(await screen.findByRole("navigation", { name: "Chats" })).findByRole("button", { name: /^In project/ })).toBeTruthy();
     await openProject("Thesis");
     await openProjectSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
@@ -5309,7 +5373,7 @@ describe("No silent fallbacks (#141)", () => {
     api.listMessages = async () => fail();
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     });
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
@@ -5343,10 +5407,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "Plan", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Activity", "Performance", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -5355,6 +5419,27 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+  });
+
+  it("leaves out Devices and Plan in a build without the paid features", async () => {
+    const { api } = fakeApi();
+    api.buildFeatures = async () => ({ paid: false });
+    render(<App api={api} />);
+    await openSettings("General");
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await waitFor(() =>
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "General",
+        "Models",
+        "Voice",
+        "Tools",
+        "Activity",
+        "Performance",
+        "Skills",
+        "Memory",
+        "About",
+      ]),
+    );
   });
 
   it("shows Add-ons only in a build with add-ons", async () => {
@@ -5383,6 +5468,8 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Voice",
         "Tools",
+        "Activity",
+        "Performance",
         "Skills",
         "Memory",
         "Devices",
@@ -5609,5 +5696,922 @@ describe("KeychainNotice (#200)", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
     expect(checkKeys).toHaveBeenCalledTimes(1);
     expect(onCatalog).toHaveBeenCalledWith(answered);
+  });
+});
+
+describe("Search opens a message (#1718)", () => {
+  const chord = (key: string) => fireEvent.keyDown(window, { key, metaKey: true, ctrlKey: true });
+  const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+    id,
+    conversation_id: "c1",
+    role,
+    content: [{ type: "text", text }],
+    tool_calls: [],
+    tool_call_id: null,
+    model: null,
+    status: "complete",
+    finish_reason: null,
+    error: null,
+    created_at: 0,
+    updated_at: 0,
+  });
+  const hit = (message_id: string) => ({
+    conversation_id: "c1",
+    message_id,
+    chat_title: "Garden plan",
+    project: null,
+    from_person: true,
+    snippet: "Which tomato varieties?",
+    at: 0,
+  });
+
+  async function openFromSearch(messageId: string) {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "Cherry tomato.")]);
+    api.searchMessages = async () => ({ messages: [hit(messageId)], files: [], meanings: false });
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    chord("k");
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+  }
+  const marked = () => [...document.querySelectorAll('[data-found="true"]')].map((e) => e.getAttribute("data-message-id"));
+
+  it("opens the chat with that message highlighted and a pill; Esc clears both", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("Found by search: tomato");
+    expect(screen.getByText("Showing the message found by search")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("opens from a memory's Why at its message, marked more quietly, with its own pill (ADR-0046)", async () => {
+    const { api, convs, msgs } = fakeApi();
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
+    const memory = {
+      id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, source_check: "found" as const, created_by: "model:m@memory-extract-v3",
+      valid_from: 0, updated_at: 0,
+      source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
+    };
+    api.getMemory = async () => ({ enabled: true, remember_automatically: false, from_paid_models: false, scopes: [{ scope: "account", label: "Everywhere" }] });
+    api.listMemories = async () => ({ items: [memory], total: 1 });
+    api.listPendingMemories = async () => [];
+    api.listWaitingMap = async () => ({ links: [], merges: [] });
+    api.listMemoryEntities = async () => [];
+    api.memoryWhy = async () => ({ memory, sources: [memory.source], versions: [] });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Why Almend remembers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open in chat/ }));
+    await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
+    expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
+    expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+    // Settings has gone, so focus is on the message (#1789).
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[data-found="memory"]')).toBeNull());
+    // Clearing the highlight leaves focus where it was, not on the page.
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("keys that belong to an open menu or dialog don't clear it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(marked()).toEqual(["m2"]);
+    } finally {
+      menu.remove();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("the pill's × clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    await waitFor(() => expect(marked()).toEqual([]));
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+  });
+
+  it("scrolling in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.wheel(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("a click in the messages clears it", async () => {
+    await openFromSearch("m2");
+    await waitFor(() => expect(marked()).toEqual(["m2"]));
+    fireEvent.pointerDown(screen.getByTestId("messages"));
+    await waitFor(() => expect(marked()).toEqual([]));
+  });
+
+  it("says so, and opens the chat as usual, when the message is no longer in it", async () => {
+    await openFromSearch("gone");
+    expect(await screen.findByText("That message is no longer in the chat")).toBeTruthy();
+    expect(marked()).toEqual([]);
+    expect(screen.queryByTestId("found-pill")).toBeNull();
+    expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Garden plan");
+  });
+});
+
+// Every word the app's frame says by itself (the start notices, the banners above the chat, the
+// toasts, the live announcements and the incognito note), pinned on the code before the words moved
+// into a catalogue. A reason the backend gives is "It broke." here.
+describe("the words of the app's frame", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+  const startedWith = (api: Api, notice: StartNotice) => render(<App api={api} startNotice={notice} />);
+  /** The confirm button of a note is held for a moment against a double click. */
+  const confirm = async (dialog: HTMLElement, name: string) => {
+    const button = within(dialog).getByRole("button", { name }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+  };
+  const typeAndSend = async (text: string) => {
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+
+  describe("what the start says about the data", () => {
+    it("says the data is encrypted", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "encrypted" });
+      expect(await screen.findByText("Your data is encrypted.")).toBeTruthy();
+    });
+
+    it("says what was brought over, in the order chats, models, keys, and that the old copies are untouched", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "brought_over", data_files: 2, model_files: 1, keys: 3, skipped: [] });
+      expect(
+        await screen.findByText(
+          "Brought over your chats and settings, your downloaded models, 3 saved keys from the earlier version. The earlier copies are untouched; remove them when you no longer need them.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/weren't brought over/)).toBeNull();
+    });
+
+    it("one key is '1 saved key', and the keys that could not come over are named", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "brought_over", data_files: 0, model_files: 0, keys: 1, skipped: ["OpenAI", "Groq"] });
+      expect(
+        await screen.findByText(
+          "Brought over 1 saved key from the earlier version. The earlier copies are untouched; remove them when you no longer need them.",
+        ),
+      ).toBeTruthy();
+      expect(await screen.findByText("These keys weren't brought over: OpenAI, Groq. Add them again in Settings.")).toBeTruthy();
+    });
+
+    it("says encryption failed and that nothing was lost", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "not_encrypted", reason: "encryption_failed", details: "x" });
+      const banner = await screen.findByTestId("start-notice");
+      expect(within(banner).getByText("Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost.")).toBeTruthy();
+      fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("start-notice")).toBeNull();
+    });
+
+    it("says the system's password store could not keep a key", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "not_encrypted", reason: "no_password_store", details: "x" });
+      const banner = await screen.findByTestId("start-notice");
+      expect(within(banner).getByText("Almend couldn't use your system's password store to keep a key, so your data is still stored as before.")).toBeTruthy();
+    });
+  });
+
+  describe("the banners above the chat", () => {
+    it("says chats can't start when the assistant's instructions didn't load, and offers the report", async () => {
+      const { api } = fakeApi();
+      const info = api.appInfo;
+      api.appInfo = async () => ({ ...(await info()), agent_error: "It broke." });
+      render(<App api={api} />);
+      const banner = await screen.findByTestId("agent-error");
+      expect(banner.textContent).toContain(
+        "Almend couldn't load its assistant instructions, so chats can't start. Reinstall Almend, or report a problem. (It broke.)",
+      );
+      expect(within(banner).getByRole("button", { name: "Report a problem" })).toBeTruthy();
+    });
+
+    it("says the models couldn't be loaded, with the reason and Retry", async () => {
+      const { api } = fakeApi();
+      api.listModels = bad();
+      render(<App api={api} />);
+      const banner = await screen.findByTestId("catalog-error");
+      expect(banner.textContent).toContain("Couldn't load your models. It broke.");
+      expect(within(banner).getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+
+    it("says another chat is waiting for an approval, and offers to open it", async () => {
+      const f = fakeApi();
+      render(<App api={f.api} />);
+      await screen.findByLabelText("Message");
+      act(() =>
+        f.approve({
+          type: "requested",
+          prompt: {
+            request_id: "r9",
+            scope: "conv:elsewhere",
+            capability_id: "mcp.files.write_file",
+            title: "Write",
+            description: "",
+            risk: "low_write",
+            policy: "always_ask",
+            arguments: {},
+            requester: { kind: "model" },
+          },
+        }),
+      );
+      const note = await screen.findByText("Another chat is waiting for your approval.");
+      expect(within(note.closest("[role='status']") as HTMLElement).getByRole("button", { name: "Open chat" })).toBeTruthy();
+    });
+
+    it("says a new version is available, and offers View update and Dismiss", async () => {
+      const { api, launch } = fakeApi();
+      launch.mode = "self_update";
+      launch.result = { status: "available", version: "0.2.0", current: "0.1.0", notes: "", date: null };
+      render(<App api={api} />);
+      const notice = await screen.findByTestId("update-notice");
+      expect(notice.textContent).toContain("Almend 0.2.0 is available.");
+      expect(within(notice).getByRole("button", { name: "View update" })).toBeTruthy();
+      fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("update-notice")).toBeNull();
+    });
+
+    it("says what an incognito chat is, in a banner and in the note before the first one", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      expect(within(note).getByText("An incognito chat is deleted for good when you open another chat or close Almend: its messages, artifacts, attached files and tool history. There is no Undo.")).toBeTruthy();
+      expect(within(note).getByText("While it lasts it doesn't read or add memories, and it isn't searched or synced to your other devices.")).toBeTruthy();
+      expect(within(note).getByText("The model and any tool you use still receive what you send, as in any chat.")).toBeTruthy();
+      await confirm(note, "Start incognito chat");
+      const banner = await screen.findByTestId("incognito-banner");
+      expect(banner.getAttribute("aria-label")).toBe("Incognito chat");
+      expect(banner.textContent).toBe(
+        "Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open another chat or close Almend.",
+      );
+    });
+
+    it("the title bar's buttons name what they do", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Hide sidebar" }));
+      expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+      expect(await screen.findByText("Dev build")).toBeTruthy();
+    });
+  });
+
+  describe("what the start of the app says when it fails", () => {
+    it("says background jobs could not start", async () => {
+      const { api } = fakeApi();
+      api.addonsStartJobs = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("Background jobs couldn't start. It broke.")).toBeTruthy();
+    });
+
+    it("says the add-ons could not be checked", async () => {
+      const { api } = fakeApi();
+      api.addonsPendingConsent = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("Couldn't check your add-ons. It broke.")).toBeTruthy();
+    });
+
+    it("says almend:// links can't open in this window", async () => {
+      const { api } = fakeApi();
+      api.watchAddLinks = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("almend:// links can't open in this window. It broke.")).toBeTruthy();
+    });
+
+    it("says the link could not be closed, and to restart before opening another", async () => {
+      const { api } = fakeApi();
+      api.watchAddLinks = async () => ({ repo: "org/Tiny-GGUF", file: null, quant: null, revision: null });
+      api.hubResolveLink = async () => {
+        throw { code: "model_unavailable", message: "offline in this test" };
+      };
+      api.addLinkDone = bad();
+      render(<App api={api} />);
+      await screen.findByText(/A link asked to add this model/);
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      expect(await screen.findByText("Couldn't close the link. Restart Almend before opening another one. It broke.")).toBeTruthy();
+    });
+
+    it("says the first-run notice could not be saved as read", async () => {
+      const { api } = fakeApi();
+      api.getTour = bad();
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+      expect(await screen.findByText("Couldn't save that you've read the notice. It broke.")).toBeTruthy();
+    });
+
+    it("says an incognito chat could not be started", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      api.createConversation = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      expect(await screen.findByText("Couldn't start an incognito chat. It broke.")).toBeTruthy();
+    });
+
+    it("says the note before the first incognito chat could not be saved as read, and that it will show again", async () => {
+      const { api } = fakeApi();
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      await confirm(note, "Start incognito chat");
+      expect(await screen.findByText("Couldn't save that you've read the note, so it will show again. It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("what a chat says when what it needs can't be read", () => {
+    it("says the thinking level could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.getChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read this chat's thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says the skill could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.getChatSkill = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read this chat's skill. It broke.")).toBeTruthy();
+    });
+
+    it("says which skills wrote the answers could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.listAnswerSkills = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read which skills wrote these answers. It broke.")).toBeTruthy();
+    });
+
+    it("says the skills could not be loaded", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: c.title });
+      await openSettings("General");
+      api.listSkills = bad();
+      fireEvent.click(screen.getByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't load the skills. It broke.")).toBeTruthy();
+    });
+
+    it("says a chat's saved answer could not be loaded once it finishes", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      api.listMessages = bad();
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
+      });
+      expect(
+        await screen.findByText("Couldn't load the saved answer, so what you see may be incomplete. Open the chat again. It broke."),
+      ).toBeTruthy();
+    });
+
+    it("says an artifact that can't be read is not loaded, by its name", async () => {
+      const { api, emit, artifacts } = fakeApi();
+      api.getArtifact = bad("It can't be read.");
+      render(<App api={api} />);
+      await typeAndSend("Make an HTML artifact");
+      await screen.findByRole("button", { name: "Stop answer" });
+      artifacts.push({
+        id: "art-1",
+        conversation_id: "id-1",
+        artifact_type: { kind: "html" },
+        title: "Garden plan",
+        versions: [{ n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+      act(() => {
+        emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: {} });
+        emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "art-1", title: "Garden plan", version: 1 }), failure: null });
+        emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "art-1", title: "Garden plan", version: 1 });
+      });
+      expect(await screen.findByText("“Garden plan” couldn't be loaded. It can't be read.")).toBeTruthy();
+    });
+  });
+});
+
+// The announcements and toasts of the chat and project actions, pinned on the code before the
+// words moved into a catalogue.
+describe("the words of the app's announcements and toasts", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+  const typeAndSend = async (text: string) => {
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+  const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
+  const withLevels = (api: Api) => {
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        models: [
+          ...c.models.map((m) => (m.model_ref === "local:dev-fake" ? { ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] } : m)),
+          { model_ref: "local:other", label: "Other", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+          { model_ref: "local:deep", label: "Deep", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: ["medium", "high"] as ThinkingLevel[], thinking_always_on: false },
+        ],
+      };
+    };
+  };
+  const openMenuOf = async (name: RegExp | string) => {
+    const trigger = await screen.findByRole("button", { name });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    return screen.findByRole("menu");
+  };
+
+  describe("what the answer's end announces", () => {
+    it("says the answer is complete", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+      });
+      expect(await screen.findByText("Answer complete")).toBeTruthy();
+    });
+
+    it("says the answer was stopped", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "done", message_id: "id-3", finish_reason: "cancelled", usage });
+      });
+      expect(await screen.findByText("Answer stopped")).toBeTruthy();
+    });
+
+    it("says the answer failed", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "error", message_id: "id-3", message: "The model failed.", recovery: [] });
+      });
+      expect(await screen.findByText("Answer failed")).toBeTruthy();
+    });
+
+    it("says a tool call needs checking, and what was marked when it is", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: { to: "pat@example.com" }, error: "interrupted", updated_at_ms: 1 });
+      render(<App api={f.api} />);
+      expect(await screen.findByText("A tool call needs checking: did it go through?")).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "It didn't happen" }));
+      expect(await screen.findByText("Marked as not done; it can run again")).toBeTruthy();
+    });
+
+    it("says what was marked when a tool call did go through", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: { to: "pat@example.com" }, error: "interrupted", updated_at_ms: 1 });
+      render(<App api={f.api} />);
+      await screen.findByText("Did this go through?");
+      fireEvent.click(screen.getByRole("button", { name: /^It (went through|happened)/ }));
+      expect(await screen.findByText("Marked as done")).toBeTruthy();
+    });
+
+    it("says a tool server could not be resolved, with the reason", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: {}, error: "interrupted", updated_at_ms: 1 });
+      f.api.resolveUnknownOutcome = bad();
+      render(<App api={f.api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "It didn't happen" }));
+      expect(await screen.findByText("It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("the model and the thinking level", () => {
+    it("announces the model a chat was switched to", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      expect(await screen.findByText("Switched this chat to On this device · Other.")).toBeTruthy();
+    });
+
+    it("announces the thinking level a person picked, and when it applies", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      expect(await screen.findByText("Thinking level: Low. It applies from the next answer.")).toBeTruthy();
+      const again = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(again).getByRole("menuitemradio", { name: /^Auto/ }));
+      expect(await screen.findByText("Thinking level: Auto. It applies from the next answer.")).toBeTruthy();
+    });
+
+    it("says the thinking level could not be saved", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      api.setChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      expect(await screen.findByText("Couldn't save the thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says the thinking level could not be reset", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      api.getChatThinking = async () => {
+        throw { code: "thinking_unreadable", message: "It isn't known.", recovery: [] };
+      };
+      api.setChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      fireEvent.click(await screen.findByRole("button", { name: "Reset to Auto" }));
+      expect(await screen.findByText("Couldn't reset the thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says a level the new model doesn't have was dropped, with the model's name", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      api.setChatModel = async (cid) => {
+        chatThinking.set(cid, null);
+        return { grants_reset: true, thinking_dropped: "low" };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const menu = await openMenuOf(/^Model for this chat:/);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByText("Low thinking isn't available for On this device · Deep. Using Auto.")).toBeTruthy();
+      expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+    });
+
+    it("says which model now answers new chats, and which one runs background jobs", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:other");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      const forNew = within(menu).getByRole("menuitem", { name: /^Use .* for new chats$/ });
+      forNew.focus();
+      fireEvent.keyDown(forNew, { key: "Enter" });
+      expect(await screen.findByText("Now used for new chats")).toBeTruthy();
+      const again = await openMenuOf(/^Model for this chat:/);
+      const forJobs = within(again).getByRole("menuitem", { name: /^Use .* for background jobs$/ });
+      forJobs.focus();
+      fireEvent.keyDown(forJobs, { key: "Enter" });
+      expect(await screen.findByText("Now used for background jobs")).toBeTruthy();
+    });
+
+    it("says the model for new chats and for background jobs could not be changed", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:other");
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      const forNew = within(menu).getByRole("menuitem", { name: /^Use .* for new chats$/ });
+      forNew.focus();
+      fireEvent.keyDown(forNew, { key: "Enter" });
+      expect(await screen.findByText("Couldn't change the model for new chats. It broke.")).toBeTruthy();
+      const again = await openMenuOf(/^Model for this chat:/);
+      const forJobs = within(again).getByRole("menuitem", { name: /^Use .* for background jobs$/ });
+      forJobs.focus();
+      fireEvent.keyDown(forJobs, { key: "Enter" });
+      expect(await screen.findByText("Couldn't change the model for background jobs. It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("chats", () => {
+    it("says a chat could not be deleted, and that an incognito chat was deleted for good", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      api.deleteConversation = bad();
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Delete");
+      expect(await screen.findByText("Couldn't delete the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says an incognito chat is deleted for good", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Secret", model: null, project_id: null, incognito: true, created_at: 0, updated_at: 0 });
+      render(<App api={api} />);
+      await chatMenuItem("Secret", "Delete");
+      expect(await screen.findByText("Deleted the incognito chat for good")).toBeTruthy();
+    });
+
+    it("says a deleted chat could not be restored", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      api.restoreConversation = bad();
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Delete");
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+      expect(await screen.findByText("Couldn't restore the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says a pin or an unpin could not be done, by the chat's name", async () => {
+      const { api, convs, project } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 30, updated_at: 30 });
+      project.failPin = true;
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Pin");
+      expect(await screen.findByText("Couldn't pin “Draft”. Could not read or write local data.")).toBeTruthy();
+    });
+
+    it("says a chat could not be started in a project", async () => {
+      const { api, projects } = fakeApi();
+      projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      api.createConversation = bad();
+      render(<App api={api} />);
+      await openProject("Thesis");
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "Start" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText("Couldn't start the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says a chat could not be moved, and could not be moved back", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Loose chat", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      render(<App api={f.api} />);
+      await screen.findByText("Loose chat", { selector: ".titlebar-title .chat-path-text" });
+      const move = async (name: string) => {
+        const trigger = await screen.findByTestId("titlebar-chat-menu");
+        trigger.focus();
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        await screen.findByRole("menu");
+        const sub = await screen.findByRole("menuitem", { name: /^Move to project/ }, { timeout: 4_000 });
+        sub.focus();
+        await waitFor(
+          () => {
+            if (sub.getAttribute("aria-expanded") !== "true") fireEvent.keyDown(sub, { key: "ArrowRight" });
+            expect(sub.getAttribute("aria-expanded")).toBe("true");
+          },
+          { timeout: 4_000 },
+        );
+        fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+      };
+      const real = f.api.moveConversation;
+      f.api.moveConversation = bad();
+      await move("Thesis");
+      expect(await screen.findByText("Couldn't move the chat. It broke.")).toBeTruthy();
+      f.api.moveConversation = real;
+      await move("Thesis");
+      await screen.findByText("Moved to “Thesis”");
+      f.api.moveConversation = bad();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(await screen.findByText("Couldn't move the chat back. It broke.")).toBeTruthy();
+    });
+
+    it("says where a chat was saved, with the file name and artifact notes", async () => {
+      const { api } = fakeApi();
+      await api.createConversation();
+      let answer: ChatExportResult = { status: "saved", place: null, made_safe: false, skipped: 0 };
+      api.exportChat = async () => answer;
+      render(<App api={api} />);
+      await chatMenuItem("New chat", "Export chat…");
+      expect(await screen.findByText("Saved “New chat” in the folder you chose")).toBeTruthy();
+      answer = { status: "saved", place: "Desktop", made_safe: true, skipped: 1 };
+      await chatMenuItem("New chat", "Export chat…");
+      expect(
+        await screen.findByText(
+          "Saved “New chat” in Desktop. A file name was changed to be safe. 1 artifact wasn't exported: a file in them can't be saved or read. chat.md lists it.",
+        ),
+      ).toBeTruthy();
+      answer = { status: "saved", place: "Desktop", made_safe: false, skipped: 3 };
+      await chatMenuItem("New chat", "Export chat…");
+      expect(
+        await screen.findByText(
+          "Saved “New chat” in Desktop. 3 artifacts weren't exported: a file in them can't be saved or read. chat.md lists them.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("says the last answer was copied", async () => {
+      const { api, emit } = fakeApi();
+      const written: string[] = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void written.push(t) } });
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi there" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+      });
+      await screen.findByText("Answer complete");
+      fireEvent.keyDown(window, { key: "C", ctrlKey: true, metaKey: true, shiftKey: true });
+      expect(await screen.findByText("Answer copied")).toBeTruthy();
+      expect(written.length).toBe(1);
+    });
+  });
+
+  describe("projects", () => {
+    it("says a project could not be deleted, and how many chats went with it", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Notes", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c2", title: "Ideas", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      const real = f.api.deleteProject;
+      f.api.deleteProject = bad();
+      render(<App api={f.api} />);
+      await openProject("Thesis");
+      await openProjectSettings();
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Couldn't delete the project. It broke.")).toBeTruthy();
+      f.api.deleteProject = real;
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Deleted “Thesis” and its 2 chats")).toBeTruthy();
+    });
+
+    it("says a project with one chat, and a project with none, was deleted", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Notes", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      render(<App api={f.api} />);
+      await openProject("Thesis");
+      await openProjectSettings();
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Deleted “Thesis” and its chat")).toBeTruthy();
+    });
+
+    it("says a project page can't load, or that the project was deleted", async () => {
+      const f = fakeApi();
+      render(<App api={f.api} />);
+      const create = async (name: string) => {
+        fireEvent.click(await screen.findByTestId("open-projects"));
+        fireEvent.click((await screen.findAllByRole("button", { name: "New project" }))[0]!);
+        fireEvent.change(await screen.findByLabelText("Name"), { target: { value: name } });
+        fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+      };
+      f.api.listProjects = async () => [];
+      await create("Atlas");
+      expect(await screen.findByText("This project was deleted.")).toBeTruthy();
+      f.api.listProjects = bad();
+      fireEvent.click(await screen.findByTestId("open-projects"));
+      await create("Borealis");
+      expect(await screen.findByText("Couldn't load the project. It broke.")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Project" })).toBeTruthy();
+      expect(within(screen.getByRole("region", { name: "Project" })).getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+  });
+});
+
+describe("the words of the app's title bar and artifact restore", () => {
+  it("names the page in the title bar", async () => {
+    const f = fakeApi();
+    f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    render(<App api={f.api} />);
+    const title = () => document.querySelector(".titlebar-title")?.textContent;
+    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+    await waitFor(() => expect(title()).toBe("Settings"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    await waitFor(() => expect(title()).toBe("Projects"));
+    fireEvent.click(await screen.findByTestId("open-artifacts"));
+    await waitFor(() => expect(title()).toBe("Artifacts"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New project" }))[0]!);
+    await waitFor(() => expect(title()).toBe("New project"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    await openProject("Thesis");
+    await openProjectSettings();
+    await waitFor(() => expect(title()).toBe("Thesis / Project settings"));
+  });
+
+  it("says which version a restore made", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    shown.opts = null;
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    artifacts.push({
+      id: "art-1",
+      conversation_id: "id-1",
+      artifact_type: { kind: "html" },
+      title: "Fake artifact",
+      versions: [{ n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+    });
+    act(() => {
+      emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "art-1", title: "Fake artifact", version: 1 });
+    });
+    await waitFor(() => expect(shown.opts).not.toBeNull());
+    act(() => (shown.opts as unknown as { onRestore: (id: string, n: number) => void }).onRestore("art-1", 1));
+    expect(await screen.findByText("Restored v1 as v2")).toBeTruthy();
+  });
+});
+
+describe("the rest of the app's toasts", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+
+  it("says an approval expired, so the tool didn't run", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: { request_id: "r2", scope: `conv:${c.id}`, capability_id: "mcp.files.write_file", title: "Write", description: "", risk: "low_write", policy: "always_ask", arguments: {}, requester: { kind: "model" } },
+      }),
+    );
+    await screen.findByTestId("approval-card");
+    act(() => f.approve({ type: "resolved", request_id: "r2", expired: true }));
+    expect(await screen.findByText("An approval request expired, so the tool didn't run")).toBeTruthy();
+  });
+
+  it("says an incognito chat could not be deleted, with the reason", async () => {
+    const { api } = fakeApi();
+    await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+    await screen.findByTestId("incognito-banner");
+    api.discardIncognitoChat = bad();
+    fireEvent.click(screen.getByTestId("new-chat"));
+    expect(await screen.findByText("Couldn't delete the incognito chat. It broke.")).toBeTruthy();
+  });
+
+  it("says a deleted project could not be restored, with the reason", async () => {
+    const { api, projects } = fakeApi();
+    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    api.restoreProject = bad();
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Couldn't restore the project. It broke.")).toBeTruthy();
+  });
+
+  it("names an artifact that can't be loaded 'An artifact' when the list doesn't have it", async () => {
+    const { api, emit } = fakeApi();
+    api.getArtifact = bad("It can't be read.");
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    act(() => {
+      emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: {} });
+      emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "gone", title: "Gone", version: 1 }), failure: null });
+      emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "gone", title: "Gone", version: 1 });
+    });
+    expect(await screen.findByText("“An artifact” couldn't be loaded. It can't be read.")).toBeTruthy();
   });
 });

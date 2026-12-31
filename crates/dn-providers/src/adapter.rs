@@ -83,6 +83,9 @@ pub enum ServerFamily {
     Ollama,
     /// LM Studio: no request-level switch; nothing extra is sent.
     LmStudio,
+    /// Strata (a local inference server): reads `chat_template_kwargs.enable_thinking` and
+    /// answers `GET /props` like `llama-server`.
+    Strata,
     #[default]
     Unknown,
 }
@@ -94,6 +97,7 @@ impl ServerFamily {
             "llamacpp" | "llama.cpp" | "llama-server" => Self::LlamaCpp,
             "vllm" => Self::Vllm,
             "organization_owner" => Self::LmStudio,
+            "strata" => Self::Strata,
             "library" | "ollama" => Self::Ollama,
             _ => Self::Unknown,
         }
@@ -153,6 +157,16 @@ async fn probe_family(cfg: &ProviderConfig) -> ServerFamily {
         && v["version"].is_string()
     {
         return ServerFamily::Ollama;
+    }
+    // Strata asks for the key on `/v1/models` but not on `/health`, which names the service,
+    // so a Strata server that needs a key is still recognised before one is entered.
+    if let Ok(r) = client.get(format!("{root}/health")).send().await
+        && r.status().is_success()
+        && let Ok(b) = r.bytes().await
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
+        && v["service"].as_str() == Some("strata")
+    {
+        return ServerFamily::Strata;
     }
     ServerFamily::Unknown
 }

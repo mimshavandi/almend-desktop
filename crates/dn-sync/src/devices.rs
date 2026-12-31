@@ -128,7 +128,7 @@ fn is_hidden(c: char) -> bool {
     )
 }
 
-pub(crate) fn clean_name(name: &str) -> Result<String> {
+pub fn clean_name(name: &str) -> Result<String> {
     let shown: String = name.chars().filter(|c| !is_hidden(*c)).collect();
     let name = shown.trim();
     let len = name.chars().count();

@@ -21,7 +21,6 @@ import type {
   ConnectEntryView,
   ConnectView,
   DownloadState,
-  KnowledgeStatus,
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
@@ -79,7 +78,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise an Almend Mesh licence.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise an Almend Pro licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -156,6 +155,7 @@ export function createMockApi(): Api {
       third_party: false,
       said_by_you: true,
       kept_by_you: true,
+      source_check: "found",
       created_by: "user",
       valid_from: Date.now() - 20 * 86_400_000,
       updated_at: Date.now() - 20 * 86_400_000,
@@ -171,10 +171,11 @@ export function createMockApi(): Api {
       third_party: false,
       said_by_you: false,
       kept_by_you: true,
+      source_check: "found",
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 5 * 86_400_000,
       updated_at: Date.now() - 5 * 86_400_000,
-      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat", message_id: "mock-message", quote: { text: "I fly to Lisbon on the 12th", start: 0, end: 27 }, gone: false },
     },
   ];
   const memoryPending: MemoryItem[] = [
@@ -189,10 +190,11 @@ export function createMockApi(): Api {
       third_party: true,
       said_by_you: false,
       kept_by_you: false,
+      source_check: "found",
       created_by: "model:qwen3-8b@3",
       valid_from: Date.now() - 2 * 3_600_000,
       updated_at: Date.now() - 2 * 3_600_000,
-      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat" },
+      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat", gone: false },
     },
   ];
   // The people, organisations and projects in memory.
@@ -235,7 +237,7 @@ export function createMockApi(): Api {
       trust: "third_party",
       created_by: "model:qwen3-8b@3",
       updated_at: NOW - 2 * 3_600_000,
-      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000 },
+      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000, gone: false },
     }),
   ];
   let merges: MergeProposalView[] = [
@@ -358,7 +360,7 @@ export function createMockApi(): Api {
     status,
     estimated,
     reason,
-    suggested_quant: null,
+    suggested_quant: null, need_bytes: 0, n_ctx: 0, split: false,
   });
   const localRows: LocalModelRow[] = [
     {
@@ -402,7 +404,7 @@ export function createMockApi(): Api {
       fit: fit("ready", "Fits this computer with room to spare.", true),
       traits: null,
       remove_blocked: null,
-      recommended: true,
+      built_in: true,
     },
     {
       id: "llama-3.2-3b-instruct-q4_k_m",
@@ -601,6 +603,9 @@ export function createMockApi(): Api {
   ];
   const timersDl = new Map<string, number>();
   const emitRow = (r: LocalModelRow) => localSink?.({ type: "changed", row: { ...r } });
+  const emitRemoved = (id: string) => localSink?.({ type: "removed", id });
+  /** Cache models the person stopped using (the mock keeps them in memory). */
+  const hiddenRows: LocalModelRow[] = [];
   const deleted = new Set<string>();
   const removedKeys = new Set<string>();
   // OpenAI-compatible servers: an Ollama-like server on localhost has two models.
@@ -644,7 +649,6 @@ export function createMockApi(): Api {
     slots: [
       { slot_id: "chat", label: "New chats", description: "The model a new chat starts with. You can change it in any chat's model picker.", capability: "chat" },
       { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
-      { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
       { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: ["off", "low", "medium", "high"], thinking_always_on: false },
@@ -737,7 +741,7 @@ export function createMockApi(): Api {
         timers.delete(cid);
         a.content = [{ type: "text", text }];
         a.status = "complete";
-        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
         return;
       }
       const w = words[i++] ?? "";
@@ -762,7 +766,7 @@ export function createMockApi(): Api {
       window.clearTimeout(timers.get(cid));
       timers.delete(cid);
       a.status = "cancelled";
-      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
     };
   };
   const sentBlocks: (SentBlock & { cid: string })[] = [];
@@ -799,7 +803,7 @@ export function createMockApi(): Api {
       a.finish_reason = "tool_calls";
       msgs.get(cid)?.push(tool, final);
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
     };
     waiting.set(prompt.request_id, {
       prompt,
@@ -845,7 +849,7 @@ export function createMockApi(): Api {
     a.status = "complete";
     a.finish_reason = "stop";
     onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
   };
 
   // Artifacts: "make an html artifact" creates one, "update the artifact" patches it
@@ -891,7 +895,7 @@ export function createMockApi(): Api {
     window.setTimeout(() => {
       onEvent({ type: "artifact_changed", message_id: a.id, conversation_id: cid, artifact_id: target.id, title: target.title, version: v });
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 }, stop: "completed" });
     }, 200);
   };
   // Deleted with Undo: hidden at once, like the real store (it purges them at the next start).
@@ -922,8 +926,8 @@ export function createMockApi(): Api {
     };
   };
 
-  const knowledge: { offer: KnowledgeStatus["offer"]; started: number | null; state: DownloadState } = {
-    offer: "ask",
+  const knowledge: { skipped: boolean; started: number | null; state: DownloadState } = {
+    skipped: false,
     started: null,
     state: { state: "not_downloaded" },
   };
@@ -937,7 +941,9 @@ export function createMockApi(): Api {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
-    // The embedding-model offer: a simulated download, then "improving search".
+    // Browser preview only: the real search is Rust (dn-memory `find`).
+    searchMessages: async () => ({ messages: [], files: [], meanings: false }),
+    // The search model: a simulated download, then "improving search".
     knowledgeStatus: async () => {
       const k = knowledge;
       if (k.started !== null) {
@@ -949,13 +955,16 @@ export function createMockApi(): Api {
       }
       const t = k.started === null ? 0 : Date.now() - k.started - 3000;
       const embedding = k.state.state === "ready" && t < 3000 ? { done: Math.max(0, Math.round((48 * t) / 3000)), total: 48 } : null;
-      const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, license: "apache-2.0", state: k.state };
-      return { offer: k.offer, model, embedding };
+      const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, state: k.state };
+      return { setup: k.state.state !== "ready" && !k.skipped, model, embedding };
     },
     titlebarDoubleClick: async () => null,
-    knowledgeOffer: async (accept) => {
-      knowledge.offer = accept ? "accepted" : "declined";
-      if (accept && knowledge.started === null) knowledge.started = Date.now();
+    knowledgeDownload: async () => {
+      if (knowledge.started === null) knowledge.started = Date.now();
+      return null;
+    },
+    knowledgeSkipSetup: async () => {
+      knowledge.skipped = true;
       return null;
     },
     // Browser preview only: the real check is Rust (dn-blocks). This accepts what has the right
@@ -1002,6 +1011,10 @@ export function createMockApi(): Api {
       console.info("mock: would confirm and open", url);
       return false;
     },
+    openTrustedLink: async (url) => {
+      console.info("mock: would open", url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       console.info("mock: would open the report form", kind, messageId);
       return null;
@@ -1010,6 +1023,52 @@ export function createMockApi(): Api {
     sandboxPermissionAllow: async () => ({ state: "allowed" as const, since_ms: Date.now() }),
     sandboxPermissionRemove: async () => ({ state: "not_allowed" as const }),
     sandboxPermissionCancel: async () => null,
+    performanceMachine: async () => ({
+      chip: "Apple M3 Max",
+      cores_logical: 16,
+      cores_physical: 16,
+      memory_bytes: 128 * 2 ** 30,
+      unified_memory: true,
+      system: "macOS 15.2",
+      disk_free_bytes: 612 * 10 ** 9,
+    }),
+    performanceSample: async () => ({
+      cpu_percent: 8 + Math.round(Math.random() * 8),
+      memory_bytes: 2_600_000_000 + Math.round(Math.random() * 100_000_000),
+      total_memory_bytes: 128 * 2 ** 30,
+      battery: { percent: 63, state: "on_battery" as const },
+      battery_unreadable: false,
+    }),
+    performanceDisk: async () => ({
+      models_bytes: 31_000_000_000,
+      data_bytes: 1_900_000_000,
+      partial: false,
+    }),
+    performanceStop: async () => null,
+    performanceLoadedModels: async () => [
+      {
+        id: "qwen3-30b-a3b",
+        name: "Qwen3 30B A3B",
+        quant: "Q4_K_M",
+        weights_bytes: 18_600_000_000,
+        kv_bytes: 1_600_000_000,
+        n_ctx: 16384,
+        placement: "gpu" as const,
+        last_used_unix_ms: Date.now() - 60_000,
+        in_use: false,
+      },
+    ],
+    performanceGpus: async () => [
+      {
+        name: "Metal",
+        description: "Apple M3 Max",
+        backend: "Metal",
+        kind: "igpu" as const,
+        memory_total: 96 * 2 ** 30,
+        memory_free: 70 * 2 ** 30,
+      },
+    ],
+    performanceUnload: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,
@@ -1204,6 +1263,7 @@ export function createMockApi(): Api {
         third_party: false,
         said_by_you: true,
         kept_by_you: true,
+        source_check: "found",
         created_by: "user",
         valid_from: now,
         updated_at: now,
@@ -1224,6 +1284,7 @@ export function createMockApi(): Api {
         third_party: false,
         said_by_you: true,
         kept_by_you: true,
+        source_check: "found",
         updated_at: Date.now(),
       };
       if (at >= 0) memoryItems[at] = m;
@@ -1240,6 +1301,16 @@ export function createMockApi(): Api {
       memoryPending.splice(at, 1);
       const m: MemoryItem = { ...p, status: "active", kept_by_you: true, updated_at: Date.now() };
       memoryItems.unshift(m);
+      return m;
+    },
+    keepMemorySource: async (mid) => {
+      const m = memoryItems.find((i) => i.id === mid);
+      if (m === undefined) throw { code: "not_found", message: "That memory doesn't exist any more." };
+      if (m.source !== undefined) {
+        const { quote: _cleared, ...rest } = m.source;
+        m.source = rest;
+      }
+      Object.assign(m, { source_check: "found", kept_at: Date.now(), updated_at: Date.now() });
       return m;
     },
     dismissMemory: async (mid) => {
@@ -1559,7 +1630,28 @@ export function createMockApi(): Api {
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
     cancelSkillImport: async () => null,
-    pickSkillFolder: async () => ({ name: "meeting-notes", exists: false }),
+    pickSkillFolder: async () => ({
+      status: "review" as const,
+      review: {
+        name: "meeting-notes",
+        description: "Turns rough notes into decisions and actions.",
+        tools: [],
+        files: [{ path: "SKILL.md", bytes: 412 }],
+        instructions: "List the decisions first, then the actions with an owner.",
+        exists: false,
+      },
+    }),
+    pickSkillZip: async () => ({
+      status: "review" as const,
+      review: {
+        name: "meeting-notes",
+        description: "Turns rough notes into decisions and actions.",
+        tools: [],
+        files: [{ path: "SKILL.md", bytes: 412 }],
+        instructions: "List the decisions first, then the actions with an owner.",
+        exists: false,
+      },
+    }),
     importPickedSkill: async () => {
       const added: SkillInfo = { name: "meeting-notes", label: "Meeting notes", description: "Turns rough notes into decisions and actions.", allowed_tools: [], tools: [], source: "user" };
       if (!skills.some((s) => s.name === added.name)) skills.push(added);
@@ -1692,6 +1784,7 @@ export function createMockApi(): Api {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tour,
     setTour: async (t) => {
       tour = t;
@@ -1710,6 +1803,16 @@ export function createMockApi(): Api {
       else contextSizes[ref] = tokens;
       return contextSizes[ref] !== undefined ? { tokens: contextSizes[ref], source: "user" } : { tokens: null, source: null };
     },
+    setModelsOn: async (refs, on) => {
+      const set = new Set(settings.models_off ?? []);
+      for (const r of refs) {
+        if (on) set.delete(r);
+        else set.add(r);
+      }
+      settings = { ...settings, models_off: [...set] };
+      return null;
+    },
+    modelUses: async () => ({}),
     setNativeWebSearch: async (ref, on) => {
       const set = new Set(settings.native_web_search ?? []);
       if (on) set.add(ref);
@@ -1753,7 +1856,7 @@ export function createMockApi(): Api {
     },
     planCancelPayment: async () => {
       planView = { ...planView, waiting_for_payment: false };
-      return null;
+      return false;
     },
     planEnterLicence: async () => {
       throw { code: "node_licence", message: "That licence can't be used: the licence isn't valid. Nothing was changed." };
@@ -1766,7 +1869,10 @@ export function createMockApi(): Api {
       if (planView.subscription !== null) planView = { ...planView, subscription: { ...planView.subscription, checked_at: planNow() } };
       return planView;
     },
-    planSubscriptionPage: async () => "https://customer-portal.example/mock",
+    planOpenSubscriptionPage: async () => {
+      console.info("mock: would open the subscription page");
+      return null;
+    },
     planReminderShown: async (key) => {
       planView = { ...planView, reminders_shown: [...planView.reminders_shown, key] };
       return null;
@@ -1963,6 +2069,7 @@ export function createMockApi(): Api {
         card_url: `https://huggingface.co/${repo}`,
         selected: null,
         fit_unknown: false,
+        params_b: null,
         traits: { kind: "chat", tool_support: "supported", source: "header", label: "Chat · Tools" },
         variants: [
           { name: "Q4_K_M", quant: "Q4_K_M", total_size: 1_100_000_000, parts: 1, verifiable: true, fit: fit("ready", "Fits this computer with room to spare.", false), downloaded: null, progress: null },
@@ -2226,6 +2333,7 @@ export function createMockApi(): Api {
       return null;
     },
     // The browser mock has no save dialog: it behaves as if the person closed it.
+    downloadFile: async () => ({ status: "cancelled", services: [], made_safe: false }),
     exportArtifact: async (cid, aid) => {
       findArtifact(cid, aid);
       return { status: "cancelled", made_safe: false };
@@ -2272,6 +2380,17 @@ export function createMockApi(): Api {
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
+    sendRepairMessage: (cid, _aid, _base, from, to, error, _last, onEvent) => api.sendMessage(cid, `Repair of lines ${from}-${to}: ${error}`, onEvent),
+    saveArtifactRepair: async (cid, aid, base, from, to, oldText, newText) => {
+      const x = findArtifact(cid, aid);
+      const last = x.versions.at(-1);
+      if (last === undefined || last.n !== base) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      const lines = last.content.split("\n");
+      if (from < 1 || to < from || to > lines.length || lines.slice(from - 1, to).join("\n") !== oldText) throw { code: "moved", message: "The page changed while it was being repaired, so the repair was dropped.", recovery: [] };
+      lines.splice(from - 1, to - from + 1, ...(newText === "" ? [] : newText.split("\n")));
+      x.versions.push({ ...last, n: base + 1, parent_n: base, author: "model", message_id: null, content: lines.join("\n"), created_at: iso() });
+      return structuredClone(x);
+    },
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);
@@ -2301,9 +2420,9 @@ export function createMockApi(): Api {
         summary: {
           total: rows.length,
           by_result: count((r) => r.outcome).map(([outcome, n]) => ({ outcome, count: n })),
-          by_tool: count((r) => r.capability_id).map(([capability_id, n]) => ({
-            capability_id,
-            title: rows.find((r) => r.capability_id === capability_id)!.title,
+          by_tool: count((r) => `${r.server_id}\u0000${r.title}`).map(([key, n]) => ({
+            server_id: key.split("\u0000")[0]!,
+            title: key.split("\u0000")[1]!,
             count: n,
           })),
         },
@@ -2429,6 +2548,45 @@ export function createMockApi(): Api {
         }, 12_000),
       });
       return null;
+    },
+    // A Hugging Face cache model (#1965): stop using it (hidden, undoable) or delete its files.
+    localModelUse: async (id) => ({
+      loaded: false,
+      tasks: Object.entries(settings.slots)
+        .filter(([, m]) => m === `local:${id}`)
+        .map(([slot]) => (slot === "chat" ? "New chats" : "Background jobs")),
+    }),
+    stopUsingLocalModel: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      const i = localRows.indexOf(r);
+      localRows.splice(i, 1);
+      hiddenRows.push(r);
+      emitRemoved(id);
+      return `${r.repo}|${r.name}`.toLowerCase();
+    },
+    listHiddenLocalModels: async () => hiddenRows.map((r) => ({ key: `${r.repo}|${r.name}`.toLowerCase(), name: r.name, repo: r.repo, size: r.size })),
+    useLocalModelAgain: async (key) => {
+      const i = hiddenRows.findIndex((r) => `${r.repo}|${r.name}`.toLowerCase() === key);
+      const r = hiddenRows[i];
+      if (r !== undefined) {
+        hiddenRows.splice(i, 1);
+        localRows.push(r);
+        emitRow(r);
+      }
+      return null;
+    },
+    previewCacheRemoval: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      return { token: `plan-${id}`, files: [r.name], folder: `~/.cache/huggingface/hub/models--${r.repo.replace("/", "--")}`, freed: r.size, shared_kept: 0 };
+    },
+    deleteCacheLocalModel: async (id) => {
+      const r = localRows.find((x) => x.id === id);
+      if (r === undefined) throw { code: "model_unavailable", message: "That model isn't in your Hugging Face cache anymore." };
+      localRows.splice(localRows.indexOf(r), 1);
+      emitRemoved(id);
+      return { freed: r.size, removed: 1 };
     },
     undoRemoveLocalModel: async (id) => {
       const r = localRows.find((x) => x.id === id);

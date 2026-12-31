@@ -17,7 +17,10 @@ const opt = (ref: string, label: string, available = true) => ({
   available,
   note: null,
 });
-const hf = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", on_list: false, model_ref: `local:${id}`, repo, quant });
+/** What a real file row carries besides its name: its size and the fit estimate (#1726). */
+const FILE = { size: 4e9, params_b: 7, fit: { status: "ready", estimated: false, reason: "", suggested_quant: null, need_bytes: 5e9, n_ctx: 4096, split: false } };
+
+const hf = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", on_list: false, model_ref: `local:${id}`, repo, quant, ...FILE });
 
 function catalog(): ModelCatalog {
   return {
@@ -32,10 +35,11 @@ function catalog(): ModelCatalog {
       opt("remote:or:mystery-7b", "OpenRouter · mystery-7b"),
     ],
     local_models: [
-      { id: "qwen3-8b", origin: "catalog", on_list: true, model_ref: "local:qwen3-8b", repo: "Qwen/Qwen3-8B-GGUF", quant: "Q4_K_M" },
+      { id: "qwen3-8b", origin: "catalog", on_list: true, model_ref: "local:qwen3-8b", repo: "Qwen/Qwen3-8B-GGUF", quant: "Q4_K_M", ...FILE },
       hf("hf/bart", "bartowski/Qwen_Qwen3-30B-A3B-GGUF", "IQ4_XS"),
       hf("hf/gemma", "unsloth/gemma-3-4b-it-GGUF", "Q8_0"),
     ],
+    compute: null,
     providers: [
       { id: "anthropic", name: "Anthropic", key: "saved", models_error: null },
       { id: "openai", name: "OpenAI", key: "saved", models_error: null },
@@ -99,14 +103,14 @@ describe("one name for a model", () => {
     expect(dropMakerPrefix("someone_gemma-3")).toBe("someone_gemma-3");
   });
 
-  it("gives the button and the menu row the same name", () => {
+  it("names the button and the switch line with the format, and the menu row without it (the format is in its details)", () => {
     const c = catalog();
     expect(displayName("local:hf/bart", c)).toBe("Qwen3-30B-A3B · IQ4_XS");
     expect(describeModel("local:hf/bart", c)?.text).toBe("On this device · Qwen3-30B-A3B · IQ4_XS");
     const row = pickerGroups(c, null)
       .flatMap((g) => g.options)
       .find((o) => o.ref === "local:hf/bart");
-    expect(row?.label).toBe("Qwen3-30B-A3B · IQ4_XS");
+    expect(row?.label).toBe("Qwen3-30B-A3B");
     expect(displayName("byok:openai:gpt-5.2", c)).toBe("gpt-5.2");
   });
 });
@@ -139,6 +143,8 @@ function picker(model: string | null = "local:hf/bart", onPick = vi.fn(), c = ca
       onOpenChange={() => {}}
       onPick={onPick}
       onSetDefault={() => {}}
+      backgroundModel={null}
+      onSetBackground={() => {}}
       onSetUp={onSetUp}
     />
   );
@@ -187,6 +193,25 @@ describe("the picker by maker", () => {
     expect(onPick).toHaveBeenCalledWith("remote:groq:llama-3.3-70b-versatile");
   });
 
+  it("shows a file's details after the arrow keys rest on its row, and Esc closes the details before the menu", async () => {
+    picker();
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const qwen = within(menu).getByRole("menuitem", { name: /^Qwen,/ });
+    qwen.focus();
+    fireEvent.keyDown(qwen, { key: "ArrowRight" });
+    const sub = await screen.findByRole("menu", { name: /^Qwen,/ });
+    const row = within(sub).getAllByRole("menuitemradio")[1]!;
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    row.focus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const tip = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(tip.textContent).toContain("GGUF · IQ4_XS");
+    fireEvent.keyDown(document.activeElement ?? row, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    // The menu is still there; the next Esc is the menu's.
+    expect(screen.getByRole("menu", { name: /^Model for this chat/ })).toBeTruthy();
+  });
+
   it("checks this chat's model inside its maker", async () => {
     picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
@@ -194,9 +219,9 @@ describe("the picker by maker", () => {
     qwen.focus();
     fireEvent.keyDown(qwen, { key: "ArrowRight" });
     const sub = await screen.findByRole("menu", { name: /^Qwen, 2 models/ });
-    const checked = within(sub).getByRole("menuitemradio", { name: /^Qwen3-30B-A3B · IQ4_XS,/ });
+    const checked = within(sub).getByRole("menuitemradio", { name: /^Qwen3-30B-A3B,/ });
     expect(checked.getAttribute("aria-checked")).toBe("true");
-    expect(checked.getAttribute("aria-label")).toBe("Qwen3-30B-A3B · IQ4_XS, From bartowski on Hugging Face");
+    expect(checked.getAttribute("aria-label")).toBe("Qwen3-30B-A3B, From bartowski on Hugging Face");
   });
 
   it("searches every model into one flat list, says how many, and Esc clears it", async () => {
@@ -255,6 +280,8 @@ describe("the picker by maker", () => {
         onOpenChange={() => {}}
         onPick={() => {}}
         onSetDefault={() => {}}
+        backgroundModel={null}
+        onSetBackground={() => {}}
         onSetUp={() => {}}
       />,
     );
@@ -321,7 +348,7 @@ describe("the picker by maker", () => {
     const c = catalog();
     render(
       <ChatModelPicker catalog={c} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
-        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} backgroundModel={null} onSetBackground={() => {}} onSetUp={() => {}} />,
     );
     let menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Anthropic, 1 model" }));
@@ -331,7 +358,7 @@ describe("the picker by maker", () => {
     const without = { ...c, models: c.models.filter((m) => !m.model_ref.includes("anthropic")) } as ModelCatalog;
     render(
       <ChatModelPicker catalog={without} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
-        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} backgroundModel={null} onSetBackground={() => {}} onSetUp={() => {}} />,
     );
     menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     expect(within(menu).getByRole("menuitem", { name: "Llama, 2 models" })).toBeTruthy();

@@ -3,10 +3,11 @@
 
 import importMap from "runtime:importmap";
 import { ARTIFACT_BASE } from "../../design-tokens/artifact-base";
-import { ARTIFACT_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
+import { ARTIFACT_STYLE, SCROLLBAR_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
+import { drawSlides } from "./slides-html";
 import { escapeHtml } from "./escape";
 
 /**
@@ -35,6 +36,8 @@ export interface DocumentOptions {
    * Refused when it is too long or holds a `<`.
    */
   designCss?: string;
+  /** A slides deck's theme fonts as `@font-face` rules with `data:` URLs (frame.ts loads them); required for slides. */
+  fonts?: string;
 }
 
 /** The most CSS the frame takes from the host for a design. The host's own cap is lower. */
@@ -138,7 +141,10 @@ body { padding: 0; }
 .dn-code span::before { counter-increment: line; content: counter(line); display: inline-block; width: 3.5em; padding-right: 1em; text-align: right; color: rgba(127,127,127,.8); user-select: none; }
 `;
 
-const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; } body > svg { max-width: 100%; height: auto; }`;
+// An svg document the viewer does not take (more than one drawing, or text around it) stays a centred page.
+const SVG_CSS = `#root { display: flex; flex-direction: column; align-items: center; padding: var(--dn-space-4); } #root > svg { max-width: 100%; height: auto; }`;
+
+const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; }`;
 
 /**
  * Declarative shadow DOM (`<template shadowrootmode>`) builds closed shadow roots that the
@@ -149,7 +155,7 @@ export function neutraliseDeclarativeShadow(html: string): string {
 }
 
 /** Which inline renderer (if any) a type needs. */
-export type RendererName = "markdown" | "mermaid" | "react";
+export type RendererName = "markdown" | "mermaid" | "drawing" | "react";
 
 export function rendererFor(t: ArtifactType): RendererName | null {
   switch (t.kind) {
@@ -157,6 +163,8 @@ export function rendererFor(t: ArtifactType): RendererName | null {
       return "markdown";
     case "mermaid":
       return "mermaid";
+    case "svg":
+      return "drawing";
     case "react":
       return "react";
     default:
@@ -174,6 +182,10 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
+    // The scroll bar colour (token color.scrollbar); the page's own CSS comes later. A typed
+    // document is always a light paper page, so it gets the light bar whatever the app's theme.
+    // A deck's page around its slides follows the app's theme too (Amendment G, G.3).
+    `<style id="dn-scrollbar">${SCROLLBAR_STYLE[type.kind === "html" || type.kind === "react" || type.kind === "slides" ? (opts.theme ?? "system") : "light"]}</style>`,
     // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
     type.kind === "html" || type.kind === "react"
       ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
@@ -200,7 +212,9 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       // The artifact's own document follows our head; the parser folds its <html>/<head> into ours.
       return `${head}${neutraliseDeclarativeShadow(content)}`;
     case "svg":
-      return `${head}<style>${CENTER_CSS}</style></head><body>${neutraliseDeclarativeShadow(content)}</body></html>`;
+      // In the diagram viewer (a light paper page, like the other typed documents); without an
+      // <svg> element in the text it is shown as it is.
+      return `${head}<style>${paperTokens}</style><style>${SVG_CSS}</style></head><body><div id="root">${neutraliseDeclarativeShadow(content)}</div>${renderer()}</body></html>`;
     case "code": {
       const lines = content.replace(/\r\n?/g, "\n").split("\n");
       const body = lines.map((l) => `<span>${escapeHtml(l)}</span>`).join("");
@@ -209,7 +223,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     case "markdown":
       return `${head}<style>${RENDERED_CSS}${DOC_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
     case "mermaid":
-      return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
+      // The app's tokens for its theme (mermaid reads them), then the diagram viewer.
+      return `${head}<style id="dn-vars">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
       return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
     case "doc": {
@@ -217,6 +232,13 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       // artifact script runs, and the text is escaped on the way in. A malformed one throws.
       const d = drawDoc(content);
       return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${paperTokens}${PAPER_CSS}</style></head><body><article>${d.html}</article></body></html>`;
+    }
+    case "slides": {
+      // A deck is drawn like a typed document (Amendment G, G.3): our code, no artifact script.
+      // The slides wear the deck's theme; the page around them follows the app's.
+      if (opts.fonts === undefined || opts.fonts.includes("<")) throw new Error("missing fonts for slides");
+      const d = drawSlides(content);
+      return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style id="dn-fonts">${opts.fonts}</style><style>${d.css}</style></head><body><main>${d.html}</main></body></html>`;
     }
   }
 }

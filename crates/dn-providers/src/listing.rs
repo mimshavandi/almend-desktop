@@ -51,6 +51,27 @@ fn deep_research(id: &str) -> bool {
     id.contains("-deep-research")
 }
 
+/// For a dated snapshot id (`gpt-4.1-2025-04-14`, `claude-sonnet-4-5-20250929`), the name it
+/// is a version of (`gpt-4.1`); `None` for any other id.
+pub fn dated_alias(id: &str) -> Option<&str> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (head, tail) = id.rsplit_once('-')?;
+    if tail.len() == 8 && digits(tail) {
+        return Some(head).filter(|h| !h.is_empty());
+    }
+    let (head, day) = (head, tail);
+    let (head, month) = head.rsplit_once('-')?;
+    let (head, year) = head.rsplit_once('-')?;
+    (year.len() == 4
+        && digits(year)
+        && month.len() == 2
+        && digits(month)
+        && day.len() == 2
+        && digits(day)
+        && !head.is_empty())
+    .then_some(head)
+}
+
 /// The models in `models` that can chat through Almend's adapter for `kind`, sorted by id.
 /// Ids that fail [`valid_model_id`] are skipped. Anthropic lists only chat models; Gemini
 /// says which models answer `generateContent`.
@@ -80,6 +101,20 @@ pub fn chat_models(kind: ProviderKind, models: Vec<ModelInfo>) -> Vec<ModelInfo>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dated_snapshots_name_the_model_they_are_a_version_of() {
+        assert_eq!(dated_alias("gpt-4.1-2025-04-14"), Some("gpt-4.1"));
+        assert_eq!(
+            dated_alias("claude-sonnet-4-5-20250929"),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(dated_alias("gpt-4.1"), None);
+        assert_eq!(dated_alias("gpt-4o-mini"), None);
+        assert_eq!(dated_alias("o3-2025"), None);
+        assert_eq!(dated_alias("2025-04-14"), None);
+        assert_eq!(dated_alias("gemini-2.0-flash-001"), None);
+    }
 
     fn m(id: &str, methods: &[&str]) -> ModelInfo {
         ModelInfo {

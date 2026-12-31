@@ -45,7 +45,6 @@ export interface ArtifactViewOptions {
   designCss?: (artifact: Artifact, version: ArtifactVersion) => string | undefined;
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
-  maxHeight?: number;
   /**
    * Who made a version (AI disclosure, T-STORE-09): the bar shows an "AI-generated" badge whose
    * tooltip says "AI-generated · Made by <name>"; `null` hides it (for example the user's own restore).
@@ -107,6 +106,9 @@ const CSS = `
 .dn-av-error summary { cursor: pointer; color: var(--dn-color-text-muted); }
 .dn-av-error ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); max-height: 8em; overflow: auto; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .dn-av-body { position: relative; background: var(--dn-color-surface); }
+.dn-av { flex: 1 1 auto; min-height: 0; }
+.dn-av .dn-av-body { flex: 1 1 auto; min-height: 120px; }
+.dn-av .dn-artifact-frame { position: absolute; inset: 0; }
 .dn-av-skeleton { position: absolute; inset: 0; padding: var(--dn-space-4); display: grid; gap: var(--dn-space-3); align-content: start; background: var(--dn-color-surface); }
 .dn-av-skeleton span { display: block; height: var(--dn-space-3); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); }
 .dn-av-skeleton span:nth-child(2) { width: 80%; } .dn-av-skeleton span:nth-child(3) { width: 60%; }
@@ -252,7 +254,6 @@ export class ArtifactView {
 
     const frameOpts: ArtifactFrameOptions = {
       frameUrl: opts.frameUrl,
-      maxHeight: opts.maxHeight ?? 1200,
       onIssue: (i) => this.addIssue(i),
       onReady: () => {
         skeleton.hidden = true;
@@ -385,12 +386,16 @@ export class ArtifactView {
     if (!a || !v || this.issues.length === 0) return null;
     const issues = [...this.issues];
     const kind = a.artifact_type.kind;
+    // The text the report's positions refer to: the page, or each text file of the artifact.
+    const sources = v.files?.length
+      ? v.files.flatMap((f) => (f.encoding === "text" ? [{ path: f.path, content: f.content }] : []))
+      : [{ path: "the page", content: v.content }];
     return {
       artifactId: a.id,
       version: this.shown,
       issues,
-      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind }),
-      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, ...meta }),
+      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources }),
+      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources, ...meta }),
       content: v.content,
     };
   }

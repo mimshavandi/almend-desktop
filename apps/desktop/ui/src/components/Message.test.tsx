@@ -45,6 +45,7 @@ function show(
   artifacts: ArtifactCardInfo[] = [],
   isLast = false,
   onChangeLimit: (() => void) | undefined = undefined,
+  chat: { known?: ArtifactCardInfo[]; problems?: Record<string, string> } = {},
 ) {
   return render(
     <ToastProvider>
@@ -61,6 +62,8 @@ function show(
           live={[]}
           results={new Map(results)}
           artifacts={artifacts}
+          known={chat.known}
+          problems={chat.problems}
           onOpenArtifact={() => {}}
           newChat={undefined}
           onChangeLimit={onChangeLimit}
@@ -166,6 +169,33 @@ describe("a step with nothing to show", () => {
     );
     expect(article().matches(":empty")).toBe(false);
     expect(screen.getByTestId("artifact-card")).toBeTruthy();
+  });
+
+  it("shows the card of an artifact a call made even when no version names this message (a chat saved by an older build)", () => {
+    show(
+      msg({}, [call("c1")]),
+      [["c1", { text: JSON.stringify({ ok: true, id: "a1", title: "Pomodoro timer", version: 1 }), isError: false }]],
+      [],
+      false,
+      undefined,
+      { known: [A1] },
+    );
+    expect(order()).toEqual(["artifact-card"]);
+    expect(screen.getByRole("button", { name: "Open Pomodoro timer" })).toBeTruthy();
+  });
+
+  it("says so when an artifact a call made cannot be loaded, and keeps the call's own card", () => {
+    show(
+      msg({}, [call("c1")]),
+      [["c1", { text: JSON.stringify({ ok: true, id: "a1" }), isError: false }]],
+      [],
+      false,
+      undefined,
+      { problems: { a1: "“Pomodoro timer” couldn't be loaded. Its file is missing." } },
+    );
+    expect(screen.getByText(/couldn't be loaded\. Its file is missing/)).toBeTruthy();
+    expect(order()).toEqual(["tool-call-card"]);
+    expect(screen.queryByTestId("artifact-card")).toBeNull();
   });
 
   it("is hidden by the stylesheet only when empty", () => {
@@ -490,5 +520,58 @@ describe("inline blocks in an answer (ADR-0034)", () => {
     const fence = "```a2ui\n" + JSON.stringify({ version: "1.0", createSurface: { components: [button] } }) + "\n```";
     draw(msg({ content: [{ type: "text", text: fence }] as StoredMessage["content"] }), []);
     expect(screen.queryByRole("button", { name: "Summarise" })).toBeNull();
+  });
+});
+
+describe("files in an answer (ADR-0047)", () => {
+  const fileCall = (id: string, name: string) =>
+    ({ id, name: "file_create", arguments: { type: "csv", name, document: { columns: ["A"], rows: [["x"]] } } }) as StoredMessage["tool_calls"][number];
+
+  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], versions?: ReadonlyMap<string, { n: number; of: number }>) {
+    return render(
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={m}
+            catalog={null as never}
+            streaming={false}
+            isLast={false}
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={[]}
+            results={new Map(results)}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+            {...(versions !== undefined ? { fileVersions: versions } : {})}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("a file_create call is drawn as a file card with Download, never as a tool card", () => {
+    draw(msg({}, [fileCall("f1", "Budget")]), [["f1", { text: "Made it.", isError: false }]]);
+    expect(screen.getByTestId("file-card")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download Budget.csv" })).toBeTruthy();
+    expect(screen.queryByTestId("tool-call-card")).toBeNull();
+  });
+
+  it("a refused call is a failed card with one line, and several calls are several cards in one list", () => {
+    draw(msg({}, [fileCall("f1", "One"), fileCall("f2", "Two")]), [
+      ["f1", { text: "Made it.", isError: false }],
+      ["f2", { text: "The document is too long.", isError: true }],
+    ]);
+    expect(screen.getAllByTestId("file-card")).toHaveLength(2);
+    expect(screen.getByRole("list", { name: "Files" })).toBeTruthy();
+    expect(screen.getByText("Couldn't make this file.")).toBeTruthy();
+    expect(screen.queryByText(/too long/)).toBeNull();
+  });
+
+  it("shows the version it is given", () => {
+    draw(msg({}, [fileCall("f1", "Budget")]), [["f1", { text: "ok", isError: false }]], new Map([["f1", { n: 2, of: 2 }]]));
+    expect(screen.getByText("v2")).toBeTruthy();
   });
 });

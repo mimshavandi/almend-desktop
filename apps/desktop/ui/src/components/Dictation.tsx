@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { createPortal } from "react-dom";
 import type { Api } from "../ipc/commands";
 import type { SpeechModelRow, VoiceStatus } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { isMac } from "../platform";
 import { micProblem, startCapture, type Capture, type MicProblem } from "../voice";
 import { formatBytes } from "./LocalModels";
@@ -27,16 +28,21 @@ type Phase =
 
 type Message = { tone: "info" | "warning" | "error"; text: string; retry?: boolean; settings?: boolean };
 
-const PROBLEM: Record<MicProblem, string> = {
-  refused: isMac
-    ? "Almend can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone"
-    : navigator.userAgent.includes("Windows")
-      ? "Almend can't use the microphone. Allow it in Settings › Privacy › Microphone"
-      : "Almend can't use the microphone. Allow it in your system's sound or privacy settings",
-  missing: "No microphone found. Connect one, then try again",
-  busy: "Microphone in use by another app. Close it there, then try again",
-  other: "Couldn't turn speech into text. The microphone didn't open.",
-};
+/** Which system's settings screens the "allow the microphone" text names. */
+const PLATFORM = isMac ? "mac" : navigator.userAgent.includes("Windows") ? "windows" : "elsewhere";
+
+function problemText(p: MicProblem, t: T): string {
+  switch (p) {
+    case "refused":
+      return t("dictation-problem-refused", { platform: PLATFORM });
+    case "missing":
+      return t("dictation-problem-missing");
+    case "busy":
+      return t("dictation-problem-busy");
+    case "other":
+      return t("dictation-problem-other");
+  }
+}
 
 function errText(e: unknown): { code: string; text: string } {
   if (typeof e === "object" && e !== null && "message" in e) {
@@ -70,6 +76,7 @@ export function useDictation({
   /** A chat model is ready (the composer is usable). */
   enabled: boolean;
 }): { button: ReactNode; panel: ReactNode } {
+  const t = useT("dictation");
   const toast = useToast();
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -96,19 +103,19 @@ export function useDictation({
   const finish = useCallback(
     async (clip: Float32Array) => {
       setPhase({ kind: "transcribing" });
-      setAnnounce("Turning speech into text");
+      setAnnounce(t("dictation-announce-transcribing"));
       try {
         const { text } = await api.voiceTranscribe(clip);
         clip.fill(0);
         setPhase({ kind: "idle" });
         if (text.trim() === "") {
-          setMessage({ tone: "info", text: "Didn't catch anything. Try again closer to the microphone" });
+          setMessage({ tone: "info", text: t("dictation-nothing-heard") });
           return;
         }
         const box = composerRef.current;
         const [next, from, to] = insertAt(box, draftRef.current, text.trim());
         setDraft(next);
-        setAnnounce("Microphone off. Text added, check it before sending");
+        setAnnounce(t("dictation-announce-done"));
         requestAnimationFrame(() => {
           box?.focus();
           box?.setSelectionRange(from, to);
@@ -118,18 +125,18 @@ export function useDictation({
         setPhase({ kind: "idle" });
         const { code, text } = errText(e);
         if (code === "cancelled") {
-          setAnnounce("Dictation cancelled");
+          setAnnounce(t("dictation-announce-cancelled"));
           return;
         }
         if (code === "no_speech_model") {
           setCard(true);
-          setAnnounce("Download a speech model to dictate");
+          setAnnounce(t("dictation-needs-model"));
           return;
         }
         setMessage({ tone: "error", text, retry: true });
       }
     },
-    [api, composerRef, setDraft],
+    [api, composerRef, setDraft, t],
   );
 
   const stop = useCallback(() => {
@@ -148,23 +155,23 @@ export function useDictation({
   const cancel = useCallback(() => {
     if (opening.current !== null) {
       opening.current.aborted = true;
-      setAnnounce("Dictation cancelled");
+      setAnnounce(t("dictation-announce-cancelled"));
     } else if (capture.current !== null) {
       capture.current.cancel();
       capture.current = null;
       setPhase({ kind: "idle" });
-      setAnnounce("Dictation cancelled");
+      setAnnounce(t("dictation-announce-cancelled"));
     } else if (phase.kind === "transcribing") {
       void api.voiceCancel();
     }
-  }, [api, phase.kind]);
+  }, [api, phase.kind, t]);
 
   const start = useCallback(async () => {
     if (status === null || !enabled || phase.kind !== "idle") return;
     setMessage(null);
     if (status.active_model === null) {
       setCard(true);
-      setAnnounce("Download a speech model to dictate");
+      setAnnounce(t("dictation-needs-model"));
       return;
     }
     setPhase({ kind: "opening" });
@@ -187,7 +194,7 @@ export function useDictation({
       capture.current = c;
       setPhase({ kind: "listening", since: Date.now() });
       setNow(Date.now());
-      setAnnounce("Microphone on");
+      setAnnounce(t("dictation-announce-on"));
     } catch (e) {
       opening.current = null;
       if (attempt.aborted) {
@@ -196,9 +203,9 @@ export function useDictation({
       }
       setPhase({ kind: "idle" });
       const p = micProblem(e);
-      setMessage({ tone: p === "other" ? "error" : "warning", text: PROBLEM[p], retry: p === "other" });
+      setMessage({ tone: p === "other" ? "error" : "warning", text: problemText(p, t), retry: p === "other" });
     }
-  }, [enabled, phase.kind, status, stop]);
+  }, [enabled, phase.kind, status, stop, t]);
 
   const toggle = useCallback(() => {
     if (phase.kind === "listening") stop();
@@ -208,15 +215,15 @@ export function useDictation({
   // The elapsed time, and the warning before the mic closes.
   useEffect(() => {
     if (phase.kind !== "listening") return;
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
   }, [phase.kind]);
   const elapsed = phase.kind === "listening" ? Math.floor((now - phase.since) / 1000) : 0;
   const max = status?.settings.max_seconds ?? 60;
   const closing = phase.kind === "listening" && elapsed >= max - WARN_BEFORE_S;
   useEffect(() => {
-    if (closing) setAnnounce(`Closing mic in ${WARN_BEFORE_S} s`);
-  }, [closing]);
+    if (closing) setAnnounce(t("dictation-closing", { shown: t.num(WARN_BEFORE_S) }));
+  }, [closing, t]);
 
   // The shortcut (hold to talk, or press to start and stop) and Esc.
   useEffect(() => {
@@ -254,7 +261,7 @@ export function useDictation({
     if (phase.kind !== "listening" || status?.settings.close_on_blur === false) return;
     const blur = () => {
       stopRef.current();
-      toastRef.current({ tone: "info", title: "Microphone off: window lost focus" });
+      toastRef.current({ tone: "info", title: t("dictation-blur") });
     };
     const hidden = () => {
       if (document.hidden) blur();
@@ -283,15 +290,15 @@ export function useDictation({
       window.removeEventListener("focus", arm);
       window.removeEventListener("blur", blur);
     };
-  }, [phase.kind, status?.settings.close_on_blur]);
+  }, [phase.kind, status?.settings.close_on_blur, t]);
 
   // The longest dictation, by the clock too: a hidden or throttled page may deliver audio
   // late, but the mic still closes on time.
   const since = phase.kind === "listening" ? phase.since : null;
   useEffect(() => {
     if (since === null) return;
-    const t = window.setTimeout(() => stopRef.current(), since + max * 1000 - Date.now());
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => stopRef.current(), since + max * 1000 - Date.now());
+    return () => window.clearTimeout(timer);
   }, [since, max]);
 
   // The mic never outlives the composer.
@@ -307,8 +314,8 @@ export function useDictation({
   // "Didn't catch anything" goes after 5 s.
   useEffect(() => {
     if (message?.tone !== "info") return;
-    const t = window.setTimeout(() => setMessage(null), 5000);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setMessage(null), 5000);
+    return () => window.clearTimeout(timer);
   }, [message]);
 
   // Hidden when turned off in Settings › Voice, or when this copy has no speech helper.
@@ -323,9 +330,9 @@ export function useDictation({
       <span className="dictation-pill is-listening" data-testid="dictation-listening">
         <span className="dictation-dot" aria-hidden="true" />
         <span ref={meter} className="dictation-meter" aria-hidden="true" />
-        <span className="dictation-where">On this device</span>
-        <span className="dictation-time">{closing ? `Closing mic in ${WARN_BEFORE_S} s` : mm(elapsed)}</span>
-        <IconButton label="Stop dictation" size="sm" onClick={stop}>
+        <span className="dictation-where">{t("dictation-where")}</span>
+        <span className="dictation-time">{closing ? t("dictation-closing", { shown: t.num(WARN_BEFORE_S) }) : mm(elapsed)}</span>
+        <IconButton label={t("dictation-stop")} size="sm" onClick={stop}>
           <Square {...ICON} aria-hidden="true" />
         </IconButton>
       </span>
@@ -333,9 +340,9 @@ export function useDictation({
   } else if (phase.kind === "transcribing") {
     button = (
       <span className="dictation-pill" data-testid="dictation-transcribing">
-        <span className="dictation-where">Turning speech into text…</span>
+        <span className="dictation-where">{t("dictation-transcribing")}</span>
         <Button size="sm" variant="ghost" loading onClick={cancel}>
-          Cancel
+          {t("dictation-cancel")}
         </Button>
       </span>
     );
@@ -343,7 +350,7 @@ export function useDictation({
     button = (
       <IconButton
         ref={micRef}
-        label="Dictate"
+        label={t("dictation-button")}
         shortcut={SHORTCUT}
         className={`composer-mic${status.active_model === null ? " needs-model" : ""}`}
         data-testid="dictate-button"
@@ -365,7 +372,7 @@ export function useDictation({
           action={
             message.retry === true ? (
               <Button size="sm" onClick={() => void start()}>
-                Try again
+                {t("dictation-retry")}
               </Button>
             ) : undefined
           }
@@ -380,7 +387,7 @@ export function useDictation({
           onStatus={setStatus}
           onClose={(ready) => {
             setCard(false);
-            if (ready) toast({ tone: "success", title: `Ready to dictate. Press the mic or ${SHORTCUT}` });
+            if (ready) toast({ tone: "success", title: t("dictation-ready", { shortcut: SHORTCUT }) });
             requestAnimationFrame(() => micRef.current?.focus());
           }}
         />
@@ -404,11 +411,16 @@ export function Dictation(props: Parameters<typeof useDictation>[0] & { panel: H
   );
 }
 
-const FIT_TEXT: Record<SpeechModelRow["fit"], (m: SpeechModelRow) => string> = {
-  ready: () => "Ready on this computer",
-  caution: (m) => `Caution: uses ${(m.memory_mb / 1000).toFixed(1)} GB memory`,
-  wont_fit: () => "Won't fit: needs more memory than this computer has",
-};
+function fitText(m: SpeechModelRow, t: T): string {
+  switch (m.fit) {
+    case "ready":
+      return t("speech-fit-ready");
+    case "caution":
+      return t("speech-fit-caution", { gb: t.num(m.memory_mb / 1000, { decimals: 1 }) });
+    case "wont_fit":
+      return t("speech-fit-wont-fit");
+  }
+}
 
 /** "Download a speech model to dictate": the speech catalogue, with licence and fit. */
 export function SpeechModelCard({
@@ -423,6 +435,7 @@ export function SpeechModelCard({
   /** `ready`: a model finished downloading. */
   onClose?: (ready: boolean) => void;
 }) {
+  const t = useT("dictation");
   const recommended = status.models.find((m) => m.recommended)?.id ?? status.models[0]?.id ?? "";
   const [pick, setPick] = useState(status.settings.model ?? recommended);
   const row = status.models.find((m) => m.id === pick);
@@ -431,13 +444,13 @@ export function SpeechModelCard({
   // While it downloads, follow it.
   useEffect(() => {
     if (!busy) return;
-    const t = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       api.voiceStatus().then((s) => {
         onStatus(s);
         if (s.models.find((m) => m.id === pick)?.download.state === "ready") onClose?.(true);
       }, () => {});
     }, 1000);
-    return () => window.clearInterval(t);
+    return () => window.clearInterval(timer);
   }, [api, busy, onClose, onStatus, pick]);
 
   const download = async () => {
@@ -452,9 +465,9 @@ export function SpeechModelCard({
   return (
     <section className="card speech-card" aria-labelledby="speech-card-title" data-testid="speech-model-card">
       <h2 id="speech-card-title" className="card-title">
-        Download a speech model to dictate
+        {t("dictation-needs-model")}
       </h2>
-      <div role="radiogroup" aria-label="Speech model">
+      <div role="radiogroup" aria-label={t("speech-model-label")}>
         {status.models.map((m) => (
           <label key={m.id} className="speech-row">
             <input
@@ -466,36 +479,39 @@ export function SpeechModelCard({
               onChange={() => setPick(m.id)}
             />
             <span>
-              {m.name} · {formatBytes(m.size)} · {FIT_TEXT[m.fit](m)}
-              {m.recommended && " (recommended)"}
+              {t(m.recommended ? "speech-row-recommended" : "speech-row", {
+                name: m.name,
+                size: formatBytes(m.size),
+                fit: fitText(m, t),
+              })}
             </span>
           </label>
         ))}
       </div>
       {row !== undefined && (
         <p className="dn-help">
-          Licence: {row.license.toUpperCase()} ·{" "}
+          {t("speech-licence", { licence: row.license.toUpperCase() })} ·{" "}
           <a href={row.model_card} target="_blank" rel="noreferrer">
-            Model card
+            {t("speech-model-card")}
           </a>{" "}
-          · Runs on this device
+          · {t("speech-runs-here")}
         </p>
       )}
       {d?.state === "downloading" && (
         <p className="dn-help" role="status">
-          Downloading {formatBytes(d.done)} of {formatBytes(d.total)}
+          {t("speech-downloading", { done: formatBytes(d.done), total: formatBytes(d.total) })}
         </p>
       )}
       {d?.state === "verifying" && (
         <p className="dn-help" role="status">
-          Checking the download
+          {t("speech-verifying")}
         </p>
       )}
       {d?.state === "failed" && <InlineMessage tone="error">{d.message}</InlineMessage>}
       <div className="speech-actions">
         {onClose !== undefined && (
           <Button variant="ghost" size="sm" onClick={() => onClose(false)}>
-            Not now
+            {t("speech-not-now")}
           </Button>
         )}
         <Button
@@ -506,7 +522,7 @@ export function SpeechModelCard({
           onClick={() => void download()}
           data-testid="speech-download"
         >
-          {d?.state === "failed" ? "Retry" : "Download model"}
+          {d?.state === "failed" ? t("speech-retry") : t("speech-download")}
         </Button>
       </div>
     </section>

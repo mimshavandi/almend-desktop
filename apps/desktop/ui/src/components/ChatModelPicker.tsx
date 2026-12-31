@@ -2,18 +2,21 @@
 // "ModelPickerByMaker": a search field, then one row per model maker with its models in a submenu). Each
 // model shows what its provider does with prompts (#873). Picking one changes this chat
 // only; the New chats slot in Settings › Models stays the default for new chats, and "Use for
-// new chats" sets it to this chat's model.
+// new chats" sets it to this chat's model, and "Use for background jobs" sets the model that
+// jobs without a chat use (ModelTasks, #1667). A chat whose own model is gone says "Model not found".
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
-import { OTHER_MAKER, describeModel, displayName, modelMaker, uploadLine } from "../models";
+import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, goneModelName, modelMaker, providerName, uploadLine } from "../models";
+import { compareSentence, fileDetails, idPart, plainLabels, type FileCopy, type FileDetails } from "../modelFiles";
+import { FileTip } from "./FileTip";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { NotOnListBadge } from "./NotOnList";
-import { ICON } from "./primitives";
+import { Badge, ICON, InlineMessage } from "./primitives";
 
 export interface PickerGroup {
   key: string;
@@ -35,6 +38,15 @@ export interface PickerOption {
   unlisted: boolean;
   /** Why a model that can't be picked can't ("No longer offered by OpenAI"); `null`: it isn't set up. */
   offNote: string | null;
+  /** A file on this computer (#1726): how it differs from the other copies of its model, and its details. */
+  file: PickerFile | null;
+}
+
+/** What the menu says of a model file: a plain line (`null` for a model with one copy) and the details behind the ⓘ. */
+export interface PickerFile {
+  plain: string | null;
+  details: FileDetails;
+  quant: string;
 }
 
 /**
@@ -61,8 +73,19 @@ export function pickerGroups(
   const models = [...catalog.models];
   const missing = current === null ? undefined : missingProviderModel(catalog, current);
   if (missing !== undefined) models.push(missing);
+  // The files on this computer that can be picked, compared with the other copies of the same model: what the menu
+  // lists, nothing else.
+  const fileOf = (m: ModelCatalog["models"][number]) =>
+    m.capabilities.includes("chat") && m.available ? catalog.local_models.find((r) => r.model_ref === m.model_ref) : undefined;
+  const copies: FileCopy[] = models.flatMap((m) => {
+    const r = fileOf(m);
+    return r === undefined ? [] : [{ id: m.model_ref, group: `${displayName(m.model_ref, catalog, false)}|${Math.round(r.params_b)}`, quant: r.quant, size: r.size }];
+  });
+  const plain = plainLabels(copies);
   for (const m of models) {
     if (!m.capabilities.includes("chat")) continue;
+    // A model turned off isn't offered (#1964); the chat's own stays in view, marked "Turned off".
+    if (m.off === true && m.model_ref !== current) continue;
     const [scheme, a = ""] = m.model_ref.split(":");
     let key = "local";
     let name = "On this device";
@@ -72,7 +95,25 @@ export function pickerGroups(
     let source: string | null = null;
     const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
     const unlisted = local !== undefined && !local.on_list;
-    const label = displayName(m.model_ref, catalog);
+    const row = fileOf(m);
+    // A file is named without its format: how it differs from its other copies is the plain line, the format is in the ⓘ.
+    const label = displayName(m.model_ref, catalog, row === undefined);
+    const file: PickerFile | null =
+      row === undefined
+        ? null
+        : {
+            plain: plain.get(m.model_ref) ?? null,
+            quant: row.quant,
+            details: fileDetails({
+              name: label,
+              quant: row.quant,
+              size: row.size,
+              paramsB: row.params_b > 0 ? row.params_b : null,
+              fit: row.fit,
+              compute: catalog.compute,
+              compare: compareSentence({ id: m.model_ref, group: `${label}|${Math.round(row.params_b)}`, quant: row.quant, size: row.size }, copies),
+            }),
+          };
     const found = catalog.local_models.find((r) => r.origin === "hf_cache" && !r.on_list && r.model_ref === m.model_ref);
     if (found !== undefined) {
       // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
@@ -99,7 +140,7 @@ export function pickerGroups(
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
     const offNote = m.available || scheme !== "byok" ? null : m.note;
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote });
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote, file });
     groups.set(key, g);
   }
   const all = [...groups.values()];
@@ -144,7 +185,8 @@ export function searchModels(rows: PickerRow[], query: string): PickerRow[] {
     const name = r.o.label.toLowerCase();
     if (name.startsWith(q)) return 0;
     if (name.includes(q)) return 1;
-    const rest = `${r.maker} ${r.g.name} ${whereItRuns(r)}`.toLowerCase();
+    // A file's format and its plain line are in the name's place now: searching "Q4_K_M" or "smaller" still finds it.
+    const rest = `${r.maker} ${r.g.name} ${whereItRuns(r)} ${r.o.file?.quant ?? ""} ${r.o.file?.plain ?? ""}`.toLowerCase();
     return rest.includes(q) ? 2 : -1;
   };
   return rows
@@ -172,12 +214,14 @@ export function ChatModelPicker({
   presets,
   model,
   defaultModel,
+  backgroundModel,
   streaming,
   limited,
   open,
   onOpenChange,
   onPick,
   onSetDefault,
+  onSetBackground,
   onSetUp,
 }: {
   catalog: ModelCatalog | null;
@@ -186,6 +230,8 @@ export function ChatModelPicker({
   model: string | null;
   /** The New chats slot's model: the default for new chats. */
   defaultModel: string | null;
+  /** The Background slot's model: what jobs without a chat use. */
+  backgroundModel: string | null;
   /** A reply is streaming: no switch until it ends. */
   streaming: boolean;
   /** Models at a provider's limit, with when it resets ("17:05"), from this chat's answers. */
@@ -195,6 +241,8 @@ export function ChatModelPicker({
   onPick: (ref: string) => void;
   /** Makes `ref` (named `label` in the picker) the New chats slot's model. */
   onSetDefault: (ref: string, label: string) => void;
+  /** Makes `ref` the Background slot's model. */
+  onSetBackground: (ref: string, label: string) => void;
   onSetUp: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -208,7 +256,11 @@ export function ChatModelPicker({
   const makers = makersOf(rows);
   const current = rows.find((r) => r.o.ref === model);
   const use = current?.o.use ?? current?.g.use ?? null;
-  const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
+  // This chat's own model is gone (removed, renamed, or its provider no longer offers it).
+  const notFound = chatModelNotFound(catalog, model);
+  const name = notFound
+    ? "Model for this chat: not found."
+    : `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
   const matches = searchModels(rows, query);
   const searching = query.trim() !== "";
   // A maker that's no longer there (its last model removed) shows the makers again, not an empty list.
@@ -271,11 +323,13 @@ export function ChatModelPicker({
     <button
       type="button"
       className="model-picker"
+      // The first-run guide's "Choose it for chat" points here while no model is the default for new chats.
+      {...(defaultModel === null ? { "data-tour": "choose-model" } : {})}
       aria-label={streaming ? `${name} Wait for the reply to finish, or stop it.` : name}
       aria-disabled={streaming || undefined}
       disabled={streaming}
     >
-      <ModelBadge info={info} />
+      {notFound ? <Badge tone="warning">Model not found</Badge> : <ModelBadge info={info} />}
       <ChevronDown {...ICON} aria-hidden="true" />
     </button>
   );
@@ -337,15 +391,17 @@ export function ChatModelPicker({
         </RMenu.Item>
       );
     }
-    const spoken = [o.label, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
-      .filter((x) => x !== undefined)
+    const spoken = [o.label, o.file?.plain, where, shownUse?.label, reset !== undefined ? `Limit reached, resets ${reset}` : undefined]
+      .filter((x) => x !== undefined && x !== null)
       .join(", ");
+    const tipId = `${listId}-file-${idPart(o.ref)}`;
     return (
       <RMenu.RadioItem
         key={o.ref}
         value={o.ref}
         className="dn-menu-item model-picker-item"
         aria-label={spoken}
+        {...(o.file !== null ? { "aria-describedby": tipId } : {})}
         onPointerMove={keepTyping}
       >
         <span className="dn-menu-check-slot" aria-hidden="true">
@@ -355,7 +411,14 @@ export function ChatModelPicker({
         </span>
         <span className="model-picker-label">
           {o.label}
+          {o.file?.plain != null && <span className="dn-help mf-plain">{o.file.plain}</span>}
           {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
+          {o.ref === backgroundModel && (
+            <span className="dn-menu-hint">
+              {" · Used for background jobs"}
+              {providerName(o.ref, catalog) !== null && ` · sends data to ${providerName(o.ref, catalog)}`}
+            </span>
+          )}
           <span className="dn-help model-picker-source">{where}</span>
           {o.unlisted && <NotOnListBadge short />}
           {shownUse !== null && (
@@ -366,6 +429,7 @@ export function ChatModelPicker({
           )}
           {reset !== undefined && <span className="dn-menu-hint">Limit reached · resets {reset}</span>}
         </span>
+        {o.file !== null && <FileTip kind="menu" id={tipId} details={o.file.details} label="" />}
       </RMenu.RadioItem>
     );
   };
@@ -401,7 +465,7 @@ export function ChatModelPicker({
     <span className="model-picker-label">
       {maker} <span className="dn-menu-hint">· {count(maker)}</span>
       {holdsCurrent(maker) && current !== undefined && (
-        <span className="dn-help model-picker-source">This chat: {current.o.label}</span>
+        <span className="dn-help model-picker-source">This chat: {displayName(current.o.ref, catalog)}</span>
       )}
     </span>
   );
@@ -484,6 +548,33 @@ export function ChatModelPicker({
     ));
   }
 
+  const cloudProvider = model === null ? null : providerName(model, catalog);
+  const cloudId = `${listId}-cloud`;
+  /** "Use for <task>", or, when this chat's model already has it, a disabled-looking row that is still focusable. */
+  const taskItem = (task: "new chats" | "background jobs", already: boolean, set: () => void, label: string) =>
+    already ? (
+      <RMenu.Item
+        className="dn-menu-item"
+        aria-disabled="true"
+        aria-label={`This chat's model is already used for ${task}.`}
+        onSelect={(e) => e.preventDefault()}
+      >
+        <span className="dn-menu-check-slot" aria-hidden="true">
+          <Check {...ICON} />
+        </span>
+        Used for {task}
+      </RMenu.Item>
+    ) : (
+      <RMenu.Item
+        className="dn-menu-item"
+        aria-label={`Use ${label} for ${task}`}
+        {...(task === "background jobs" && cloudProvider !== null ? { "aria-describedby": cloudId } : {})}
+        onSelect={set}
+      >
+        Use for {task}
+      </RMenu.Item>
+    );
+
   return (
     <RMenu.Root open={open} onOpenChange={onOpenChange}>
       <RMenu.Trigger asChild>{trigger}</RMenu.Trigger>
@@ -556,19 +647,31 @@ export function ChatModelPicker({
           <span className="sr-only" role="status">
             {searching ? (matches.length === 1 ? "1 model" : `${matches.length} models`) : ""}
           </span>
+          {notFound && (
+            <InlineMessage tone="warning">
+              {"This chat's model, "}
+              {model !== null && (
+                <span title={model}>{goneModelName(model, catalog)}</span>
+              )}
+              {model === null && "its model"}
+              {", isn't available. Choose another to continue."}
+            </InlineMessage>
+          )}
           <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>
             <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
               {body}
             </RMenu.RadioGroup>
             <RMenu.Separator className="dn-menu-sep" />
-            {model !== null && model !== defaultModel && current?.o.available === true && !(searching && matches.length === 0) && (
-              <RMenu.Item
-                className="dn-menu-item"
-                aria-label={`Use ${current.o.label} for new chats`}
-                onSelect={() => onSetDefault(model, current.o.label)}
-              >
-                Use for new chats
-              </RMenu.Item>
+            {model !== null && current?.o.available === true && !(searching && matches.length === 0) && (
+              <>
+                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, displayName(model, catalog)), displayName(model, catalog))}
+                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, displayName(model, catalog)), displayName(model, catalog))}
+                {cloudProvider !== null && model !== backgroundModel && (
+                  <p id={cloudId} className="dn-help model-picker-note">
+                    Background jobs would send what they read to {cloudProvider}.
+                  </p>
+                )}
+              </>
             )}
             <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
               Manage models…

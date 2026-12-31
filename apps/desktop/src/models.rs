@@ -18,21 +18,27 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+/// What a fixed model's load waits for, on the blocking thread that loads it.
+type LoadWait = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 pub struct ModelRegistry {
     fixed: HashMap<String, Arc<dyn ChatModel>>,
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
-    /// Fixed models that take this long to "load" (the dev fake and tests, standing in for a
+    /// Fixed models that wait this long to "load" (the dev fake and tests, standing in for a
     /// local model's weights), so the chat's loading state can be seen and tested.
-    load_delay: HashMap<String, std::time::Duration>,
+    load_wait: HashMap<String, LoadWait>,
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
     /// Each provider's listed chat models (settings `provider_models`, kept in step by
     /// `AppState::save_settings`).
     provider_models: Mutex<BTreeMap<String, Vec<String>>>,
+    /// The models turned off (settings `models_off`, kept in step by
+    /// `AppState::save_settings`).
+    off: Mutex<std::collections::BTreeSet<String>>,
     /// Why listing a provider's models failed last, until it next succeeds (provider id →
     /// message). Shown with a retry; never replaced by a built-in list.
     listing_errors: Mutex<HashMap<String, String>>,
@@ -75,8 +81,24 @@ impl ModelRegistry {
     ) {
         self.register(model.clone(), backend);
         if !delay.is_zero() {
-            self.load_delay.insert(model.to_string(), delay);
+            self.load_wait.insert(
+                model.to_string(),
+                Arc::new(move || std::thread::sleep(delay)),
+            );
         }
+    }
+
+    /// Like [`Self::register_slow_load`], but the load ends when `wait` returns: a test holds
+    /// the model "loading" until the event it checks has happened, instead of for a time.
+    #[cfg(test)]
+    pub fn register_loading(
+        &mut self,
+        model: ModelRef,
+        backend: Arc<dyn ChatModel>,
+        wait: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.register(model.clone(), backend);
+        self.load_wait.insert(model.to_string(), Arc::new(wait));
     }
 
     /// Whether [`Self::get`] for `model` can take long (seconds): a local model's weights
@@ -85,7 +107,7 @@ impl ModelRegistry {
     pub fn loads_slowly(&self, model: &ModelRef) -> bool {
         let key = model.to_string();
         if self.fixed.contains_key(&key) {
-            return self.load_delay.contains_key(&key);
+            return self.load_wait.contains_key(&key);
         }
         self.local.is_some() && matches!(model, ModelRef::Local { .. })
     }
@@ -147,6 +169,16 @@ impl ModelRegistry {
         *lock(&self.provider_models) = models.clone();
     }
 
+    /// Replaces the models turned off (after every settings save).
+    pub fn set_models_off(&self, off: &std::collections::BTreeSet<String>) {
+        *lock(&self.off) = off.clone();
+    }
+
+    /// Whether the person turned `model` off (#1964).
+    pub fn is_off(&self, model: &str) -> bool {
+        lock(&self.off).contains(model)
+    }
+
     /// Records the outcome of listing a provider's models: `None` clears the error.
     pub fn set_listing_error(&self, provider_id: &str, error: Option<String>) {
         let mut e = lock(&self.listing_errors);
@@ -198,10 +230,21 @@ impl ModelRegistry {
         else {
             return None;
         };
+        let name = provider(provider_id)?.name;
+        // Turned off is checked first: it holds whether or not the key is saved (#1964).
+        if self.is_off(&model.to_string()) {
+            return Some(NotOffered {
+                note: "Turned off".into(),
+                message: format!(
+                    "{model_id} is turned off. Turn it on in Settings → Models → {name}, or \
+                     choose another model."
+                ),
+                turned_off: true,
+            });
+        }
         if self.fixed.contains_key(&model.to_string()) || !keys.saved(provider_id) {
             return None;
         }
-        let name = provider(provider_id)?.name;
         Some(match self.offer(provider_id, model_id) {
             Offer::Listed => return None,
             Offer::Gone => NotOffered {
@@ -209,6 +252,7 @@ impl ModelRegistry {
                 message: format!(
                     "{name} no longer offers {model_id} for your key. Choose another model."
                 ),
+                turned_off: false,
             },
             Offer::Listing => NotOffered {
                 note: format!("Still listing {name}'s models"),
@@ -216,6 +260,7 @@ impl ModelRegistry {
                     "Almend is still listing {name}'s models for your key, so {model_id} can't \
                      be used yet. Try again in a moment, or choose another model."
                 ),
+                turned_off: false,
             },
             Offer::Failed(e) => NotOffered {
                 note: e.clone(),
@@ -223,6 +268,7 @@ impl ModelRegistry {
                     "{e} Until that works, {model_id} can't be used. Retry in Settings → \
                      Models, or choose another model."
                 ),
+                turned_off: false,
             },
         })
     }
@@ -295,8 +341,8 @@ impl ModelRegistry {
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
-            if let Some(delay) = self.load_delay.get(&model.to_string()) {
-                std::thread::sleep(*delay);
+            if let Some(wait) = self.load_wait.get(&model.to_string()) {
+                wait();
             }
             return Ok(Arc::clone(m));
         }
@@ -486,6 +532,8 @@ pub enum Offer {
 pub struct NotOffered {
     pub note: String,
     pub message: String,
+    /// The person turned the model off (#1964), rather than the provider not offering it.
+    pub turned_off: bool,
 }
 
 /// How sure the app is that a model makes tool calls (see [`ModelRegistry::tool_support`]).
@@ -636,6 +684,12 @@ pub struct ModelOption {
     pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
     /// Whether the model thinks at its lowest level too (it lists no `off`).
     pub thinking_always_on: bool,
+    /// The person turned this provider model off (#1964): pickers leave it out, except where
+    /// it's the current choice, shown as turned off.
+    pub off: bool,
+    /// For a dated version whose name the provider lists too, that name's ref: Settings shows
+    /// it in that model's group.
+    pub dated_of: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -751,6 +805,8 @@ pub fn catalog(
             note: None,
             thinking_levels: vec![],
             thinking_always_on: false,
+            off: false,
+            dated_of: None,
         });
     }
     if let Some(local) = &registry.local {
@@ -765,6 +821,8 @@ pub fn catalog(
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
                 thinking_levels: vec![],
                 thinking_always_on: false,
+                off: false,
+                dated_of: None,
             });
         }
     }
@@ -787,13 +845,21 @@ pub fn catalog(
         if info.key != KeyState::Saved {
             continue;
         }
-        for m in registry.listed_models(p.id) {
-            let levels = dn_providers::thinking_levels(p.kind, &m);
+        let listed = registry.listed_models(p.id);
+        for m in &listed {
+            let levels = dn_providers::thinking_levels(p.kind, m);
+            let model_ref = format!("byok:{}:{m}", p.id);
+            let off = registry.is_off(&model_ref);
+            let dated_of = dn_providers::listing::dated_alias(m)
+                .filter(|a| listed.iter().any(|l| l == a))
+                .map(|a| format!("byok:{}:{a}", p.id));
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
-                available: true,
-                note: None,
-                model_ref: format!("byok:{}:{m}", p.id),
+                available: !off,
+                note: off.then(|| "Turned off".into()),
+                off,
+                dated_of,
+                model_ref,
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
                 thinking_always_on: dn_providers::thinking_always_on(&levels),
@@ -824,6 +890,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             thinking_always_on: dn_providers::thinking_always_on(&levels),
             thinking_levels: levels,
+            off: false,
+            dated_of: None,
         });
     }
     let mut remote_servers = Vec::new();
@@ -843,6 +911,8 @@ pub fn catalog(
                 note: None,
                 thinking_levels: vec![],
                 thinking_always_on: false,
+                off: false,
+                dated_of: None,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),
@@ -926,9 +996,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // Chat, Background (saved as "fast") and Project search, in that order.
+        // Chat and Background (saved as "fast"), in that order: project search has no slot.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "fast", "embed"]);
+        assert_eq!(ids, ["chat", "fast"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         // Not listed yet: no models, and none made up.

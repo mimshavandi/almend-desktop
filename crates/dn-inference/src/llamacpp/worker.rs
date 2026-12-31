@@ -17,6 +17,8 @@ use super::draft;
 use super::slots::{self, SlotCache, Source};
 use super::{BenchRun, Loaded, context, piece, request_tokens, sampler, send, utf8::Utf8Buf};
 use crate::harmony::{HarmonyParser, Piece};
+use crate::mistral_calls::MistralCalls;
+use crate::muse_messages::MuseMessages;
 use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
@@ -329,11 +331,16 @@ impl<'m> Worker<'m> {
         let live = self.live()?;
         let n_batch = l.opts.n_batch.max(1) as usize;
         let mut batch = LlamaBatch::new(n_batch, 1);
+        let read_start = Instant::now();
         if !decode_from(live, &tokens, cached, n_batch, &mut batch, &|| {
             tx.is_closed()
         })? {
             return Ok(());
         }
+        // decode() may return before the GPU finishes; wait so the timing is real.
+        live.ctx.synchronize();
+        let prompt_ms = read_start.elapsed().as_millis() as u32;
+        let write_start = Instant::now();
 
         let mut sampler = sampler(l, req, effort)?;
         let mut out = Emitter {
@@ -349,6 +356,10 @@ impl<'m> Worker<'m> {
                         .with_tools(!req.tools.is_empty()),
                 )
             },
+            mistral: l
+                .mistral_calls
+                .map(|(calls, args)| (calls, args, MistralCalls::default())),
+            muse: l.muse.map(|ids| (ids, MuseMessages::new())),
             utf8: Utf8Buf::default(),
             generated: 0,
             reasoning: 0,
@@ -357,6 +368,7 @@ impl<'m> Worker<'m> {
         let mut usage = Usage {
             input_tokens: n_prompt as u32,
             cached_input_tokens: cached as u32,
+            prompt_ms,
             ..Usage::default()
         };
         let finish = match l.draft.as_ref() {
@@ -392,15 +404,25 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
-        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        // A tool call that couldn't run is not the answer. If the model can write it again, the
+        // step says so and ends as usual (the agent loop decides how many tries it gets);
+        // otherwise the turn fails, with the reason.
         if let Some(why) = out.parser.refused() {
-            return Err(InferenceError::Runtime(why.into()));
+            match out.parser.refusal() {
+                Some(ev) => {
+                    if !send(tx, ev) {
+                        return Ok(());
+                    }
+                }
+                None => return Err(InferenceError::Runtime(why.into())),
+            }
         }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
         }
         usage.output_tokens = out.generated as u32;
         usage.reasoning_tokens = out.reasoning as u32;
+        usage.gen_ms = write_start.elapsed().as_millis() as u32;
         send(
             tx,
             StreamEvent::Done {
@@ -557,6 +579,14 @@ impl Reader {
         }
     }
 
+    /// [`Self::refused`] as a reason the model can be told (see [`TagParser::refusal`]).
+    fn refusal(&self) -> Option<StreamEvent> {
+        match self {
+            Self::Tags(t) => t.refusal(),
+            Self::Harmony(_) => None,
+        }
+    }
+
     fn tool_calls(&self) -> u32 {
         match self {
             Self::Tags(t) => t.tool_calls(),
@@ -572,6 +602,11 @@ struct Emitter<'a, 'v> {
     /// The harmony markers' token ids (empty for other models).
     markers: &'a [(LlamaToken, &'static str)],
     parser: Reader,
+    /// A Mistral 4 model's `[TOOL_CALLS]` and `[ARGS]` ids and the rewrite into `<tool_call>`.
+    mistral: Option<(LlamaToken, LlamaToken, MistralCalls)>,
+    /// A Muse model's four message-marker ids and the rewrite of its messages into `<think>`
+    /// and `<tool_call>`.
+    muse: Option<([LlamaToken; 4], MuseMessages)>,
     utf8: Utf8Buf,
     generated: usize,
     /// Of `generated`, the tokens written while the model was reasoning.
@@ -653,11 +688,24 @@ impl Emitter<'_, '_> {
                 Flow::Go
             };
         }
+        if self.muse.is_some() {
+            return self.muse_token(token);
+        }
         if self.vocab.is_eog(token) {
             return Flow::Stop(FinishReason::Stop);
         }
         self.generated += 1;
-        if let Some(s) = self.utf8.push(&piece(self.vocab, token)) {
+        let text = match self.mistral.as_mut() {
+            Some((calls, args, m)) => {
+                let utf8 = &mut self.utf8;
+                let vocab = self.vocab;
+                m.token((&*calls, &*args), &token, || {
+                    utf8.push(&piece(vocab, token))
+                })
+            }
+            None => self.utf8.push(&piece(self.vocab, token)),
+        };
+        if let Some(s) = text {
             for ev in self.parser.text(&s) {
                 if !send(self.tx, ev) {
                     return Flow::Closed;
@@ -680,9 +728,52 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// One token of a Muse model: a message marker is structure (by id), anything else is text.
+    /// `<|eot|>` ends the turn; `<|eom|>` only the message.
+    fn muse_token(&mut self, token: LlamaToken) -> Flow {
+        let Some((ids, m)) = self.muse.as_mut() else {
+            return Flow::Go;
+        };
+        let is_marker = ids.contains(&token);
+        if !is_marker && self.vocab.is_eog(token) {
+            return Flow::Stop(FinishReason::Stop);
+        }
+        self.generated += 1;
+        let (utf8, vocab) = (&mut self.utf8, self.vocab);
+        let [a, b, c, d] = &*ids;
+        let text = m.token([a, b, c, d], &token, || utf8.push(&piece(vocab, token)));
+        let stopped = m.stopped();
+        if let Some(s) = text {
+            for ev in self.parser.text(&s) {
+                if !send(self.tx, ev) {
+                    return Flow::Closed;
+                }
+            }
+            if self.parser.refused().is_some() {
+                return Flow::Stop(FinishReason::Stop);
+            }
+        }
+        if stopped || (is_marker && self.vocab.is_eog(token)) {
+            return Flow::Stop(FinishReason::Stop);
+        }
+        self.reasoning += usize::from(self.parser.reasoning());
+        if self.generated >= self.max_new {
+            Flow::Stop(FinishReason::Length)
+        } else {
+            Flow::Go
+        }
+    }
+
     /// Sends what's left in the buffers. `false` if the stream was dropped.
     fn finish(&mut self) -> bool {
-        let tail = self.utf8.finish();
+        let mut tail = self.utf8.finish();
+        if let Some((_, m)) = self.muse.as_mut() {
+            tail = m.text(&tail);
+            tail.push_str(&m.finish());
+        }
+        if let Some((_, _, m)) = self.mistral.as_mut() {
+            tail.push_str(&m.finish());
+        }
         let mut evs = self.parser.text(&tail);
         evs.extend(self.parser.finish());
         evs.into_iter().all(|ev| send(self.tx, ev))
@@ -700,6 +791,24 @@ macro_rules! flow {
     };
 }
 
+/// What `LlamaSampler::sample` does, with the last step, accepting the token, made so a C++
+/// exception from it is an error and not a crash: a grammar sampler that is told a token its
+/// grammar can't take throws, and an exception that crosses into Rust aborts the process.
+/// The sampler is not used again after an error: its grammar is in no state to go on from.
+fn sample(sampler: &mut LlamaSampler, ctx: &LlamaContext<'_>, idx: i32) -> Result<LlamaToken> {
+    let mut candidates = ctx.token_data_array_ith(idx);
+    sampler.apply(&mut candidates);
+    let token = candidates
+        .selected_token()
+        .ok_or_else(|| InferenceError::Runtime("the sampler picked no token".into()))?;
+    sampler.try_accept(token).map_err(|e| {
+        InferenceError::Runtime(format!(
+            "the sampler could not take the token it picked (the tool-call grammar rejected it): {e}"
+        ))
+    })?;
+    Ok(token)
+}
+
 /// One token at a time from the target model.
 fn plain(
     live: &mut Live<'_>,
@@ -709,7 +818,7 @@ fn plain(
 ) -> Result<Option<FinishReason>> {
     flow!(out.start());
     loop {
-        let token = sampler.sample(&live.ctx, batch.n_tokens() - 1);
+        let token = sample(sampler, &live.ctx, batch.n_tokens() - 1)?;
         flow!(out.token(token));
         decode_one(live, token, batch)?;
     }
@@ -761,7 +870,7 @@ impl Speculation<'_, '_> {
         let mut dbatch = LlamaBatch::new(self.n_batch, 1);
         let mut greedy = LlamaSampler::greedy();
         let mut k = draft::START_K.min(self.max_k);
-        let mut last = sampler.sample(&self.live.ctx, batch.n_tokens() - 1);
+        let mut last = sample(sampler, &self.live.ctx, batch.n_tokens() - 1)?;
         flow!(out.token(last));
         loop {
             // Never draft past the context or the answer's limit.
@@ -769,7 +878,7 @@ impl Speculation<'_, '_> {
             let k_now = k.min(room).min(out.left().saturating_sub(1));
             if k_now == 0 {
                 decode_one(self.live, last, batch)?;
-                last = sampler.sample(&self.live.ctx, 0);
+                last = sample(sampler, &self.live.ctx, 0)?;
                 flow!(out.token(last));
                 continue;
             }
@@ -787,7 +896,7 @@ impl Speculation<'_, '_> {
                 .decode(batch)
                 .map_err(|e| InferenceError::Runtime(format!("decode: {e}")))?;
             let live = &*self.live;
-            let v = draft::verify(&drafted, |i| sampler.sample(&live.ctx, i as i32));
+            let v = draft::verify(&drafted, |i| sample(sampler, &live.ctx, i as i32))?;
             // Both caches keep `last` and the accepted tokens.
             self.live.tokens.push(last);
             self.live.tokens.extend_from_slice(&drafted[..v.accepted]);

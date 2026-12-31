@@ -47,6 +47,7 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 
 - **New chat:** select **New chat** in the sidebar or press ⌘N (Ctrl+N).
 - **Open a chat:** select it in the sidebar, or select **Search** (⌘K, Ctrl+K) and type part of its name.
+- **Find something that was said:** **Search** also looks in the text of your chats and your projects' files, on your computer. Choose a message and its chat opens scrolled to it, highlighted, with a **Found by search** note; click, scroll or press Esc to clear it. Incognito chats, deleted chats and tool results are never searched, and it works whether or not memory is on. If the search model is installed (see [Better search](projects.md#better-search)) it also finds close meanings.
 - **Chats in a project** get the project's instructions. See [Projects](projects.md).
 - **The top bar** shows the open chat's project (if it's in one), then its name. Select the project to open its home page.
 - **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:
@@ -78,7 +79,7 @@ A skill changes how the assistant works in a chat, for example to summarise or t
 
 ## Links in answers
 
-Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the full address, with a note when it uses plain http or contains look-alike letters, and reminds you that the link comes from an AI answer. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
+Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the site it goes to (such as `https://example.com`), with a note when it uses plain http or contains look-alike letters. The rest of the address isn't shown, because it can carry a sign-in code. Open it only if you trust the site. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
 
 ## Artifacts
 

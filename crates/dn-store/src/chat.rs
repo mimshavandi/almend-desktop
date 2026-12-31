@@ -74,6 +74,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::block_send::MIGRATION,
     // Message versions (ADR-0007 Amendment A).
     VERSIONS_MIGRATION,
+    // The app's own repair requests for a page: marked, so they are known by more than their text.
+    crate::repair_ask::MIGRATION,
 ];
 
 /// A message names the one before it (`parent_id`: `''` for a chat's first message, NULL
@@ -500,8 +502,27 @@ pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()>
     touch(conn, id, "title = ?2, title_origins = NULL", title)
 }
 
+/// How many live (not deleted) chats name each model (model ref → chats).
+pub fn model_uses(conn: &Connection) -> Result<std::collections::BTreeMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT model, COUNT(*) FROM store_conversations WHERE model IS NOT NULL AND deleted_at IS NULL \
+         GROUP BY model",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
 pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<()> {
     touch(conn, id, "model = ?2", model)
+}
+
+/// Every chat that holds the model `old` holds `new` instead, for a model whose id changed. The chats' times
+/// don't change: nothing happened in them. Returns how many chats were changed.
+pub fn rename_conversation_model(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE store_conversations SET model = ?2 WHERE model = ?1",
+        rusqlite::params![old, new],
+    )?)
 }
 
 fn touch(conn: &Connection, id: Id, set: &str, value: &str) -> Result<()> {
@@ -773,6 +794,52 @@ pub fn is_shown(conn: &Connection, conversation_id: Id, id: Id) -> Result<bool> 
     let view = View::load(conn, conversation_id)?;
     let id = id.to_string();
     Ok(view.path().contains(&id.as_str()))
+}
+
+/// A message on the shown path, read without its content: for checks that only need to know
+/// what the chat shows (the memory source check, ADR-0046 §4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: Id,
+    pub redacted: bool,
+    pub updated_at: i64,
+}
+
+/// The messages on the path shown now (every message, with versions off), in order, without
+/// parsing their content.
+pub fn shown(conn: &Connection, conversation_id: Id) -> Result<Vec<Shown>> {
+    let view = View::load(conn, conversation_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, redacted_at IS NOT NULL, updated_at FROM store_messages
+         WHERE conversation_id = ?1",
+    )?;
+    let mut by_id: HashMap<String, (bool, i64)> = stmt
+        .query_map([conversation_id.to_string()], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for id in view.path() {
+        if let Some((redacted, updated_at)) = by_id.remove(id) {
+            out.push(Shown {
+                id: parse_id(id)?,
+                redacted,
+                updated_at,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Whether message `id` was redacted; `None` when there's no such message.
+pub fn is_redacted(conn: &Connection, id: Id) -> Result<Option<bool>> {
+    Ok(conn
+        .query_row(
+            "SELECT redacted_at IS NOT NULL FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
@@ -1577,6 +1644,24 @@ pub fn recover_interrupted(conn: &Connection) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn model_uses_counts_live_chats_per_model() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "a").unwrap();
+        let b = create_conversation(&c, "b").unwrap();
+        let gone = create_conversation(&c, "c").unwrap();
+        for id in [a.id, b.id, gone.id] {
+            set_conversation_model(&c, id, "byok:openai:gpt-4.1").unwrap();
+        }
+        delete_conversation(&c, gone.id).unwrap();
+        create_conversation(&c, "no model").unwrap();
+        assert_eq!(
+            model_uses(&c).unwrap(),
+            std::collections::BTreeMap::from([("byok:openai:gpt-4.1".to_string(), 2)])
+        );
+    }
+
     use super::*;
     use crate::open_in_memory;
 
@@ -1624,6 +1709,42 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shown_lists_the_shown_path_like_list_messages_without_content() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let a = add_message(&c, conv, NewMessage::user_text("a1")).unwrap();
+        let q2 = edit_message(&c, conv, q.id, NewMessage::user_text("q2")).unwrap();
+        let ids = |c: &Connection| -> Vec<Id> {
+            super::shown(c, conv)
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect()
+        };
+        let listed: Vec<Id> = list_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids(&c), listed);
+        assert_eq!(ids(&c), vec![q2.id]);
+        choose_version(&c, conv, q.id).unwrap();
+        assert_eq!(ids(&c), vec![q.id, a.id]);
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [a.id.to_string()],
+        )
+        .unwrap();
+        assert!(super::shown(&c, conv).unwrap()[1].redacted);
+        assert_eq!(is_redacted(&c, a.id).unwrap(), Some(true));
+        assert_eq!(is_redacted(&c, q.id).unwrap(), Some(false));
+        assert_eq!(is_redacted(&c, Id::new()).unwrap(), None);
+        // Versions off: every message.
+        set_versions_on(&c, false).unwrap();
+        assert_eq!(ids(&c).len(), 3);
     }
 
     #[test]
@@ -1985,6 +2106,38 @@ mod tests {
             Err(StoreError::NotFound(_))
         ));
         assert_eq!(list_conversations(&c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_models_chats_follow_it_to_its_new_id_without_changing_their_times() {
+        let c = open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "A").unwrap();
+        let b = create_conversation(&c, "B").unwrap();
+        let other = create_conversation(&c, "Other").unwrap();
+        set_conversation_model(&c, a.id, "local:old").unwrap();
+        set_conversation_model(&c, b.id, "local:old").unwrap();
+        set_conversation_model(&c, other.id, "local:keep").unwrap();
+        let before = get_conversation(&c, a.id).unwrap().updated_at;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            2
+        );
+        let a2 = get_conversation(&c, a.id).unwrap();
+        assert_eq!(a2.model.as_deref(), Some("local:new"));
+        assert_eq!(a2.updated_at, before);
+        assert_eq!(
+            get_conversation(&c, b.id).unwrap().model.as_deref(),
+            Some("local:new")
+        );
+        assert_eq!(
+            get_conversation(&c, other.id).unwrap().model.as_deref(),
+            Some("local:keep")
+        );
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            0
+        );
     }
 
     /// #707: Google's Search Suggestions are kept with the answer, given to the UI only as a

@@ -109,19 +109,20 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "almend-desktop"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
+ "almend-desktop-node",
  "aws-lc-rs",
  "base64 0.22.1",
  "dn-addons",
  "dn-agent",
  "dn-artifacts",
  "dn-blocks",
- "dn-connect",
  "dn-core",
  "dn-data",
  "dn-docs",
  "dn-inference",
+ "dn-ipc",
  "dn-jobs",
  "dn-knowledge",
  "dn-memory",
@@ -131,7 +132,6 @@ dependencies = [
  "dn-oml",
  "dn-plugin-api",
  "dn-providers",
- "dn-relay",
  "dn-runtime",
  "dn-sandbox",
  "dn-secrets",
@@ -142,12 +142,12 @@ dependencies = [
  "dn-web",
  "dn-whisper",
  "futures-core",
- "qrcode",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "starship-battery",
  "sysinfo",
  "tauri",
  "tauri-build",
@@ -162,11 +162,42 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "almend-desktop-node"
+version = "0.2.1"
+dependencies = [
+ "dn-addon-consent",
+ "dn-addons",
+ "dn-connect",
+ "dn-core",
+ "dn-ipc",
+ "dn-jobs",
+ "dn-node",
+ "dn-plugin-api",
+ "dn-relay",
+ "dn-secrets",
+ "dn-store",
+ "dn-sync",
+ "dn-sync-engine",
+ "dn-tools",
+ "qrcode",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tauri",
+ "tauri-plugin-opener",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
 name = "almend-whisper-helper"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-sandbox",
  "dn-whisper",
@@ -237,6 +268,17 @@ name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
+name = "apple-native-keyring-store"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3"
+dependencies = [
+ "keyring-core",
+ "log",
+ "security-framework",
+]
 
 [[package]]
 name = "askama"
@@ -340,17 +382,6 @@ dependencies = [
  "futures-lite",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "async-fs"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8034a681df4aed8b8edbd7fbe472401ecf009251c8b40556b304567052e294c5"
-dependencies = [
- "async-lock",
- "blocking",
- "futures-lite",
 ]
 
 [[package]]
@@ -669,6 +700,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-padding"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -857,6 +897,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
 dependencies = [
  "cipher 0.4.4",
+]
+
+[[package]]
+name = "cbc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -1396,25 +1445,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dbus-secret-service"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f09471353f53b2f583ca422638cfe48a375050cdcb9e46a442b04123e74163f5"
-dependencies = [
- "aes 0.8.4",
- "block-padding",
- "cbc",
- "dbus",
- "fastrand",
- "hkdf 0.12.4",
- "libc",
- "num",
- "once_cell",
- "sha2 0.10.9",
- "zeroize",
-]
-
-[[package]]
 name = "debug_unsafe"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1458,7 +1488,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "crypto-common 0.1.7",
- "subtle",
 ]
 
 [[package]]
@@ -1551,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "dn"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "dn-agent",
@@ -1564,7 +1593,7 @@ dependencies = [
  "dn-memory",
  "dn-modelcheck",
  "dn-models",
- "dn-node",
+ "dn-node-cli",
  "dn-plugin-api",
  "dn-providers",
  "dn-runtime",
@@ -1584,8 +1613,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-addon-consent"
+version = "0.2.1"
+dependencies = [
+ "aws-lc-rs",
+ "dn-addons",
+ "dn-core",
+ "dn-jobs",
+ "dn-plugin-api",
+ "dn-store",
+ "dn-sync",
+ "dn-sync-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "dn-addons"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
@@ -1593,7 +1640,6 @@ dependencies = [
  "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "dn-sync",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1603,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "dn-agent"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "futures-core",
@@ -1618,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "dn-artifacts"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "dn-store",
@@ -1636,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "dn-blocks"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "jsonschema",
  "serde_json",
@@ -1645,10 +1691,11 @@ dependencies = [
 
 [[package]]
 name = "dn-connect"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-store",
  "dn-sync",
+ "dn-sync-engine",
  "dn-tools",
  "rusqlite",
  "serde",
@@ -1658,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "dn-core"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "futures-core",
  "serde",
@@ -1670,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "dn-data"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "calamine",
  "dn-core",
@@ -1685,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "dn-docs"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "dn-sandbox",
@@ -1702,8 +1749,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-flows"
+version = "0.2.1"
+dependencies = [
+ "dn-core",
+ "dn-plugin-api",
+ "dn-store",
+ "jsonschema",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "dn-inference"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-artifacts",
  "dn-core",
@@ -1722,8 +1785,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-ipc"
+version = "0.2.1"
+dependencies = [
+ "dn-core",
+ "dn-data",
+ "dn-memory",
+ "dn-secrets",
+ "dn-store",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "dn-jobs"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "dn-plugin-api",
@@ -1740,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "dn-knowledge"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "rusqlite",
@@ -1752,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "dn-licence"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "serde",
@@ -1762,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "dn-memory"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1779,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "dn-mobile"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-secrets",
  "dn-store",
@@ -1792,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "dn-modelcheck"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1803,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "dn-models"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "dn-secrets",
@@ -1821,13 +1898,14 @@ dependencies = [
 
 [[package]]
 name = "dn-netguard"
-version = "0.1.0"
+version = "0.2.1"
 
 [[package]]
 name = "dn-node"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
+ "dn-addon-consent",
  "dn-addons",
  "dn-agent",
  "dn-connect",
@@ -1840,6 +1918,7 @@ dependencies = [
  "dn-secrets",
  "dn-store",
  "dn-sync",
+ "dn-sync-engine",
  "dn-tools",
  "futures-core",
  "reqwest",
@@ -1851,8 +1930,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-node-cli"
+version = "0.2.1"
+dependencies = [
+ "clap",
+ "dn-core",
+ "dn-inference",
+ "dn-models",
+ "dn-node",
+ "dn-plugin-api",
+ "dn-store",
+ "tokio",
+]
+
+[[package]]
 name = "dn-oml"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "dn-models",
@@ -1868,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "dn-outlook"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "dn-agent",
@@ -1883,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "dn-plugin-api"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "serde",
@@ -1895,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "dn-providers"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1910,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "dn-relay"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1927,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "dn-runtime"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-agent",
  "dn-core",
@@ -1939,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "dn-sandbox"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-netguard",
  "landlock",
@@ -1955,19 +2048,24 @@ dependencies = [
 
 [[package]]
 name = "dn-secrets"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
+ "apple-native-keyring-store",
  "aws-lc-rs",
  "dn-core",
- "keyring",
+ "keyring-core",
+ "secret-service",
+ "security-framework",
  "thiserror 2.0.21",
  "tokio",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
  "zeroize",
 ]
 
 [[package]]
 name = "dn-setup-cards"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-models",
  "dn-setup-helper",
@@ -1976,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "dn-setup-eval"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-models",
  "dn-setup-cards",
@@ -1988,11 +2086,11 @@ dependencies = [
 
 [[package]]
 name = "dn-setup-helper"
-version = "0.1.0"
+version = "0.2.1"
 
 [[package]]
 name = "dn-skillscan"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "fancy-regex",
  "rustix",
@@ -2006,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "dn-store"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-core",
  "rusqlite",
@@ -2019,15 +2117,12 @@ dependencies = [
 
 [[package]]
 name = "dn-sync"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
- "dn-core",
  "dn-licence",
- "dn-plugin-api",
  "dn-secrets",
  "dn-store",
- "hpke",
  "rusqlite",
  "rustls",
  "serde",
@@ -2039,8 +2134,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-sync-engine"
+version = "0.2.1"
+dependencies = [
+ "aws-lc-rs",
+ "dn-core",
+ "dn-mobile",
+ "dn-plugin-api",
+ "dn-relay",
+ "dn-secrets",
+ "dn-store",
+ "dn-sync",
+ "hpke",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "dn-tools"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2065,12 +2183,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "dn-web"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "dn-netguard",
  "htmd",
@@ -2082,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "dn-whisper"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2354,12 +2473,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "field-offset"
-version = "0.3.6"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
- "rustc_version",
 ]
 
 [[package]]
@@ -2988,29 +3106,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hkdf"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
-dependencies = [
- "hmac 0.12.1",
-]
-
-[[package]]
-name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -3032,7 +3132,7 @@ dependencies = [
  "aes-gcm",
  "curve25519-dalek",
  "getrandom 0.4.3",
- "hkdf 0.13.0",
+ "hkdf",
  "hybrid-array",
  "rand_core 0.10.1",
  "sha2 0.11.1",
@@ -3399,7 +3499,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "block-padding",
+ "block-padding 0.3.3",
  "generic-array",
 ]
 
@@ -3409,6 +3509,7 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
+ "block-padding 0.4.2",
  "hybrid-array",
 ]
 
@@ -3768,20 +3869,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyring"
-version = "3.6.3"
+name = "keyring-core"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
+checksum = "b62474079ee378452204a211fd13a2ba8fe769f6e57505bdf6265cc60aa951a2"
 dependencies = [
- "byteorder",
- "dbus-secret-service",
  "log",
- "secret-service",
- "security-framework 2.11.1",
- "security-framework 3.7.0",
- "windows-sys 0.60.2",
- "zbus 4.4.0",
- "zeroize",
 ]
 
 [[package]]
@@ -3800,6 +3893,12 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lazycell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
 name = "libappindicator"
@@ -3944,7 +4043,7 @@ checksum = "25aab26d99567469098e64a02f42679f8965c6401263eefa31d8f2dcc37a221c"
 dependencies = [
  "aes 0.8.4",
  "bitflags 2.13.2",
- "cbc",
+ "cbc 0.1.2",
  "ecb",
  "encoding_rs",
  "flate2",
@@ -3968,6 +4067,12 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "mach2"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0d28e293f2b8c9d2b2d1c0193bd3c1cbdc0d2cf396888dc01162f7cf9d6c3f3"
 
 [[package]]
 name = "markup5ever"
@@ -4170,19 +4275,6 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
-
-[[package]]
-name = "nix"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
- "memoffset",
-]
 
 [[package]]
 name = "nix"
@@ -4400,7 +4492,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.13.2",
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
 ]
 
@@ -4483,7 +4577,11 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "dispatch2",
  "libc",
+ "objc2",
  "objc2-core-foundation",
 ]
 
@@ -5069,7 +5167,7 @@ checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
 dependencies = [
  "futures",
  "indexmap 2.14.2",
- "nix 0.31.4",
+ "nix",
  "tokio",
  "windows 0.62.2",
 ]
@@ -5539,7 +5637,7 @@ dependencies = [
  "openssl-probe",
  "rustls-pki-types",
  "schannel",
- "security-framework 3.7.0",
+ "security-framework",
 ]
 
 [[package]]
@@ -5567,7 +5665,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-platform-verifier-android",
  "rustls-webpki",
- "security-framework 3.7.0",
+ "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
  "windows-sys 0.61.2",
@@ -5723,34 +5821,21 @@ dependencies = [
 
 [[package]]
 name = "secret-service"
-version = "4.0.0"
+version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4d35ad99a181be0a60ffcbe85d680d98f87bdc4d7644ade319b87076b9dbfd4"
+checksum = "5107b24b91445dd2aa449a258a1807b63240942157292354dc5bfdbeb8bc6db8"
 dependencies = [
- "aes 0.8.4",
- "cbc",
+ "aes 0.9.4",
+ "cbc 0.2.1",
  "futures-util",
- "generic-array",
- "hkdf 0.12.4",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hybrid-array",
  "num",
  "once_cell",
- "rand 0.8.8",
  "serde",
- "sha2 0.10.9",
- "zbus 4.4.0",
-]
-
-[[package]]
-name = "security-framework"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "897b2245f0b511c87893af39b033e5ca9cce68824c4d7e7630b5a1d339658d02"
-dependencies = [
- "bitflags 2.13.2",
- "core-foundation 0.9.4",
- "core-foundation-sys",
- "libc",
- "security-framework-sys",
+ "sha2 0.11.1",
+ "zbus",
 ]
 
 [[package]]
@@ -6013,17 +6098,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6215,6 +6289,25 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "starship-battery"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39fd9579fda6d69713f9a2ce793e4488a25a21583006ec7197c5eb73e110bf7"
+dependencies = [
+ "cfg-if",
+ "lazycell",
+ "libc",
+ "mach2",
+ "nix",
+ "num-traits",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "plist",
+ "uom",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "static_assertions"
@@ -6704,7 +6797,7 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "windows 0.61.3",
- "zbus 5.19.0",
+ "zbus",
 ]
 
 [[package]]
@@ -6721,7 +6814,7 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.60.2",
- "zbus 5.19.0",
+ "zbus",
 ]
 
 [[package]]
@@ -7014,7 +7107,6 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -7615,6 +7707,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "uom"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a739f83872836c82a4f2527d4e54b37007b3de68cafe7edde95fd695968bf4b9"
+dependencies = [
+ "num-traits",
+ "typenum",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8176,6 +8278,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-native-keyring-store"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "063426e76fdec7438d56bb777f67e318a84a25c707b07e575cb8b78e10c028f8"
+dependencies = [
+ "byteorder",
+ "keyring-core",
+ "regex",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "windows-numerics"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8633,18 +8748,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "xdg-home"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec1cdab258fb55c0da61328dc52c8764709b249011b2cad0454c72f0bf10a1f6"
-dependencies = [
- "libc",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "xtask-unsafe"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8677,48 +8782,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "4.4.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb97012beadd29e654708a0fdb4c84bc046f537aecfde2c3ee0a9e4b4d48c725"
-dependencies = [
- "async-broadcast",
- "async-executor",
- "async-fs",
- "async-io",
- "async-lock",
- "async-process",
- "async-recursion",
- "async-task",
- "async-trait",
- "blocking",
- "enumflags2",
- "event-listener",
- "futures-core",
- "futures-sink",
- "futures-util",
- "hex",
- "nix 0.29.0",
- "ordered-stream",
- "rand 0.8.8",
- "serde",
- "serde_repr",
- "sha1",
- "static_assertions",
- "tokio",
- "tracing",
- "uds_windows",
- "windows-sys 0.52.0",
- "xdg-home",
- "zbus_macros 4.4.0",
- "zbus_names 3.0.0",
- "zvariant 4.2.0",
-]
-
-[[package]]
-name = "zbus"
-version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -8744,48 +8810,35 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros 5.19.0",
- "zbus_names 4.3.5",
- "zvariant 5.15.1",
+ "zbus_macros",
+ "zbus_names",
+ "zvariant",
 ]
 
 [[package]]
-name = "zbus_macros"
-version = "4.4.0"
+name = "zbus-secret-service-keyring-store"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "267db9407081e90bbfa46d841d3cbc60f59c0351838c4bc65199ecd79ab1983e"
+checksum = "74801d001b9e7729adb4f1825b67b398185fed424749aa3d8bacf70417137d9a"
 dependencies = [
- "proc-macro-crate 3.5.0",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "zvariant_utils 2.1.0",
+ "keyring-core",
+ "secret-service",
+ "zbus",
 ]
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "zbus_names 4.3.5",
- "zvariant 5.15.1",
- "zvariant_utils 4.2.0",
-]
-
-[[package]]
-name = "zbus_names"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b9b1fef7d021261cc16cba64c351d291b715febe0fa10dc3a443ac5a5022e6c"
-dependencies = [
- "serde",
- "static_assertions",
- "zvariant 4.2.0",
+ "zbus_names",
+ "zvariant",
+ "zvariant_utils",
 ]
 
 [[package]]
@@ -8796,7 +8849,7 @@ checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
 dependencies = [
  "serde",
  "winnow 1.0.5",
- "zvariant 5.15.1",
+ "zvariant",
 ]
 
 [[package]]
@@ -8915,7 +8968,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "memchr",
- "nix 0.31.4",
+ "nix",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
@@ -8963,43 +9016,17 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "4.2.0"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2084290ab9a1c471c38fc524945837734fbf124487e105daec2bb57fd48c81fe"
-dependencies = [
- "endi",
- "enumflags2",
- "serde",
- "static_assertions",
- "zvariant_derive 4.2.0",
-]
-
-[[package]]
-name = "zvariant"
-version = "5.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
  "serde",
  "winnow 1.0.5",
  "zcheapstr",
- "zvariant_derive 5.15.1",
- "zvariant_utils 4.2.0",
-]
-
-[[package]]
-name = "zvariant_derive"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73e2ba546bda683a90652bac4a279bc146adad1386f25379cf73200d2002c449"
-dependencies = [
- "proc-macro-crate 3.5.0",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "zvariant_utils 2.1.0",
+ "zvariant_derive",
+ "zvariant_utils",
 ]
 
 [[package]]
@@ -9012,25 +9039,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "zvariant_utils 4.2.0",
+ "zvariant_utils",
 ]
 
 [[package]]
 name = "zvariant_utils"
-version = "2.1.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c51bcff7cc3dbb5055396bcf774748c3dab426b4b8659046963523cee4808340"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "zvariant_utils"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

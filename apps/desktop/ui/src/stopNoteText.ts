@@ -94,7 +94,19 @@ const fa: Words = {
   tool_errors: (n, t) => `متوقف شد: ${n} فراخوانی پیاپی ابزار ناموفق بود و آخرین آن ${t} بود. ابزار را بررسی کنید و دوباره تلاش کنید.`,
 };
 
-const WORDS: Record<Exclude<Lang, "en">, Words> = { de, fr, es, it, ar, fa };
+const ja: Words = {
+  quote: (s) => `「${s}」`,
+  minutes: (_n, s) => `${s}分`,
+  time_limit: (m) => `停止しました：このリクエストは制限時間の${m}に達しました。それまでに完了した内容は保持されます。`,
+  token_limit: (l) => `この回答は、上限の${l}トークンで停止しました。`,
+  length: "モデルは、回答を最後まで書き終える前に、出力の上限に達しました。",
+  repeated_call: (t, n) => `停止しました：このリクエストで、モデルが同じ入力で${t}を${n}回呼び出しており、行き詰まっているようです。別の言い方でお試しください。`,
+  repeated_create: (t, n) => `停止しました：このリクエストで、モデルが${t}を使って新しいものを${n}回作成しました。毎回タイトルや設定は同じで、本文だけが違っており、行き詰まっているようです。ここまでに作成された内容は保持されます。別の言い方でお試しください。`,
+  model_failed: (n) => `このモデルは、${n}回続けて試しても完了できませんでした。より大きなモデルのほうがうまくいくかもしれません。別のモデルを選んで、もう一度お試しください。`,
+  tool_errors: (n, t) => `停止しました：ツールの呼び出しが${n}回続けて失敗しました。最後は${t}です。ツールを確認してから、もう一度お試しください。`,
+};
+
+const WORDS: Record<Exclude<Lang, "en">, Words> = { de, fr, es, it, ar, fa, ja };
 
 /** A name from the model keeps its own direction inside a sentence that reads the other way. */
 const isolate = (s: string) => `⁨${s}⁩`;

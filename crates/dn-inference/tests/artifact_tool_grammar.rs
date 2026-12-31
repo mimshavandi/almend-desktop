@@ -40,7 +40,7 @@ fn a_create_call_cannot_leave_out_its_payload() {
     assert!(!rules.is_empty(), "no object rules found in:\n{g}");
     for r in rules {
         assert!(
-            has(r, "content") || has(r, "files") || has(r, "doc"),
+            has(r, "content") || has(r, "files") || has(r, "doc") || has(r, "deck"),
             "a rule that writes a create call has no payload key: {r}\n--- grammar ---\n{g}"
         );
     }
@@ -53,7 +53,7 @@ fn a_rewrite_call_cannot_leave_out_its_payload() {
     assert!(!rules.is_empty(), "no object rules found in:\n{g}");
     for r in rules {
         assert!(
-            has(r, "content") || has(r, "doc"),
+            has(r, "content") || has(r, "doc") || has(r, "deck"),
             "a rule that writes a rewrite call has no payload key: {r}\n--- grammar ---\n{g}"
         );
     }

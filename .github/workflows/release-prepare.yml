@@ -1,0 +1,252 @@
+# Prepare release: opens the release pull request for a version (docs/releasing.md).
+#
+# Started by hand from `main` (Actions › release-prepare › Run workflow, with the version).
+# It makes the version edits of docs/releasing.md steps 2 to 4 with
+# scripts/release/prepare.mjs and `cargo update --workspace` (CHANGELOG, the version in
+# Cargo.toml and our crates' path dependencies, Cargo.lock, tauri.conf.json, package.json,
+# package-lock.json, and the Flatpak metainfo's <release>), pushes them to the branch
+# `release/v<version>` and opens a pull request with the label `changelog: edit released`.
+# The pull request's body reports the published context sizes check (step 5) and whether the
+# Connect catalogue or the list of blocked models changed since it was last signed (step 7,
+# which the maintainer does on their own computer, in this pull request).
+#
+# Merging that pull request tags it and starts the macOS release (release-tag.yml).
+#
+# Two jobs, so no write token is ever near code that builds: `prepare` makes the edits and
+# runs the checks (cargo runs third-party build scripts) with a read-only token, and hands on
+# only a patch and the pull request's text, as an artifact. `open` builds nothing and runs no
+# dependency: it applies the patch to the same commit, refuses any file outside the list a
+# version bump may touch, checks with scripts/release/check-patch.mjs (from that commit, no
+# dependencies) that the machine-edited files change only version lines, and commits, pushes
+# and opens the pull request
+# with GITHUB_TOKEN (`contents: write`, `pull-requests: write`; the repository setting "Allow
+# GitHub Actions to create and approve pull requests" must be on). It needs no secret.
+#
+# A pull request opened with GITHUB_TOKEN starts no workflow, so its checks start when someone
+# closes and reopens it.
+name: release-prepare
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release, for example 0.3.0 or 0.3.0-rc.1 (no v)"
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-prepare
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: From main, with a version
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run release-prepare from main, not $GITHUB_REF"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+            || { echo "::error::$VERSION isn't a version (for example 0.3.0 or 0.3.0-rc.1, without v)"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The history, to tell when the catalogue and the list were last signed. No token is
+          # left in .git/config while code from the repository builds and runs.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Exact ref names (scripts/release/remote-ref.mjs): a branch merely ending in the same
+      # words doesn't count.
+      - name: No release branch or tag for this version yet
+        run: |
+          set -euo pipefail
+          for ref in "refs/heads/release/v$VERSION" "refs/tags/v$VERSION"; do
+            [ -z "$(node scripts/release/remote-ref.mjs "$ref")" ] || { echo "::error::$ref already exists"; exit 1; }
+          done
+      - name: The version edits (steps 2 to 4)
+        id: edits
+        run: |
+          set -euo pipefail
+          node scripts/release/prepare.mjs "$VERSION" | tee prepare.json
+          echo "previous=$(jq -r .previous prepare.json)" >> "$GITHUB_OUTPUT"
+          rm prepare.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-prepare
+      - name: Cargo.lock follows the new version
+        run: cargo update --workspace
+      - name: The tag check passes on the result
+        run: node scripts/release/tag-check.mjs "v$VERSION"
+      # Step 5. A failure is reported in the pull request, not here: the fix goes into the
+      # same pull request.
+      - name: Published context sizes (step 5)
+        id: sizes
+        run: |
+          set +e
+          cargo test -p dn-providers --lib published_sizes_are_recent -- --ignored > sizes.txt 2>&1
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+          tail -n 40 sizes.txt
+      # Step 7 is the maintainer's: report whether it is needed.
+      - name: Catalogue and blocked models (step 7)
+        id: signed
+        run: |
+          set +e
+          report() { # <name> <file> <check command...>
+            local name="$1" file="$2"; shift 2
+            local changed signed out
+            changed="$(git log -1 --format=%ct -- "$file")"
+            signed="$(git log -1 --format=%ct -- "$file.sig")"
+            out="$("$@" 2>&1)"; local code=$?
+            out="${out##*::}"
+            if [ "$code" -ne 0 ]; then
+              echo "- ⚠️ **$name: sign it in this pull request.** The check says: \`${out//\`/}\`"
+            elif [ -n "$changed" ] && [ -n "$signed" ] && [ "$changed" -gt "$signed" ]; then
+              echo "- ⚠️ **$name changed after it was last signed: sign it in this pull request.** The check says: \`${out//\`/}\`"
+            else
+              echo "- $name: unchanged since it was last signed. The check says: \`${out//\`/}\`"
+            fi
+          }
+          {
+            report "The Connect catalogue (apps/desktop/connect/catalogue.json)" apps/desktop/connect/catalogue.json node scripts/connect/check-signature.mjs
+            report "The list of blocked models (apps/desktop/models/denylist.json)" apps/desktop/models/denylist.json node scripts/models/denylist.mjs check
+            echo "- The list of blocked models was issued on $(jq -r .issued apps/desktop/models/denylist.json) (serial $(jq -r .serial apps/desktop/models/denylist.json)). Re-issue it when you sign it: one more than 30 days old shows a warning."
+          } > signed.md
+          cat signed.md
+      - name: The pull request body
+        env:
+          PREVIOUS: ${{ steps.edits.outputs.previous }}
+          SIZES: ${{ steps.sizes.outputs.code }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Release $VERSION (from $PREVIOUS): the version edits of docs/releasing.md, steps 2 to 4, made by the workflow \`release-prepare\`."
+            echo
+            echo "- \`CHANGELOG.md\`: **Unreleased** is now \`[$VERSION] - $(date -u +%F)\`, with a new empty **Unreleased** and the links updated. Edit the section's wording here if needed: it becomes the release notes."
+            echo "- The version in the workspace \`Cargo.toml\` (and our crates' path dependencies), \`Cargo.lock\`, \`apps/desktop/tauri.conf.json\`, \`apps/desktop/package.json\` and \`package-lock.json\`."
+            echo "- \`packaging/flatpak/ai.almend.app.metainfo.xml\`: a \`<release>\` for $VERSION listing the CHANGELOG entries by their bold title. Shorten or reword it here if needed: a Linux build of this version is built from the same commit."
+            echo
+            echo "### Published context sizes (step 5)"
+            echo
+            if [ "$SIZES" = 0 ]; then
+              echo "Passed: every entry was checked within the last six months."
+            elif grep -q "check these context sizes again" sizes.txt; then
+              echo "⚠️ **Failed.** Check these entries' sources and update them in this pull request (docs/releasing.md, step 5):"
+              echo
+              echo '```'
+              grep -A 30 "check these context sizes again" sizes.txt | grep -v '^note:' | head -n 30
+              echo '```'
+            else
+              echo "⚠️ **The check couldn't run.** Run it yourself before merging: \`cargo test -p dn-providers --lib published_sizes_are_recent -- --ignored\`. Its last lines:"
+              echo
+              echo '```'
+              tail -n 20 sizes.txt
+              echo '```'
+            fi
+            echo
+            echo "### Signed lists (step 7, the maintainer's)"
+            echo
+            cat signed.md
+            echo
+            echo "### Before merging"
+            echo
+            echo "- [ ] Close and reopen this pull request once, to start its checks (a pull request opened by a workflow starts none)."
+            echo "- [ ] Step 6 (the Linux sandbox's network path) if this release needs it, and steps 5 and 7 above if flagged."
+            echo
+            echo "Merging tags the merge commit \`v$VERSION\` and starts the macOS release. It waits for the maintainer's approval of the \`release\` environment before signing, and ends in a draft release."
+          } > body.md
+          rm -f sizes.txt signed.md
+      # Only the result leaves this job: the edits as a patch, and the pull request's text.
+      - name: The patch
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git diff --binary > out/release.patch
+          git diff --stat
+          mv body.md out/body.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-prepare
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
+
+  # Applies the patch to the same commit and opens the pull request. It builds nothing and
+  # runs no dependency: git, gh and check-patch.mjs only. It accepts only the files a version
+  # bump touches, and in the machine-edited ones only version lines.
+  open:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepare
+          path: ${{ runner.temp }}/release-prepare
+      - name: Push release/v${{ inputs.version }} and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN: ${{ runner.temp }}/release-prepare
+        run: |
+          set -euo pipefail
+          branch="release/v$VERSION"
+          # No hooks, whatever the checkout holds.
+          g() { git -c core.hooksPath=/dev/null "$@"; }
+          g config user.name "github-actions[bot]"
+          g config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          g switch -c "$branch"
+          g apply --index "$IN/release.patch"
+          # Only the files a version bump touches, each one only modified; the workspace members
+          # are the root Cargo.toml's (crates/*, commercial/crates/*, apps/cli, apps/desktop). The
+          # list is read first, so a failing `git diff` stops the job instead of passing an empty list.
+          changed="$(g diff --cached --name-status)"
+          [ -n "$changed" ] || { echo "::error::the patch changes nothing"; exit 1; }
+          member='^(Cargo\.toml|(commercial/)?crates/[A-Za-z0-9_-]+/Cargo\.toml|apps/(cli|desktop)/Cargo\.toml)$'
+          bad=0
+          while IFS=$'\t' read -r status file; do
+            case "$status:$file" in
+              M:CHANGELOG.md|M:Cargo.lock|M:apps/desktop/tauri.conf.json|M:apps/desktop/package.json|M:apps/desktop/package-lock.json|M:packaging/flatpak/ai.almend.app.metainfo.xml) ;;
+              *) if [ "$status" = M ] && [[ "$file" =~ $member ]]; then :; else echo "::error::the patch may not touch $file ($status)"; bad=1; fi ;;
+            esac
+          done <<< "$changed"
+          [ "$bad" = 0 ]
+          g diff --cached --stat
+          # In the machine-edited files every changed line may only swap the version
+          # (scripts/release/check-patch.mjs, from this commit: the patch can't have touched it).
+          old="$(g show HEAD:apps/desktop/tauri.conf.json | jq -r .version)"
+          diff="$(g diff --cached --no-ext-diff --no-textconv -U1)"
+          mapfile -t members < <(g ls-files 'crates/*/Cargo.toml' 'commercial/crates/*/Cargo.toml' apps/cli/Cargo.toml apps/desktop/Cargo.toml)
+          node scripts/release/check-patch.mjs --old "$old" --new "$VERSION" --members "${members[@]}" <<< "$diff"
+          g commit -q -m "Release $VERSION: version, CHANGELOG and release entries"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          g -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$branch"
+          if url="$(gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file "$IN/body.md" --label "changelog: edit released")"; then
+            echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "The branch $branch is pushed, but the pull request couldn't be opened (is \"Allow GitHub Actions to create and approve pull requests\" on?)."
+              echo "Open it from https://github.com/$GITHUB_REPOSITORY/compare/main...$branch with the label \`changelog: edit released\` and this body:"
+              echo
+              cat "$IN/body.md"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::couldn't open the pull request; the run summary has the link and the body"
+            exit 1
+          fi

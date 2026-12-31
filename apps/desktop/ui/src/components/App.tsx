@@ -46,14 +46,14 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
+import { configureFiles } from "./FileCard";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
-import { ChatView, type ArtifactCardInfo } from "./ChatView";
+import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
@@ -65,6 +65,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { usePlanReminder } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -75,6 +76,8 @@ import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { StartActions } from "./StartGate";
+import { noteAnswerSpeed } from "../state/speed";
+import { useT } from "../messages/useT";
 
 type View =
   | { kind: "chat" }
@@ -95,7 +98,7 @@ type View =
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
-const MODEL_GONE = ["model_unavailable", "model_source_required"];
+const MODEL_GONE = ["model_unavailable", "model_turned_off", "model_source_required"];
 
 /** Reasoning held back for a frame is shown after this long at the latest. */
 const REASONING_WAIT_MS = 100;
@@ -111,6 +114,7 @@ export function App({
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   configureBlocks(api.blockCheck);
+  configureFiles(api.downloadFile);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -157,27 +161,28 @@ function Shell({
   offerRecovery: boolean;
 }) {
   const toast = useToast();
+  const t = useT("shell");
   // What the start says about the data (encrypted now, or why it isn't), said once.
   const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
   // The recovery key's dialog opens by itself once, after the first encrypted start.
   const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
   useEffect(() => {
-    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: t("shell-start-encrypted") });
     if (startNotice?.kind === "brought_over") {
       const parts = [
-        startNotice.data_files > 0 ? "your chats and settings" : null,
-        startNotice.model_files > 0 ? "your downloaded models" : null,
-        startNotice.keys > 0 ? `${startNotice.keys} saved ${startNotice.keys === 1 ? "key" : "keys"}` : null,
+        startNotice.data_files > 0 ? t("shell-brought-chats") : null,
+        startNotice.model_files > 0 ? t("shell-brought-models") : null,
+        startNotice.keys > 0 ? t("shell-brought-keys", { count: startNotice.keys, shown: t.num(startNotice.keys) }) : null,
       ].filter(Boolean);
       toast({
         tone: "success",
-        title: `Brought over ${parts.join(", ")} from the earlier version. The earlier copies are untouched; remove them when you no longer need them.`,
+        title: t("shell-brought-over", { what: parts.join(", ") }),
         duration: 15000,
       });
       if (startNotice.skipped.length > 0) {
         toast({
           tone: "warning",
-          title: `These keys weren't brought over: ${startNotice.skipped.join(", ")}. Add them again in Settings.`,
+          title: t("shell-brought-skipped", { keys: startNotice.skipped.join(", ") }),
           duration: 20000,
         });
       }
@@ -330,7 +335,16 @@ function Shell({
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artifactDetails, setArtifactDetails] = useState<Record<Id, ArtifactDetail>>({});
+  // Artifacts of the open chat that could not be read, with why: the answer says so, not nothing.
+  const [artifactProblems, setArtifactProblems] = useState<Record<Id, string>>({});
+  const artifactRefreshes = useRef(0);
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // Search opened a chat at a message (#1718): the chat shows it highlighted until dismissed.
+  const [foundMessage, setFoundMessage] = useState<Found | null>(null);
+  // Leaving the chat view ends it: coming back shows the chat as it is.
+  useEffect(() => {
+    if (view.kind !== "chat") setFoundMessage(null);
+  }, [view.kind]);
   // The artifact tabs that are open, per chat, in the order they were opened (this session only).
   const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
   const tabsByChatRef = useRef(tabsByChat);
@@ -346,6 +360,13 @@ function Shell({
   const devFake = info?.dev_fake_model ?? false;
   const ready = chatModelReady(catalog, devFake);
   const activeConversation = conversations.find((c) => c.id === chat.conversationId);
+  // The open chat answers with its own model (or the pick for a chat not made yet) whatever the Chat slot holds.
+  // Right after the first message the chat is open before the list has it: the pick still stands for it.
+  const chatReady = chatModelReady(
+    catalog,
+    devFake,
+    activeConversation === undefined ? pendingModel : activeConversation.model,
+  );
   const chatProjectId = chat.conversationId === null ? newChatProject : (activeConversation?.project_id ?? null);
   const chatProject = chatProjectId === null ? undefined : projects.find((p) => p.id === chatProjectId);
   // First-run AI notice (T-STORE-09): shown until dismissed; the dismissal is a setting, so
@@ -359,6 +380,7 @@ function Shell({
     if (approvals.length > 0) approvalWas.current = true;
     else if (approvalWas.current) setApprovalSeen(true);
   }, [approvals.length]);
+  const paidFeatures = useHasPaidFeatures(api);
   const tourFacts: Facts = {
     ...downloadFacts(catalog),
     hasModel: hasChatModel(catalog),
@@ -368,6 +390,7 @@ function Shell({
     artifactOpened,
     approvalSeen,
     hasDictation: true,
+    hasNode: paidFeatures,
   };
   const showForTour = (id: ItemId) => {
     switch (id) {
@@ -388,12 +411,12 @@ function Shell({
     async (kind: ReportKind, messageId: Id | null) => {
       try {
         await api.reportProblem(kind, messageId);
-        toast({ tone: "info", title: "Opened the report form in your browser" });
+        toast({ tone: "info", title: t("shell-report-opened") });
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
       }
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   // Double-click on the overlay title bar (macOS): what System Settings says, not only zoom (#1046).
@@ -429,7 +452,7 @@ function Shell({
   useEffect(() => {
     let alive = true;
     void api.addonsStartJobs().catch((e: unknown) => {
-      if (alive) toast({ tone: "error", title: `Background jobs couldn't start. ${errorMessage(e)}` });
+      if (alive) toast({ tone: "error", title: t("shell-jobs-start-failed", { reason: errorMessage(e) }) });
     });
     void api
       .addonsPendingConsent()
@@ -437,7 +460,7 @@ function Shell({
         if (alive) setConsents(c);
       })
       .catch((e: unknown) => {
-        if (alive) toast({ tone: "error", title: `Couldn't check your add-ons. ${errorMessage(e)}` });
+        if (alive) toast({ tone: "error", title: t("shell-addons-check-failed", { reason: errorMessage(e) }) });
       });
     return () => {
       alive = false;
@@ -465,7 +488,7 @@ function Shell({
         if (pending !== null) show(pending);
       })
       .catch((e: unknown) => {
-        if (alive) toast({ tone: "error", title: `almend:// links can't open in this window. ${errorMessage(e)}` });
+        if (alive) toast({ tone: "error", title: t("shell-link-unavailable", { reason: errorMessage(e) }) });
       });
     return () => {
       alive = false;
@@ -476,9 +499,9 @@ function Shell({
     void api
       .addLinkDone()
       .catch((e: unknown) =>
-        toast({ tone: "error", title: `Couldn't close the link. Restart Almend before opening another one. ${errorMessage(e)}` }),
+        toast({ tone: "error", title: t("shell-link-close-failed", { reason: errorMessage(e) }) }),
       );
-  }, [api, toast]);
+  }, [api, t, toast]);
 
   const openLink = useCallback(
     (href: string) => {
@@ -496,9 +519,9 @@ function Shell({
       hide(await api.updateSettings({ ...current, ai_notice_seen: true }));
     } catch (e) {
       // The notice stays: hiding it would pretend the choice was saved (#141).
-      toast({ tone: "error", title: `Couldn't save that you've read the notice. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("shell-notice-save-failed", { reason: errorMessage(e) }) });
     }
-  }, [api, toast]);
+  }, [api, t, toast]);
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -530,7 +553,7 @@ function Shell({
           const said = errorMessage(e);
           if (incognitoToldRef.current.get(id) !== said) {
             incognitoToldRef.current.set(id, said);
-            toast({ tone: "error", title: `Couldn't delete the incognito chat. ${said}` });
+            toast({ tone: "error", title: t("shell-incognito-delete-failed", { reason: said }) });
           }
         }
       } finally {
@@ -538,7 +561,7 @@ function Shell({
       }
       void refreshConversations();
     },
-    [api, refreshConversations, toast],
+    [api, refreshConversations, t, toast],
   );
 
   const refreshProjects = useCallback(async () => {
@@ -561,7 +584,7 @@ function Shell({
   useEffect(
     () =>
       onHubDownloadFinished((d) => {
-        toast({ tone: "success", title: `${d.label} downloaded` });
+        toast({ tone: "success", title: t("shell-download-finished", { label: d.label }) });
         void refreshCatalogRef.current();
       }),
     [toast],
@@ -589,21 +612,23 @@ function Shell({
       try {
         const list = await api.listUnknownOutcomes(id);
         setUnknowns(list);
-        if (list.length > 0) announceRef.current?.("A tool call needs checking: did it go through?");
+        if (list.length > 0) announceRef.current?.(t("shell-announce-unknown"));
       } catch {
         setUnknowns([]);
       }
     },
-    [api],
+    [api, t],
   );
 
   // Artifacts of the open chat, with every version (cards need to know which message made
   // which version). `focus` opens that artifact and the pane (it was just created or changed).
   const refreshArtifacts = useCallback(
     async (id: Id | null, focus?: Id) => {
+      const run = ++artifactRefreshes.current;
       if (id === null) {
         setArtifacts([]);
         setArtifactDetails({});
+        setArtifactProblems({});
         setOpenArtifact(null);
         return;
       }
@@ -612,23 +637,51 @@ function Shell({
         // opens (the cards need them), and afterwards only for the one that changed.
         const list = await api.listArtifacts(id);
         const ids = focus !== undefined ? [focus] : list.map((a) => a.id);
-        const details = await Promise.all(ids.map((aid) => api.getArtifact(id, aid)));
+        // One artifact that cannot be read must not take the others' cards with it.
+        const settled = await Promise.allSettled(ids.map((aid) => api.getArtifact(id, aid)));
+        const details = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+        const problems: Record<Id, string> = {};
+        settled.forEach((r, i) => {
+          if (r.status === "rejected") {
+            const title = list.find((a) => a.id === ids[i])?.title ?? t("shell-artifact-fallback");
+            problems[ids[i] as Id] = t("shell-artifact-load-failed", { title, reason: errorMessage(r.reason) });
+          }
+        });
         if (openIdRef.current !== id) return;
-        const tabs = tabsAfterLoad(
-          tabsByChatRef.current[id],
-          list.map((a) => a.id),
-          focus,
-        );
-        setTabsByChat((m) => ({ ...m, [id]: tabs }));
-        setArtifacts(list);
+        // A read that a later one has overtaken only adds what it found: its list and its
+        // tabs are older than what is on screen, and an artifact only gains versions.
+        const latest = run === artifactRefreshes.current;
+        const opened = focus !== undefined && details.some((d) => d.id === focus);
+        if (latest) {
+          const tabs = tabsAfterLoad(
+            tabsByChatRef.current[id],
+            list.map((a) => a.id),
+            opened ? focus : undefined,
+          );
+          setTabsByChat((m) => ({ ...m, [id]: tabs }));
+          setArtifacts(list);
+          setOpenArtifact((cur) => (opened ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null)));
+        }
+        setArtifactProblems((all) => {
+          const next = latest && focus === undefined ? {} : { ...all };
+          for (const d of details) delete next[d.id];
+          return { ...next, ...problems };
+        });
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
-          return focus !== undefined ? { ...all, ...fresh } : fresh;
+          const merged: Record<Id, ArtifactDetail> = {};
+          for (const [aid, d] of Object.entries({ ...all, ...fresh })) {
+            const other = all[aid as Id];
+            const mine = fresh[aid as Id];
+            merged[aid as Id] = other !== undefined && mine !== undefined && other.versions.length > mine.versions.length ? other : d;
+          }
+          // The latest full read decides which artifacts the chat has.
+          if (latest && focus === undefined) {
+            return Object.fromEntries(Object.entries(merged).filter(([aid]) => list.some((a) => a.id === aid)));
+          }
+          return merged;
         });
-        setOpenArtifact((cur) =>
-          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
-        );
-        if (focus !== undefined) {
+        if (opened) {
           setArtifactsOpen(true);
           writePref("dn.artifacts", true);
         }
@@ -636,7 +689,7 @@ function Shell({
         toast({ tone: "error", title: errorMessage(e) });
       }
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   const artifactCards = useMemo(() => {
@@ -653,6 +706,13 @@ function Shell({
     }
     return cards;
   }, [artifactDetails]);
+
+  // Every artifact of the chat by its latest version, from the list, for a card whose version
+  // names no message of this chat.
+  const chatArtifactCards = useMemo<ArtifactCardInfo[]>(
+    () => artifacts.map((a) => ({ id: a.id, title: a.title, type: a.artifact_type, version: a.latest_n })),
+    [artifacts],
+  );
 
   const open = useCallback(
     // `keepView`: load the chat without switching to it (startup, where the user may already
@@ -673,6 +733,8 @@ function Shell({
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
+      // Opening a chat any way but from a found message shows it as it is.
+      setFoundMessage(null);
       void refreshUnknowns(id);
       openIdRef.current = id;
       setOpenArtifact(null);
@@ -691,7 +753,7 @@ function Shell({
           })
           .catch((e: unknown) => {
             if (openIdRef.current !== id) return;
-            setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+            setError(t("shell-thinking-read-failed", { reason: errorMessage(e) }));
             setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
           });
         void api
@@ -700,7 +762,7 @@ function Shell({
             if (openIdRef.current === id) setSkill(s);
           })
           .catch((e: unknown) => {
-            if (openIdRef.current === id) setError(`Couldn't read this chat's skill. ${errorMessage(e)}`);
+            if (openIdRef.current === id) setError(t("shell-skill-read-failed", { reason: errorMessage(e) }));
           });
         void api
           .listAnswerSkills(id)
@@ -710,7 +772,7 @@ function Shell({
             }
           })
           .catch((e: unknown) => {
-            if (openIdRef.current === id) setError(`Couldn't read which skills wrote these answers. ${errorMessage(e)}`);
+            if (openIdRef.current === id) setError(t("shell-answer-skills-read-failed", { reason: errorMessage(e) }));
           });
       }
       if (id === null) {
@@ -741,7 +803,7 @@ function Shell({
       }
       composerRef.current?.focus();
     },
-    [api, refreshUnknowns, refreshArtifacts, discardIncognito],
+    [api, refreshUnknowns, refreshArtifacts, discardIncognito, t],
   );
 
   // Tool events arrive on their own channel: approval cards show in their conversation,
@@ -753,10 +815,10 @@ function Shell({
         if (!alive) return;
         if (ev.type === "requested") {
           setApprovals((a) => [...a.filter((x) => x.request_id !== ev.prompt.request_id), ev.prompt]);
-          announceRef.current?.(`Approval needed: ${ev.prompt.title}`);
+          announceRef.current?.(t("shell-announce-approval", { title: ev.prompt.title }));
         } else if (ev.type === "resolved") {
           if (ev.expired && shownApprovals.current.has(ev.request_id)) {
-            toast({ tone: "warning", title: "An approval request expired, so the tool didn't run" });
+            toast({ tone: "warning", title: t("shell-approval-expired") });
           }
           setApprovals((a) => a.filter((x) => x.request_id !== ev.request_id));
         } else if (ev.type === "mcp_server_removed") {
@@ -764,7 +826,7 @@ function Shell({
         } else {
           setServers((list) => [...list.filter((x) => x.server_id !== ev.status.server_id), ev.status]);
           if (ev.status.state === "failed") {
-            toast({ tone: "error", title: `${ev.status.name} couldn't connect. ${ev.status.message ?? ""}`.trim() });
+            toast({ tone: "error", title: t("shell-server-failed", { name: ev.status.name, reason: ev.status.message ?? "" }).trim() });
           }
         }
       })
@@ -787,7 +849,7 @@ function Shell({
     api
       .listSkills()
       .then((s) => alive && setSkills(s))
-      .catch((e: unknown) => alive && setError(`Couldn't load the skills. ${errorMessage(e)}`));
+      .catch((e: unknown) => alive && setError(t("shell-skills-load-failed", { reason: errorMessage(e) })));
     return () => {
       alive = false;
     };
@@ -868,6 +930,7 @@ function Shell({
         return;
       }
       dispatch({ kind: "event", event, at: Date.now() });
+      if (event.type === "done") noteAnswerSpeed(event.usage);
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -886,10 +949,10 @@ function Shell({
       if (event.type === "done" || event.type === "error") {
         const msg =
           event.type === "error"
-            ? "Answer failed"
+            ? t("shell-announce-failed")
             : event.finish_reason === "cancelled"
-              ? "Answer stopped"
-              : "Answer complete";
+              ? t("shell-announce-stopped")
+              : t("shell-announce-complete");
         // Clear first so the same words are announced again for the next answer. Stop
         // everything announces its own result, once.
         setAnnounce("");
@@ -907,14 +970,14 @@ function Shell({
             })
             .catch((e: unknown) => {
               if (openIdRef.current === id) {
-                setError(`Couldn't load the saved answer, so what you see may be incomplete. Open the chat again. ${errorMessage(e)}`);
+                setError(t("shell-answer-load-failed", { reason: errorMessage(e) }));
               }
             });
           void refreshUnknowns(id);
         }
       }
     },
-    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast, flushReasoning],
+    [api, refreshConversations, refreshUnknowns, refreshArtifacts, t, toast, flushReasoning],
   );
 
   const decide = useCallback(
@@ -933,13 +996,13 @@ function Shell({
     async (key: string, happened: boolean) => {
       try {
         await api.resolveUnknownOutcome(key, happened);
-        toast({ tone: "success", title: happened ? "Marked as done" : "Marked as not done; it can run again" });
+        toast({ tone: "success", title: happened ? t("shell-marked-done") : t("shell-marked-not-done") });
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
       }
       void refreshUnknowns(openIdRef.current);
     },
-    [api, refreshUnknowns, toast],
+    [api, refreshUnknowns, t, toast],
   );
 
   const newChat = useCallback(() => {
@@ -954,10 +1017,10 @@ function Shell({
         thinkingPicks.current += 1;
         setThinking(null);
       }
-      const name = describeModel(modelRef, catalog)?.text ?? "this model";
-      toast({ tone: "info", title: `${LEVEL_WORDS[level]} thinking isn't available for ${name}. Using Auto.` });
+      const name = describeModel(modelRef, catalog)?.text ?? t("shell-this-model");
+      toast({ tone: "info", title: t("shell-thinking-dropped", { level: LEVEL_WORDS[level], model: name }) });
     },
-    [toast, catalog],
+    [t, toast, catalog],
   );
 
   // The chat that is open and incognito is the one to delete when another is opened. Read from
@@ -975,7 +1038,7 @@ function Shell({
     try {
       id = (await api.createConversation(null, null, true)).id;
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't start an incognito chat. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("shell-incognito-start-failed", { reason: errorMessage(e) }) });
       return;
     }
     await refreshConversations();
@@ -983,7 +1046,7 @@ function Shell({
     const opened = open(id);
     incognitoOpenRef.current = id;
     await opened;
-  }, [api, open, refreshConversations, toast]);
+  }, [api, open, refreshConversations, t, toast]);
 
   /** The sidebar button: the one-time note first, then the chat. */
   const newIncognito = useCallback(() => {
@@ -1005,19 +1068,19 @@ function Shell({
       setCatalog((c) => (c === null ? c : { ...c, settings: saved }));
     } catch (e) {
       // The chat still starts; the note will show again, and that is said.
-      toast({ tone: "error", title: `Couldn't save that you've read the note, so it will show again. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("shell-incognito-note-save-failed", { reason: errorMessage(e) }) });
     }
     void startIncognito();
-  }, [api, startIncognito, toast]);
+  }, [api, startIncognito, t, toast]);
 
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
-    if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+    if (turn.grants_reset) toast({ tone: "info", title: t("shell-grants-reset") });
     if (turn.thinking_dropped !== undefined) {
       sayThinkingDropped(turn.thinking_dropped, turn.assistant_message.conversation_id, turn.assistant_message.model);
     }
-  }, [toast, sayThinkingDropped]);
+  }, [t, toast, sayThinkingDropped]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -1069,6 +1132,58 @@ function Shell({
     ],
   );
 
+  // The answer of each artifact's repair turn in flight, so the version a repair saves points at it.
+  // Per artifact, so two pages never share one.
+  const repairAnswers = useRef(new Map<Id, Id>());
+  /**
+   * One model turn for the app's repair of lines of a page, in the artifact's own chat (not whichever
+   * chat is open now): the request is built by the app from the stored page, the turn has no tools
+   * and none of the chat. Resolves with the answer's text when it finished, `null` when it did not,
+   * and does not start when the person has left that chat.
+   */
+  const askRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined): Promise<string | null> => {
+      if (openIdRef.current !== conversationId) return null;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      repairAnswers.current.delete(aid);
+      let acc = "";
+      let settle: (v: string | null) => void = () => {};
+      const answer = new Promise<string | null>((r) => (settle = r));
+      const wrapped = (ev: ChatEvent) => {
+        onEvent(ev);
+        if (ev.type === "text_delta") acc += ev.text;
+        else if (ev.type === "done") settle(ev.finish_reason === "stop" && ev.stop !== "length" ? acc : null);
+        else if (ev.type === "error") settle(null);
+      };
+      try {
+        const turn = await api.sendRepairMessage(conversationId, aid, base, from, to, error, last ?? null, wrapped);
+        repairAnswers.current.set(aid, turn.assistant_message.id);
+        dispatch({ kind: "turn_started", conversationId, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return null;
+      }
+      return answer;
+    },
+    [api, onEvent, refreshConversations, noteAnswerSkill],
+  );
+
+  /** The app's repair, saved in the artifact's own chat as a new version if the page is still at `base`; throws when it is not, or when the person has left that chat. */
+  const saveRepair = useCallback(
+    async (aid: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string): Promise<void> => {
+      if (openIdRef.current !== conversationId) throw new Error(t("shell-repair-left-chat"));
+      const d = await api.saveArtifactRepair(conversationId, aid, base, from, to, oldText, newText, repairAnswers.current.get(aid) ?? null);
+      setArtifactDetails((all) => ({ ...all, [d.id]: d }));
+      setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
+    },
+    [api, t],
+  );
+
   /** A click on an inline block: the engine sends the message built from the stored block. */
   const sendBlock = useCallback(
     async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
@@ -1104,7 +1219,7 @@ function Shell({
       try {
         id = (await api.createConversation(projectId, null)).id;
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't start the chat. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("shell-chat-start-failed", { reason: errorMessage(e) }) });
         return false;
       }
       await open(id);
@@ -1126,26 +1241,26 @@ function Shell({
         return true;
       }
     },
-    [api, onEvent, open, noteAnswerSkill, refreshConversations, refreshProjects, toast],
+    [api, onEvent, open, noteAnswerSkill, refreshConversations, refreshProjects, t, toast],
   );
 
   const togglePin = useCallback(
     /** Whether it worked: a page that moved focus ahead of the change needs to know. */
-    async (kind: PinKind, id: Id, pinned: boolean, what: string): Promise<boolean> => {
+    async (kind: PinKind, id: Id, pinned: boolean, name: string): Promise<boolean> => {
       try {
         await api.setPinned(kind, id, pinned);
         setPins(await api.listPins());
         return true;
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't ${pinned ? "pin" : "unpin"} ${what}. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t(pinned ? "shell-pin-failed" : "shell-unpin-failed", { name, reason: errorMessage(e) }) });
         return false;
       }
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   const togglePinChat = useCallback(
-    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), c.title),
     [togglePin, pins.chats],
   );
 
@@ -1211,7 +1326,7 @@ function Shell({
   const editMessage = useCallback(
     async (messageId: Id, text: string): Promise<string | null> => {
       const id = chat.conversationId;
-      if (id === null) return "The chat isn't open.";
+      if (id === null) return t("shell-chat-not-open");
       setError(null);
       dispatch({ kind: "sending" });
       try {
@@ -1231,7 +1346,7 @@ function Shell({
         return errorMessage(e);
       }
     },
-    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions],
+    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions, t],
   );
 
   /** Shows another version with its answers; its place once shown, or null. */
@@ -1285,20 +1400,22 @@ function Shell({
     async (c: Conversation) => {
       const r = await api.exportChat(c.id);
       if (r.status === "cancelled") return;
-      const where = `Saved “${c.title}” in ${r.place ?? "the folder you chose"}`;
-      const safe = r.made_safe ? ". A file name was changed to be safe" : "";
+      const saved = t(r.made_safe ? "shell-export-saved-safe" : "shell-export-saved", {
+        title: c.title,
+        place: r.place ?? t("shell-export-place-unknown"),
+      });
       // An artifact left out is said, with where to read which: nothing is dropped quietly.
       if (r.skipped > 0) {
         toast({
           tone: "warning",
-          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} exported: a file in them can't be saved or read. chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
+          title: t("shell-export-skipped", { saved, count: r.skipped, shown: t.num(r.skipped) }),
           duration: 12_000,
         });
         return;
       }
-      toast({ tone: "success", title: `${where}${safe}` });
+      toast({ tone: "success", title: saved });
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   // Delete acts at once (soft delete in the store) and offers Undo for 10 s; the store
@@ -1313,7 +1430,7 @@ function Shell({
           await api.discardIncognitoChat(c.id);
         } else await api.deleteConversation(c.id);
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't delete the chat. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("shell-chat-delete-failed", { reason: errorMessage(e) }) });
         return;
       }
       // A failed reload shows the list's error with Retry; no guessed list stands in (#141).
@@ -1328,25 +1445,25 @@ function Shell({
       }
       if (c.id === chat.conversationId) void open(next, { keepView: view.kind === "project" });
       if (c.incognito) {
-        toast({ tone: "info", title: "Deleted the incognito chat for good" });
+        toast({ tone: "info", title: t("shell-incognito-deleted") });
         return;
       }
       toast({
         tone: "info",
-        title: `Deleted “${c.title}”`,
+        title: t("shell-chat-deleted", { title: c.title }),
         duration: 10_000,
         action: {
-          label: "Undo",
+          label: t("shell-undo"),
           onAction: () => {
             void api
               .restoreConversation(c.id)
               .then(refreshConversations)
-              .catch((e: unknown) => toast({ tone: "error", title: `Couldn't restore the chat. ${errorMessage(e)}` }));
+              .catch((e: unknown) => toast({ tone: "error", title: t("shell-chat-restore-failed", { reason: errorMessage(e) }) }));
           },
         },
       });
     },
-    [api, chat.conversationId, open, refreshConversations, toast, view.kind],
+    [api, chat.conversationId, open, refreshConversations, t, toast, view.kind],
   );
 
   // Move the open chat into a project or out of one (#136). A chat not created yet just
@@ -1368,24 +1485,24 @@ function Shell({
       try {
         before = await move(projectId);
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("shell-chat-move-failed", { reason: errorMessage(e) }) });
         return;
       }
       toast({
         tone: "info",
-        title: projectId === null ? `Removed from “${nameOf(before)}”` : `Moved to “${nameOf(projectId)}”`,
+        title: projectId === null ? t("shell-chat-removed-from", { project: nameOf(before) }) : t("shell-chat-moved-to", { project: nameOf(projectId) }),
         duration: 10_000,
         action: {
-          label: "Undo",
+          label: t("shell-undo"),
           onAction: () => {
             void move(before).catch((e: unknown) =>
-              toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }),
+              toast({ tone: "error", title: t("shell-chat-move-back-failed", { reason: errorMessage(e) }) }),
             );
           },
         },
       });
     },
-    [api, chat.conversationId, projects, refreshConversations, refreshProjects, toast],
+    [api, chat.conversationId, projects, refreshConversations, refreshProjects, t, toast],
   );
 
   // Rename from the sidebar menu (#166). Rejects so the row keeps the typed text and shows
@@ -1418,27 +1535,27 @@ function Shell({
           const before = await api.moveConversation(into, p.id);
           toast({
             tone: "info",
-            title: `Moved to “${p.name}”`,
+            title: t("shell-chat-moved-to", { project: p.name }),
             duration: 10_000,
             action: {
-              label: "Undo",
+              label: t("shell-undo"),
               onAction: () => {
                 void api
                   .moveConversation(into, before)
                   .then(() => Promise.all([refreshConversations(), refreshProjects()]))
-                  .catch((e: unknown) => toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }));
+                  .catch((e: unknown) => toast({ tone: "error", title: t("shell-chat-move-back-failed", { reason: errorMessage(e) }) }));
               },
             },
           });
         } catch (e) {
-          toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+          toast({ tone: "error", title: t("shell-chat-move-failed", { reason: errorMessage(e) }) });
         }
         // The lists show their own load errors; a failed refresh isn't a failed move.
         await Promise.all([refreshConversations(), refreshProjects()]);
       }
       setView({ kind: "project", id: p.id });
     },
-    [api, refreshConversations, refreshProjects, toast],
+    [api, refreshConversations, refreshProjects, t, toast],
   );
 
   const projectSaved = useCallback((p: Project) => {
@@ -1453,7 +1570,7 @@ function Shell({
       try {
         chats = await api.deleteProject(p.id);
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't delete the project. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("shell-project-delete-failed", { reason: errorMessage(e) }) });
         return;
       }
       void refreshProjects();
@@ -1474,14 +1591,14 @@ function Shell({
         tone: "info",
         title:
           chats === 0
-            ? `Deleted “${p.name}”`
-            : `Deleted “${p.name}” and its ${chats === 1 ? "chat" : `${chats} chats`}`,
+            ? t("shell-project-deleted", { name: p.name })
+            : t("shell-project-deleted-chats", { name: p.name, count: chats, shown: t.num(chats) }),
         duration: 10_000,
         // Unsaved edits to the name and instructions stay until the undo window closes, so Undo
         // brings them back with the project.
         onExpire: () => setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest),
         action: {
-          label: "Undo",
+          label: t("shell-undo"),
           onAction: () => {
             void api
               .restoreProject(p.id)
@@ -1489,13 +1606,13 @@ function Shell({
               .catch((e: unknown) => {
                 // Nothing came back, so the kept edits have no project to return to.
                 setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
-                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` });
+                toast({ tone: "error", title: t("shell-project-restore-failed", { reason: errorMessage(e) }) });
               });
           },
         },
       });
     },
-    [api, chat.conversationId, chatProjectId, open, refreshConversations, refreshProjects, toast, view.kind],
+    [api, chat.conversationId, chatProjectId, open, refreshConversations, refreshProjects, t, toast, view.kind],
   );
 
   const copyLastAnswer = useCallback(() => {
@@ -1503,8 +1620,8 @@ function Shell({
     if (last === undefined) return;
     void navigator.clipboard
       ?.writeText(messageText(last))
-      .then(() => toast({ tone: "success", title: "Answer copied" }));
-  }, [chat.messages, toast]);
+      .then(() => toast({ tone: "success", title: t("shell-answer-copied") }));
+  }, [chat.messages, t, toast]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((v) => {
@@ -1586,12 +1703,12 @@ function Shell({
         const d = await api.rollbackArtifact(id, aid, n);
         setArtifactDetails((all) => ({ ...all, [d.id]: d }));
         setArtifacts((list) => list.map((a) => (a.id === d.id ? { ...a, latest_n: d.versions.at(-1)?.n ?? a.latest_n } : a)));
-        toast({ tone: "success", title: `Restored v${n} as v${d.versions.at(-1)?.n ?? ""}` });
+        toast({ tone: "success", title: t("shell-version-restored", { from: String(n), to: String(d.versions.at(-1)?.n ?? "") }) });
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
       }
     },
-    [api, toast],
+    [api, t, toast],
   );
 
   const toggleArtifacts = useCallback(() => {
@@ -1678,12 +1795,12 @@ function Shell({
         // The engine drops a level the new model doesn't have, in the same step as the switch.
         const r = await api.setChatModel(id, ref);
         await refreshConversations();
-        if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+        if (r.grants_reset) toast({ tone: "info", title: t("shell-grants-reset") });
         if (r.thinking_dropped !== undefined) sayThinkingDropped(r.thinking_dropped, id, ref);
       }
       setError(null);
       setConsent(null);
-      setAnnounce(`Switched this chat to ${name}.`);
+      setAnnounce(t("shell-announce-switched", { name }));
     } catch (e) {
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
@@ -1706,7 +1823,7 @@ function Shell({
     const pick = (thinkingPicks.current += 1);
     setThinking(level);
     setAnnounce(
-      `Thinking level: ${level === null ? "Auto" : wordFor(level, modelLevels)}. It applies from the next answer.`,
+      t("shell-announce-thinking", { level: level === null ? t("shell-thinking-auto") : wordFor(level, modelLevels) }),
     );
     if (id === null) {
       setAutoPicked(level === null);
@@ -1717,7 +1834,7 @@ function Shell({
     } catch (e) {
       // Back only if no newer pick or switch has changed it since.
       if (openIdRef.current === id && thinkingPicks.current === pick) setThinking(before);
-      setError(`Couldn't save the thinking level. ${errorMessage(e)}`);
+      setError(t("shell-thinking-save-failed", { reason: errorMessage(e) }));
     }
   };
   // The saved level can't be read: Auto clears it, so the chat can be sent again.
@@ -1733,22 +1850,27 @@ function Shell({
         setError(null);
       }
     } catch (e) {
-      setError(`Couldn't reset the thinking level. ${errorMessage(e)}`);
+      setError(t("shell-thinking-reset-failed", { reason: errorMessage(e) }));
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
-  const setNewChatsModel = async (ref: string, name: string) => {
+  const setTaskModel = async (slot: "chat" | "fast", ref: string, done: string, failed: (reason: string) => string) => {
     try {
       // Start from the stored settings, not this render's copy (another screen may have saved).
       const current = await api.getSettings();
-      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      await api.updateSettings({ ...current, slots: { ...current.slots, [slot]: ref } });
       // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
       setCatalog(await api.listModels());
-      toast({ tone: "success", title: `New chats will use ${name}` });
+      toast({ tone: "success", title: done });
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
+      toast({ tone: "error", title: failed(errorMessage(e)) });
     }
   };
+  const setNewChatsModel = (ref: string) =>
+    setTaskModel("chat", ref, t("shell-new-chats-model-set"), (reason) => t("shell-new-chats-model-failed", { reason }));
+  // "Use for background jobs" in the chat's model picker (ModelTasks, #1667).
+  const setBackgroundModel = (ref: string) =>
+    setTaskModel("fast", ref, t("shell-background-model-set"), (reason) => t("shell-background-model-failed", { reason }));
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
   // open when the dialog last rendered).
   pickModelRef.current = pickModel;
@@ -1796,30 +1918,30 @@ function Shell({
     api.addonsWatch(load).catch(() => undefined);
     api
       .addonViewsWatch((addon, v) =>
-        setViewTicks((t) => ({ ...t, [`${addon}/${v}`]: (t[`${addon}/${v}`] ?? 0) + 1 })),
+        setViewTicks((ticks) => ({ ...ticks, [`${addon}/${v}`]: (ticks[`${addon}/${v}`] ?? 0) + 1 })),
       )
       .catch(() => undefined);
   }, [api]);
   const openProject =
     view.kind === "project" && view.id !== "new" ? projects.find((p) => p.id === view.id) : undefined;
-  const chatTitle = activeConversation?.title ?? "New chat";
+  const chatTitle = activeConversation?.title ?? t("shell-new-chat");
   const openAddonView =
     view.kind === "addon" ? addonViews.find((v) => v.addon === view.addon && v.view === view.view) : undefined;
   const title =
     view.kind === "settings"
-      ? "Settings"
+      ? t("shell-title-settings")
       : view.kind === "addon"
-        ? (openAddonView?.title ?? "Add-on")
+        ? (openAddonView?.title ?? t("shell-title-addon"))
       : view.kind === "projects"
-        ? "Projects"
+        ? t("shell-title-projects")
       : view.kind === "artifacts"
-        ? "Artifacts"
+        ? t("shell-title-artifacts")
       : view.kind === "project"
         ? view.settings !== undefined && openProject !== undefined
-          ? `${openProject.name} / Project settings`
-          : (openProject?.name ?? "New project")
+          ? t("shell-title-project-settings", { name: openProject.name })
+          : (openProject?.name ?? t("shell-title-new-project"))
         : chatProject !== undefined
-          ? `${chatProject.name} / ${chatTitle}`
+          ? t("shell-title-project-chat", { project: chatProject.name, chat: chatTitle })
           : chatTitle;
 
   const tourScreen = `${view.kind === "settings" ? `settings:${view.route.section}:${view.route.tab ?? ""}` : view.kind}:${sidebarOpen}:${tourFacts.hasArtifact}`;
@@ -1839,7 +1961,7 @@ function Shell({
       <header className="titlebar" data-tauri-drag-region {...titlebarDoubleClick}>
         <div className="titlebar-start" data-tauri-drag-region>
           <IconButton
-            label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            label={sidebarOpen ? t("shell-hide-sidebar") : t("shell-show-sidebar")}
             shortcut={`${mod}\\`}
             onClick={toggleSidebar}
           >
@@ -1866,7 +1988,6 @@ function Shell({
               onTogglePin={() => {
                 if (activeConversation !== undefined) void togglePinChat(activeConversation);
               }}
-              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1886,12 +2007,14 @@ function Shell({
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
+                backgroundModel={catalog?.settings.slots["fast"] || null}
                 streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
-                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
+                onSetDefault={(ref) => void setNewChatsModel(ref)}
+                onSetBackground={(ref) => void setBackgroundModel(ref)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
@@ -1904,13 +2027,13 @@ function Shell({
                 onPick={(l) => void chooseThinking(l)}
               />
             )}
-            {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
+            {devFake && model === "local:dev-fake" && <Badge tone="warning">{t("shell-dev-build")}</Badge>}
           </div>
         </div>
         <div className="titlebar-end" data-tauri-drag-region>
           {view.kind === "chat" && (
             <IconButton
-              label={artifactsOpen ? "Hide artifacts" : "Show artifacts"}
+              label={artifactsOpen ? t("shell-hide-artifacts") : t("shell-show-artifacts")}
               onClick={toggleArtifacts}
               aria-pressed={artifactsOpen}
             >
@@ -1959,8 +2082,13 @@ function Shell({
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
+        searchMessages={api.searchMessages}
         // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
         onOpenChat={(id) => void open(id)}
+        onOpenMessage={(chat, message, query) => {
+          void open(chat);
+          setFoundMessage({ chat, message, query });
+        }}
         onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
@@ -1971,14 +2099,12 @@ function Shell({
               action={
                 <StartActions api={api} details={startNotice.details}>
                   <Button size="sm" variant="ghost" onClick={() => setNoticeOpen(false)}>
-                    Dismiss
+                    {t("shell-dismiss")}
                   </Button>
                 </StartActions>
               }
             >
-              {startNotice.reason === "encryption_failed"
-                ? "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost."
-                : "Almend couldn't use your system's password store to keep a key, so your data is still stored as before."}
+              {startNotice.reason === "encryption_failed" ? t("shell-start-encryption-failed") : t("shell-start-no-password-store")}
             </InlineMessage>
           </div>
         )}
@@ -1988,12 +2114,11 @@ function Shell({
               tone="error"
               action={
                 <Button size="sm" onClick={() => void report("problem", null)}>
-                  Report a problem
+                  {t("shell-report-problem")}
                 </Button>
               }
             >
-              Almend couldn't load its assistant instructions, so chats can't start. Reinstall Almend, or report a
-              problem. ({info.agent_error})
+              {t("shell-agent-error", { reason: info.agent_error })}
             </InlineMessage>
           </div>
         )}
@@ -2004,11 +2129,11 @@ function Shell({
               tone="error"
               action={
                 <Button size="sm" onClick={() => void refreshCatalog()}>
-                  Retry
+                  {t("shell-retry")}
                 </Button>
               }
             >
-              Couldn't load your models. {catalogError}
+              {t("shell-models-load-failed", { reason: catalogError })}
             </InlineMessage>
           </div>
         )}
@@ -2018,11 +2143,11 @@ function Shell({
               tone="warning"
               action={
                 <Button size="sm" onClick={() => void open(otherApprovals[0]?.scope.slice(5) ?? null)}>
-                  Open chat
+                  {t("shell-open-chat")}
                 </Button>
               }
             >
-              Another chat is waiting for your approval.
+              {t("shell-approval-elsewhere")}
             </InlineMessage>
           </div>
         )}
@@ -2040,15 +2165,15 @@ function Shell({
                       setView({ kind: "settings", route: { section: "about" } });
                     }}
                   >
-                    View update
+                    {t("shell-view-update")}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setUpdateNotice(false)}>
-                    Dismiss
+                    {t("shell-dismiss")}
                   </Button>
                 </span>
               }
             >
-              Almend {launchUpdate.version} is available.
+              {t("shell-update-available", { version: launchUpdate.version })}
             </InlineMessage>
           </div>
         )}
@@ -2086,38 +2211,36 @@ function Shell({
           />
         )}
         {view.kind === "chat" && activeConversation?.incognito === true && (
-          <section className="incognito-banner" aria-label="Incognito chat" data-testid="incognito-banner">
-            <InlineMessage tone="info">
-              Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open
-              another chat or close Almend.
-            </InlineMessage>
+          <section className="incognito-banner" aria-label={t("shell-incognito-label")} data-testid="incognito-banner">
+            <InlineMessage tone="info">{t("shell-incognito-banner")}</InlineMessage>
           </section>
         )}
         <ConfirmDialog
           open={incognitoNote}
           onOpenChange={setIncognitoNote}
-          title="Start an incognito chat?"
-          confirmLabel="Start incognito chat"
+          title={t("shell-incognito-note-title")}
+          confirmLabel={t("shell-incognito-note-confirm")}
           confirmVariant="primary"
           returnFocusTo={afterNoteRef}
           onConfirm={() => void confirmIncognitoNote()}
         >
-          <p>
-            An incognito chat is deleted for good when you open another chat or close Almend: its messages, artifacts,
-            attached files and tool history. There is no Undo.
-          </p>
-          <p>
-            While it lasts it doesn't read or add memories, and it isn't searched or synced to your other devices.
-          </p>
-          <p>The model and any tool you use still receive what you send, as in any chat.</p>
+          <p>{t("shell-incognito-note-deleted")}</p>
+          <p>{t("shell-incognito-note-memory")}</p>
+          <p>{t("shell-incognito-note-model")}</p>
         </ConfirmDialog>
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
+            found={foundMessage}
+            onFoundClear={() => setFoundMessage(null)}
+            onFoundGone={() => {
+              setFoundMessage(null);
+              toast({ tone: "info", title: t("shell-message-gone") });
+            }}
             loading={loadingMessages}
-            ready={ready}
+            ready={chatReady}
             catalog={catalog}
-            title={activeConversation?.title ?? "New chat"}
+            title={activeConversation?.title ?? t("shell-new-chat")}
             model={chatModelRef}
             error={error}
             consent={consent}
@@ -2164,6 +2287,8 @@ function Shell({
             unknowns={unknowns}
             onResolveUnknown={resolveUnknown}
             artifactCards={artifactCards}
+            chatArtifacts={chatArtifactCards}
+            artifactProblems={artifactProblems}
             onOpenArtifact={openArtifactById}
             onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
             onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
@@ -2201,7 +2326,7 @@ function Shell({
             onOpen={(id) => setView({ kind: "project", id })}
             onOpenSettings={(id) => setView({ kind: "project", id, settings: {} })}
             onNew={() => setView({ kind: "project", id: "new" })}
-            onTogglePin={(p) => togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
+            onTogglePin={(p) => togglePin("project", p.id, !pins.projects.includes(p.id), p.name)}
             onDelete={(p) => void removeProject(p)}
             onRetry={() => void refreshProjects()}
           />
@@ -2209,25 +2334,25 @@ function Shell({
           view.id === "new" ? (
             <NewProjectView api={api} onCreated={(p) => void projectCreated(p, view.into)} />
           ) : openProject === undefined ? (
-            <section className="settings" aria-label="Project">
+            <section className="settings" aria-label={t("shell-project-region")}>
               <div className="settings-column">
                 {projectsState.kind === "error" ? (
                   <InlineMessage
                     tone="error"
                     action={
                       <Button size="sm" onClick={() => void refreshProjects()}>
-                        Retry
+                        {t("shell-retry")}
                       </Button>
                     }
                   >
-                    Couldn't load the project. {projectsState.message}
+                    {t("shell-project-load-failed", { reason: projectsState.message })}
                   </InlineMessage>
                 ) : projectsState.kind === "loading" ? (
                   <p className="dn-help" role="status">
-                    Loading the project…
+                    {t("shell-project-loading")}
                   </p>
                 ) : (
-                  <InlineMessage tone="info">This project was deleted.</InlineMessage>
+                  <InlineMessage tone="info">{t("shell-project-gone")}</InlineMessage>
                 )}
               </div>
             </section>
@@ -2260,9 +2385,9 @@ function Shell({
                 onStart={(text) => startInProject(openProject.id, text)}
                 onOpenChat={(id) => void open(id)}
                 onTogglePinProject={() =>
-                  void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), `“${openProject.name}”`)
+                  void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), openProject.name)
                 }
-                onTogglePinChat={(c) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)}
+                onTogglePinChat={(c) => togglePin("chat", c.id, !pins.chats.includes(c.id), c.title)}
                 onSettings={(focus) =>
                   setView({ kind: "project", id: openProject.id, settings: focus === undefined ? {} : { focus } })
                 }
@@ -2303,6 +2428,10 @@ function Shell({
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            onOpenMemorySource={(chat, message, quote) => {
+              void open(chat);
+              setFoundMessage({ chat, message, query: quote, from: "memory" });
+            }}
             settingsViews={addonViews.filter((v) => v.placement === "settings")}
             renderAddonView={(v) => (
               <AddonView
@@ -2335,6 +2464,8 @@ function Shell({
           focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          askRepair={askRepair}
+          saveRepair={saveRepair}
           busy={chat.awaiting || chat.streamingId !== null}
           chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}

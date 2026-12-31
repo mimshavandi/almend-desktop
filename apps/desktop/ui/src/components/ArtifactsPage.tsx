@@ -33,7 +33,7 @@ import {
 import { typeLabel } from "./ArtifactPane";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SEARCH_INPUT, Skeleton, TextField } from "./primitives";
 import { whenText } from "./projectActivity";
 import { useToast } from "./toast";
 
@@ -54,6 +54,7 @@ const TYPES: { value: string; label: string; kinds: LibraryKind[] }[] = [
   { value: "svg", label: "Drawing", kinds: ["svg"] },
   { value: "mermaid", label: "Diagram", kinds: ["mermaid"] },
   { value: "document", label: "Document", kinds: ["markdown", "doc"] },
+  { value: "slides", label: "Slides", kinds: ["slides"] },
   { value: "code", label: "Code", kinds: ["code"] },
 ];
 
@@ -340,7 +341,10 @@ export function ArtifactsPage({
           {
             kind: "item",
             label: "Copy",
-            disabled: r.file_count > 0 || r.artifact_type.kind === "doc" ? "Use Save as… for this one" : undefined,
+            disabled:
+              r.file_count > 0 || r.artifact_type.kind === "doc" || r.artifact_type.kind === "slides"
+                ? "Use Save as… for this one"
+                : undefined,
             failure: "Couldn't copy the artifact",
             run: () => copy(r),
           },
@@ -429,7 +433,7 @@ export function ArtifactsPage({
                 <label htmlFor={searchId}>Search artifacts</label>
                 <div className="projects-search-box">
                   <Search {...ICON} aria-hidden="true" />
-                  <input id={searchId} type="search" value={query} placeholder="Title" onChange={(e) => setQuery(e.target.value)} />
+                  <input id={searchId} type="search" {...SEARCH_INPUT} value={query} placeholder="Title" onChange={(e) => setQuery(e.target.value)} />
                 </div>
               </div>
               <div className="dn-field">

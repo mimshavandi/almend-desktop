@@ -4,7 +4,7 @@
 //!
 //! The rules look at the person's request and at whether the chat already has an artifact.
 
-use crate::protocol::GUIDE_DOC;
+use crate::protocol::{GUIDE_DOC, GUIDE_SLIDES};
 
 /// What a request asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,10 +15,15 @@ pub enum RequestKind {
     BuildHtml,
     /// A new typed document: a report, letter, memo or article.
     BuildDoc,
+    /// A new slide deck: a pitch, talk, lesson or update (ADR-0024 Amendment G, G.8).
+    BuildSlides,
     /// A fix or a change to the artifact the chat already has.
     FixBug,
     /// How the artifact in the chat looks: colours, fonts, spacing, layout.
     StyleChange,
+    /// A file to download (a CSV, an Excel file): `file_create` makes it (ADR-0047), so no
+    /// artifact guide is loaded.
+    MakeFile,
     /// Anything else: no guide is loaded.
     Other,
 }
@@ -32,6 +37,42 @@ pub const GUIDE_FIX: &str = "artifact-fix";
 /// characters a token): the shipped guides are 1,700 to 2,000.
 pub const PRELOAD_MAX_CHARS: usize = 2_100;
 
+// A bare "deck" is left out: a card game has one. "presentation" is weighed apart, see
+// `asks_for_presentation`.
+const SLIDES_WORDS: &[&str] = &[
+    "slide",
+    "slide deck",
+    "pitch deck",
+    "slideshow",
+    "powerpoint",
+];
+/// Words that name a file, not a page. Step 1 of ADR-0047 makes CSV; a request for Excel is
+/// answered with the same tool (a CSV opens in a spreadsheet program), or with a plain offer.
+const FILE_WORDS: &[&str] = &["csv", "xlsx", "excel", "spreadsheet file"];
+/// Words that make a request about an app that uses a file, not about the file.
+const APP_WORDS: &[&str] = &[
+    "app",
+    "tool",
+    "tracker",
+    "calculator",
+    "dashboard",
+    "game",
+    "website",
+    "page",
+    "import",
+    "upload",
+    "viewer",
+    "reader",
+    "parse",
+    "button",
+];
+const MAKE_VERBS: &[&str] = &[
+    "make", "create", "build", "write", "design", "prepare", "draft",
+];
+/// The words that may follow "presentation" when it names the thing to make ("a presentation
+/// for the board", "...presentation with speaker notes"), unlike "presentation layer" or
+/// "presentation of the findings".
+const AFTER_PRESENTATION: &[&str] = &["", "for", "about", "on", "with", "to", "that", "and"];
 const DOC_WORDS: &[&str] = &[
     "report",
     "letter",
@@ -173,6 +214,17 @@ fn has(text: &str, words: &[&str]) -> bool {
         .any(|w| text.contains(&format!(" {w} ")) || text.contains(&format!(" {w}s ")))
 }
 
+/// A request to make a presentation: a making verb, and "presentation" as the thing made.
+fn asks_for_presentation(text: &str) -> bool {
+    has(text, MAKE_VERBS)
+        && ["presentation", "presentations"].iter().any(|w| {
+            text.match_indices(&format!(" {w} ")).any(|(i, m)| {
+                let next = text[i + m.len()..].split(' ').next().unwrap_or("");
+                AFTER_PRESENTATION.contains(&next)
+            })
+        })
+}
+
 /// What `request` (the person's latest message) asks for. `has_artifact`: the chat already
 /// has an artifact, so a fix, a change or a look change is about that one.
 pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
@@ -193,6 +245,14 @@ pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
             return RequestKind::FixBug;
         }
     }
+    // A file to download, not a page that makes one.
+    if has(&text, FILE_WORDS) && !has(&text, APP_WORDS) {
+        return RequestKind::MakeFile;
+    }
+    // Before documents: "a presentation for the board report" is a deck.
+    if (has(&text, SLIDES_WORDS) || asks_for_presentation(&text)) && !has(&text, &["html"]) {
+        return RequestKind::BuildSlides;
+    }
     if has(&text, DOC_WORDS) && !has(&text, &["html"]) {
         return RequestKind::BuildDoc;
     }
@@ -212,8 +272,9 @@ pub fn guide_for(kind: RequestKind) -> Option<&'static str> {
             Some(GUIDE_DESIGN)
         }
         RequestKind::BuildDoc => Some(GUIDE_DOC),
+        RequestKind::BuildSlides => Some(GUIDE_SLIDES),
         RequestKind::FixBug => Some(GUIDE_FIX),
-        RequestKind::Other => None,
+        RequestKind::MakeFile | RequestKind::Other => None,
     }
 }
 
@@ -230,6 +291,34 @@ pub fn preload_text(name: &str, guide: &str) -> String {
 mod tests {
     use super::*;
     use RequestKind::*;
+
+    #[test]
+    fn a_request_for_a_file_loads_no_artifact_guide_but_an_app_that_uses_one_does() {
+        let cases = [
+            ("Make me a CSV of the planets.", false, MakeFile),
+            (
+                "Make me an Excel file of my December expenses.",
+                false,
+                MakeFile,
+            ),
+            ("I meant an Excel sheet", true, MakeFile),
+            (
+                "Make me a budget tracker that exports to Excel.",
+                false,
+                BuildReact,
+            ),
+            ("Add a CSV export button to it", true, FixBug),
+            (
+                "Build an app that imports a csv and charts it",
+                false,
+                BuildReact,
+            ),
+        ];
+        for (ask, has_artifact, want) in cases {
+            assert_eq!(classify(ask, has_artifact), want, "{ask}");
+        }
+        assert_eq!(guide_for(MakeFile), None);
+    }
 
     #[test]
     fn requests_are_sorted_by_what_they_ask_for() {
@@ -250,6 +339,39 @@ mod tests {
                 BuildDoc,
             ),
             ("Draft a cover letter for a nurse job.", false, BuildDoc),
+            (
+                "Make a ten-slide pitch deck for my robotics startup.",
+                false,
+                BuildSlides,
+            ),
+            (
+                "Create a short training presentation with speaker notes.",
+                false,
+                BuildSlides,
+            ),
+            (
+                "Make slides for the board, using the quarterly report.",
+                false,
+                BuildSlides,
+            ),
+            ("Make a presentation for the board.", false, BuildSlides),
+            (
+                "Build a presentation layer component for the settings screen.",
+                false,
+                BuildReact,
+            ),
+            (
+                "Write a report with a presentation of the findings.",
+                false,
+                BuildDoc,
+            ),
+            ("How do I give a good presentation?", false, Other),
+            ("Make a slide-in menu for my app.", false, BuildReact),
+            (
+                "Build a card game where I draw from a deck.",
+                false,
+                BuildReact,
+            ),
             (
                 "Build a simple landing page for my bakery in HTML.",
                 false,
@@ -331,16 +453,19 @@ mod tests {
         assert_eq!(guide_for(BuildHtml), Some("artifact-design"));
         assert_eq!(guide_for(StyleChange), Some("artifact-design"));
         assert_eq!(guide_for(BuildDoc), Some("artifact-doc"));
+        assert_eq!(guide_for(BuildSlides), Some("artifact-slides"));
         assert_eq!(guide_for(FixBug), Some("artifact-fix"));
         assert_eq!(guide_for(Other), None);
     }
 
     #[test]
     fn the_guides_that_can_be_put_in_a_turn_are_short() {
-        assert!(
-            crate::protocol::DOC_GUIDE.chars().count() <= PRELOAD_MAX_CHARS,
-            "artifact-doc is too long to carry in a turn"
-        );
+        for (name, text) in crate::protocol::BUILTIN_GUIDES {
+            assert!(
+                text.chars().count() <= PRELOAD_MAX_CHARS,
+                "{name} is too long to carry in a turn"
+            );
+        }
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/library");
         for name in [GUIDE_DESIGN, GUIDE_FIX] {
             let folder = library.join(name);

@@ -245,11 +245,31 @@ export interface SkillsOverview {
   folder: string | null;
 }
 
-/** A folder picked for Import: the skill's name, and whether the person already has one (skill_import.rs). */
-export interface PickedSkill {
+/** What the person reads before a skill is saved (skill_import.rs `Review`). */
+export interface SkillReview {
   name: string;
+  description: string;
+  tools: { id: string; label: string }[];
+  /** SKILL.md first, then the rest by path. */
+  files: { path: string; bytes: number }[];
+  /** The text after SKILL.md's header: what the assistant would be told. */
+  instructions: string;
+  /** The person already has a skill of this name. */
   exists: boolean;
 }
+
+/** Why a skill can't be imported (skill_import.rs `Refusal`). */
+export type SkillRefusal =
+  | { kind: "bad_format"; message: string }
+  | { kind: "programs"; files: { path: string; what: "script" | "program" }[] }
+  | { kind: "not_text"; path: string }
+  | { kind: "too_large"; files: number; bytes: number; max_files: number; max_bytes: number }
+  | { kind: "builtin_name"; name: string };
+
+/** A folder picked for Import and checked: the review, or the refusal. */
+export type PickedSkill =
+  | ({ status: "review" } & { review: SkillReview })
+  | { status: "refused"; refusal: SkillRefusal };
 
 export interface ImportedSkill {
   name: string;
@@ -483,6 +503,8 @@ export interface Settings {
   slots_filled?: string[];
   /** Provider models that use their provider's own web search (#369). */
   native_web_search?: string[];
+  /** Provider models turned off (#1964); every other model is on. */
+  models_off?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -563,6 +585,12 @@ export interface FreePlanPreset {
   checked: string;
 }
 
+/** What this build includes (`build_features`). */
+export interface BuildFeatures {
+  /** The paid features: the Node and this computer's link to it, the Node role and Settings › Plan. */
+  paid: boolean;
+}
+
 /** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
 export interface TourState {
   status: "new" | "started" | "finished" | "stopped";
@@ -594,6 +622,10 @@ export interface ModelOption {
   thinking_levels: ThinkingLevel[];
   /** The model thinks at its lowest level too (its list has no "off"). */
   thinking_always_on: boolean;
+  /** The person turned this provider model off (#1964): pickers leave it out unless it's the current choice. */
+  off?: boolean;
+  /** A dated version whose name the provider lists too: that name's ref (Settings groups it there). */
+  dated_of?: string | null;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -637,6 +669,12 @@ export interface FitView {
   estimated: boolean;
   reason: string;
   suggested_quant: string | null;
+  /** Bytes it takes to run at `n_ctx` tokens of chat: weights, the chat's working memory and overhead. */
+  need_bytes: number;
+  /** The chat length `need_bytes` is worked out for. */
+  n_ctx: number;
+  /** Part of the model runs on the processor instead of the graphics chip, to fit. */
+  split: boolean;
 }
 
 /** A curated catalogue model on (or for) this device. */
@@ -655,6 +693,8 @@ export interface LocalModelRow {
   id: string;
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
   recommended?: boolean;
+  /** The search model for project files (#1667): built in, not something to choose. */
+  built_in?: boolean;
   origin: ModelOrigin;
   /** On Almend's list: a catalogue model, also when its file was found on this computer (#1641). */
   on_list: boolean;
@@ -676,7 +716,7 @@ export interface LocalModelRow {
   fit: FitView;
   /** What the model is for (T-INF-26); null when unknown. */
   traits: ModelTraits | null;
-  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
+  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. A model in the Hugging Face cache has its own bin dialog instead. */
   remove_blocked: string | null;
   /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
   blocked?: { reason: string; listed: string } | null;
@@ -763,6 +803,8 @@ export interface HubRepoView {
   fit_unknown: boolean;
   /** What the model is for, from the same header; null when it wasn't readable. */
   traits: ModelTraits | null;
+  /** The model's size in billions of parameters, from the same header; null when it wasn't readable. */
+  params_b: number | null;
 }
 
 /** An almend://models/add link, validated by the backend (T-INF-12). */
@@ -1254,6 +1296,70 @@ export interface JoinStarted {
   address: string;
 }
 
+/** Settings › Performance: what this computer is, asked once when the tab opens. */
+export interface PerformanceMachine {
+  chip: string;
+  cores_logical: number;
+  cores_physical: number | null;
+  memory_bytes: number;
+  /** The processor and the graphics share one memory (Apple silicon). */
+  unified_memory: boolean;
+  system: string;
+  disk_free_bytes: number | null;
+}
+
+export type PowerState = "on_battery" | "charging" | "full" | "plugged_in" | "unknown";
+
+export interface PerformanceBattery {
+  percent: number;
+  state: PowerState;
+}
+
+/** One reading of Almend's own use of the computer. */
+export interface PerformanceSample {
+  /** Share of the whole processor, 0 to 100; null for the first reading. */
+  cpu_percent: number | null;
+  memory_bytes: number;
+  total_memory_bytes: number;
+  /** null: this computer has no battery. */
+  battery: PerformanceBattery | null;
+  /** There is a battery but it couldn't be read. */
+  battery_unreadable: boolean;
+}
+
+/** A chat model held in memory. Weights and cache sizes are estimates. */
+export interface LoadedChatModel {
+  id: string;
+  name: string;
+  quant: string | null;
+  weights_bytes: number;
+  /** 0: not known. */
+  kv_bytes: number;
+  n_ctx: number;
+  placement: "gpu" | "cpu" | "split";
+  last_used_unix_ms: number;
+  /** An answer is being written with it now. */
+  in_use: boolean;
+}
+
+/** A graphics (or other compute) device and its memory, in bytes. */
+export interface GpuDevice {
+  name: string;
+  description: string;
+  backend: string;
+  kind: "cpu" | "gpu" | "igpu" | "accel" | "unknown";
+  memory_total: number;
+  memory_free: number;
+}
+
+export interface PerformanceDisk {
+  models_bytes: number;
+  /** Chats, projects, files, artifacts, memory and the search index. */
+  data_bytes: number;
+  /** Some folders couldn't be read: the sizes are at least this much. */
+  partial: boolean;
+}
+
 export interface LocalDataSummary {
   conversations: number;
   projects: number;
@@ -1379,28 +1485,53 @@ export interface Citation {
   document?: boolean;
 }
 
-/** A search model in the offer (knowledge.rs `OfferedModel`). */
-export interface OfferedModel {
+/** The built-in search model (knowledge.rs `SearchModel`). */
+export interface SearchModel {
   id: string;
   name: string;
   size: number;
-  /** Licence id from the model card, shown with the offer. */
-  license: string;
   state: DownloadState;
 }
 
-/** The embedding-model offer (knowledge.rs, #171, #201). */
+/** The search model: Getting ready, a project's Files card, "improving search" (knowledge.rs, #1667). */
 export interface KnowledgeStatus {
-  /**
-   * `ask`: not answered yet (the project view may ask once); `declined`: "Not now";
-   * `upgrade`: accepted for the earlier search model, and the new default isn't downloaded yet
-   * (asked once more; search is keyword only until then).
-   */
-  offer: "ask" | "declined" | "accepted" | "upgrade";
-  /** The offered model; null when this build has no local models. */
-  model: OfferedModel | null;
+  /** The Getting ready screen is due: the model isn't there and "Skip for now" wasn't pressed. */
+  setup: boolean;
+  /** The search model; null when this build has no local models. */
+  model: SearchModel | null;
   /** While the installed model hasn't embedded every passage yet. */
   embedding: { done: number; total: number } | null;
+}
+
+/** A message found by Search (`dn_memory::find::MessageHit`). */
+export interface MessageHit {
+  conversation_id: Id;
+  message_id: Id;
+  chat_title: string;
+  /** The name of the project the chat is in. */
+  project: string | null;
+  /** Written by the person (else by Almend). */
+  from_person: boolean;
+  /** About 140 characters around the first match, on one line, with … where it is cut. */
+  snippet: string;
+  /** When the message was written (ms). */
+  at: number;
+}
+
+/** A project's file found by Search (`dn_memory::find::FileHit`). */
+export interface FileHit {
+  project_id: Id;
+  project: string;
+  file_name: string;
+  snippet: string;
+}
+
+/** `search_messages`: message text and project files, best first. */
+export interface MessageSearchResult {
+  messages: MessageHit[];
+  files: FileHit[];
+  /** Ranked by words and close meanings (the search model answered too), else by words. */
+  meanings: boolean;
 }
 
 /** What an answer in a project chat was given (`message_sources`). */
@@ -1409,6 +1540,8 @@ export interface MessageSources {
   citations: Citation[];
   /** Passages of the attached documents the model's context had no room for (not listed). */
   documents_left_out?: number;
+  /** In a project chat, and the project's files weren't searched: the search model wasn't there. */
+  project_unsearched?: boolean;
 }
 
 export interface ArtifactSummary {
@@ -1471,7 +1604,7 @@ export interface ArtifactDetail {
 // ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
 
 /** The type kinds the library filters by. */
-export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc";
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides";
 export type LibrarySort = "recent" | "name" | "created";
 
 /** What a page asks for; every field may be left out. */
@@ -1514,6 +1647,14 @@ export interface LibraryPage {
 }
 
 /** Where "Save as…" ended: written, or the person closed the dialog. */
+/** What Download answers (ADR-0047): `confirm` when the file holds data read from a service. */
+export interface DownloadResult {
+  status: "saved" | "cancelled" | "confirm";
+  /** For `confirm`: the services the file's content came from. */
+  services: string[];
+  made_safe: boolean;
+}
+
 export interface ExportResult {
   status: "saved" | "cancelled";
   /** A name was changed to be safe (`.txt` added to a script's). */
@@ -1786,6 +1927,12 @@ export interface MemorySource {
   title: string;
   at: number;
   conversation_id?: string;
+  /** The message it came from (message sources). */
+  message_id?: string;
+  /** The words it came from, as written; offsets are characters in the message (ADR-0046). */
+  quote?: { text: string; start: number; end: number };
+  /** The message isn't stored any more: Source gone. */
+  gone: boolean;
 }
 
 export interface MemoryItem {
@@ -1805,6 +1952,15 @@ export interface MemoryItem {
   valid_from: number;
   updated_at: number;
   source?: MemorySource;
+  /** When the person edited it: the Edited tag. */
+  edited_at?: number;
+  /** When the person kept it after its source changed or went: the Kept tag. */
+  kept_at?: number;
+  /**
+   * Whether the words it came from are still there (ADR-0046). A changed or gone source keeps
+   * it out of chats until the person keeps or deletes it.
+   */
+  source_check: "found" | "changed" | "gone";
 }
 
 export interface MemoryList {
@@ -2064,6 +2220,12 @@ export interface ActivityRow {
   /** When they answered (ms). */
   answered_at_ms: number | null;
   chat_title: string | null;
+  /** The caller was an incognito chat: removed when the chat is left, never exported. */
+  incognito: boolean;
+  /** What the tool returned, kept only while "Keep full text" is on (cut at 64 KB). */
+  output: string | null;
+  /** A fingerprint of the output of a sensitive tool whose output wasn't kept. */
+  output_fingerprint: string | null;
 }
 
 export interface ActivityFilter {
@@ -2091,7 +2253,8 @@ export interface NodeActivityStatus {
 export interface ActivitySummary {
   total: number;
   by_result: { outcome: ActivityResult; count: number }[];
-  by_tool: { capability_id: string; title: string; count: number }[];
+  /** One line per listed name (and service): Almend's artifact tools count as one. */
+  by_tool: { server_id: string; title: string; count: number }[];
 }
 
 export interface ActivityView {
@@ -2148,3 +2311,37 @@ export type CheckEvent =
   | { kind: "finished"; result: CheckResult }
   | { kind: "stopped" }
   | { kind: "failed"; message: string };
+
+/** Where a Hugging Face cache model is used right now (the bin's dialog, #1965). */
+export interface LocalModelUse {
+  /** Loaded in memory at this moment. */
+  loaded: boolean;
+  /** The tasks (as Settings names them) that have it chosen. */
+  tasks: string[];
+}
+
+/** A cache model the person stopped using; its file is still in the cache. */
+export interface HiddenLocalModel {
+  key: string;
+  name: string;
+  repo: string;
+  size: number;
+}
+
+/** What deleting a cache model's files would do. */
+export interface CacheRemovalPreview {
+  /** One-time token: `deleteCacheLocalModel` removes exactly this plan, once, within minutes. */
+  token: string;
+  /** The model's files. */
+  files: string[];
+  folder: string;
+  /** Bytes freed; a file another revision or repository of the cache uses stays. */
+  freed: number;
+  /** Files kept because something else in the cache uses them. */
+  shared_kept: number;
+}
+
+export interface CacheDeleted {
+  freed: number;
+  removed: number;
+}

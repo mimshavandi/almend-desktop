@@ -69,6 +69,8 @@ pub struct TagParser {
     /// Why a tool call was refused instead of shown or run: the answer holds a call that
     /// couldn't run, and the caller fails the turn with this message.
     refused: Option<&'static str>,
+    /// For a refused call: its size, and where its JSON stopped making sense, if it did.
+    refused_at: (u32, Option<u32>, Option<String>),
     /// Where the answer's text stands, to tell a tag written as an example from a call: inside
     /// a code fence, and the current line so far.
     in_fence: bool,
@@ -103,6 +105,7 @@ impl TagParser {
             calls: 0,
             tools: true,
             refused: None,
+            refused_at: (0, None, None),
             in_fence: false,
             line: String::new(),
             progress_name: None,
@@ -148,6 +151,24 @@ impl TagParser {
     /// with this message, so a raw `<tool_call>` block is never the answer.
     pub fn refused(&self) -> Option<&'static str> {
         self.refused
+    }
+
+    /// [`refused`](Self::refused) as the event that says so, when the model can be asked to
+    /// write the call again; `None` for no refusal, and for one that no new try would change
+    /// (no tools were offered for the answer).
+    pub fn refusal(&self) -> Option<StreamEvent> {
+        use dn_core::chat::ToolCallRefusal;
+        let reason = match self.refused? {
+            UNREADABLE => ToolCallRefusal::Unreadable,
+            CUT_OFF => ToolCallRefusal::CutOff,
+            _ => return None,
+        };
+        Some(StreamEvent::ToolCallRefused {
+            reason,
+            bytes: self.refused_at.0,
+            stopped_at: self.refused_at.1,
+            tool: self.refused_at.2.clone(),
+        })
     }
 
     /// Number of tool calls emitted so far.
@@ -349,6 +370,7 @@ impl TagParser {
             // Written as a call but unreadable: never shown as the answer.
             None if looks_like_call(&raw) => {
                 self.refused = Some(if closed { UNREADABLE } else { CUT_OFF });
+                self.refused_at = refusal_place(raw.trim());
             }
             // Prose that mentions the tag: shown.
             None => out.push(StreamEvent::TextDelta {
@@ -452,6 +474,25 @@ fn parse_tool_json(s: &str) -> Option<(String, serde_json::Value)> {
         None => serde_json::json!({}),
     };
     Some((name, args))
+}
+
+/// The size of a call that couldn't be read, the function it named if it can be told, and the byte where its JSON stopped making sense
+/// (counted from 1; the size itself when it simply ended early). Numbers only: the call isn't sent anywhere.
+fn refusal_place(s: &str) -> (u32, Option<u32>, Option<String>) {
+    let size = u32::try_from(s.len()).unwrap_or(u32::MAX);
+    let at = serde_json::from_str::<serde_json::Value>(s).err().map(|e| {
+        let before: usize = s
+            .split('\n')
+            .take(e.line().saturating_sub(1))
+            .map(|l| l.len() + 1)
+            .sum();
+        u32::try_from((before + e.column()).min(s.len())).unwrap_or(u32::MAX)
+    });
+    let tool = match leading_name(s) {
+        NameRead::Name(n) => Some(n),
+        _ => None,
+    };
+    (size, at, tool)
 }
 
 /// Length of the longest suffix of `s` that is a proper prefix of `tag`.
@@ -849,6 +890,18 @@ mod tests {
         p.push("<tool_call>{\"name\":\"artifact_create\",\"arguments\":{\"content\":\"abc");
         p.finish();
         assert_eq!(p.refused(), Some(CUT_OFF));
+        // It says how big the call was and that its JSON simply ended there.
+        let call = "{\"name\":\"artifact_create\",\"arguments\":{\"content\":\"abc";
+        assert_eq!(
+            p.refusal(),
+            Some(StreamEvent::ToolCallRefused {
+                reason: dn_core::chat::ToolCallRefusal::CutOff,
+                bytes: call.len() as u32,
+                stopped_at: Some(call.len() as u32),
+                tool: Some("artifact_create".into()),
+            }),
+            "a call that was cut off can be written again"
+        );
     }
 
     #[test]
@@ -858,6 +911,43 @@ mod tests {
         ev.extend(p.finish());
         assert!(ev.is_empty(), "{ev:?}");
         assert_eq!(p.refused(), Some(UNREADABLE));
+        // `{"name":"a","arguments":{"x":` then nothing: it ends where the value should start.
+        let call = "{\"name\":\"a\",\"arguments\":{\"x\":";
+        assert_eq!(
+            p.refusal(),
+            Some(StreamEvent::ToolCallRefused {
+                reason: dn_core::chat::ToolCallRefusal::Unreadable,
+                bytes: call.len() as u32,
+                stopped_at: Some(call.len() as u32),
+                tool: Some("a".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn text_before_a_call_keeps_its_last_word_however_the_chunks_fall() {
+        let call = "<tool_call>{\"name\":\"artifact_create\",\"arguments\":{}}</tool_call>";
+        let text = "For now, I'll generate a simple SVG artifact.";
+        let whole = format!("{text}\n{call}");
+        // Every way of cutting the stream in two, and in single characters.
+        for cut in 0..=whole.len() {
+            if !whole.is_char_boundary(cut) {
+                continue;
+            }
+            let ev = {
+                let mut p = TagParser::new().with_tools(true);
+                let mut out = p.push(&whole[..cut]);
+                out.extend(p.push(&whole[cut..]));
+                out.extend(p.finish());
+                out
+            };
+            assert_eq!(visible(&ev).trim_end(), text, "cut at {cut}");
+        }
+        let mut p = TagParser::new().with_tools(true);
+        let mut out: Vec<StreamEvent> =
+            whole.chars().flat_map(|c| p.push(&c.to_string())).collect();
+        out.extend(p.finish());
+        assert_eq!(visible(&out).trim_end(), text);
     }
 
     fn visible(ev: &[StreamEvent]) -> String {

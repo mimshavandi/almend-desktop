@@ -11,19 +11,22 @@ pub mod context;
 pub mod design;
 pub mod doc;
 pub mod error;
+pub mod file_out;
 pub mod files;
 pub mod guidance;
 mod matching;
 pub mod model_use;
 pub mod protocol;
+pub mod save_name;
 pub mod sites;
+pub mod slides;
 pub mod storage;
 pub mod store;
 
 pub use error::{ArtifactError, Result};
 pub use protocol::{
-    ARTIFACT_LIBRARIES, execute_tool_call, execute_tool_call_in_run, execute_view,
-    op_from_tool_call, tool_result, tool_specs, tool_specs_with_design,
+    ARTIFACT_LIBRARIES, ViewLedger, execute_tool_call, execute_tool_call_in_run, execute_view,
+    execute_view_tracked, op_from_tool_call, tool_result, tool_specs, tool_specs_with_design,
 };
 pub use storage::{ArtifactData, Grant, MAX_KEY_BYTES, MAX_STORAGE_BYTES};
 pub use store::{
