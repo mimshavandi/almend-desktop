@@ -214,7 +214,7 @@ mod offer_tests {
     /// Whether a search from `asking` finds chat `c` with `query`, after indexing `c` again.
     fn finds(st: &AppState, asking: Id, c: Id, query: &str) -> bool {
         let db = st.db().unwrap();
-        chats::index_chat(&db, c, None).unwrap();
+        chats::index_chat(&db, c, None, &|_| false).unwrap();
         let asking = store::get_conversation(&db, asking).unwrap();
         let v = standin(st, query).unwrap();
         chats::search(&db, &asking, query, v.as_ref())
