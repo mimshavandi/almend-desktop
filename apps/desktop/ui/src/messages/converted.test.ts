@@ -24,9 +24,10 @@ const CONVERTED: Record<string, Names> = {
   "components/chatMenu.tsx": { t: "chat" },
   "components/UserMessage.tsx": { t: "chat" },
   "components/AnswerVersions.tsx": { t: "chat" },
-  "components/AnswerSteps.tsx": { t: "chat" },
-  "components/RunProgress.tsx": { t: "chat" },
+  "components/AnswerSteps.tsx": { t: "chat", tc: "tools" },
+  "components/RunProgress.tsx": { t: "chat", tc: "tools" },
   "components/RateLimited.tsx": { t: "chat" },
+  "components/PurchaseWait.tsx": { t: "plan" },
   "components/Sources.tsx": { t: "chat" },
   "components/WebSources.tsx": { t: "chat" },
   "components/SearchSuggestions.tsx": { t: "chat" },
@@ -39,6 +40,9 @@ const CONVERTED: Record<string, Names> = {
   "components/toast.tsx": { tc: "common" },
   "components/StopEverything.tsx": { t: "common" },
   "components/Dictation.tsx": { t: "dictation" },
+  "components/AnswerLimit.tsx": { t: "limits" },
+  "components/ContextSize.tsx": { t: "limits" },
+  "components/ToolCards.tsx": { t: "tools" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });

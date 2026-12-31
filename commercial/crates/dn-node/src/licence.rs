@@ -961,6 +961,22 @@ mod tests {
         assert!(check(&store, test_key::keys(), T0 + DAY, None).allows_use());
     }
 
+    /// Adding the licence already in use again is allowed and changes nothing: a purchase
+    /// collected twice (the app stopped between storing it and forgetting its claim) stores
+    /// the same licence twice.
+    #[test]
+    fn the_same_licence_can_be_added_twice() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 60 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        add(&store, test_key::keys(), &file, T0 + 60, None).unwrap();
+        assert_eq!(
+            store.get(&licence_id()).unwrap().unwrap().expose().trim(),
+            file.trim()
+        );
+        assert!(check(&store, test_key::keys(), T0 + 60, None).allows_use());
+    }
+
     /// The signed `issued_at` of a refreshed licence is a floor, even when the clock is
     /// behind it by less than the allowed slack.
     #[test]
