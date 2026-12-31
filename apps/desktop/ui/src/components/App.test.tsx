@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LangContext, dirOf } from "../i18n";
 import type { Api } from "../ipc/commands";
 import { tourText } from "../tour/text";
@@ -6631,21 +6631,44 @@ describe("the chat follows what is written (#2050)", () => {
     Object.defineProperty(list, "scrollTop", {
       configurable: true,
       get: () => top,
+      // A browser keeps the position inside the list.
       set: (v: number) => {
-        top = v;
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
       },
     });
     return {
       /** The scroll position that shows the last line. */
       bottom: () => list.scrollHeight - VIEW,
       at: () => top,
+      /** The view is moved to `v` and the browser has not reported the scroll yet. */
+      nudge: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+      },
       /** The person scrolls to `v`. */
       scrollTo: (v: number) => {
-        top = v;
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
         fireEvent.scroll(list);
       },
     };
   }
+
+  /** A ResizeObserver the test can fire: the list grew without the app rendering. */
+  const watchers: (() => void)[] = [];
+  beforeEach(() => {
+    watchers.length = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly cb: () => void) {}
+        observe() {
+          watchers.push(this.cb);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
   async function started() {
     const { api, emit, msgs } = fakeApi();
@@ -6702,6 +6725,84 @@ describe("the chat follows what is written (#2050)", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(screen.getAllByTestId("message-user")).toHaveLength(2));
     expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a slow scroll up, even a few pixels, is not pulled back by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    write(600);
+    expect(view.at()).toBe(y);
+    // The bottom again: following resumes.
+    view.scrollTo(view.bottom());
+    write(40);
+    expect(view.at()).toBe(view.bottom());
+  });
+
+  it("a move up that the scroll event has not reported yet is not undone by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.nudge(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+  });
+
+  it("a wheel turned up stops following before the view has moved", async () => {
+    const { view, write } = await started();
+    write(600);
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("follows content that grows without a render, such as an image that loads", async () => {
+    const { view, write } = await started();
+    write(600);
+    const list = screen.getByTestId("messages");
+    const extra = document.createElement("div");
+    extra.textContent = "x".repeat(900);
+    list.firstElementChild!.appendChild(extra);
+    expect(view.at()).toBeLessThan(view.bottom());
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(view.bottom());
+    view.scrollTo(0);
+    extra.textContent = "x".repeat(1800);
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(0);
+  });
+
+  it("opens a chat, and switches to another, at its last line", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const base = { tool_call_id: null, model: "local:dev-fake", status: "complete" as const, error: null, tool_calls: [], created_at: 1, updated_at: 1, finish_reason: null };
+    const talk = (id: string, answer: string) => [
+      { ...base, id: `${id}-u`, conversation_id: id, role: "user" as const, content: [{ type: "text" as const, text: "question" }] },
+      { ...base, id: `${id}-a`, conversation_id: id, role: "assistant" as const, content: [{ type: "text" as const, text: answer }], finish_reason: "stop" as const },
+    ];
+    convs.push(conv("c1", "Long chat", null, 30), conv("c2", "Short chat", null, 20));
+    msgs.set("c1", talk("c1", "x".repeat(2000)));
+    msgs.set("c2", talk("c2", "short"));
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    // A chat is listed in the sidebar (and maybe elsewhere): the first entry opens it.
+    const open = async (title: string) => fireEvent.click((await screen.findAllByText(title))[0]!);
+    await open("Long chat");
+    await screen.findAllByTestId("message-assistant");
+    expect(view.bottom()).toBeGreaterThan(1000);
+    expect(view.at()).toBe(view.bottom());
+    // The reader goes up, leaves for another chat, and comes back: the chat opens at its end.
+    view.scrollTo(0);
+    await open("Short chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("short"));
+    await open("Long chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("xxxx"));
+    expect(view.at()).toBe(view.bottom());
   });
 
   it("follows a tool card that is added during the turn, unless the person has scrolled up", async () => {
