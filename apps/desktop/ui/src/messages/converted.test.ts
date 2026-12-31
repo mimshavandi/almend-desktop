@@ -27,6 +27,7 @@ const CONVERTED: Record<string, Names> = {
   "components/AnswerSteps.tsx": { t: "chat" },
   "components/RunProgress.tsx": { t: "chat" },
   "components/RateLimited.tsx": { t: "chat" },
+  "components/PurchaseWait.tsx": { t: "plan" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });

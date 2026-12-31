@@ -378,7 +378,7 @@ interface Commands {
   plan_start_trial: { args: { email: string; code: string }; ret: PlanView };
   plan_buy: { args: Record<string, never>; ret: string };
   plan_check_payment: { args: Record<string, never>; ret: boolean };
-  plan_cancel_payment: { args: Record<string, never>; ret: null };
+  plan_cancel_payment: { args: Record<string, never>; ret: boolean };
   plan_enter_licence: { args: { licence: string }; ret: PlanView };
   plan_restore: { args: { email: string; code: string }; ret: PlanView };
   plan_refresh: { args: Record<string, never>; ret: PlanView };
