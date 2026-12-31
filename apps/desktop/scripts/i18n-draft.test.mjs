@@ -167,8 +167,12 @@ test("a proxy setting in the environment doesn't route the request away", { time
   try {
     // Control: fetch obeys the setting here, so the proxy server would see a request that fetch sent.
     await node("await fetch(process.argv[1] + '/x', { method: 'POST', body: '{}' }).catch(() => {}); console.log('done')");
-    // A Node that ignores NODE_USE_ENV_PROXY (older ones) has nothing to show here.
-    if (proxied.seen.length === 0) return t.skip("this Node does not apply NODE_USE_ENV_PROXY to fetch");
+    // The control above has to reach the proxy, or this test shows nothing. A Node that doesn't send
+    // fetch through NODE_USE_ENV_PROXY can't leak a request that way, so skipping is honest; the test
+    // "an address the tool refuses never reaches a proxy or a server" below has no such condition.
+    if (proxied.seen.length === 0) {
+      return t.skip("this Node does not send fetch through NODE_USE_ENV_PROXY, so there is no proxied request to compare with (the refused-address test below still ran)");
+    }
     const before = proxied.seen.length;
     const module = pathToFileURL(join(import.meta.dirname, "i18n-draft.mjs")).href;
     const out = await node(`import { postLocal } from "${module}"; const r = await postLocal(process.argv[1] + '/chat/completions', '{}'); console.log(r.status)`);
@@ -178,6 +182,40 @@ test("a proxy setting in the environment doesn't route the request away", { time
   } finally {
     await proxied.close();
     await target.close();
+  }
+});
+
+test("an address the tool refuses never reaches a proxy or a server", { timeout: 60_000 }, async () => {
+  // Holds on every Node version: a refused address is rejected before any request is made, with or
+  // without a proxy setting in the environment, so nothing arrives at the port it names.
+  const listening = await server(["x"]);
+  const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${listening.port}`, http_proxy: `http://127.0.0.1:${listening.port}`, NO_PROXY: "", no_proxy: "" };
+  const module = pathToFileURL(join(import.meta.dirname, "i18n-draft.mjs")).href;
+  const code = `import { draftArea } from "${module}";
+const [english, port] = process.argv.slice(1);
+const out = [];
+for (const endpoint of [\`http://localhost:\${port}/v1\`, \`http://127.0.0.2:\${port}/v1\`, \`https://127.0.0.1:\${port}/v1\`, \`http://user@127.0.0.1:\${port}/v1\`, \`http://example.test:\${port}/v1\`]) {
+  try {
+    await draftArea({ english, lang: "de", guide: "g", endpoint, model: "m", licence: "Apache-2.0" });
+    out.push("accepted");
+  } catch (e) {
+    out.push(e.message.includes("is not a server on this computer") ? "refused" : e.message);
+  }
+}
+console.log(JSON.stringify(out));`;
+  try {
+    const out = await new Promise((done) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code, ENGLISH, String(listening.port)], { env, timeout: 20_000, killSignal: "SIGKILL" });
+      let text = "";
+      let problems = "";
+      child.stdout.on("data", (c) => (text += c));
+      child.stderr.on("data", (c) => (problems += c));
+      child.on("close", () => done(text.trim() || `the child printed nothing: ${problems.trim()}`));
+    });
+    assert.deepEqual(out.startsWith("[") ? JSON.parse(out) : out, ["refused", "refused", "refused", "refused", "refused"]);
+    assert.equal(listening.seen.length, 0, "a refused address must not send anything to the port it names or to a proxy");
+  } finally {
+    await listening.close();
   }
 });
 

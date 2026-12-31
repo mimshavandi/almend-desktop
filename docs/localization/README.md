@@ -10,6 +10,8 @@ How the app's text gets into the other languages (ADR-0048 b). English is the so
 
 ## Drafting a screen
 
+The script needs Node 22 or later (the script tests run on Node 22 in CI and on Node 24 on the maintainers' computers), and no package beyond what `apps/desktop` already installs. One of its tests compares a request through `NODE_USE_ENV_PROXY` with the draft request; a Node that doesn't send `fetch` through that setting skips it, and the CI output says so (`skipped`), because nothing can leak that way there. The test that a refused address sends nothing anywhere runs on every version.
+
 Start any OpenAI-compatible server on this computer with an open-weight model (`llama-server`, Ollama or LM Studio), then:
 
 ```bash
