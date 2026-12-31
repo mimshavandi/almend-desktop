@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { NodeLicence, NodeOverview, PlanView } from "../ipc/types";
-import { dateText } from "./NodeSettings";
 import { PlanSettings, resetPlanAutoCheck, usePlanReminder } from "./PlanSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
@@ -28,6 +27,8 @@ globalThis.ResizeObserver ??= class {
 
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
+/** "12 March 2027", as the renewal row writes it. */
+const longDate = (s: number) => new Date(s * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 
 const free: PlanView = { node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] };
 const noNode: NodeOverview = {
@@ -228,7 +229,7 @@ describe("Settings › Plan (#1486)", () => {
       ),
     );
     show(api);
-    expect(await screen.findByText(`Renews on ${dateText(end - 14 * DAY)}`)).toBeTruthy();
+    expect(await screen.findByText(`Renews on ${longDate(end - 14 * DAY)}`)).toBeTruthy();
     expect(screen.getByText("Almend Pro")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
     await waitFor(() => expect(calls).toContainEqual(["portal"]));
@@ -616,6 +617,7 @@ describe("Plan keeps itself current (#2034)", () => {
     const before = reads;
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(await screen.findByText("Up to date.")).toBeTruthy();
+    expect(screen.getByText(/Checked just now\./)).toBeTruthy();
     expect(reads).toBe(before + 1);
     expect(refreshes(calls)).toBe(0);
   });
@@ -641,10 +643,52 @@ describe("Plan keeps itself current (#2034)", () => {
     expect(screen.queryByText("Up to date.")).toBeNull();
   });
 
+  it("only the result is announced; the time of the last check isn't", async () => {
+    const { api } = fakeApi(pro());
+    show(api);
+    const line = await screen.findByText(/^Checked (today|\d+ \w+) at /);
+    expect(line.closest("[role=status]")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    const result = await screen.findByText("Up to date.");
+    expect(result.closest("[role=status]")).not.toBeNull();
+  });
+
+  it("Check now while the opening check runs: the latest answer wins, once", async () => {
+    let release: (v: PlanView) => void = () => {};
+    const withdrawn = active(
+      { state: "unusable", reason: "it was withdrawn (a refund or a replacement)" } as NodeLicence,
+      { from_service: true, subscription: { state: "ended", checked_at: now() } },
+    );
+    let first = true;
+    const { api } = fakeApi(pro(), {
+      planRefresh: () =>
+        first
+          ? ((first = false), new Promise<PlanView>((r) => (release = r)))
+          : Promise.resolve(withdrawn),
+    } as Partial<Api>);
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Your plan changed.")).toBeTruthy();
+    // The opening check answers late, with the old plan: it's dropped.
+    release(pro());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByText(/The licence can't be used: it was withdrawn/)).toBeTruthy();
+    expect(screen.getAllByText("Your plan changed.")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Check now" }).getAttribute("aria-busy")).not.toBe("true");
+  });
+
+  it("an ended subscription ends on its date, without the renewal help", async () => {
+    const { api } = fakeApi({ ...pro(), subscription: { state: "ended", ends_at: end - 14 * DAY, checked_at: now() } });
+    show(api);
+    expect(await screen.findByText(`Ends on ${longDate(end - 14 * DAY)}`)).toBeTruthy();
+    expect(screen.queryByText(/turn renewal back on/)).toBeNull();
+  });
+
   it("a cancelled subscription ends on its date and won't renew", async () => {
     const { api } = fakeApi({ ...pro(), subscription: { state: "cancelled", ends_at: end - 14 * DAY, checked_at: now() } });
     show(api);
-    expect(await screen.findByText(`Ends on ${dateText(end - 14 * DAY)}, won't renew`)).toBeTruthy();
+    expect(await screen.findByText(`Ends on ${longDate(end - 14 * DAY)}, won't renew`)).toBeTruthy();
     expect(screen.getByText(/turn renewal back on in Manage subscription/)).toBeTruthy();
   });
 
