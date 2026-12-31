@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddonToolView } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { InlineMessage, Switch } from "./primitives";
 import { RiskBadge } from "./ToolCards";
@@ -22,18 +23,19 @@ export function AddonTools({
   off: boolean;
   onChanged: () => void;
 }) {
+  const t = useT("addons");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stopAsking, setStopAsking] = useState<AddonToolView | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
 
-  const set = async (t: AddonToolView, on: boolean) => {
-    setBusy(t.name);
+  const set = async (tool: AddonToolView, on: boolean) => {
+    setBusy(tool.name);
     setError(null);
     try {
-      await api.addonSetToolAlwaysAsk(id, t.name, on);
+      await api.addonSetToolAlwaysAsk(id, tool.name, on);
     } catch (e) {
-      setError(`Couldn't save. Try again. ${errorMessage(e)}`);
+      setError(t("addons-tools-save-error", { reason: errorMessage(e) }));
     }
     setBusy(null);
     onChanged();
@@ -41,42 +43,34 @@ export function AddonTools({
 
   return (
     <section className="card" aria-labelledby="addon-tools-h">
-      <h3 id="addon-tools-h">Tools it adds</h3>
-      <p className="dn-help">
-        What {name} gives your models to call. Each use follows the rules in Settings › Tools.
-      </p>
-      {off && (
-        <p className="dn-help">{name} is off, so its tools aren't offered to models. Your marks stay.</p>
-      )}
+      <h3 id="addon-tools-h">{t("addons-tools-title")}</h3>
+      <p className="dn-help">{t("addons-tools-help", { name })}</p>
+      {off && <p className="dn-help">{t("addons-tools-off", { name })}</p>}
       {error !== null && <InlineMessage tone="warning">{error}</InlineMessage>}
       <ul className="addon-tools">
-        {tools.map((t) => {
-          const locked = t.approval_required_by === "addon";
+        {tools.map((tool) => {
+          const locked = tool.approval_required_by === "addon";
           return (
-            <li key={t.name} aria-label={t.name}>
+            <li key={tool.name} aria-label={tool.name}>
               <div>
-                <span className="dn-mono">{t.name}</span> <RiskBadge risk={t.tier} />
-                <p className="dn-help">{t.description}</p>
+                <span className="dn-mono">{tool.name}</span> <RiskBadge risk={tool.tier} />
+                <p className="dn-help">{tool.description}</p>
               </div>
               <Switch
-                label="Always ask first"
-                ariaLabel={`Always ask first for ${t.name}`}
-                description={
-                  locked
-                    ? `Set by ${name}. It can't be turned off here.`
-                    : "For tools that send, answer or pay. Every use asks you and is recorded."
-                }
-                checked={t.approval_required_by !== null}
-                disabled={locked || busy === t.name}
+                label={t("addons-tools-ask-first")}
+                ariaLabel={t("addons-tools-ask-first-aria", { tool: tool.name })}
+                description={locked ? t("addons-tools-locked", { name }) : t("addons-tools-ask-help")}
+                checked={tool.approval_required_by !== null}
+                disabled={locked || busy === tool.name}
                 onCheckedChange={(on) => {
-                  if (on) void set(t, true);
+                  if (on) void set(tool, true);
                   else {
                     trigger.current = document.activeElement as HTMLElement | null;
-                    setStopAsking(t);
+                    setStopAsking(tool);
                   }
                 }}
               />
-              {busy === t.name && <span className="dn-help">Saving…</span>}
+              {busy === tool.name && <span className="dn-help">{t("addons-tools-saving")}</span>}
             </li>
           );
         })}
@@ -86,20 +80,17 @@ export function AddonTools({
         onOpenChange={(o) => {
           if (!o) setStopAsking(null);
         }}
-        title={`Stop always asking for ${stopAsking?.name ?? ""}?`}
-        confirmLabel="Stop always asking"
-        cancelLabel="Keep asking"
+        title={t("addons-tools-stop-title", { tool: stopAsking?.name ?? "" })}
+        confirmLabel={t("addons-tools-stop")}
+        cancelLabel={t("addons-tools-keep")}
         onConfirm={() => {
-          const t = stopAsking;
+          const tool = stopAsking;
           setStopAsking(null);
-          if (t !== null) void set(t, false);
+          if (tool !== null) void set(tool, false);
         }}
         returnFocusTo={trigger}
       >
-        <p>
-          After this it can ask once per chat or run without asking, and a job can use it without you. Each use is
-          still recorded.
-        </p>
+        <p>{t("addons-tools-stop-body")}</p>
       </ConfirmDialog>
     </section>
   );
