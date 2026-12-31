@@ -102,6 +102,10 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
           done
           exit 1
+      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
+      - name: "TEMPORARY: disk before the checks"
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Windows: have the system save a full dump of any test process that crashes, so a crash
@@ -136,7 +140,8 @@ jobs:
         if: runner.environment != 'self-hosted'
         # A keychain that asks a question nobody can answer must fail here, not hold the job
         # for hours.
-        timeout-minutes: 15
+        # TEMPORARY (#1892 diagnosis): 5 minutes while the macOS hang is looked into; was 15.
+        timeout-minutes: 5
         shell: bash
         run: |
           svc=ai.almend.app.test
@@ -146,9 +151,80 @@ jobs:
             macOS)
               # -A: any app may read it, so the test binary meets no access prompt.
               security add-generic-password -U -A -s "$svc" -a "$acct" -w "$val"
-              cargo test -p dn-secrets -- --ignored
+              # TEMPORARY (#1892 diagnosis), all of it down to "END TEMPORARY": which call
+              # hangs, and whether any unsigned program hangs on this machine's keychain.
+              security list-keychains || true
+              security default-keychain || true
+              security show-keychain-info 2>&1 || true
+              cat > "$RUNNER_TEMP/control.swift" <<'SWIFT'
+          import Foundation
+          import Security
+          setvbuf(stdout, nil, _IONBF, 0)
+          func q(_ account: String) -> [String: Any] {
+            [kSecClass as String: kSecClassGenericPassword,
+             kSecAttrService as String: "ai.almend.app.test",
+             kSecAttrAccount as String: account]
+          }
+          func step(_ name: String, _ call: () -> OSStatus) {
+            print("control: \(name) ...")
+            let status = call()
+            let text = SecCopyErrorMessageString(status, nil) as String? ?? "?"
+            print("control: \(name) -> \(status) (\(text))")
+          }
+          step("add its own entry") {
+            var a = q("control/own")
+            a[kSecValueData as String] = Data("x".utf8)
+            return SecItemAdd(a as CFDictionary, nil)
+          }
+          step("find its own entry") {
+            var a = q("control/own")
+            a[kSecReturnData as String] = true
+            var out: CFTypeRef?
+            return SecItemCopyMatching(a as CFDictionary, &out)
+          }
+          step("delete its own entry") { SecItemDelete(q("control/own") as CFDictionary) }
+          step("find the entry the security tool saved") {
+            var a = q("provider/keyring3-check")
+            a[kSecReturnData as String] = true
+            var out: CFTypeRef?
+            return SecItemCopyMatching(a as CFDictionary, &out)
+          }
+          SWIFT
+              swiftc -O "$RUNNER_TEMP/control.swift" -o "$RUNNER_TEMP/control"
+              cargo test -p dn-secrets --no-run
+              failed=""
+              # Runs a command for at most 70 s. After 60 s it prints the stacks of the
+              # command and its children.
+              watch() {
+                label=$1; shift
+                echo "=== $label"
+                "$@" &
+                pid=$!
+                (
+                  sleep 60
+                  kill -0 "$pid" 2> /dev/null || exit 0
+                  for p in $(pgrep -P "$pid") "$pid"; do
+                    echo "--- sample of process $p ($label)"
+                    sample "$p" 2 2>&1 | head -200 || true
+                  done
+                  sleep 6
+                  kill -9 $(pgrep -P "$pid") "$pid" 2> /dev/null || true
+                ) &
+                watcher=$!
+                rc=0
+                wait "$pid" || rc=$?
+                pkill -P "$watcher" 2> /dev/null || true
+                kill "$watcher" 2> /dev/null || true
+                echo "=== $label: exit $rc"
+                [ "$rc" -eq 0 ] || failed="$failed [$label]"
+              }
+              watch "control: Security framework, unsigned program" "$RUNNER_TEMP/control"
+              watch "keyring_store_roundtrip" cargo test -p dn-secrets -- --ignored --exact tests::keyring_store_roundtrip --test-threads=1 --nocapture
+              watch "a_key_saved_in_the_keyring_3_format_is_found" cargo test -p dn-secrets -- --ignored --exact tests::a_key_saved_in_the_keyring_3_format_is_found --test-threads=1 --nocapture
+              # END TEMPORARY
               # The test leaves this entry alone on macOS: see the test.
               security delete-generic-password -s "$svc" -a "$acct" > /dev/null
+              [ -z "$failed" ] || { echo "did not pass:$failed"; exit 1; }
               ;;
             Windows)
               cmdkey "/generic:$acct.$svc" "/user:$acct" "/pass:$val"
@@ -167,6 +243,10 @@ jobs:
               "
               ;;
           esac
+      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
+      - name: "TEMPORARY: disk after the workspace tests"
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target 2> /dev/null || true
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
       # that a run is refused with its reason. Here the restriction is turned off (decided
@@ -216,16 +296,28 @@ jobs:
       - run: cargo clippy -p almend-desktop -p dn --all-targets --no-default-features -- -D warnings
       - run: cargo test -p almend-desktop -p dn --no-default-features
       # With the dev fake model.
+      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
+      - name: "TEMPORARY: disk before the feature tests"
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
       - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
       - run: cargo test -p almend-desktop --features updater
       # The Flatpak build (packaging/flatpak): remote MCP servers only.
+      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
+      - name: "TEMPORARY: disk before the flatpak tests"
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target 2> /dev/null || true
       - run: cargo test -p almend-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p almend-desktop --features connect-test-key
       # Only when a step of this job failed on Windows: which process crashed and where, from
       # the Application event log, and the dumps themselves (kept for 7 days).
+      # TEMPORARY (#1892 diagnosis): free disk on the Linux machine, which ran out in one run.
+      - name: "TEMPORARY: disk at the end"
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target 2> /dev/null || true
       - name: Windows crash entries from the event log
         if: failure() && runner.os == 'Windows'
         shell: pwsh
