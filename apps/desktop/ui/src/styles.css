@@ -1658,3 +1658,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .perf-rows li:first-child { border-top: 0; }
 .perf-rows li > span:first-child { display: grid; gap: var(--dn-space-1); }
 .perf-rows li > span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* #1964: a provider model's own switch; Search the web is secondary under a model that's on. */
+.provider-models-bar { align-items: end; margin-bottom: var(--dn-space-3); }
+.model-row-uses { display: flex; flex-wrap: wrap; gap: var(--dn-space-1); }
+.model-row-secondary { padding-inline-start: var(--dn-space-4); font-size: var(--dn-text-sm); }
+.provider-models-dated { padding-inline-start: var(--dn-space-4); border-inline-start: 1px solid var(--dn-color-border); }
+.provider-models-dated > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-2) 0 var(--dn-space-2) var(--dn-space-3); }

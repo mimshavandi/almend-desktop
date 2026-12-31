@@ -458,6 +458,7 @@ impl AppState {
         if let Ok(s) = settings::load(&conn) {
             models.set_remote_servers(&s.remote_servers);
             models.set_provider_models(&s.provider_models);
+            models.set_models_off(&s.models_off);
         }
         Self {
             db: Mutex::new(conn),
@@ -897,6 +898,7 @@ impl AppState {
         settings::save(&*self.db()?, s)?;
         self.models.set_remote_servers(&s.remote_servers);
         self.models.set_provider_models(&s.provider_models);
+        self.models.set_models_off(&s.models_off);
         Ok(())
     }
 
@@ -1386,6 +1388,7 @@ impl AppState {
                 if r.is_ok() {
                     self.models.set_remote_servers(&[]);
                     self.models.set_provider_models(&Default::default());
+                    self.models.set_models_off(&Default::default());
                 }
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");

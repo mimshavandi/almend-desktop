@@ -206,6 +206,11 @@ pub struct Settings {
     /// query goes to the provider; set only by `set_native_web_search`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub native_web_search: BTreeSet<String>,
+    /// Provider models (refs) the person turned off (#1964): not offered anywhere a model is
+    /// chosen, and refused if a chat or task still names one. Everything else is on; set
+    /// only by `set_models_on` and, for newly listed dated versions, by the listing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub models_off: BTreeSet<String>,
     /// Settings › Voice: dictation (ADR-0026 stage 1).
     pub voice: crate::voice::VoiceSettings,
     /// Where the person said they are, for Gemini's free-tier terms (#854). Asked, never
@@ -359,6 +364,7 @@ impl Settings {
         self.provider_models = stored.provider_models;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
+        self.models_off = stored.models_off;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
         // own commands; a settings save from the screen never changes them.
         self.connect_tools = stored.connect_tools;

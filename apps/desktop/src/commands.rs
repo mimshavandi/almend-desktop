@@ -1324,6 +1324,10 @@ where
         match listed {
             Ok(ids) => {
                 let mut settings = s.settings()?;
+                let before = settings.provider_models.get(&id).cloned();
+                for m in new_dated_versions(before.as_deref(), &ids) {
+                    settings.models_off.insert(format!("byok:{id}:{m}"));
+                }
                 settings.provider_models.insert(id.clone(), ids);
                 s.save_settings(&settings)?;
                 s.models.set_listing_error(&id, None);
@@ -3181,6 +3185,59 @@ mod tests {
         assert!(e.ends_with('…') && !e.contains('\n'));
     }
 
+    /// #1964: a newly listed dated version whose name is listed too starts off; models
+    /// already listed keep their choice, so an existing install keeps every model on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn newly_listed_dated_versions_start_off_and_listed_ones_stay_on() {
+        let st = listed_state(&["gpt-4.1", "gpt-4.1-2025-04-14"]);
+        list_with(&st, "openai", false, WAIT, |_| async {
+            Ok(vec![
+                info("gpt-4.1"),
+                info("gpt-4.1-2025-04-14"),
+                info("gpt-4.1-2025-09-01"),
+                info("gpt-5-2025-08-07"),
+            ])
+        })
+        .await
+        .unwrap();
+        let off = st.settings().unwrap().models_off;
+        assert_eq!(
+            off.into_iter().collect::<Vec<_>>(),
+            ["byok:openai:gpt-4.1-2025-09-01"],
+            "already listed stays on; a dated one without its name listed is on"
+        );
+        let c = catalog(&st).unwrap();
+        let row = |r: &str| c.models.iter().find(|m| m.model_ref == r).unwrap();
+        let new = row("byok:openai:gpt-4.1-2025-09-01");
+        assert!(new.off && !new.available);
+        assert_eq!(new.note.as_deref(), Some("Turned off"));
+        assert_eq!(new.dated_of.as_deref(), Some("byok:openai:gpt-4.1"));
+        assert!(row("byok:openai:gpt-4.1-2025-04-14").available);
+        assert_eq!(row("byok:openai:gpt-5-2025-08-07").dated_of, None);
+        // A first listing: every dated version whose name is listed starts off.
+        assert_eq!(
+            new_dated_versions(None, &["o3".into(), "o3-2025-04-16".into()]),
+            ["o3-2025-04-16"]
+        );
+    }
+
+    /// #1964: a model turned off is refused where it's still named, saying how to fix it,
+    /// and a settings save from the screen keeps the choice.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turned_off_model_is_refused_and_kept_off() {
+        let st = listed_state(&["gpt-4.1"]);
+        let mut s = st.settings().unwrap();
+        s.models_off.insert("byok:openai:gpt-4.1".into());
+        st.save_settings(&s).unwrap();
+        let model: dn_core::model::ModelRef = "byok:openai:gpt-4.1".parse().unwrap();
+        let keys = crate::models::provider_keys(&st.keys);
+        let n = st.models.not_offered(&model, &keys).unwrap();
+        assert!(n.message.contains("gpt-4.1 is turned off"), "{}", n.message);
+        let mut from_screen = Settings::default();
+        from_screen.keep_managed(st.settings().unwrap());
+        assert!(from_screen.models_off.contains("byok:openai:gpt-4.1"));
+    }
+
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {
             recommended: None,
@@ -3396,6 +3453,67 @@ fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult
 pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResult<ModelContext> {
     let model = remote_ref(&model_ref)?;
     blocking(&state, move |s| model_context_of(s, &model)).await
+}
+
+/// The dated versions in `listed` that start off (#1964): those whose name is listed too and
+/// that weren't in the provider's list `before`. With no list before (a first listing),
+/// every such dated version. Models already listed keep their choice, so on an existing
+/// install everything stays on.
+fn new_dated_versions<'a>(before: Option<&[String]>, listed: &'a [String]) -> Vec<&'a str> {
+    listed
+        .iter()
+        .filter(|m| before.is_none_or(|b| !b.contains(m)))
+        .filter(|m| {
+            dn_providers::listing::dated_alias(m).is_some_and(|a| listed.iter().any(|l| l == a))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Turns provider models on or off (#1964). Off: not offered anywhere a model is chosen, and
+/// refused where a chat or task still names it; nothing is switched to another model.
+#[tauri::command]
+pub async fn set_models_on(
+    state: AppStateRef<'_>,
+    model_refs: Vec<String>,
+    on: bool,
+) -> IpcResult<()> {
+    let mut refs = Vec::with_capacity(model_refs.len());
+    for r in &model_refs {
+        let model: dn_core::model::ModelRef = r
+            .parse()
+            .map_err(|_| IpcError::invalid(format!("`{r}` isn't a model.")))?;
+        match &model {
+            dn_core::model::ModelRef::Byok { provider_id, .. }
+                if crate::models::provider(provider_id).is_some() => {}
+            _ => {
+                return Err(IpcError::invalid(
+                    "Only a provider's model can be turned off.",
+                ));
+            }
+        }
+        refs.push(model.to_string());
+    }
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        for r in refs {
+            if on {
+                settings.models_off.remove(&r);
+            } else {
+                settings.models_off.insert(r);
+            }
+        }
+        s.save_settings(&settings)
+    })
+    .await
+}
+
+/// How many chats use each model (model ref → chats), for the models list's "Used in" (#1964).
+#[tauri::command]
+pub async fn model_uses(
+    state: AppStateRef<'_>,
+) -> IpcResult<std::collections::BTreeMap<String, u32>> {
+    blocking(&state, |s| Ok(dn_store::chat::model_uses(&*s.db()?)?)).await
 }
 
 /// Turns a provider model's own web search on or off (#369). Only a provider's model

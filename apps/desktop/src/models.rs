@@ -36,6 +36,9 @@ pub struct ModelRegistry {
     /// Each provider's listed chat models (settings `provider_models`, kept in step by
     /// `AppState::save_settings`).
     provider_models: Mutex<BTreeMap<String, Vec<String>>>,
+    /// The models turned off (settings `models_off`, kept in step by
+    /// `AppState::save_settings`).
+    off: Mutex<std::collections::BTreeSet<String>>,
     /// Why listing a provider's models failed last, until it next succeeds (provider id →
     /// message). Shown with a retry; never replaced by a built-in list.
     listing_errors: Mutex<HashMap<String, String>>,
@@ -166,6 +169,16 @@ impl ModelRegistry {
         *lock(&self.provider_models) = models.clone();
     }
 
+    /// Replaces the models turned off (after every settings save).
+    pub fn set_models_off(&self, off: &std::collections::BTreeSet<String>) {
+        *lock(&self.off) = off.clone();
+    }
+
+    /// Whether the person turned `model` off (#1964).
+    pub fn is_off(&self, model: &str) -> bool {
+        lock(&self.off).contains(model)
+    }
+
     /// Records the outcome of listing a provider's models: `None` clears the error.
     pub fn set_listing_error(&self, provider_id: &str, error: Option<String>) {
         let mut e = lock(&self.listing_errors);
@@ -221,6 +234,15 @@ impl ModelRegistry {
             return None;
         }
         let name = provider(provider_id)?.name;
+        if self.is_off(&model.to_string()) {
+            return Some(NotOffered {
+                note: "Turned off".into(),
+                message: format!(
+                    "{model_id} is turned off. Turn it on in Settings → Models → {name}, or \
+                     choose another model."
+                ),
+            });
+        }
         Some(match self.offer(provider_id, model_id) {
             Offer::Listed => return None,
             Offer::Gone => NotOffered {
@@ -649,6 +671,12 @@ pub struct ModelOption {
     pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
     /// Whether the model thinks at its lowest level too (it lists no `off`).
     pub thinking_always_on: bool,
+    /// The person turned this provider model off (#1964): pickers leave it out, except where
+    /// it's the current choice, shown as turned off.
+    pub off: bool,
+    /// For a dated version whose name the provider lists too, that name's ref: Settings shows
+    /// it in that model's group.
+    pub dated_of: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -764,6 +792,8 @@ pub fn catalog(
             note: None,
             thinking_levels: vec![],
             thinking_always_on: false,
+            off: false,
+            dated_of: None,
         });
     }
     if let Some(local) = &registry.local {
@@ -778,6 +808,8 @@ pub fn catalog(
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
                 thinking_levels: vec![],
                 thinking_always_on: false,
+                off: false,
+                dated_of: None,
             });
         }
     }
@@ -800,13 +832,21 @@ pub fn catalog(
         if info.key != KeyState::Saved {
             continue;
         }
-        for m in registry.listed_models(p.id) {
-            let levels = dn_providers::thinking_levels(p.kind, &m);
+        let listed = registry.listed_models(p.id);
+        for m in &listed {
+            let levels = dn_providers::thinking_levels(p.kind, m);
+            let model_ref = format!("byok:{}:{m}", p.id);
+            let off = registry.is_off(&model_ref);
+            let dated_of = dn_providers::listing::dated_alias(m)
+                .filter(|a| listed.iter().any(|l| l == a))
+                .map(|a| format!("byok:{}:{a}", p.id));
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
-                available: true,
-                note: None,
-                model_ref: format!("byok:{}:{m}", p.id),
+                available: !off,
+                note: off.then(|| "Turned off".into()),
+                off,
+                dated_of,
+                model_ref,
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
                 thinking_always_on: dn_providers::thinking_always_on(&levels),
@@ -837,6 +877,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             thinking_always_on: dn_providers::thinking_always_on(&levels),
             thinking_levels: levels,
+            off: false,
+            dated_of: None,
         });
     }
     let mut remote_servers = Vec::new();
@@ -856,6 +898,8 @@ pub fn catalog(
                 note: None,
                 thinking_levels: vec![],
                 thinking_always_on: false,
+                off: false,
+                dated_of: None,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),
