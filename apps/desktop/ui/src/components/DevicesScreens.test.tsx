@@ -17,6 +17,7 @@ import { ConnectOnNode, type NodeState } from "./ConnectOnNode";
 import { NodeSettings } from "./NodeSettings";
 import { PairDeviceDialog } from "./PairDeviceDialog";
 import { TooltipProvider } from "./primitives";
+import { PLAN_NAME } from "../plan";
 import { ToastProvider } from "./toast";
 
 // What the Devices screens say in each state, pinned as it reads today: the words a person
@@ -69,6 +70,7 @@ function shown(root: Element = document.body): string {
   walk(root);
   return lines
     .join("\n")
+    .replaceAll(PLAN_NAME, "<plan>")
     .replace(/\b\d{1,2}:\d{2}(?:\s?[AP]M)?/gi, "<time>");
 }
 
@@ -208,7 +210,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -252,7 +254,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -288,7 +290,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -472,7 +474,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence
+      <plan> licence
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -746,7 +748,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence, ended 26 Dec 2026
+      <plan> licence, ended 26 Dec 2026
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -934,7 +936,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1045,7 +1047,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1083,7 +1085,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1122,7 +1124,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1160,7 +1162,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1200,7 +1202,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1240,7 +1242,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1284,7 +1286,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1327,7 +1329,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1365,7 +1367,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1403,7 +1405,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
@@ -1451,7 +1453,7 @@ describe("Settings › Devices: the page in each state", () => {
       Version
       1.4.0
       Licence
-      Almend Pro licence until 31 Dec 2027
+      <plan> licence until 31 Dec 2027
       Licensed to Jo Rivera
       Reached through
       home-server.local:7443
