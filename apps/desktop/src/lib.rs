@@ -43,6 +43,7 @@ pub mod fake;
 pub mod file_out;
 #[cfg(not(feature = "commercial"))]
 mod free_build;
+pub mod hidden_models;
 pub mod hub;
 pub mod knowledge;
 pub mod links;
@@ -891,6 +892,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::pause_download,
             commands::remove_local_model,
             commands::undo_remove_local_model,
+            commands::local_model_use,
+            commands::stop_using_local_model,
+            commands::list_hidden_local_models,
+            commands::use_local_model_again,
+            commands::preview_cache_removal,
+            commands::delete_cache_local_model,
             commands::cancel_download,
             commands::check_model_tools,
             updates::check_for_update,

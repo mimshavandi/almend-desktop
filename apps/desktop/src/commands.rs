@@ -2150,31 +2150,110 @@ pub async fn undo_remove_local_model(state: AppStateRef<'_>, model_id: String) -
     blocking(&state, move |s| undo_local_removal(s, &model_id)).await
 }
 
+/// Where a Hugging Face cache model is used right now, for the bin's dialog: loaded in memory,
+/// and which tasks (as Settings names them) have it chosen.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LocalModelUse {
+    pub loaded: bool,
+    pub tasks: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn local_model_use(state: AppStateRef<'_>, model_id: String) -> IpcResult<LocalModelUse> {
+    let local = local(&state)?;
+    let loaded = local.is_loaded(&model_id).await;
+    let model_ref = format!("local:{model_id}");
+    let settings = state.settings()?;
+    let tasks = crate::settings::SLOTS
+        .iter()
+        .filter(|i| i.shown && settings.slots.get(i.slot_id) == Some(&model_ref))
+        .map(|i| i.label.to_string())
+        .collect();
+    Ok(LocalModelUse { loaded, tasks })
+}
+
+/// "Stop using in Almend" (ADR-0027): the model leaves the lists, the chat model menu and the
+/// tasks that used it (they ask for a choice, never switch quietly), and stays hidden after a
+/// restart. Its file isn't touched. Refused, with nothing changed, while a reply uses it.
+/// Returns the key "Use again" takes.
+#[tauri::command]
+pub async fn stop_using_local_model(state: AppStateRef<'_>, model_id: String) -> IpcResult<String> {
+    let local = local(&state)?;
+    let key = local
+        .stop_using(&model_id)
+        .await
+        .map_err(crate::agent::model_error)?;
+    let id = model_id.clone();
+    if let Err(e) = blocking(&state, move |s| clear_model_slots(s, &id).map(|_| ())).await {
+        // Not hidden either: the screen never says more than what was saved.
+        let _ = local.use_again(&key);
+        return Err(e);
+    }
+    Ok(key)
+}
+
+/// Cache models the person stopped using that are still in the cache ("Use again").
+#[tauri::command]
+pub async fn list_hidden_local_models(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::hidden_models::HiddenModel>> {
+    Ok(local(&state)?.hidden_models())
+}
+
+#[tauri::command]
+pub async fn use_local_model_again(state: AppStateRef<'_>, key: String) -> IpcResult<()> {
+    local(&state)?
+        .use_again(&key)
+        .map_err(crate::agent::model_error)
+}
+
+/// What deleting a cache model's files would do: the files, the folder, the space freed, and a
+/// one-time token that `delete_cache_local_model` needs.
+#[tauri::command]
+pub async fn preview_cache_removal(
+    state: AppStateRef<'_>,
+    model_id: String,
+) -> IpcResult<crate::local::CacheRemovalView> {
+    let local = local(&state)?;
+    blocking(&state, move |_| {
+        local
+            .cache_removal_preview(&model_id)
+            .map_err(crate::agent::model_error)
+    })
+    .await
+}
+
+/// "Delete the file too": deletes a Hugging Face cache model's own files (ADR-0027), exactly
+/// the plan `preview_cache_removal` showed (its one-time `token`; refused when the token is
+/// unknown, used, expired or the files changed). Only this explicit call deletes; nothing is deleted when anything about the files is unexpected.
+/// Tasks that used the model ask for a choice. Says what was freed, or exactly what failed.
+#[tauri::command]
+pub async fn delete_cache_local_model(
+    state: AppStateRef<'_>,
+    model_id: String,
+    token: String,
+) -> IpcResult<crate::local::CacheDeleted> {
+    let local = local(&state)?;
+    let result = local.delete_cache_model(&model_id, &token).await;
+    if !local.is_external(&model_id) {
+        let id = model_id.clone();
+        if let Err(e) = blocking(&state, move |s| clear_model_slots(s, &id).map(|_| ())).await {
+            tracing::warn!(
+                "delete {model_id}: could not empty its tasks: {}",
+                e.message
+            );
+        }
+    }
+    result.map_err(crate::agent::model_error)
+}
+
 /// The model's tasks, emptied and remembered for Undo; then the model is marked removed.
 pub(crate) fn begin_local_removal(s: &AppState, model_id: &str) -> IpcResult<u64> {
     let local = local_models(s)?;
     let token = local
         .begin_remove(model_id)
         .map_err(crate::agent::model_error)?;
-    let model_ref = format!("local:{model_id}");
-    let cleared = (|| {
-        let mut settings = s.settings()?;
-        let cleared: Vec<(String, String)> = settings
-            .slots
-            .iter()
-            .filter(|(_, m)| **m == model_ref)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        if !cleared.is_empty() {
-            settings.slots.retain(|_, m| *m != model_ref);
-            // An emptied task is never filled again on its own (#219): it asks for a choice.
-            for (slot, _) in &cleared {
-                settings.slots_filled.insert(slot.clone());
-            }
-            s.save_settings(&settings)?;
-        }
-        Ok::<_, IpcError>(cleared)
-    })();
+    let cleared = clear_model_slots(s, model_id);
     match cleared {
         Ok(cleared) => {
             // Someone who removes the search model has chosen not to have it: the Getting ready
@@ -2193,6 +2272,27 @@ pub(crate) fn begin_local_removal(s: &AppState, model_id: &str) -> IpcResult<u64
             Err(e)
         }
     }
+}
+
+/// The tasks that use `model_id` are emptied (an emptied task is never filled again on its own,
+/// #219: it asks for a choice instead of quietly using another model). Returns what was emptied.
+fn clear_model_slots(s: &AppState, model_id: &str) -> IpcResult<Vec<(String, String)>> {
+    let model_ref = format!("local:{model_id}");
+    let mut settings = s.settings()?;
+    let cleared: Vec<(String, String)> = settings
+        .slots
+        .iter()
+        .filter(|(_, m)| **m == model_ref)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !cleared.is_empty() {
+        settings.slots.retain(|_, m| *m != model_ref);
+        for (slot, _) in &cleared {
+            settings.slots_filled.insert(slot.clone());
+        }
+        s.save_settings(&settings)?;
+    }
+    Ok(cleared)
 }
 
 pub(crate) fn undo_local_removal(s: &AppState, model_id: &str) -> IpcResult<()> {
@@ -3383,6 +3483,30 @@ mod tests {
             load: None,
             upstream: None,
         }
+    }
+
+    /// Stopping use of (or deleting) a model empties only its own tasks, and an emptied task is
+    /// never filled again on its own: it asks for a choice (no silent switch).
+    #[test]
+    fn emptying_a_models_tasks_leaves_the_others_and_marks_them_chosen() {
+        let st = AppState::in_memory().unwrap();
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:m".into());
+        settings.slots.insert("fast".into(), "local:other".into());
+        st.save_settings(&settings).unwrap();
+        let cleared = clear_model_slots(&st, "m").unwrap();
+        assert_eq!(cleared, [("chat".to_string(), "local:m".to_string())]);
+        let after = st.settings().unwrap();
+        assert_eq!(after.slots.get("chat"), None);
+        assert_eq!(
+            after.slots.get("fast").map(String::as_str),
+            Some("local:other")
+        );
+        assert!(
+            after.slots_filled.contains("chat"),
+            "not filled again on its own"
+        );
+        assert!(clear_model_slots(&st, "m").unwrap().is_empty());
     }
 
     /// Removing the Chat model empties the task at once, Undo puts it back, and once the
