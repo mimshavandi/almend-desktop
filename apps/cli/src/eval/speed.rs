@@ -487,6 +487,7 @@ mod tests {
             text: String::new(),
             result: res,
             error: None,
+            call_retries: 0,
         });
         assert_eq!(r.gen_tokens_per_s, Some(50.0));
     }

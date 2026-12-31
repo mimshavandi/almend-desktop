@@ -1,0 +1,113 @@
+# Merging a release pull request tags it and starts the macOS release (docs/releasing.md).
+#
+# On every push to `main` that changes apps/desktop/tauri.conf.json, `detect` looks for a
+# release: the app's version changed in this push, and the push is the merge of a pull request
+# from this repository's branch `release/v<version>` (the branch release-prepare.yml makes).
+# Anything else is not a release and stops here, with a notice.
+#
+# For a release, `tag` checks the tag, the versions, the CHANGELOG and the catalogue and
+# blocked-models signatures, then creates the tag `v<version>` on the merge commit with
+# GITHUB_TOKEN. A tag pushed that way starts no workflow, so `macos` calls release-macos.yml
+# directly, which checks the tag again before it builds. That run waits for the maintainer's
+# approval of the Environment `release` before anything is signed, and ends in a draft
+# release; nothing publishes.
+#
+# The call passes `secrets: inherit`: GitHub gives a job in a called workflow only the secrets
+# its caller passes, the secrets of the job's own Environment included, so without it
+# release-macos.yml's `updater-key` and Mac build would have no signing secret. Only the jobs
+# that name the Environment `release` get its secrets. Windows and Linux are not built here.
+name: release-tag
+on:
+  push:
+    branches: [main]
+    paths: [apps/desktop/tauri.conf.json]
+permissions:
+  contents: read
+concurrency:
+  group: release-tag-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.d.outputs.release }}
+      tag: ${{ steps.d.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Is this the merge of a release pull request?
+        id: d
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          now="$(jq -r .version apps/desktop/tauri.conf.json)"
+          was="$(git show "$BEFORE:apps/desktop/tauri.conf.json" 2>/dev/null | jq -r .version || echo none)"
+          tag="v$now"
+          if [ "$now" = "$was" ]; then
+            echo "::notice::the version is still $now: not a release"
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # The pull request this commit merged: from this repository's release/v<version>.
+          heads="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq ".[] | select(.merged_at != null and .base.ref == \"main\" and .head.repo.full_name == \"$GITHUB_REPOSITORY\") | .head.ref")"
+          if ! printf '%s\n' "$heads" | grep -qxF "release/$tag"; then
+            echo "::notice::the version changed from $was to $now, but not by merging release/$tag: not a release. To release this commit, tag it and run release-macos on the tag (docs/releasing.md)."
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A tag that already exists must be this commit's (a re-run); another commit's is an error.
+          existing="$(node scripts/release/remote-ref.mjs "refs/tags/$tag")"
+          if [ -n "$existing" ] && [ "$existing" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag already exists on another commit"; exit 1
+          fi
+          echo "Release $now ($was before), merged from release/$tag"
+          { echo "release=true"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
+  tag:
+    needs: detect
+    if: needs.detect.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The same checks release-macos.yml runs before it builds, here before the tag exists:
+      # a wrong version or a stale signature leaves no tag behind.
+      - name: The tag, the versions and the CHANGELOG agree
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: node scripts/release/tag-check.mjs "$TAG"
+      - run: node scripts/connect/check-signature.mjs
+      - run: node scripts/models/denylist.mjs check
+      - name: Create the tag on the merge commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          existing="$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")"
+          if [ "$existing" = "$GITHUB_SHA" ]; then
+            echo "$TAG already points at $GITHUB_SHA"; exit 0
+          elif [ -n "$existing" ]; then
+            echo "::error::$TAG already exists on $existing, not on $GITHUB_SHA"; exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" > /dev/null \
+            || { echo "::error::couldn't create $TAG. If the tag ruleset refused it, give GitHub Actions a bypass for tag creation, or create the tag yourself and run release-macos on it (docs/releasing.md)."; exit 1; }
+          echo "Created $TAG on $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    needs: [detect, tag]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-macos.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.detect.outputs.tag }}

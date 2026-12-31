@@ -1,9 +1,15 @@
-# The Linux build (AppImage, deb, rpm; Vulkan), shared by release-preview.yml and release.yml.
+# The Linux build (AppImage, deb, rpm; Vulkan), shared by release-preview.yml and release-linux.yml.
 #
 # Two jobs share one definition through YAML anchors: `linux` (never touches the `release`
 # environment) and `linux-release` (in the Environment `release`, because a release's update
 # signature needs the updater's private key). `release-env` picks the one that runs. Linux
 # packages are not code-signed: the AppImage carries the updater's own signature.
+#
+# `ref` builds another commit than the run's own (release-add-platforms.yml builds a release
+# tag's commit from a run on main); empty builds the run's commit.
+#
+# Callers pass `secrets: inherit`: GitHub gives a job in a called workflow only the secrets its
+# caller passes, the secrets of the job's own Environment included.
 name: build-linux
 on:
   workflow_call:
@@ -28,6 +34,14 @@ on:
         description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
         type: string
         default: ""
+      ref:
+        description: "The commit to build; empty for the run's own"
+        type: string
+        default: ""
+    outputs:
+      sums:
+        description: "sha256sum lines of the files in the artifact, smoke-test output left out; empty without `release-env`"
+        value: ${{ jobs.linux-release.outputs.sums }}
 permissions:
   contents: read
 env:
@@ -54,9 +68,11 @@ jobs:
       UPDATER: ${{ inputs.updater }}
       ALMEND_FEATURES: ${{ inputs.updater && 'updater' || '' }}
       FEATURES: ${{ inputs.updater && 'vulkan,updater' || 'vulkan' }}
-      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--config tauri.updater.conf.json' || '' }}
+      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--config tauri.updater.conf.json --config tauri.updater-key.conf.json' || '' }}
     steps: &linux-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -106,6 +122,14 @@ jobs:
         run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stage the sandbox launcher
         run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs && node scripts/package/stage-docs.mjs
+      # The Tauri CLI checks the update signature's key against `plugins.updater.pubkey`, which
+      # is empty in tauri.conf.json: this writes the repository's (public) key into the config
+      # the build passes after tauri.updater.conf.json.
+      - name: Updater key in the Tauri config
+        if: inputs.updater
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/updater-config.mjs apps/desktop/tauri.updater-key.conf.json
       - name: tauri build (release)
         working-directory: apps/desktop
         env:
@@ -234,6 +258,22 @@ jobs:
           grep -E "^rpm: " rpm.txt >> smoke.txt
           cp rpm.txt "$out/smoke-linux-rpm.txt"
           cp smoke.txt "$out/smoke-linux.txt"
+      # The SHA-256 of each file the build hands on (not the smoke-test output), so a caller can
+      # check what it downloads against what was built and tested.
+      - name: Checksums of the built files
+        id: sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF_SUMS"
+            cd out
+            for f in *; do
+              case "$f" in smoke-*) continue ;; esac
+              sha256sum -- "$f" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /'
+            done
+            echo "EOF_SUMS"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installer-linux-x64
@@ -246,6 +286,8 @@ jobs:
   linux-release:
     if: ${{ inputs.release-env }}
     environment: release
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env: *linux-env

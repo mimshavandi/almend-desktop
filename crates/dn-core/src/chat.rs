@@ -333,6 +333,21 @@ pub enum StreamEvent {
         name: String,
         bytes: u32,
     },
+    /// The model wrote a tool call that can't run, and nothing of it did (ADR-0003 Amendment D).
+    /// The step still ends with `Done`; the agent loop tells the model why and lets it write
+    /// the call again a few times before the turn fails.
+    ToolCallRefused {
+        reason: ToolCallRefusal,
+        /// How many bytes the call was, as written.
+        bytes: u32,
+        /// For an unreadable call: the byte where its JSON stopped making sense, if known.
+        /// Numbers only, so the model can be told where without the call being sent back.
+        stopped_at: Option<u32>,
+        /// The function the call named, when it could be read and is a plain name (letters,
+        /// digits, `_ . -`, up to 64). Unchecked: the agent loop only uses it if it is a tool
+        /// that was offered.
+        tool: Option<String>,
+    },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {
@@ -358,6 +373,55 @@ pub enum StreamEvent {
         finish_reason: FinishReason,
         usage: Usage,
     },
+}
+
+/// Why a tool call the model wrote was not run (ADR-0003 Amendment D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallRefusal {
+    /// The call was written whole but isn't valid: its JSON ended early or didn't parse.
+    Unreadable,
+    /// The answer ended in the middle of the call.
+    CutOff,
+}
+
+impl ToolCallRefusal {
+    /// What the person is told when the turn fails because of it.
+    pub fn plain(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The model wrote a tool call that could not be read, so nothing ran."
+            }
+            Self::CutOff => "The answer ended in the middle of a tool call, so nothing ran.",
+        }
+    }
+
+    /// What the model is told, so it can write the call again: the reason and where it went
+    /// wrong, in numbers. The call itself is not sent back.
+    pub fn for_model(self, bytes: u32, stopped_at: Option<u32>, tool: Option<&str>) -> String {
+        let of = tool.map(|t| format!(" to `{t}`")).unwrap_or_default();
+        match (self, stopped_at) {
+            (Self::Unreadable, Some(at)) if at >= bytes => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read: its JSON \
+                 ended early, with a bracket, brace or string still open, so none of it ran. Write \
+                 the call again, complete and valid."
+            ),
+            (Self::Unreadable, Some(at)) => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read: its JSON \
+                 stopped making sense at byte {at}, so none of it ran. Write the call again, complete \
+                 and valid."
+            ),
+            (Self::Unreadable, None) => format!(
+                "Not run: your last tool call{of} ({bytes} bytes) could not be read as JSON, so \
+                 none of it ran. Write the call again, complete and valid."
+            ),
+            (Self::CutOff, _) => format!(
+                "Not run: your last answer ended in the middle of a tool call{of}, after {bytes} \
+                 bytes of it, so none of it ran. Write the call again, complete and valid."
+            ),
+        }
+    }
 }
 
 /// Stream of events for one chat call.
@@ -589,5 +653,34 @@ mod tests {
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "web_citations");
         assert_eq!(serde_json::from_value::<StreamEvent>(v).unwrap(), e);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::ToolCallRefusal::*;
+
+    #[test]
+    fn the_note_to_the_model_says_where_in_numbers_and_never_quotes_the_call() {
+        let early = Unreadable.for_model(900, Some(900), None);
+        assert!(
+            early.contains("900 bytes") && early.contains("ended early"),
+            "{early}"
+        );
+        let mid = Unreadable.for_model(900, Some(412), Some("artifact_create"));
+        assert!(
+            mid.contains("byte 412") && mid.contains("to `artifact_create`"),
+            "{mid}"
+        );
+        let unknown = Unreadable.for_model(900, None, None);
+        assert!(
+            unknown.contains("900 bytes") && !unknown.contains("byte 0"),
+            "{unknown}"
+        );
+        let cut = CutOff.for_model(55, Some(55), Some("artifact_create"));
+        assert!(
+            cut.contains("55 bytes") && cut.contains("middle of a tool call"),
+            "{cut}"
+        );
     }
 }

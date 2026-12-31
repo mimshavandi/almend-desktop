@@ -495,7 +495,6 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-chip.is-missing { border-style: dashed; }
 .composer-chip-name { min-width: 0; min-height: var(--dn-hit-target); padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-chip-name:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
-.composer-chip-note { color: var(--dn-color-warning); }
 /* Data files attached to the chat (#370; design: ChatAttachments). Quiet: context, not an action. */
 .chat-files { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-3) 0; }
 .chat-files-label { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
@@ -591,6 +590,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- local models (download rows, §4) ---------- */
 .local-row { align-items: flex-start; }
 .local-found { margin: var(--dn-space-4) 0 var(--dn-space-1); font-size: var(--dn-text-sm); font-weight: 600; color: var(--dn-color-text-muted); }
+.cache-dialog { display: flex; flex-direction: column; gap: var(--dn-space-4); }
+.cache-dialog h3 { margin: 0 0 var(--dn-space-1); font-size: var(--dn-text-sm); font-weight: 600; }
+.cache-dialog section { display: flex; flex-direction: column; align-items: flex-start; gap: var(--dn-space-2); }
 .local-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 /* The model-card line stays on one line: the address shrinks with an ellipsis (its full text is
    the tooltip) and the copy button keeps its place after it. */
@@ -1658,3 +1660,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .perf-rows li:first-child { border-top: 0; }
 .perf-rows li > span:first-child { display: grid; gap: var(--dn-space-1); }
 .perf-rows li > span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* #1964: a provider model's own switch; Search the web is secondary under a model that's on. */
+.provider-models-bar { align-items: end; margin-bottom: var(--dn-space-3); }
+.model-row-uses { display: flex; flex-wrap: wrap; gap: var(--dn-space-1); }
+.model-row-secondary { padding-inline-start: var(--dn-space-4); font-size: var(--dn-text-sm); }
+.provider-models-dated { padding-inline-start: var(--dn-space-4); border-inline-start: 1px solid var(--dn-color-border); }
+.provider-models-dated > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-2) 0 var(--dn-space-2) var(--dn-space-3); }

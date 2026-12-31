@@ -151,7 +151,8 @@ async fn run(
 
 /// The excerpts of the last turn: the person's message and what followed it. A tool's result
 /// is someone else's content, named by where it came from; one that came from nowhere
-/// connected isn't read. A message sent from an inline block is marked as that.
+/// connected isn't read. A message sent from an inline block is marked as that. What `recall`
+/// returned is already memory, so it isn't suggested again (#1837).
 fn last_turn(
     messages: &[store::StoredMessage],
     blocks: &std::collections::HashMap<Id, dn_store::block_send::BlockSend>,
@@ -159,9 +160,20 @@ fn last_turn(
     let Some(start) = messages.iter().rposition(|m| m.role == Role::User) else {
         return Vec::new();
     };
+    let recalls: std::collections::HashSet<&str> = messages[start..]
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .filter(|c| c.name == crate::recall::TOOL_NAME)
+        .map(|c| c.id.as_str())
+        .collect();
     messages[start..]
         .iter()
         .filter(|m| !m.redacted)
+        .filter(|m| {
+            m.tool_call_id
+                .as_deref()
+                .is_none_or(|id| !recalls.contains(id))
+        })
         .filter_map(|m| {
             let text = m.text();
             if text.trim().is_empty() {
@@ -407,5 +419,79 @@ mod tests {
         );
         assert!(matches!(ex[1].who, Who::ThirdParty { .. }));
         assert_eq!(ex[0].who, Who::User);
+    }
+
+    /// #1837: what `recall` returned is memory already, origins and all, so it isn't offered
+    /// again as a new memory; another tool's result in the same step still is.
+    #[test]
+    fn recalled_memories_arent_suggested_again() {
+        let conv = Id::new();
+        let mail = dn_core::origin::Origins::one(
+            dn_core::origin::OriginId::mcp("mail").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        let msg =
+            |role, text: &str, calls: Vec<&str>, answers: Option<&str>| store::StoredMessage {
+                id: Id::new(),
+                conversation_id: conv,
+                role,
+                content: vec![ContentPart::Text { text: text.into() }],
+                tool_calls: calls
+                    .into_iter()
+                    .map(|c| dn_core::chat::ToolCall {
+                        id: c.into(),
+                        name: if c == "r1" {
+                            crate::recall::TOOL_NAME.into()
+                        } else {
+                            "mail.search".into()
+                        },
+                        arguments: serde_json::json!({}),
+                    })
+                    .collect(),
+                tool_call_id: answers.map(str::to_owned),
+                model: None,
+                status: store::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+                origins: if role == Role::Tool {
+                    mail.clone()
+                } else {
+                    Default::default()
+                },
+                redacted: false,
+                web_citations: vec![],
+                search_suggestions: None,
+                versions: None,
+            };
+        let all = vec![
+            msg(Role::User, "Where do I fly?", vec![], None),
+            msg(Role::Assistant, "Let me look.", vec!["r1", "m1"], None),
+            msg(
+                Role::Tool,
+                "SOURCE M1: Flies to Lisbon in May",
+                vec![],
+                Some("r1"),
+            ),
+            msg(Role::Tool, "Bob: the hotel is booked", vec![], Some("m1")),
+            msg(Role::Assistant, "To Lisbon.", vec![], None),
+        ];
+        let texts: Vec<_> = last_turn(&all, &Default::default())
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Where do I fly?",
+                "Let me look.",
+                "Bob: the hotel is booked",
+                "To Lisbon."
+            ]
+        );
     }
 }

@@ -94,6 +94,7 @@ import type {
   StopRunning,
   StopSummary,
   TourState,
+  BuildFeatures,
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
@@ -136,6 +137,10 @@ import type {
   AddonPermission,
   MissedRunRule,
   ModelSwitched,
+  LocalModelUse,
+  HiddenLocalModel,
+  CacheRemovalPreview,
+  CacheDeleted,
 } from "./types";
 
 interface Commands {
@@ -270,6 +275,7 @@ interface Commands {
   add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
   edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
   keep_memory: { args: { id: string }; ret: MemoryItem };
+  keep_memory_source: { args: { id: string }; ret: MemoryItem };
   dismiss_memory: { args: { id: string }; ret: MemoryUndo };
   dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
   undo_dismiss_memories: { args: { undo: Id }; ret: number };
@@ -355,11 +361,14 @@ interface Commands {
   close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
+  build_features: { args: Record<string, never>; ret: BuildFeatures };
   get_tour: { args: Record<string, never>; ret: TourState };
   set_tour: { args: { tour: TourState }; ret: TourState };
   model_context: { args: { modelRef: string }; ret: ModelContext };
   set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
   set_native_web_search: { args: { modelRef: string; on: boolean }; ret: null };
+  set_models_on: { args: { modelRefs: string[]; on: boolean }; ret: null };
+  model_uses: { args: Record<string, never>; ret: Record<string, number> };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -374,7 +383,7 @@ interface Commands {
   plan_start_trial: { args: { email: string; code: string }; ret: PlanView };
   plan_buy: { args: Record<string, never>; ret: string };
   plan_check_payment: { args: Record<string, never>; ret: boolean };
-  plan_cancel_payment: { args: Record<string, never>; ret: null };
+  plan_cancel_payment: { args: Record<string, never>; ret: boolean };
   plan_enter_licence: { args: { licence: string }; ret: PlanView };
   plan_restore: { args: { email: string; code: string }; ret: PlanView };
   plan_refresh: { args: Record<string, never>; ret: PlanView };
@@ -464,6 +473,12 @@ interface Commands {
   pause_download: { args: { modelId: string }; ret: null };
   remove_local_model: { args: { modelId: string }; ret: null };
   undo_remove_local_model: { args: { modelId: string }; ret: null };
+  local_model_use: { args: { modelId: string }; ret: LocalModelUse };
+  stop_using_local_model: { args: { modelId: string }; ret: string };
+  list_hidden_local_models: { args: Record<string, never>; ret: HiddenLocalModel[] };
+  use_local_model_again: { args: { key: string }; ret: null };
+  preview_cache_removal: { args: { modelId: string }; ret: CacheRemovalPreview };
+  delete_cache_local_model: { args: { modelId: string; token: string }; ret: CacheDeleted };
   cancel_download: { args: { modelId: string }; ret: null };
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
@@ -691,6 +706,7 @@ export const api = {
   addMemory: (input: MemoryInput) => call("add_memory", { input }),
   editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
   keepMemory: (id: string) => call("keep_memory", { id }),
+  keepMemorySource: (id: string) => call("keep_memory_source", { id }),
   dismissMemory: (id: string) => call("dismiss_memory", { id }),
   dismissAllMemories: () => call("dismiss_all_memories", {}),
   undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
@@ -812,12 +828,15 @@ export const api = {
   closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
+  buildFeatures: () => call("build_features", {}),
   getTour: () => call("get_tour", {}),
   setTour: (tour: TourState) => call("set_tour", { tour }),
   modelContext: (modelRef: string) => call("model_context", { modelRef }),
   setModelContextSize: (modelRef: string, tokens: number | null) =>
     call("set_model_context_size", { modelRef, tokens }),
   setNativeWebSearch: (modelRef: string, on: boolean) => call("set_native_web_search", { modelRef, on }),
+  setModelsOn: (modelRefs: string[], on: boolean) => call("set_models_on", { modelRefs, on }),
+  modelUses: () => call("model_uses", {}),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
@@ -951,6 +970,26 @@ export const api = {
   removeLocalModel: (modelId: string) => call("remove_local_model", { modelId }),
   /** Undo for `removeLocalModel` within its window: the model and its tasks come back. */
   undoRemoveLocalModel: (modelId: string) => call("undo_remove_local_model", { modelId }),
+  /** Where a cache model is used right now: loaded in memory, and the tasks that have it chosen. */
+  localModelUse: (modelId: string) => call("local_model_use", { modelId }),
+  /**
+   * "Stop using in Almend" for a Hugging Face cache model: it leaves every list and the tasks
+   * that used it (they ask for a choice), and stays hidden after a restart. The file is not
+   * touched. Returns the key `useLocalModelAgain` takes. Refused while a reply uses it.
+   */
+  stopUsingLocalModel: (modelId: string) => call("stop_using_local_model", { modelId }),
+  /** Cache models that were stopped and are still in the cache. */
+  listHiddenLocalModels: () => call("list_hidden_local_models", {}),
+  /** Undo for `stopUsingLocalModel`: the model is listed again. */
+  useLocalModelAgain: (key: string) => call("use_local_model_again", { key }),
+  /** What deleting a cache model's files would do: its folder and the space freed. */
+  previewCacheRemoval: (modelId: string) => call("preview_cache_removal", { modelId }),
+  /**
+   * "Delete the file too": deletes a cache model's own files, only on this explicit call and
+   * only the plan `previewCacheRemoval` returned (its `token`, used once).
+   * Refused with nothing deleted when anything about the files is unexpected.
+   */
+  deleteCacheLocalModel: (modelId: string, token: string) => call("delete_cache_local_model", { modelId, token }),
   /** Cancels a catalogue download and deletes its partial file (#176). */
   cancelDownload: (modelId: string) => call("cancel_download", { modelId }),
   /**

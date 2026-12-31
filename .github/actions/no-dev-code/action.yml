@@ -29,10 +29,14 @@ runs:
           if grep -aqF -- "$s" "$BIN"; then echo "::error::dev-only string '$s' in $BIN"; exit 1; fi
         done
         # The updater plugin is in a release build and only there (a preview has no self-updater).
+        # The marker is an error message of tauri-plugin-updater (`Error::EmptyEndpoints`), which
+        # the app's `updates.rs` logs with Display, so it is linked whenever the plugin is. Tauri
+        # builds the "plugin:updater" command prefix at run time; that string is in no binary.
+        marker='Updater does not have any endpoints set.'
         if [ "$UPDATER" = true ]; then
-          grep -aqF -- 'plugin:updater' "$BIN" || { echo "::error::the updater is not in $BIN"; exit 1; }
-        elif grep -aqF -- 'plugin:updater' "$BIN"; then
-          echo "::error::dev-only string 'plugin:updater' in $BIN"; exit 1
+          grep -aqF -- "$marker" "$BIN" || { echo "::error::the updater is not in $BIN"; exit 1; }
+        elif grep -aqF -- "$marker" "$BIN"; then
+          echo "::error::the updater is in $BIN (a build without the updater feature)"; exit 1
         fi
         grep -aqF -- "$COMMIT" "$BIN" || { echo "::error::commit $COMMIT not embedded"; exit 1; }
         echo "ok: no dev-only strings, commit $COMMIT embedded"

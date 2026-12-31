@@ -36,13 +36,13 @@ These wait until they ship in the build being listed: nothing at the moment.
 
 | Field | Value | Who decides |
 |---|---|---|
-| `copyright` | Copyright © 2026 Mahdi Shavandi. Licensed under the PolyForm Shield License 1.0.0. | Set (owner) |
+| `copyright` | Copyright © 2026 Mahdi Shavandi. Licensed under the PolyForm Shield License 1.0.0, and the paid features under the Elastic License 2.0. | Set |
 | `category` | Productivity | Set |
-| `homepage` | https://github.com/mimshavandi/almend-desktop | Placeholder until the owner supplies a product URL |
-| `publisher` | Mahdi Shavandi | Set (owner). Must match the Partner Center publisher for MSIX |
-| Support contact | hello@almend.ai | Set (owner). Listing field only; not in `tauri.conf.json` |
-| Privacy policy URL | https://almend.ai/privacy | Set (owner). Listing field only; live once published |
-| Accessibility statement URL | https://almend.ai/accessibility | Set (owner). Listing field only; live once published |
+| `homepage` | https://github.com/mimshavandi/almend-desktop | Placeholder until there is a product URL |
+| `publisher` | Mahdi Shavandi | Set. Must match the Partner Center publisher for MSIX |
+| Support contact | hello@almend.ai | Set. Listing field only; not in `tauri.conf.json` |
+| Privacy policy URL | https://almend.ai/privacy | Set. Listing field only; live once published |
+| Accessibility statement URL | https://almend.ai/accessibility | Set. Listing field only; live once published |
 
 ## Still to do (T-STORE-12)
 

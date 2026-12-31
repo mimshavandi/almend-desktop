@@ -30,6 +30,9 @@ describe("the stop notes in the app's languages (#1163)", () => {
     expect(stopSentence({ code: "token_limit", limit: 200000 }, "de")).toContain("200.000");
     expect(stopSentence({ code: "token_limit", limit: 200000 }, "fr")).toContain("200 000");
     expect(stopSentence({ code: "token_limit", limit: 200000 }, "it")).toContain("200.000");
+    expect(stopSentence({ code: "token_limit", limit: 200000 }, "ja")).toContain("200,000トークン");
+    expect(stopSentence({ code: "time_limit", minutes: 10 }, "ja")).toContain("制限時間の10分");
+    expect(stopSentence({ code: "tool_errors", tries: 3, tool: "read_file" }, "ja")).toContain("「⁨read_file⁩」");
     expect(stopSentence({ code: "token_limit", limit: 200000 }, "ar")).toContain("٢٠٠٬٠٠٠");
     expect(stopSentence({ code: "token_limit", limit: 200000 }, "fa")).toContain("۲۰۰٬۰۰۰");
     expect(stopSentence({ code: "token_limit", limit: 50 }, "es")).toContain("50 tokens");

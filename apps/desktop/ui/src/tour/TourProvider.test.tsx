@@ -18,6 +18,7 @@ const none: Facts = {
   artifactOpened: false,
   approvalSeen: false,
   hasDictation: true,
+  hasNode: true,
 };
 
 function setup(initial: TourState, facts: Facts, suppressed = false, control?: "button" | "menu") {

@@ -54,7 +54,6 @@ import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
@@ -66,6 +65,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { usePlanReminder } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -97,7 +97,7 @@ type View =
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
-const MODEL_GONE = ["model_unavailable", "model_source_required"];
+const MODEL_GONE = ["model_unavailable", "model_turned_off", "model_source_required"];
 
 /** Reasoning held back for a frame is shown after this long at the latest. */
 const REASONING_WAIT_MS = 100;
@@ -378,6 +378,7 @@ function Shell({
     if (approvals.length > 0) approvalWas.current = true;
     else if (approvalWas.current) setApprovalSeen(true);
   }, [approvals.length]);
+  const paidFeatures = useHasPaidFeatures(api);
   const tourFacts: Facts = {
     ...downloadFacts(catalog),
     hasModel: hasChatModel(catalog),
@@ -387,6 +388,7 @@ function Shell({
     artifactOpened,
     approvalSeen,
     hasDictation: true,
+    hasNode: paidFeatures,
   };
   const showForTour = (id: ItemId) => {
     switch (id) {
@@ -1982,7 +1984,6 @@ function Shell({
               onTogglePin={() => {
                 if (activeConversation !== undefined) void togglePinChat(activeConversation);
               }}
-              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>

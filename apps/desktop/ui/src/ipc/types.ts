@@ -508,6 +508,8 @@ export interface Settings {
   slots_filled?: string[];
   /** Provider models that use their provider's own web search (#369). */
   native_web_search?: string[];
+  /** Provider models turned off (#1964); every other model is on. */
+  models_off?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -588,6 +590,12 @@ export interface FreePlanPreset {
   checked: string;
 }
 
+/** What this build includes (`build_features`). */
+export interface BuildFeatures {
+  /** The paid features: the Node and this computer's link to it, the Node role and Settings › Plan. */
+  paid: boolean;
+}
+
 /** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
 export interface TourState {
   status: "new" | "started" | "finished" | "stopped";
@@ -619,6 +627,10 @@ export interface ModelOption {
   thinking_levels: ThinkingLevel[];
   /** The model thinks at its lowest level too (its list has no "off"). */
   thinking_always_on: boolean;
+  /** The person turned this provider model off (#1964): pickers leave it out unless it's the current choice. */
+  off?: boolean;
+  /** A dated version whose name the provider lists too: that name's ref (Settings groups it there). */
+  dated_of?: string | null;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -709,7 +721,7 @@ export interface LocalModelRow {
   fit: FitView;
   /** What the model is for (T-INF-26); null when unknown. */
   traits: ModelTraits | null;
-  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
+  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. A model in the Hugging Face cache has its own bin dialog instead. */
   remove_blocked: string | null;
   /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
   blocked?: { reason: string; listed: string } | null;
@@ -1947,6 +1959,13 @@ export interface MemoryItem {
   source?: MemorySource;
   /** When the person edited it: the Edited tag. */
   edited_at?: number;
+  /** When the person kept it after its source changed or went: the Kept tag. */
+  kept_at?: number;
+  /**
+   * Whether the words it came from are still there (ADR-0046). A changed or gone source keeps
+   * it out of chats until the person keeps or deletes it.
+   */
+  source_check: "found" | "changed" | "gone";
 }
 
 export interface MemoryList {
@@ -2297,3 +2316,37 @@ export type CheckEvent =
   | { kind: "finished"; result: CheckResult }
   | { kind: "stopped" }
   | { kind: "failed"; message: string };
+
+/** Where a Hugging Face cache model is used right now (the bin's dialog, #1965). */
+export interface LocalModelUse {
+  /** Loaded in memory at this moment. */
+  loaded: boolean;
+  /** The tasks (as Settings names them) that have it chosen. */
+  tasks: string[];
+}
+
+/** A cache model the person stopped using; its file is still in the cache. */
+export interface HiddenLocalModel {
+  key: string;
+  name: string;
+  repo: string;
+  size: number;
+}
+
+/** What deleting a cache model's files would do. */
+export interface CacheRemovalPreview {
+  /** One-time token: `deleteCacheLocalModel` removes exactly this plan, once, within minutes. */
+  token: string;
+  /** The model's files. */
+  files: string[];
+  folder: string;
+  /** Bytes freed; a file another revision or repository of the cache uses stays. */
+  freed: number;
+  /** Files kept because something else in the cache uses them. */
+  shared_kept: number;
+}
+
+export interface CacheDeleted {
+  freed: number;
+  removed: number;
+}

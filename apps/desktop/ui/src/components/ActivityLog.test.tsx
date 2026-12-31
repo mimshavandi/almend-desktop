@@ -251,6 +251,17 @@ describe("ActivityLog", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("shows nothing about a Node, and no error, in a build without the paid features", async () => {
+    const status = vi.fn(async () => {
+      throw { code: "not_in_this_build", message: "This copy of Almend was built without the paid features." };
+    });
+    render(<ActivityLog now={() => NOW} api={api({}, { nodeActivityStatus: status } as Partial<Api>)} />);
+    await screen.findByText("Nothing yet");
+    await waitFor(() => expect(status).toHaveBeenCalled());
+    expect(screen.queryByText(/paid features/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("says when a reachable Node's rows last came across, with no button", async () => {
     render(<ActivityLog now={() => NOW} api={withNode(NODE)} />);
     expect(await screen.findByText(whole(/^Home server: copied 12 minutes ago\.$/))).toBeTruthy();

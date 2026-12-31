@@ -1,0 +1,312 @@
+ to=self
+[[M1]]The user wants a checklist for preparing house for selling. This is a checklist artifact. Should read artifact-checklist guide first.
+
+Let me call artifact_guide for artifact-checklist.
+[[M2]]
+[[M0]]assistant to=commentary
+[[M1]]I'll create a house-selling prep checklist for you.
+[[M2]]
+[[M0]]assistant to=tool_call>
+{"name": "artifact_guide", "arguments": {"name": "artifact-checklist"}}
+[[M3]] to=self
+[[M1]]The user wants a checklist for preparing house for selling. I should use the template, but enhance it: pre-seed with house-selling prep items grouped by category maybe. The template is flat list. I can improve: categories (Exterior, Interior, Kitchen & Bathrooms, Repairs & Safety, Paperwork, Staging & Photos). Keep required features: real checkboxes in label, storage, add/delete, "n of m done", empty state, loading state, error message, "Clear done items" when some done. No form onSubmit. Enter on input.
+
+Should I seed default items if storage empty? Yes — first load, if no stored data, seed with curated checklist. But need to distinguish "no stored data" vs "user deleted all". Use a flag: if raw is null, seed. If raw is "[]", respect empty. Template parse returns [] for null too. I can check raw === null then seed.
+
+Also add category support: Item type with category field. Parse should handle missing category gracefully (default "General"). Seed items with categories. Group display by category, preserving order. Add item: allow choosing category via select? Keep simple: a select for category when adding. Also maybe edit? Template says edit and reorder if page has room — optional. I could add delete only, plus maybe "Reset to default checklist" button. That's useful.
+
+Design: use Tailwind? The template uses inline styles. I can use Tailwind import "tailwindcss". React artifact with tailwind. Let me make it nice: header with progress bar, category sections, checkboxes styled, delete buttons, add form with category select, clear done, reset.
+
+Need to be careful: one call max 24,000 chars. This will be fine.
+
+Let me write the component.
+
+Features:
+- Load from storage; if raw null → seed defaults and save them.
+- If load fails → error state.
+- Loading state.
+- Save on every change; saveError alert.
+- Progress: "n of m done" plus progress bar.
+- Add item with text input + category select + Add button; Enter adds.
+- Delete per item.
+- Clear done items when done > 0.
+- Reset to default checklist button (confirm? just do it, maybe with window.confirm — sandbox? Probably fine, but avoid; just do it).
+- Empty state when no items.
+- Group by category in defined order: Exterior, Interior, Kitchen & Bathrooms, Repairs & Safety, Paperwork & Legal, Staging & Photos, General.
+- Show per-category counts maybe.
+- Filter? Maybe "Show: All / Remaining / Done" toggle — nice extra. Keep it simple but useful. I'll add a filter.
+
+Seed items (~30):
+
+Exterior:
+- Mow lawn, trim hedges, edge walkways
+- Clean driveway, walkways and garage
+- Power-wash siding, deck and patio
+- Repair or replace broken fence sections
+- Clean windows inside and out
+- Touch up exterior paint and caulk gaps
+- Clear gutters and downspouts
+- Remove clutter, toys and old vehicles from yard
+
+Interior:
+- Deep clean every room (floors, carpets, fixtures)
+- Declutter and depersonalize (photos, collections)
+- Paint walls a neutral color where needed
+- Fix squeaky floors, sticking doors and drawers
+- Replace burnt-out light bulbs
+- Clean and air out closets and storage areas
+- Repair scuffs, nail holes and cracked tiles
+- Test smoke and carbon monoxide detectors
+
+Kitchen & Bathrooms:
+- Descale and clean appliances inside and out
+- Regrout and reseal around sinks and tubs
+- Fix dripping faucets and running toilets
+- Replace worn sponges, shower curtains and mats
+- Clean oven, fridge and dishwasher thoroughly
+- Touch up grout and caulk
+
+Repairs & Safety:
+- Fix leaky pipes and damp spots
+- Service HVAC and replace air filters
+- Check roof for missing shingles
+- Test all electrical outlets and switches
+- Get a home inspection and fix major issues
+- Update locks and ensure all windows lock
+
+Paperwork & Legal:
+- Gather property deeds, surveys and warranties
+- Collect receipts for recent renovations
+- Get utility bills and tax records ready
+- Confirm HOA rules and any pending assessments
+- Schedule appraisal and home valuation
+- Choose an agent and agree on pricing strategy
+
+Staging & Photos:
+- Stage key rooms with neutral furniture
+- Arrange fresh flowers and natural light
+- Remove excess furniture to open up space
+- Take professional photos or hire photographer
+- Prepare a list of home features and upgrades
+- Plan open house dates and marketing
+
+That's 36 items. Good.
+
+Implementation details:
+
+Item type: { id, text, done, category }.
+
+parse: validate id/text/done strings/booleans; category if string else "General".
+
+Seed function creates items with ids like "seed-1".
+
+On load: get(KEY).then(raw => { if raw === null → seed, setItems(seed), save seed; else setItems(parse(raw)); setReady(true) }, () => setFailed(true))
+
+Careful: change() uses setItems and storage.set. For seeding, call storage.set directly.
+
+Filter state: "all" | "remaining" | "done". Grouping: iterate CATEGORIES order, filter items by category and filter state. If a category has no visible items, skip. Empty state: if items.length === 0 → "No items yet..." If filter yields nothing but items exist → "Nothing to show for this filter."
+
+Add: category select state, default "Interior" or first category. Include "General" in select.
+
+Progress bar: width percentage.
+
+Use Tailwind classes. Import "tailwindcss". Also lucide-react icons: Check, Trash2, Plus, RotateCcw, Home, etc. Keep moderate.
+
+Accessibility: labels wrapping checkboxes, aria-labels for delete.
+
+Also "Clear done items" only when done > 0.
+
+Reset button: restores seed (with confirmation via confirm()? Might be blocked? Safer: two-step? Just do it directly — it's a checklist, user can re-add. I'll use a simple confirm state: clicking "Reset" turns into "Sure?" for a few seconds. Simpler: just reset directly. I'll do direct reset.)
+
+Let me write the code. Keep under 24k chars — easily.
+
+Structure:
+
+```tsx
+import { useEffect, useMemo, useState } from "react";
+import { Plus, Trash2, RotateCcw, Home, CheckCircle2, Circle } from "lucide-react";
+import "tailwindcss";
+```
+
+Wait — order of imports: tailwindcss import should be fine anywhere top-level.
+
+Categories array with colors? Use subtle badges. Keep design clean: white cards on neutral background, category headings with counts.
+
+Progress header: big title "Selling Your House — Prep Checklist", subtitle, progress text "12 of 36 done", progress bar.
+
+Add form: input + select + button.
+
+Filter buttons: All / Remaining / Done.
+
+Footer: Clear done items, Reset to default.
+
+Save error alert.
+
+Let me write it.
+
+One nuance: change() closure uses current items; fine since handlers compute next from current state.
+
+For seeding save: 
+```ts
+const seed = DEFAULT_ITEMS;
+setItems(seed);
+window.almend.storage.set(KEY, JSON.stringify(seed)).then(()=>setSaveError(false), ()=>setSaveError(true));
+setReady(true);
+```
+
+parse function updated.
+
+Also handle raw === undefined? storage.get returns string | null presumably. Check `raw == null`.
+
+Write artifact_create with type react, capabilities ["storage"], title "House Selling Prep Checklist".
+
+Then respond briefly.
+[[M2]]
+[[M0]]assistant to=commentary
+[[M1]]I'll build you a house-selling prep checklist with categories, progress tracking, and saved checkmarks — pre-loaded with common tasks you can edit as you go.
+[[M2]]
+[[M0]]assistant to=artifact_create
+[[M1]]<tool_call>
+{"name":"artifact_create","arguments":{"content":"import { useEffect, useMemo, useState } from \"react\";\nimport { Plus, Trash2, RotateCcw, Home, Sparkles } from \"lucide-react\";\nimport \"tailwindcss\";\n\ntype Item = { id: string; text: string; done: boolean; category: string };\nconst KEY = \"house-selling-checklist.v1\";\n\nconst CATEGORIES = [\n  \"Exterior\",\n  \"Interior\",\n  \"Kitchen & Bathrooms\",\n  \"Repairs & Safety\",\n  \"Paperwork & Legal\",\n  \"Staging & Photos\",\n  \"General\",\n];\n\nconst SEED: Array<[string, string]> = [\n  [\"Exterior\", \"Mow lawn, trim hedges and edge walkways\"],\n  [\"Exterior\", \"Clean driveway, walkways and garage\"],\n  [\"Exterior\", \"Power-wash siding, deck and patio\"],\n  [\"Exterior\", \"Repair or replace broken fence sections\"],\n  [\"Exterior\", \"Clean windows inside and out\"],\n  [\"Exterior\", \"Touch up exterior paint and caulk gaps\"],\n  [\"Exterior\", \"Clear gutters and downspouts\"],\n  [\"Exterior\", \"Remove clutter, toys and old vehicles from yard\"],\n  [\"Interior\", \"Deep clean every room (floors, carpets, fixtures)\"],\n  [\"Interior\", \"Declutter and depersonalize (photos, collections)\"],\n  [\"Interior\", \"Paint walls a neutral color where needed\"],\n  [\"Interior\", \"Fix squeaky floors, sticking doors and drawers\"],\n  [\"Interior\", \"Replace burnt-out light bulbs\"],\n  [\"Interior\", \"Clean and air out closets and storage areas\"],\n  [\"Interior\", \"Repair scuffs, nail holes and cracked tiles\"],\n  [\"Interior\", \"Test smoke and carbon monoxide detectors\"],\n  [\"Kitchen & Bathrooms\", \"Descale and clean appliances inside and out\"],\n  [\"Kitchen & Bathrooms\", \"Regrout and reseal around sinks and tubs\"],\n  [\"Kitchen & Bathrooms\", \"Fix dripping faucets and running toilets\"],\n  [\"Kitchen & Bathrooms\", \"Replace worn sponges, shower curtains and mats\"],\n  [\"Kitchen & Bathrooms\", \"Clean oven, fridge and dishwasher thoroughly\"],\n  [\"Kitchen & Bathrooms\", \"Touch up grout and caulk\"],\n  [\"Repairs & Safety\", \"Fix leaky pipes and damp spots\"],\n  [\"Repairs & Safety\", \"Service HVAC and replace air filters\"],\n  [\"Repairs & Safety\", \"Check roof for missing shingles\"],\n  [\"Repairs & Safety\", \"Test all electrical outlets and switches\"],\n  [\"Repairs & Safety\", \"Get a home inspection and fix major issues\"],\n  [\"Repairs & Safety\", \"Update locks and ensure all windows lock\"],\n  [\"Paperwork & Legal\", \"Gather property deeds, surveys and warranties\"],\n  [\"Paperwork & Legal\", \"Collect receipts for recent renovations\"],\n  [\"Paperwork & Legal\", \"Get utility bills and tax records ready\"],\n  [\"Paperwork & Legal\", \"Confirm HOA rules and any pending assessments\"],\n  [\"Paperwork & Legal\", \"Schedule appraisal and home valuation\"],\n  [\"Paperwork & Legal\", \"Choose an agent and agree on pricing strategy\"],\n  [\"Staging & Photos\", \"Stage key rooms with neutral furniture\"],\n  [\"Staging & Photos\", \"Arrange fresh flowers and open curtains for light\"],\n  [\"Staging & Photos\", \"Remove excess furniture to open up space\"],\n  [\"Staging & Photos\", \"Take professional photos or hire a photographer\"],\n  [\"Staging & Photos\", \"Prepare a list of home features and upgrades\"],\n  [\"Staging & Photos\", \"Plan open house dates and marketing\"],\n];\n\nfunction seedItems(): Item[] {\n  return SEED.map(([category, text], i) => ({\n    id: `seed-${i + 1}`,\n    text,\n    done: false,\n    category,\n  }));\n}\n\nfunction parse(raw: string | null): Item[] {\n  try {\n    const v: unknown = raw ? JSON.parse(raw) : [];\n    if (!Array.isArray(v)) return [];\n    return v.flatMap((x) =>\n      x && typeof x.id === \"string\" && typeof x.text === \"string\" && typeof x.done === \"boolean\"\n        ? [{ id: x.id, text: x.text, done: x.done, category: typeof x.category === \"string\" ? x.category : \"General\" }]\n        : [],\n    );\n  } catch {\n    return [];\n  }\n}\n\ntype Filter = \"all\" | \"remaining\" | \"done\";\n\nexport default function HouseSellingChecklist() {\n  const [items, setItems] = useState<Item[]>([]);\n  const [ready, setReady] = useState(false);\n  const [failed, setFailed] = useState(false);\n  const [saveError, setSaveError] = useState(false);\n  const [draft, setDraft] = useState(\"\");\n  const [draftCategory, setDraftCategory] = useState<string>(\"Interior\");\n  const [filter, setFilter] = useState<Filter>(\"all\");\n\n  useEffect(() => {\n    window.almend.storage.get(KEY).then(\n      (raw) => {\n        if (raw == null) {\n          const seed = seedItems();\n          setItems(seed);\n          window.almend.storage.set(KEY, JSON.stringify(seed)).then(\n            () => setSaveError(false),\n            () => setSaveError(true),\n          );\n        } else {\n          setItems(parse(raw));\n        }\n        setReady(true);\n      },\n      () => setFailed(true),\n    );\n  }, []);\n\n  function change(next: Item[]) {\n    setItems(next);\n    window.almend.storage.set(KEY, JSON.stringify(next)).then(\n      () => setSaveError(false),\n      () => setSaveError(true),\n    );\n  }\n\n  function add() {\n    const text = draft.trim();\n    if (!text) return;\n    change([\n      ...items,\n      { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), text, done: false, category: draftCategory },\n    ]);\n    setDraft(\"\");\n  }\n\n  function reset() {\n    change(seedItems());\n  }\n\n  const done = items.filter((i) => i.done).length;\n  const pct = items.length ? Math.round((done / items.length) * 100) : 0;\n\n  const grouped = useMemo(() => {\n    return CATEGORIES.map((cat) => ({\n      cat,\n      list: items.filter(\n        (i) =>\n          i.category === cat &&\n          (filter === \"all\" || (filter === \"done\" ? i.done : !i.done)),\n      ),\n      total: items.filter((i) => i.category === cat).length,\n      doneCount: items.filter((i) => i.category === cat && i.done).length,\n    })).filter((g) => g.list.length > 0);\n  }, [items, filter]);\n\n  if (failed)\n    return (\n      <main className=\"mx-auto max-w-2xl px-4 py-16 text-center\">\n        <p role=\"alert\" className=\"rounded-lg bg-red-50 px-4 py-3 text-red-800 ring-1 ring-red-200\">\n          The checklist could not be loaded. Allow the page to save on this computer, then reload it.\n        </p>\n      </main>\n    );\n\n  if (!ready) return <p role=\"status\" className=\"px-4 py-16 text-center text-slate-500\">Loading your checklist…</p>;\n\n  return (\n    <main className=\"min-h-screen bg-slate-50 text-slate-900\">\n      <div className=\"mx-auto max-w-2xl px-4 py-8 sm:py-12\">\n        <header className=\"mb-6\">\n          <div className=\"flex items-center gap-2 text-emerald-700\">\n            <Home className=\"h-5 w-5\" />\n            <span className=\"text-sm font-semibold uppercase tracking-wide\">Home selling prep</span>\n          </div>\n          <h1 className=\"mt-2 text-3xl font-bold tracking-tight\">Get your house ready to sell</h1>\n          <p className=\"mt-1 text-slate-600\">Work through each category. Your progress is saved automatically on this computer.</p>\n        </header>\n\n        <section aria-label=\"Progress\" className=\"mb-6 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200\">\n          <div className=\"flex items-baseline justify-between\">\n            <p role=\"status\" data-testid=\"progress\" className=\"text-lg font-semibold\">\n              {done} of {items.length} done\n            </p>\n            <p className=\"text-sm text-slate-500\">{pct}% complete</p>\n          </div>\n          <div className=\"mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100\" role=\"progressbar\" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label=\"Checklist progress\">\n            <div className=\"h-full rounded-full bg-emerald-600 transition-all\" style={{ width: `${pct}%` }} />\n          </div>\n          {done === items.length && items.length > 0 && (\n            <p className=\"mt-3 flex items-center gap-1.5 text-sm font-medium text-emerald-700\">\n              <Sparkles className=\"h-4 w-4\" /> All done — your house is ready for buyers!\n            </p>\n          )}\n        </section>\n\n        <section aria-label=\"Add a task\" className=\"mb-6 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200\">\n          <label htmlFor=\"new-item\" className=\"block text-sm font-medium\">Add a task</label>\n          <div className=\"mt-2 flex flex-col gap-2 sm:flex-row\">\n            <input\n              id=\"new-item\"\n              value={draft}\n              onChange={(e) => setDraft(e.target.value)}\n              onKeyDown={(e) => e.key === \"Enter\" && add()}\n              placeholder=\"e.g. Paint the front door\"\n              className=\"min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200\"\n            />\n            <label htmlFor=\"new-category\" className=\"sr-only\">Category</label>\n            <select\n              id=\"new-category\"\n              value={draftCategory}\n              onChange={(e) => setDraftCategory(e.target.value)}\n              className=\"rounded-lg border border-slate-300 bg-white px-3 py-2 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200\"\n            >\n              {CATEGORIES.map((c) => (\n                <option key={c} value={c}>{c}</option>\n              ))}\n            </select>\n            <button type=\"button\" onClick={add} className=\"inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 font-medium text-white hover:bg-emerald-700\">\n              <Plus className=\"h-4 w-4\" /> Add\n            </button>\n          </div>\n        </section>\n\n        <div className=\"mb-4 flex gap-2\" role=\"group\" aria-label=\"Filter tasks\">\n          {([\"all\", \"remaining\", \"done\"] as Filter[]).map((f) => (\n            <button\n              key={f}\n              type=\"button\"\n              onClick={() => setFilter(f)}\n              aria-pressed={filter === f}\n              className={`rounded-full px-4 py-1.5 text-sm font-medium capitalize ring-1 ${filter === f ? \"bg-slate-900 text-white ring-slate-900\" : \"bg-white text-slate-700 ring-slate-300 hover:bg-slate-100\"}`}\n            >\n              {f}\n            </button>\n          ))}\n        </div>\n\n        {items.length === 0 ? (\n          <p className=\"rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-slate-500\">\n            No tasks yet. Add the first one above, or restore the default checklist.\n          </p>\n        ) : grouped.length === 0 ? (\n          <p className=\"rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-slate-500\">\n            Nothing to show for this filter.\n          </p>\n        ) : (\n          <div className=\"space-y-6\">\n            {grouped.map(({ cat, list, total, doneCount }) => (\n              <section key={cat} aria-label={cat}>\n                <h2 className=\"mb-2 flex items-baseline justify-between text-sm font-semibold uppercase tracking-wide text-slate-500\">\n                  <span>{cat}</span>\n                  <span className=\"text-xs font-normal normal-case\">{doneCount} of {total} done</span>\n                </h2>\n                <ul className=\"divide-y divide-slate-100 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-200\">\n                  {list.map((it) => (\n                    <li key={it.id} className=\"flex items-center gap-3 px-4 py-3\">\n                      <label className=\"flex min-w-0 flex-1 cursor-pointer items-center gap-3\">\n                        <input\n                          type=\"checkbox\"\n                          checked={it.done}\n                          onChange={() => change(items.map((x) => (x.id === it.id ? { ...x, done: !x.done } : x)))}\n                          className=\"h-5 w-5 shrink-0 cursor-pointer accent-emerald-600\"\n                        />\n                        <span className={it.done ? \"text-slate-400 line-through\" : \"text-slate-800\"}>{it.text}</span>\n                      </label>\n                      <button\n                        type=\"button\"\n                        aria-label={`Delete ${it.text}`}\n                        onClick={() => change(items.filter((x) => x.id !== it.id))}\n                        className=\"shrink-0 rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600\"\n                      >\n                        <Trash2 className=\"h-4 w-4\" />\n                      </button>\n                    </li>\n                  ))}\n                </ul>\n              </section>\n            ))}\n          </div>\n        )}\n\n        <div className=\"mt-6 flex flex-wrap gap-2\">\n          {done > 0 && (\n            <button type=\"button\" onClick={() => change(items.filter((x) => !x.done))} className=\"rounded-lg bg-white px-4 py-2 font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100\">\n              Clear done items\n            </button>\n          )}\n          <button type=\"button\" onClick={reset} className=\"inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100\">\n            <RotateCcw className=\"h-4 w-4\" /> Reset to default checklist\n          </button>\n        </div>\n\n        {saveError && (\n          <p role=\"alert\" className=\"mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200\">\n            The last change could not be saved. It will be lost if you close this page.\n          </p>\n        )}\n      </div>\n    </main>\n  );\n}\n","title":"House Selling Prep Checklist","type":"react","capabilities":["storage"]}
+}</tool_call>
+[[M3]] to=self
+[[M1]]The artifact was created successfully. I should give a brief confirmation to the user, describing what was built without naming the tool.
+[[M2]]
+[[M0]]assistant to=user
+[[M1]]Your house-selling prep checklist is ready. It includes:
+
+- **38 pre-loaded tasks** grouped into 7 categories: Exterior, Interior, Kitchen & Bathrooms, Repairs & Safety, Paperwork & Legal, and Staging & Photos
+- **Progress tracking** with a percentage bar and per-category counts
+- **Filters** to view all, remaining, or completed tasks
+- **Add your own tasks** with a category picker, plus delete and "Clear done items" options
+- **Automatic saving** — your checkmarks persist between visits on this computer
+- A **reset button** to restore the default checklist if you want to start over
+[[M3]] to=self
+[[M1]]The user wants a checklist for preparing house for selling. This is a checklist artifact. Should read artifact-checklist guide first.
+
+Let me call artifact_guide for artifact-checklist.
+[[M2]]
+[[M0]]assistant to=commentary
+[[M1]]I'll create a house-selling prep checklist for you.
+[[M2]]
+[[M0]]assistant to=tool_call>
+{"name": "artifact_guide", "arguments": {"name": "artifact-checklist"}}
+[[M3]] to=self
+[[M1]]The user wants a checklist for preparing house for selling. I should use the template, but enhance it: pre-populate with house-selling prep items grouped by category maybe. The template is flat list. I can improve: categories (Exterior, Interior, Kitchen & Bathrooms, Repairs & Safety, Paperwork, Staging & Photos, Moving prep). Keep checkboxes, storage, add/delete, progress, empty state, loading, error, clear done.
+
+Should I seed default items on first load if storage empty? Yes — if no stored data, seed with defaults. Need to distinguish "no stored data" vs "user deleted all". Use a flag: if raw is null, seed defaults and save. If raw is "[]", respect empty.
+
+Also add edit? Template says edit and reorder if page has room. Could add edit inline. Keep it manageable. Add category filter maybe. Keep design nice with Tailwind? The template uses inline styles. I can use Tailwind import. React artifact with tailwindcss import. Use lucide-react icons.
+
+Let me design: header with progress bar, category sections, each item checkbox + text + delete + edit (pencil). Add item form with category select. Filter by category / show all. "Clear done items" button. Reset to defaults button maybe.
+
+Storage key: "house-selling-checklist.v1". Item type: {id, text, done, category}.
+
+Seed data: ~30 items across categories:
+
+Exterior:
+- Mow lawn, trim hedges, edge walkways
+- Clean driveway, walkways, and garage
+- Power wash siding, deck, and patio
+- Repair or repaint front door
+- Clean windows inside and out
+- Replace worn exterior light fixtures
+- Clear gutters and downspouts
+- Remove clutter from yard and garage
+
+Interior:
+- Deep clean every room (floors, carpets, baseboards)
+- Declutter and depersonalize (photos, collections)
+- Touch up paint in scuffed areas
+- Fix squeaky doors and sticky windows
+- Replace burnt-out light bulbs
+- Clean and air out HVAC vents
+- Remove pet odors and stains
+
+Kitchen & Bathrooms:
+- Deep clean appliances, oven, and fridge
+- Regrout or reseal tile where needed
+- Fix leaky faucets and running toilets
+- Replace worn cabinet hardware
+- Clean grout and caulk around tubs/showers
+- Restock basics: soap, towels, toilet paper
+
+Repairs & Safety:
+- Fix cracked tiles, holes in walls
+- Test smoke and CO detectors, replace batteries
+- Check roof, flashing, and chimney
+- Service furnace/AC and get records
+- Test all outlets, switches, and GFCI
+- Repair broken screens and locks
+
+Paperwork:
+- Gather property tax, utility, and insurance records
+- Collect appliance manuals and warranties
+- Get home inspection done early
+- Order appraisal if needed
+- Prepare seller disclosure forms
+- Confirm HOA documents and fees
+
+Staging & Photos:
+- Stage key rooms (living room, kitchen, primary bedroom)
+- Arrange furniture to show space
+- Add fresh flowers and neutral bedding
+- Take photos in daylight for listing
+- Book professional photographer
+- Price competitively based on comps
+
+Moving Prep:
+- Start packing non-essentials
+- Notify utilities of move date
+- Set up mail forwarding
+- Plan storage for overflow items
+
+That's 36 items. Good.
+
+Implementation details:
+- Load: get(KEY). If raw === null → seed defaults, save them. If parse fails → start empty (per guide). Hmm, but if parse fails, maybe seed? Guide says if stored JSON is wrong, start empty. Follow that: only seed when raw is null.
+- Save on every change.
+- Add item: text + category select.
+- Edit: click pencil → inline input, Enter or Save button, Cancel.
+- Delete per item.
+- Filter: All + categories, plus "Remaining only" toggle maybe. Keep simple: category filter chips.
+- Progress: overall "n of m done" plus progress bar. Also per-category counts maybe.
+- Empty state: when filtered list empty or no items.
+- Clear done items button when done > 0.
+- Reset to starter list button (with confirm? just do it, maybe window.confirm — sandbox? Probably fine but avoid; just do it and it's reversible by re-adding. Actually confirm is okay in browsers. I'll skip confirm, add button "Restore starter list".)
+- Loading state, failed state, saveError alert.
+
+Use Tailwind. Import "tailwindcss". Use lucide-react icons: Check, Trash2, Pencil, Plus, RotateCcw, Home, etc.
+
+Design: clean, light, card-based. Use system font. Avoid purple/blue gradients. Solid colors: warm neutral palette, emerald accent maybe. Keep accessible contrast.
+
+Structure: single file index.tsx. Must export default component.
+
+Careful: no <form onSubmit>. Use div + input + button, Enter key handler.
+
+Edit state: editingId, editDraft.
+
+Filter state: selectedCategory ("All" or category name).
+
+Progress bar width percentage.
+
+Let me write the code. Keep under 24k chars. Should be fine (~10k).
+
+Categories with icons? Could map category to lucide icon: Exterior → TreePine or Sun; Interior → Sofa; Kitchen & Bathrooms → UtensilsCrossed / Bath; Repairs & Safety → Wrench; Paperwork → FileText; Staging & Photos → Camera; Moving Prep → Truck. Nice touch.
+
+Write it.
+
+Also note: when adding, if draft empty, don't add. Clear draft after add.
+
+change() function saves. For seeding, call storage.set directly.
+
+Edge: parse function validate category too; default to "General" if missing? For seeded items category always present. For robustness, if category not string, use "General".
+
+Let me write the artifact.
+[[M2]]
+[[M0]]assistant to=commentary
+[[M1]]I'll build you a house-selling prep checklist with starter tasks grouped by category (exterior, interior, kitchen & baths, repairs, paperwork, staging, and moving), plus the ability to add, edit, and delete your own items.
+[[M2]]
+[[M0]]assistant to=artifact_create
+[[M1]]<tool_call>
+{"name":"artifact_create","arguments":{"content":"import { useEffect, useState } from \"react\";\nimport \"tailwindcss\";\nimport {\n  Camera,\n  Check,\n  FileText,\n  Home,\n  Pencil,\n  Plus,\n  RotateCcw,\n  Sofa,\n  Sun,\n  Trash2,\n  Truck,\n  UtensilsCrossed,\n  Wrench,\n} from \"lucide-react\";\n\ntype Item = { id: string; text: string; done: boolean; category: string };\n\nconst KEY = \"house-selling-checklist.v1\";\n\nconst CATEGORIES = [\n  \"Exterior\",\n  \"Interior\",\n  \"Kitchen & Bathrooms\",\n  \"Repairs & Safety\",\n  \"Paperwork\",\n  \"Staging & Photos\",\n  \"Moving Prep\",\n] as const;\n\nconst CATEGORY_ICONS: Record<string, typeof Sun> = {\n  Exterior: Sun,\n  Interior: Sofa,\n  \"Kitchen & Bathrooms\": UtensilsCrossed,\n  \"Repairs & Safety\": Wrench,\n  Paperwork: FileText,\n  \"Staging & Photos\": Camera,\n  \"Moving Prep\": Truck,\n};\n\nfunction seedItems(): Item[] {\n  const raw: Array<[string, string]> = [\n    [\"Exterior\", \"Mow the lawn, trim hedges, and edge walkways\"],\n    [\"Exterior\", \"Clean the driveway, walkways, and garage\"],\n    [\"Exterior\", \"Power wash siding, deck, and patio\"],\n    [\"Exterior\", \"Repair or repaint the front door\"],\n    [\"Exterior\", \"Clean windows inside and out\"],\n    [\"Exterior\", \"Replace worn exterior light fixtures\"],\n    [\"Exterior\", \"Clear gutters and downspouts\"],\n    [\"Exterior\", \"Remove clutter from the yard and garage\"],\n    [\"Interior\", \"Deep clean every room: floors, carpets, baseboards\"],\n    [\"Interior\", \"Declutter and depersonalize (photos, collections)\"],\n    [\"Interior\", \"Touch up paint in scuffed areas\"],\n    [\"Interior\", \"Fix squeaky doors and sticky windows\"],\n    [\"Interior\", \"Replace burnt-out light bulbs\"],\n    [\"Interior\", \"Clean and air out HVAC vents\"],\n    [\"Interior\", \"Remove pet odors and stains\"],\n    [\"Kitchen & Bathrooms\", \"Deep clean appliances, oven, and fridge\"],\n    [\"Kitchen & Bathrooms\", \"Regrout or reseal tile where needed\"],\n    [\"Kitchen & Bathrooms\", \"Fix leaky faucets and running toilets\"],\n    [\"Kitchen & Bathrooms\", \"Replace worn cabinet hardware\"],\n    [\"Kitchen & Bathrooms\", \"Clean grout and caulk around tubs and showers\"],\n    [\"Kitchen & Bathrooms\", \"Restock basics: soap, towels, toilet paper\"],\n    [\"Repairs & Safety\", \"Fix cracked tiles and holes in walls\"],\n    [\"Repairs & Safety\", \"Test smoke and CO detectors; replace batteries\"],\n    [\"Repairs & Safety\", \"Check roof, flashing, and chimney\"],\n    [\"Repairs & Safety\", \"Service furnace and AC; keep the records\"],\n    [\"Repairs & Safety\", \"Test all outlets, switches, and GFCI breakers\"],\n    [\"Repairs & Safety\", \"Repair broken screens and locks\"],\n    [\"Paperwork\", \"Gather property tax, utility, and insurance records\"],\n    [\"Paperwork\", \"Collect appliance manuals and warranties\"],\n    [\"Paperwork\", \"Get a home inspection done early\"],\n    [\"Paperwork\", \"Order an appraisal if needed\"],\n    [\"Paperwork\", \"Prepare seller disclosure forms\"],\n    [\"Paperwork\", \"Confirm HOA documents and fees\"],\n    [\"Staging & Photos\", \"Stage key rooms: living room, kitchen, primary bedroom\"],\n    [\"Staging & Photos\", \"Arrange furniture to show off space\"],\n    [\"Staging & Photos\", \"Add fresh flowers and neutral bedding\"],\n    [\"Staging & Photos\", \"Take photos in daylight for the listing\"],\n    [\"Staging & Photos\", \"Book a professional photographer\"],\n    [\"Staging & Photos\", \"Price competitively based on recent comps\"],\n    [\"Moving Prep\", \"Start packing non-essentials\"],\n    [\"Moving Prep\", \"Notify utilities of your move date\"],\n    [\"Moving Prep\", \"Set up mail forwarding\"],\n    [\"Moving Prep\", \"Plan storage for overflow items\"],\n  ];\n  return raw.map(([category, text], i) => ({\n    id: `seed-${i}`,\n    text,\n    done: false,\n    category,\n  }));\n}\n\nfunction parse(raw: string | null): Item[] {\n  try {\n    const v: unknown = raw ? JSON.parse(raw) : [];\n    if (!Array.isArray(v)) return [];\n    return v.flatMap((x) =>\n      x &&\n      typeof x.id === \"string\" &&\n      typeof x.text === \"string\" &&\n      typeof x.done === \"boolean\" &&\n      typeof x.category === \"string\"\n        ? [{ id: x.id, text: x.text, done: x.done, category: x.category }]\n        : [],\n    );\n  } catch {\n    return [];\n  }\n}\n\nexport default function HouseSellingChecklist() {\n  const [items, setItems] = useState<Item[]>([]);\n  const [ready, setReady] = useState(false);\n  const [failed, setFailed] = useState(false);\n  const [saveError, setSaveError] = useState(false);\n  const [draft, setDraft] = useState(\"\");\n  const [draftCategory, setDraftCategory] = useState<string>(CATEGORIES[0]);\n  const [filter, setFilter] = useState<string>(\"All\");\n  const [editingId, setEditingId] = useState<string | null>(null);\n  const [editDraft, setEditDraft] = useState(\"\");\n\n  useEffect(() => {\n    window.almend.storage.get(KEY).then(\n      (raw) => {\n        if (raw === null) {\n          const seeded = seedItems();\n          setItems(seeded);\n          window.almend.storage.set(KEY, JSON.stringify(seeded)).then(\n            () => setSaveError(false),\n            () => setSaveError(true),\n          );\n        } else {\n          setItems(parse(raw));\n        }\n        setReady(true);\n      },\n      () => setFailed(true),\n    );\n  }, []);\n\n  function change(next: Item[]) {\n    setItems(next);\n    window.almend.storage.set(KEY, JSON.stringify(next)).then(\n      () => setSaveError(false),\n      () => setSaveError(true),\n    );\n  }\n\n  function add() {\n    if (!draft.trim()) return;\n    change([\n      ...items,\n      {\n        id: String(Date.now()) + Math.random().toString(36).slice(2, 6),\n        text: draft.trim(),\n        done: false,\n        category: draftCategory,\n      },\n    ]);\n    setDraft(\"\");\n  }\n\n  function toggle(id: string) {\n    change(items.map((x) => (x.id === id ? { ...x, done: !x.done } : x)));\n  }\n\n  function remove(id: string) {\n    change(items.filter((x) => x.id !== id));\n  }\n\n  function startEdit(it: Item) {\n    setEditingId(it.id);\n    setEditDraft(it.text);\n  }\n\n  function saveEdit() {\n    if (editingId && editDraft.trim()) {\n      change(items.map((x) => (x.id === editingId ? { ...x, text: editDraft.trim() } : x)));\n    }\n    setEditingId(null);\n    setEditDraft(\"\");\n  }\n\n  function restoreStarter() {\n    change(seedItems());\n    setFilter(\"All\");\n  }\n\n  if (failed)\n    return (\n      <main className=\"mx-auto max-w-2xl px-4 py-10 text-center\">\n        <p role=\"alert\" className=\"rounded-lg bg-red-50 px-4 py-3 text-red-800 ring-1 ring-red-200\">\n          The list could not be loaded. Allow the page to save on this computer, then reload it.\n        </p>\n      </main>\n    );\n\n  if (!ready)\n    return (\n      <main className=\"mx-auto max-w-2xl px-4 py-10 text-center\">\n        <p role=\"status\">Loading your checklist…</p>\n      </main>\n    );\n\n  const done = items.filter((i) => i.done).length;\n  const pct = items.length ? Math.round((done / items.length) * 100) : 0;\n  const visible = filter === \"All\" ? items : items.filter((i) => i.category === filter);\n  const grouped = CATEGORIES.filter((c) => visible.some((i) => i.category === c)).map((c) => ({\n    category: c,\n    list: visible.filter((i) => i.category === c),\n  }));\n  const uncategorized = visible.filter((i) => !CATEGORIES.includes(i.category as (typeof CATEGORIES)[number]));\n\n  return (\n    <main className=\"mx-auto max-w-2xl px-4 py-8 sm:py-10\">\n      <header className=\"mb-6\">\n        <div className=\"flex items-center gap-3\">\n          <span className=\"flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-700 text-white\">\n            <Home className=\"h-6 w-6\" aria-hidden=\"true\" />\n          </span>\n          <div>\n            <h1 className=\"text-2xl font-bold tracking-tight text-stone-900\">House Selling Prep</h1>\n            <p className=\"text-sm text-stone-600\">Everything to get your home market-ready.</p>\n          </div>\n        </div>\n\n        <div className=\"mt-5\">\n          <p role=\"status\" data-testid=\"progress\" className=\"mb-1.5 text-sm font-medium text-stone-800\">\n            {done} of {items.length} done · {pct}%\n          </p>\n          <div className=\"h-2.5 overflow-hidden rounded-full bg-stone-200\" aria-hidden=\"true\">\n            <div className=\"h-full rounded-full bg-emerald-600 transition-all\" style={{ width: `${pct}%` }} />\n          </div>\n        </div>\n      </header>\n\n      <section aria-label=\"Add a task\" className=\"mb-6 rounded-xl bg-white p-4 shadow-sm ring-1 ring-stone-200\">\n        <label htmlFor=\"new-item\" className=\"mb-1.5 block text-sm font-semibold text-stone-800\">\n          Add a task\n        </label>\n        <div className=\"flex flex-col gap-2 sm:flex-row\">\n          <input\n            id=\"new-item\"\n            value={draft}\n            onChange={(e) => setDraft(e.target.value)}\n            onKeyDown={(e) => e.key === \"Enter\" && add()}\n            placeholder=\"e.g. Paint the hallway\"\n            className=\"min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/30\"\n          />\n          <label htmlFor=\"new-category\" className=\"sr-only\">Category</label>\n          <select\n            id=\"new-category\"\n            value={draftCategory}\n            onChange={(e) => setDraftCategory(e.target.value)}\n            className=\"rounded-lg border border-stone-300 bg-white px-3 py-2 text-stone-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/30\"\n          >\n            {CATEGORIES.map((c) => (\n              <option key={c} value={c}>{c}</option>\n            ))}\n          </select>\n          <button\n            type=\"button\"\n            onClick={add}\n            className=\"inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:ring-offset-2\"\n          >\n            <Plus className=\"h-4 w-4\" aria-hidden=\"true\" /> Add\n          </button>\n        </div>\n      </section>\n\n      <div className=\"mb-5 flex flex-wrap gap-2\" role=\"group\" aria-label=\"Filter by category\">\n        {[\"All\", ...CATEGORIES].map((c) => {\n          const active = filter === c;\n          const count = c === \"All\" ? items.length : items.filter((i) => i.category === c).length;\n          return (\n            <button\n              key={c}\n              type=\"button\"\n              onClick={() => setFilter(c)}\n              aria-pressed={active}\n              className={\n                active\n                  ? \"rounded-full bg-stone-900 px-3.5 py-1.5 text-sm font-medium text-white\"\n                  : \"rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-stone-700 ring-1 ring-stone-300 hover:bg-stone-100\"\n              }\n            >\n              {c} <span className={active ? \"text-stone-300\" : \"text-stone-400\"}>({count})</span>\n            </button>\n          );\n        })}\n      </div>\n\n      {items.length === 0 ? (\n        <p className=\"rounded-xl bg-white px-4 py-8 text-center text-stone-600 shadow-sm ring-1 ring-stone-200\">\n          No tasks yet. Add the first one above, or restore the starter list.\n        </p>\n      ) : visible.length === 0 ? (\n        <p className=\"rounded-xl bg-white px-4 py-8 text-center text-stone-600 shadow-sm ring-1 ring-stone-200\">\n          No tasks in “{filter}” yet. Add one above or pick another category.\n        </p>\n      ) : (\n        <div className=\"space-y-6\">\n          {grouped.map(({ category, list }) => {\n            const Icon = CATEGORY_ICONS[category] ?? Home;\n            const catDone = list.filter((i) => i.done).length;\n            return (\n              <section key={category} aria-label={category}>\n                <h2 className=\"mb-2 flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-stone-700\">\n                  <Icon className=\"h-4 w-4 text-emerald-700\" aria-hidden=\"true\" />\n                  {category}\n                  <span className=\"font-medium normal-case tracking-normal text-stone-500\">\n                    {catDone} of {list.length} done\n                  </span>\n                </h2>\n                <ul className=\"divide-y divide-stone-100 overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-stone-200\">\n                  {list.map((it) => (\n                    <li key={it.id} className=\"flex items-center gap-2 px-3 py-2.5\">\n                      {editingId === it.id ? (\n                        <>\n                          <input\n                            value={editDraft}\n                            onChange={(e) => setEditDraft(e.target.value)}\n                            onKeyDown={(e) => {\n                              if (e.key === \"Enter\") saveEdit();\n                              if (e.key === \"Escape\") { setEditingId(null); setEditDraft(\"\"); }\n                            }}\n                            aria-label=\"Edit task\"\n                            autoFocus\n                            className=\"min-w-0 flex-1 rounded-lg border border-emerald-600 px-2.5 py-1.5 text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/30\"\n                          />\n                          <button type=\"button\" onClick={saveEdit} className=\"inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800\">\n                            <Check className=\"h-4 w-4\" aria-hidden=\"true\" /> Save\n                          </button>\n                          <button type=\"button\" onClick={() => { setEditingId(null); setEditDraft(\"\"); }} className=\"rounded-lg px-3 py-1.5 text-sm font-medium text-stone-600 ring-1 ring-stone-300 hover:bg-stone-100\">\n                            Cancel\n                          </button>\n                        </>\n                      ) : (\n                        <>\n                          <label className=\"flex min-w-0 flex-1 cursor-pointer items-center gap-3\">\n                            <input\n                              type=\"checkbox\"\n                              checked={it.done}\n                              onChange={() => toggle(it.id)}\n                              className=\"h-5 w-5 shrink-0 cursor-pointer accent-emerald-700\"\n                            />\n                            <span className={it.done ? \"text-stone-400 line-through\" : \"text-stone-800\"}>{it.text}</span>\n                          </label>\n                          <button\n                            type=\"button\"\n                            aria-label={`Edit ${it.text}`}\n                            onClick={() => startEdit(it)}\n                            className=\"shrink-0 rounded-lg p-2 text-stone-500 hover:bg-stone-100 hover:text-stone-800 focus:outline-none focus:ring-2 focus:ring-emerald-600\"\n                          >\n                            <Pencil className=\"h-4 w-4\" aria-hidden=\"true\" />\n                          </button>\n                          <button\n                            type=\"button\"\n                            aria-label={`Delete ${it.text}`}\n                            onClick={() => remove(it.id)}\n                            className=\"shrink-0 rounded-lg p-2 text-stone-500 hover:bg-red-50 hover:text-red-700 focus:outline-none focus:ring-2 focus:ring-red-600\"\n                          >\n                            <Trash2 className=\"h-4 w-4\" aria-hidden=\"true\" />\n                          </button>\n                        </>\n                      )}\n                    </li>\n                  ))}\n                </ul>\n              </section>\n            );\n          })}\n          {uncategorized.length > 0 && (\n            <section aria-label=\"Other tasks\">\n              <h2 className=\"mb-2 text-sm font-bold uppercase tracking-wide text-stone-700\">Other</h2>\n              <ul className=\"divide-y divide-stone-100 overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-stone-200\">\n                {uncategorized.map((it) => (\n                  <li key={it.id} className=\"flex items-center gap-2 px-3 py-2.5\">\n                    <label className=\"flex min-w-0 flex-1 cursor-pointer items-center gap-3\">\n                      <input type=\"checkbox\" checked={it.done} onChange={() => toggle(it.id)} className=\"h-5 w-5 shrink-0 cursor-pointer accent-emerald-700\" />\n                      <span className={it.done ? \"text-stone-400 line-through\" : \"text-stone-800\"}>{it.text}</span>\n                    </label>\n                    <button type=\"button\" aria-label={`Delete ${it.text}`} onClick={() => remove(it.id)} className=\"shrink-0 rounded-lg p-2 text-stone-500 hover:bg-red-50 hover:text-red-700\">\n                      <Trash2 className=\"h-4 w-4\" aria-hidden=\"true\" />\n                   
