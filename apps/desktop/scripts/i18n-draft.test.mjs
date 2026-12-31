@@ -450,6 +450,25 @@ test("drafts a catalogue, with a comment on each message, and tells the model wh
   }
 });
 
+test("a new request after a rejected answer carries that answer, so the turns still alternate", async () => {
+  const s = await server([GOOD["open-files"], "copied = wurde kopiert", GOOD.copied, GOOD.files]);
+  try {
+    await draftArea(run({ endpoint: s.url }));
+    const retry = s.seen[2].messages;
+    const roles = retry.filter((m) => m.role !== "system").map((m) => m.role);
+    // A chat template that insists on user, assistant, user, ... (Mistral's) refuses two user turns in a row.
+    assert.deepEqual(roles, roles.map((_, i) => (i % 2 === 0 ? "user" : "assistant")));
+    assert.equal(roles.at(-1), "user");
+    assert.equal(retry.at(-2).role, "assistant");
+    assert.equal(retry.at(-2).content, "copied = wurde kopiert");
+    assert.match(retry.at(-1).content, /\$name \} is missing/);
+    // The first request of each message has no rejected answer in it.
+    assert.equal(s.seen[0].messages.filter((m) => m.role === "assistant").length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a message the model never gets right means no text is returned, and the ids are reported", async () => {
   const s = await server([GOOD["open-files"], "nonsense", "nonsense", "nonsense", GOOD.files]);
   try {
