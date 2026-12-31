@@ -815,7 +815,7 @@ describe("Settings › Devices: this computer's role", () => {
     expect(went).toBe(1);
     unmount();
     const opened: string[] = [];
-    show(fake(none, { openLink: async (u: string) => (opened.push(u), true) }).api);
+    show(fake(none, { openTrustedLink: async (u: string) => (opened.push(u), true) }).api);
     fireEvent.click(await screen.findByRole("button", { name: t("free-button", { plan: PLAN_NAME }) }));
     expect(opened).toEqual([PLAN_URL]);
   });
