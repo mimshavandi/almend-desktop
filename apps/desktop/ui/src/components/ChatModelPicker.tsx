@@ -84,6 +84,8 @@ export function pickerGroups(
   const plain = plainLabels(copies);
   for (const m of models) {
     if (!m.capabilities.includes("chat")) continue;
+    // A model turned off isn't offered (#1964); the chat's own stays in view, marked "Turned off".
+    if (m.off === true && m.model_ref !== current) continue;
     const [scheme, a = ""] = m.model_ref.split(":");
     let key = "local";
     let name = "On this device";
