@@ -2,7 +2,7 @@
 
 The app's words live in Project Fluent catalogues (`apps/desktop/ui/src/locales/<area>/<lang>.ftl`), not in the components, so a language can be added without a code change. [ADR-0048](../adr/0048-localization-without-native-speakers.md) says why and how the translations are made. This page is for the person moving a screen's English into a catalogue. English is the source; the other languages follow in a later step.
 
-Today the first-run tour, the sidebar, the chat screen and the words shared by the whole app (the close and cancel buttons of dialogs, a toast's Dismiss, Stop everything), dictation, the tool cards with their approval prompts, the two size limits, the sandbox permission, Settings › Devices, the project screens, the add-on screens and the app's frame (the start notices, banners, toasts and what a screen reader is told) are done (`tour`, `sidebar`, `chat`, `common`, `dictation`, `tools`, `limits`, `sandbox`, `devices`, `projects`, `addons`, `shell`).
+Today the first-run tour, the sidebar, the chat screen and the words shared by the whole app (the close and cancel buttons of dialogs, a toast's Dismiss, Stop everything), dictation, the tool cards with their approval prompts, the two size limits, the sandbox permission, Settings › Devices, the project screens, the add-on screens, the app's frame (the start notices, banners, toasts and what a screen reader is told) and the Settings page itself (its list of sections, Models with Providers, General and About) are done (`tour`, `sidebar`, `chat`, `common`, `dictation`, `tools`, `limits`, `sandbox`, `devices`, `projects`, `addons`, `shell`, `settings`).
 
 ## The steps
 

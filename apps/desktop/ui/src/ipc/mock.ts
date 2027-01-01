@@ -694,6 +694,7 @@ export function createMockApi(): Api {
       { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none", models_error: null, models_listing: false },
       { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none", models_error: null, models_listing: false },
       { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "moonshot", name: "Moonshot (Kimi)", key: keys.has("moonshot") ? "saved" : "none", models_error: null, models_listing: false },
     ],
     remote_servers: remotes,
     local_models: localRows.map((r) => ({ ...r })),

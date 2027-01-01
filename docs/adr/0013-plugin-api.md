@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29; §11, owner 2026-12-24) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10; 2026-12-24: §11) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (2026-11-26), amended (§9, 2026-11-26; §10, 2026-11-29; §11, 2026-12-24) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10; 2026-12-24: §11) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 
 > **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
@@ -211,7 +211,7 @@ Third-party, untrusted add-ons would need a real sandbox: WASM components or a s
 This ADR only keeps that path open (§1). It doesn't build it. Until then, third parties extend Almend through **MCP servers** and **skills**.
 
 ### 9. Amendment (accepted, owner 2026-11-26): per-tool limits, withdrawing held calls, add-on views, and tools that always need a fresh approval
-> **Status of this section: accepted (owner, 2026-11-26).** §1–§8 stay as accepted. Where this section changes them, it says so, and this section wins.
+> **Status of this section: accepted (2026-11-26).** §1–§8 stay as accepted. Where this section changes them, it says so, and this section wins.
 
 Why: an add-on that reads mail and drafts replies showed four gaps, each of which would otherwise be handled by a review rule or not at all.
 1. Holding any write tool raises **every** tool of the add-on to `external_write`, so even "show today's summary" asks every time (§2, risk floor).
@@ -337,7 +337,7 @@ Why: an add-on that reads mail and drafts replies showed four gaps, each of whic
 6. Connect catalogue: the class marks on send, answer and pay tools.
 
 ### 10. Amendment (accepted, owner 2026-11-29): views gain sections, person badges, model-written text, host actions and a loading state
-> **Status of this section: accepted** (owner, 2026-11-29). Where this section changes §9.3, it says so, and this section wins.
+> **Status of this section: accepted** (2026-11-29). Where this section changes §9.3, it says so, and this section wins.
 
 Why: the first view designed for §9.3, one meeting in an add-on's morning brief (design reference, `MeetingBrief`), needs five things the block set can't say.
 1. **A card per meeting.** It's a region named by the meeting, with its people inside.

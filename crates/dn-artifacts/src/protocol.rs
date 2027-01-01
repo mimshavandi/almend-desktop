@@ -2459,7 +2459,8 @@ mod view_and_gate_tests {
             &ctx,
         );
         let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
-        let rewrite = call(TOOL_REWRITE, json!({"id": id, "content": "<p>new</p>"}));
+        let smaller: String = (1..=150).map(|i| format!("<p>new {i}</p>\n")).collect();
+        let rewrite = call(TOOL_REWRITE, json!({"id": id, "content": smaller}));
         let err = execute_tool_call_in_run(&store, conv, &rewrite, &ctx, 0).unwrap_err();
         assert!(
             matches!(err, ArtifactError::RewriteTooLarge { .. }),

@@ -1,6 +1,6 @@
 # ADR-0023: A skill and tool-server scanner in Rust, ported from SkillSpector
 
-**Status:** Accepted (owner, 2026-11-29) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§7), [ADR-0021](0021-skill-scripts.md) · **Upstream:** [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) (Apache-2.0), analysed at `aadffa3c4284877924df1b63e559ec3e8318281c` (v2.13.7)
+**Status:** Accepted (2026-11-29) · **Date:** 2026-11-29 · **Extends:** [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§7), [ADR-0021](0021-skill-scripts.md) · **Upstream:** [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) (Apache-2.0), analysed at `aadffa3c4284877924df1b63e559ec3e8318281c` (v2.13.7)
 
 ## Context
 
@@ -68,7 +68,7 @@ Every family below is ported with its rule ids kept, so findings line up with Sk
 | `tree-sitter-javascript` | 0.25.0 | MIT | JS | Same as upstream |
 | `tree-sitter-typescript` | 0.23.2 | MIT | TS, TSX | Same as upstream |
 | `fancy-regex` | 0.20.2 | MIT | The patterns that need lookaround or backreferences (about 290 upstream) | Already in `Cargo.lock` through another crate; becomes a direct dependency. Every use has a backtracking limit. |
-| `unicode-normalization` | 0.1.26 | MIT/Apache-2.0 | NFKC for the normalised view (§2) | Added after acceptance; approved by the owner on 2026-11-29. Already in `Cargo.lock` through another crate; becomes a direct dependency. |
+| `unicode-normalization` | 0.1.26 | MIT/Apache-2.0 | NFKC for the normalised view (§2) | Added after acceptance; approved 2026-11-29. Already in `Cargo.lock` through another crate; becomes a direct dependency. |
 
 **Not proposed: `yara-x` 1.25.0 (BSD-3-Clause).**
 - **Weight:** it always brings `wasmtime`, about 64 direct dependencies with a JIT compiler.
@@ -148,7 +148,7 @@ Each dependency is recorded in `docs/dependencies.md` in the PR that adds it, an
   - the Do not install band, even when it comes from many MEDIUM findings;
   - any incomplete scan.
 
-  `--all-skills` finds every `SKILL.md` in the repository: `skills/`, add-on skills, and any under `apps/`, `evals/` or `packaging/`. The CLI's baseline file sits behind CODEOWNERS. The SARIF report is uploaded as an artifact. The owner approved this workflow change with the task, and the job calls only our own CLI.
+  `--all-skills` finds every `SKILL.md` in the repository: `skills/`, add-on skills, and any under `apps/`, `evals/` or `packaging/`. The CLI's baseline file sits behind CODEOWNERS. The SARIF report is uploaded as an artifact. This workflow change was approved with the task, and the job calls only our own CLI.
 - **Catalogue (2):** `scripts/connect/sign-catalogue.mjs` runs `dn skill scan --catalogue apps/desktop/connect/catalogue.json` before it signs.
   - Each entry's declared tools, scopes and data text are scanned: LP, TP and the prompt-injection patterns.
   - Any HIGH stops signing with the findings shown. The owner fixes the entry or records a reasoned exception in the entry's review notes. The signer never just retries.
@@ -178,7 +178,7 @@ CI also gains adversarial inputs for every pattern that uses `fancy-regex`, and 
 
 ## Alternatives considered
 
-- **Run SkillSpector itself (Python) in CI and the app.** Rejected by the owner's constraint: no Python in the app or in CI. It would also bring its network defaults.
+- **Run SkillSpector itself (Python) in CI and the app.** Rejected by the constraint: no Python in the app or in CI. It would also bring its network defaults.
 - **Use `yara-x` for the YARA rules.** Not now (§4).
 - **Only the CLI, no in-app scan.** Doesn't cover the person's own skills, which is the case the owner asked about.
 - **Scan at install only.** A skill can change after install (RP1–3), so we scan again on any change of the folder's hash.

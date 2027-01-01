@@ -1,6 +1,6 @@
 # ADR-0004: Claude-style artifacts runtime
 
-**Status:** Accepted (owner, 2026-11-30), as amended by [ADR-0024](0024-artifacts-target-architecture.md) · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Accepted (2026-11-30), as amended by [ADR-0024](0024-artifacts-target-architecture.md) · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
 Almend artifacts are proprietary JSON (PenDocument, Excalidraw elements) rendered by bespoke editors, keep only the latest snapshot, and have no artifact identity across messages. The user wants them to behave like Claude artifacts: the model writes a self-contained thing, it renders next to the chat, it is versioned, and the model can edit it.
@@ -44,7 +44,7 @@ The fenced-block fallback for models without tool calling is removed. This follo
 
 
 ## Amendment (2026-11-30): the target architecture is ADR-0024
-The owner accepted this ADR as amended by [ADR-0024](0024-artifacts-target-architecture.md). That ADR replaces parts of the decision above:
+This ADR was accepted as amended by [ADR-0024](0024-artifacts-target-architecture.md). That ADR replaces parts of the decision above:
 - React with TypeScript is the default format;
 - multi-file artifacts;
 - a fixed, offline library set resolved through an import map, which replaces "an allow-listed CDN set" above: no CDN, ever;
@@ -53,7 +53,7 @@ The owner accepted this ADR as amended by [ADR-0024](0024-artifacts-target-archi
 The per-artifact "allow network" toggle above is replaced by per-host network through the egress proxy (ADR-0024 §4), which closes residual R6 in the [threat model](../security/artifact-sandbox.md).
 
 ## Amendment (accepted, 2026-12-25): changing an artifact that exists is read, then patch
-The owner accepted this change after a chat with a local model showed the cost of the original protocol: on "the arrows don't work" the model wrote the whole artifact again every time, which was slow and sometimes ended the run on three identical calls. The full rules are [ADR-0024 Amendment F](0024-artifacts-target-architecture.md). In this ADR's terms:
+This change was accepted after a chat with a local model showed the cost of the original protocol: on "the arrows don't work" the model wrote the whole artifact again every time, which was slow and sometimes ended the run on three identical calls. The full rules are [ADR-0024 Amendment F](0024-artifacts-target-architecture.md). In this ADR's terms:
 
 - **A fourth tool, `artifact_view {id, path?, start?, end?}`,** returns the latest version with line numbers. It is read-only and has its own capability, `artifact.view`, which the default assistant's manifest lists.
 - **`artifact_update` is no longer exact-match only.** Exact text first; then whole lines ignoring indentation and trailing spaces; then curly quotes, long dashes and no-break spaces written plainly. A rung is accepted only when it finds exactly one place, and the model is told which rung matched. No similarity matching. A failure lists the nearest real lines. An update that changes nothing is an error. This replaces "small local models struggle with exact-match patches → fall back to rewrite" in the consequences above: the fallback was the problem, and it is now limited (below).

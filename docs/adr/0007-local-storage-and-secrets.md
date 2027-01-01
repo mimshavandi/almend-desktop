@@ -1,6 +1,6 @@
 # ADR-0007: Local storage, knowledge index and secrets
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Decision
 - **SQLite** (via `sqlx` or `rusqlite`, decided in T-CORE-02) for conversations, messages, artifacts + versions, skills config, ledger. Migrations in `dn-store`. Optional at-rest encryption via SQLCipher with a key held in the OS keychain.
