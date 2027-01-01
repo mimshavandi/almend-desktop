@@ -175,7 +175,8 @@ export function PlanSettings({ api }: { api: Api }) {
         const changed = planKey(before.view, before.overview) !== planKey(after.view, after.overview);
         if (changed) setCheckLine({ kind: "changed" });
         else if (!auto) setCheckLine({ kind: "same" });
-        else setCheckLine((c) => (c.kind === "failed" ? { kind: "idle" } : c));
+        // A quiet check that got through clears an earlier failure back to "Checked …".
+        else setCheckLine((c) => (["failed", "offline", "node-away"].includes(c.kind) ? { kind: "idle" } : c));
       } catch (e) {
         if (mine !== seq.current) return;
         setCheckLine(
