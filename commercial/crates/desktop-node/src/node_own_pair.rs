@@ -14,7 +14,7 @@ use dn_node::control::{PairEvent, PairSession};
 use dn_sync::transport::PairProgress;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How long to wait for the Node to answer one step.
@@ -32,7 +32,7 @@ pub struct Own {
     open: tokio::sync::Mutex<Option<Open>>,
     attempts: AtomicU64,
     /// The task finishing a closed pairing whose device was still being added.
-    finishing: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    finishing: std::sync::Mutex<Option<Finishing>>,
     /// How many times a pairing has been ended, and how many of those asked the Node to stop
     /// (unless a device is paired).
     #[cfg(test)]
@@ -41,20 +41,36 @@ pub struct Own {
     stops: AtomicU64,
 }
 
+/// A task waiting for a closed pairing's device to finish being added.
+struct Finishing {
+    task: tokio::task::JoinHandle<()>,
+    /// The add is still going on (the task has seen neither its end nor the session close).
+    adding: Arc<AtomicBool>,
+}
+
 impl Own {
     /// Abandons the task finishing a closed pairing, if one: its device's add carries on in
     /// the Node, which this no longer waits for. Whether it was still waiting.
     fn abandon_finishing(&self) -> bool {
-        let handle = self
+        let finishing = self
             .finishing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        handle.is_some_and(|h| {
-            let pending = !h.is_finished();
-            h.abort();
+        finishing.is_some_and(|f| {
+            let pending = !f.task.is_finished();
+            f.task.abort();
             pending
         })
+    }
+
+    /// A closed pairing's device is really still being added.
+    fn add_in_progress(&self) -> bool {
+        self.finishing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|f| !f.task.is_finished() && f.adding.load(Ordering::SeqCst))
     }
 }
 
@@ -136,11 +152,29 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     // Node under a new pairing.
     let own = &state.node().own_pair;
     let mut slot = own.open.lock().await;
-    // A new pairing takes over from one being finished: the add carries on in the Node.
-    let adding_before = own.abandon_finishing();
+    // A device the last pairing accepted may still be being added; its task is left alone
+    // until this one has its code, so that if this fails the task still ends the pairing.
+    let adding_before = own.add_in_progress();
     crate::node_run::start(state).await?;
-    match open(state, &mut slot).await {
-        Ok(offer) => Ok(offer),
+    let opened = open(state, &mut slot).await;
+    settle_open(state, &mut slot, opened, adding_before).await
+}
+
+/// The end of [`start`]: a code opened takes over from a task finishing the last pairing (the
+/// add carries on in the Node); a refusal ends the pairing, except where something else holds
+/// the Node's pairing or a device is still being added (the Node is that one's, and its task
+/// ends the pairing when it is done).
+async fn settle_open(
+    state: &Arc<AppState>,
+    slot: &mut Option<Open>,
+    opened: Result<PairOffer, Refused>,
+    adding_before: bool,
+) -> IpcResult<PairOffer> {
+    match opened {
+        Ok(offer) => {
+            state.node().own_pair.abandon_finishing();
+            Ok(offer)
+        }
         Err(Refused {
             mut error,
             held_elsewhere,
@@ -148,8 +182,8 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
             if held_elsewhere && adding_before {
                 error = unavailable("The last device is still being added. Try again in a moment.");
             }
-            if !held_elsewhere {
-                end(state, &mut slot).await;
+            if !held_elsewhere && !adding_before {
+                end(state, slot).await;
             }
             Err(error)
         }
@@ -347,14 +381,15 @@ async fn cancel_within(state: &Arc<AppState>, wait: Duration) -> Closed {
         {
             drop(slot);
             tracing::info!("pairing closed while a device is being added; waiting for the Node");
-            let task = tokio::spawn(finish(state.clone(), open, wait));
+            let adding = Arc::new(AtomicBool::new(true));
+            let task = tokio::spawn(finish(state.clone(), open, wait, adding.clone()));
             let old = own
                 .finishing
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .replace(task);
+                .replace(Finishing { task, adding });
             if let Some(old) = old {
-                old.abort();
+                old.task.abort();
             }
             return Closed::Finishing;
         }
@@ -375,7 +410,12 @@ fn adding(open: &Open) -> bool {
 /// nobody is paired with), unless a new one was opened in the meantime: that one is the
 /// Node's now. Never cuts the Node off mid-add: if the add hasn't finished after `wait`
 /// (the device went silent), the Node is left running for the next pairing's end to stop.
-async fn finish(state: Arc<AppState>, mut open: Open, wait: Duration) {
+async fn finish(
+    state: Arc<AppState>,
+    mut open: Open,
+    wait: Duration,
+    in_progress: Arc<AtomicBool>,
+) {
     let own = &state.node().own_pair;
     let deadline = tokio::time::Instant::now() + wait;
     while adding(&open) {
@@ -386,6 +426,7 @@ async fn finish(state: Arc<AppState>, mut open: Open, wait: Duration) {
                 break;
             }
             Err(_) => {
+                in_progress.store(false, Ordering::SeqCst);
                 tracing::warn!(
                     "a device was still being added after {wait:?}; the Node is left running"
                 );
@@ -393,6 +434,8 @@ async fn finish(state: Arc<AppState>, mut open: Open, wait: Duration) {
             }
         }
     }
+    // Over (or the Node is gone): only ending the pairing is left.
+    in_progress.store(false, Ordering::SeqCst);
     let mut slot = own.open.lock().await;
     if slot.is_none() {
         tracing::info!("the device's add is over; ending the pairing");
@@ -420,9 +463,13 @@ async fn end(state: &Arc<AppState>, slot: &mut Option<Open>) {
 
 /// Stops anything open (Delete all, the Node going away).
 pub async fn close(state: &AppState) {
-    // First, so it can't end a pairing (and stop the Node) after this.
-    state.node().own_pair.abandon_finishing();
-    *state.node().own_pair.open.lock().await = None;
+    // The lock first, as `start` takes it: a task that is in the middle of ending a pairing
+    // (stopping the Node) holds it, so it is never abandoned half-way; then nothing it could
+    // end is left.
+    let own = &state.node().own_pair;
+    let mut slot = own.open.lock().await;
+    own.abandon_finishing();
+    *slot = None;
 }
 
 #[cfg(test)]
@@ -631,7 +678,8 @@ mod tests {
             .lock()
             .unwrap()
             .take()
-            .unwrap();
+            .unwrap()
+            .task;
         tokio::time::timeout(Duration::from_secs(20), handle)
             .await
             .expect("the task ends at the cap")
@@ -704,7 +752,13 @@ mod tests {
         let state = crate::test_host::open_for_tests(&base.join("app.db"));
         let other = with_node("c7b", Duration::from_secs(60), vec![], Duration::ZERO).await;
         *state.node().own_pair.open.lock().await = Some(joining(&other.join("node"), false));
-        finish(state.clone(), joining(&base.join("node"), true), ADD_CAP).await;
+        finish(
+            state.clone(),
+            joining(&base.join("node"), true),
+            ADD_CAP,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .await;
         assert_eq!(counts(&state), (0, 0));
         assert!(state.node().own_pair.open.lock().await.is_some());
         drop(state);
@@ -740,6 +794,126 @@ mod tests {
             drop(state);
             let _ = std::fs::remove_dir_all(&base);
         }
+    }
+
+    fn refused(held_elsewhere: bool) -> Result<PairOffer, Refused> {
+        Err(Refused {
+            error: unavailable(dn_node::control::PAIRING_OPEN),
+            held_elsewhere,
+        })
+    }
+
+    /// A refused code after a device was accepted: while its add is really going on, the
+    /// refusal says so and the Node is left to it; once the add is over (or nothing was being
+    /// added) it is the plain refusal. Only a refusal nothing else explains ends the pairing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refusal_while_the_last_device_is_added_says_so() {
+        let base = with_node("d1", Duration::from_secs(60), vec![], Duration::ZERO).await;
+        let state = state_joining(&base, true).await;
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+        let own = &state.node().own_pair;
+        assert!(own.add_in_progress());
+        let mut slot = None;
+
+        // Busy with the add: the sentence, the Node left alone, the task kept for later.
+        let err = settle_open(&state, &mut slot, refused(true), true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "The last device is still being added. Try again in a moment."
+        );
+        // Some other refusal while the add goes on: still not ended here.
+        assert!(
+            settle_open(&state, &mut slot, refused(false), true)
+                .await
+                .is_err()
+        );
+        assert_eq!(counts(&state), (0, 0));
+        assert!(own.add_in_progress(), "the task is still waiting");
+
+        // Nothing being added and a terminal's pairing holds the Node: the plain refusal.
+        let err = settle_open(&state, &mut slot, refused(true), false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, dn_node::control::PAIRING_OPEN);
+        assert_eq!(counts(&state), (0, 0));
+        // Nothing being added and any other refusal: the pairing ends.
+        assert!(
+            settle_open(&state, &mut slot, refused(false), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(counts(&state), (1, 1));
+        own.abandon_finishing();
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Once the task has seen the add end it isn't "being added" any more, even while it
+    /// waits for the lock to end the pairing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_add_that_is_over_is_not_reported_as_being_added() {
+        let base = with_node(
+            "d2",
+            Duration::from_millis(100),
+            vec![PAIRED],
+            Duration::from_secs(5),
+        )
+        .await;
+        let state = state_joining(&base, true).await;
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+        // Someone holds the pairing lock, so the task can't end the pairing yet.
+        let held = state.node().own_pair.open.lock().await;
+        let start = std::time::Instant::now();
+        while state.node().own_pair.add_in_progress() && start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let adding = state.node().own_pair.add_in_progress();
+        assert!(!adding, "the add was reported as going on after it ended");
+        assert_eq!(counts(&state), (0, 0), "the lock was held");
+        // A refusal now (with nothing busy) is the plain one.
+        let mut slot = None;
+        let err = settle_open(&state, &mut slot, refused(true), adding)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, dn_node::control::PAIRING_OPEN);
+        drop(held);
+        assert!(ended(&state, Duration::from_secs(20)).await);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Delete all waits for a task that is in the middle of ending a pairing (it holds the
+    /// lock), so it is never abandoned half-way.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_all_waits_for_an_end_in_progress() {
+        let base = with_node("d3", Duration::from_secs(60), vec![], Duration::ZERO).await;
+        let state = state_joining(&base, true).await;
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+        let held = state.node().own_pair.open.lock().await;
+        let closing = tokio::spawn({
+            let state = state.clone();
+            async move { close(&state).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!closing.is_finished(), "close didn't wait for the lock");
+        assert!(
+            state.node().own_pair.add_in_progress(),
+            "the task was abandoned before the lock was had"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(20), closing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.node().own_pair.add_in_progress());
+        assert!(state.node().own_pair.open.lock().await.is_none());
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
