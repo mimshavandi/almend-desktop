@@ -126,8 +126,8 @@ fn a_failed_model_call_through_the_agent_loop_logs_no_body_text() {
     );
     let leaked: Vec<&String> = all.iter().filter(|l| l.contains("SENTINEL")).collect();
     assert!(leaked.is_empty(), "body text in log lines: {leaked:#?}");
-    // The error's kind and its cleaned detail (status, error type and code), so a failure
-    // can be read afterwards (#2107); never the body.
+    // The error's kind, and on the diagnostics target (the app's log file, #2107) its
+    // cleaned detail: status, error type and code. Never the body.
     assert!(
         all.iter()
             .any(|l| l.contains("error.type=model unavailable")

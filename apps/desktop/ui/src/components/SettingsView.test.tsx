@@ -207,7 +207,7 @@ describe("the words of Settings › About", () => {
       ],
       [
         "Open log folder",
-        "The app's log on this computer: errors and timings, never your chats, files or keys. If a report asks for it, attach the newest file.",
+        "The app's log on this computer: which model calls failed and why, never your chats, files or keys. If a report asks for it, attach the newest file.",
       ],
       ["Privacy policy", "What Almend does with your data, on almend.ai."],
       ["Accessibility", "How accessible Almend is and how to report a barrier, on almend.ai."],

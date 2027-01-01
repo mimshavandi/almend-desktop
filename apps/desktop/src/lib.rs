@@ -506,8 +506,8 @@ fn init_tracing() {
     });
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    // The same lines in a file in the data folder (#2107). Without one, stderr only, and
-    // the reason is the first line there.
+    // The diagnostics lines also go to a file in the data folder (#2107). Without one,
+    // stderr only, and the reason is the first line there.
     let file =
         data_dir().map(|d| log_file::RotatingFile::open(&log_file::dir(&d), log_file::MAX_BYTES));
     let (file, failed) = match file {
@@ -518,15 +518,16 @@ fn init_tracing() {
             Some("there is no data folder for the log file".to_string()),
         ),
     };
-    let file_layer = file.map(|f| {
-        tracing_subscriber::fmt::layer()
-            .with_ansi(false)
-            .with_writer(log_file::start(f))
-    });
+    let file_layer = file.map(|f| log_file::layer(log_file::start(f)));
     // Fails only when a subscriber is already set (e.g. by an embedding build): keep that one.
+    // `RUST_LOG` filters stderr only; the file keeps its own allowlist.
+    use tracing_subscriber::Layer;
     let _ = tracing_subscriber::registry()
-        .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter),
+        )
         .with(file_layer)
         .try_init();
     if let Some(why) = failed {

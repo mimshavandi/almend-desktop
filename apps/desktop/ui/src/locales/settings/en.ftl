@@ -360,7 +360,7 @@ settings-help-report-opened = Opened the report form in your browser
 settings-help-log = Open log folder
 
 # Help next to settings-help-log.
-settings-help-log-text = The app's log on this computer: errors and timings, never your chats, files or keys. If a report asks for it, attach the newest file.
+settings-help-log-text = The app's log on this computer: which model calls failed and why, never your chats, files or keys. If a report asks for it, attach the newest file.
 
 # Toast when the log folder could not be opened. { $reason } says why.
 settings-help-log-failed = Couldn't open the log folder. { $reason }

@@ -570,6 +570,15 @@ async fn run(
                     // The kind only: a provider's error can echo the request, and the
                     // request can hold mail. The full text goes only to the person.
                     tracing::warn!(parent: &call_span, error = error_kind(&e), "model call failed");
+                    // The app's log file records only this target (#2107): fixed fields, and
+                    // the detail only in the shape `dn-providers` writes it.
+                    tracing::warn!(
+                        target: DIAG_TARGET,
+                        kind = "model_call_failed",
+                        provider = %gen_ai::provider_name(&cfg.model),
+                        model = gen_ai::request_model(&cfg.model),
+                        detail = diag_detail(&e),
+                    );
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
@@ -1295,19 +1304,25 @@ fn error_kind(e: &CoreError) -> String {
         CoreError::ModelSourceRequired { capability, .. } => {
             format!("no model configured for {capability:?}")
         }
-        // The status, error type and code and request id, when the developer message is
-        // exactly that shape (#2107). Anything else, such as a local model's error that can
-        // echo the request, logs only the kind.
-        CoreError::ModelUnavailable {
-            developer_message, ..
-        } => match cleaned_detail(developer_message) {
-            Some(d) => format!("model unavailable: {d}"),
-            None => "model unavailable".to_owned(),
-        },
+        CoreError::ModelUnavailable { .. } => "model unavailable".to_owned(),
         CoreError::Capability { capability_id, .. } => {
             format!("capability `{capability_id}` failed")
         }
         CoreError::Cancelled => "cancelled".to_owned(),
+    }
+}
+
+/// The target of the events the app's log file keeps (#2107): only fixed fields, never
+/// content. Every other event stays on stderr.
+pub const DIAG_TARGET: &str = "almend_diag";
+
+/// A failed call's detail for [`DIAG_TARGET`]: the cleaned shape, or nothing.
+fn diag_detail(e: &CoreError) -> &str {
+    match e {
+        CoreError::ModelUnavailable {
+            developer_message, ..
+        } => cleaned_detail(developer_message).unwrap_or(""),
+        _ => "",
     }
 }
 
@@ -1382,8 +1397,30 @@ mod cleaned_detail_tests {
             "openai: HTTP 4000",
             "openai: couldn't connect (api.openai.com)",
             "model said: please send the file",
+            // Empty parts.
+            ": HTTP 400",
+            "openai: HTTP 400: ",
+            "openai: HTTP 400: /code",
+            "openai: HTTP 400: type/",
+            "openai: HTTP 400, request ",
+            "openai: stream error:",
+            // Non-ASCII.
+            "openai: HTTP 400: ошибка",
+            "opénai: stream error",
+            "openai: stream error: server_error, request réq",
         ] {
             assert_eq!(cleaned_detail(text), None, "{text}");
         }
+        // An identifier over 80 characters isn't one.
+        let long = "a".repeat(81);
+        for text in [
+            format!("openai: stream error: {long}"),
+            format!("{long}: HTTP 400"),
+            format!("openai: HTTP 400, request {long}"),
+        ] {
+            assert_eq!(cleaned_detail(&text), None, "{text}");
+        }
+        let edge = format!("openai: stream error: {}", "a".repeat(80));
+        assert_eq!(cleaned_detail(&edge), Some(edge.as_str()));
     }
 }
