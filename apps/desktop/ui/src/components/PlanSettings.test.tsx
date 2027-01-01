@@ -660,15 +660,16 @@ describe("Plan keeps itself current (#2034)", () => {
       { state: "unusable", reason: "it was withdrawn (a refund or a replacement)" } as NodeLicence,
       { from_service: true, subscription: { state: "ended", checked_at: now() } },
     );
-    let first = true;
+    let calls = 0;
     const { api } = fakeApi(pro(), {
       planRefresh: () =>
-        first
-          ? ((first = false), new Promise<PlanView>((r) => (release = r)))
-          : Promise.resolve(withdrawn),
+        ++calls === 1 ? new Promise<PlanView>((r) => (release = r)) : Promise.resolve(withdrawn),
     } as Partial<Api>);
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    const button = await screen.findByRole("button", { name: "Check now" });
+    // Check now only once the opening check is waiting for its answer.
+    await waitFor(() => expect(calls).toBe(1));
+    fireEvent.click(button);
     expect(await screen.findByText("Your plan changed.")).toBeTruthy();
     // The opening check answers late, with the old plan: it's dropped.
     release(pro());
