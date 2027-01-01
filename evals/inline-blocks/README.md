@@ -99,5 +99,35 @@ and 20k output. At typical mid-tier prices of $1 to $3 per million input and $5 
 output tokens that is roughly $0.5 to $2 per model for 3 repeats. These prices are my assumption,
 not a price list I checked.
 
+## With `Choices` (nine blocks, 2027-01-01)
+
+Everything above is the first set (26 requests, eight components). `Choices` (ADR-0034 Amendment A,
+#2078) was added to the description and schema, and the set grew to 39 requests: the 14 that want a
+block plus 7 that want `Choices` (21), and the 12 that want text plus 6 more (18): two yes/no
+questions, two that the person answers in their own words, a choice among eight, and "Python or
+JavaScript?". The bar is the same rates, scaled: right at least 12 of 21, at most 3 of 18 false
+positives. Run with `--provider anthropic` (the app's own adapter), 1 pilot pass, then 3 repeats:
+
+| Model | Right | First call accepted | False positives | Refused calls | Gets the tool |
+|---|---|---|---|---|---|
+| Claude Haiku 5.5, pilot, 1 pass | 21 / 21 | 21 / 21 | 0 / 18 | 0 | yes |
+| Claude Sonnet 5.5, pilot, 1 pass | 21 / 21 | 21 / 21 | 0 / 18 | 0 | yes |
+| Claude Haiku 5.5, 3 repeats | 63 / 63 | 63 / 63 | 0 / 54 | 0 | yes |
+| Claude Sonnet 5.5, 3 repeats | 63 / 63 | 63 / 63 | 0 / 54 | 0 | yes |
+
+The result files are `results-claude-{haiku,sonnet}-5-5-choices.json` (the 3-repeat runs). All
+seven `Choices` requests got an accepted `Choices` call on the first try; none of the 18
+text requests got a call. The wording was written once and not adjusted after the pilot. The
+SHA-256 of the description and of the schema that were measured are in the reports
+(`tool_description_sha256`, `tool_schema_sha256`) and in `dn_blocks::MEASURED_TOOL_SHA256`; a test
+fails if the text a model is shown stops matching them.
+
+Cost: the reports carry no token counts, so this is an estimate: about $2 to $3 for the two
+3-repeat runs and under $1 for the two pilot passes.
+
+Read it with care: 0 of 54 and 63 of 63 are from one author's prompts, one model family and a
+small set, and the new requests say plainly "tap" or "options". A request that only implies a
+choice ("which train should I take?") was not measured.
+
 Not measured: hosted models, other local models, prompts written by someone other than the author,
 reasoning on. The generated schema's shape for each provider is checked offline in the app's tests.

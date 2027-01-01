@@ -95,7 +95,10 @@ pub fn tool_hashes() -> (String, String) {
 /// A test holds the offered text to this pair, so a change to what a model is shown cannot
 /// ship without the run: change the wording, run `dn eval blocks` for every model in `MEASURED`,
 /// record the counts, then update these two.
-pub const MEASURED_TOOL_SHA256: (&str, &str) = ("", "");
+pub const MEASURED_TOOL_SHA256: (&str, &str) = (
+    "96cd122a56030b00e3d247fb49be7df66aa11d0113b51607c0c27e113045b206",
+    "3751dd49afc5d10ff9369a2844b73e6609b62395c8fcd30047ebca8970524d66",
+);
 
 /// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
 /// in text. The set grew from 14 and 12 when `Choices` was added (7 that want it, 6 that must
