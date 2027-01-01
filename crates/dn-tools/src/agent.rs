@@ -28,6 +28,40 @@ static RUN_RESULTS: LazyLock<Mutex<HashMap<Id, HashMap<String, results::Stored>>
     LazyLock::new(Default::default);
 
 impl ToolExecutor for Executor {
+    /// A tool whose tier, and for an add-on the tier it declared, is `Read`, and that runs
+    /// without asking: it can run beside other reads. A tool the person set to ask is left
+    /// out, so its cards come one at a time, in order.
+    ///
+    /// Only the tool's own settings are looked at. A call can still ask because of what the
+    /// chat has read (ADR-0033 §3.5): the loop asks [`ToolExecutor::may_ask`] for that, and a
+    /// call that would ask is not put in a group.
+    fn is_read_only(&self, name: &str) -> bool {
+        self.resolve(name).is_some_and(|c| {
+            !c.disabled
+                && self.limit_tier(&c) == dn_core::capability::RiskTier::Read
+                && !c.spec.approval_required
+                && c.approval == dn_core::capability::ApprovalPolicy::Auto
+        })
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        let Some(cap) = self.resolve(&call.name) else {
+            return false;
+        };
+        let mut cctx = CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
+        cctx.origins = ctx.origins.clone();
+        cctx.incognito = ctx.incognito;
+        self.would_ask_after_reads(&cctx, cap.spec.risk, call)
+    }
+
+    /// A connected server's id, so the loop sends it one call at a time; add-on tools run in
+    /// this process and have no such limit.
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.resolve(name)
+            .map(|c| c.server_id)
+            .filter(|s| !crate::in_process::is_plugin_server(s))
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let mut v = self.tool_specs();
         v.push(results::more_spec());
@@ -47,6 +81,7 @@ impl ToolExecutor for Executor {
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
             cctx.origins = ctx.origins.clone();
+            cctx.incognito = ctx.incognito;
             // A tagged server's result carries its origin (ADR-0022 §1), stamped when the
             // call starts: if access ends while it runs, that generation is revoked and the
             // result is refused below, never stored under the next one.
@@ -271,7 +306,36 @@ fn map_error(e: ToolError) -> Result<ToolOutput, CoreError> {
         Some(m) => format!("{}\n{m}", e.user_message()),
         None => e.user_message(),
     };
-    Ok(ToolOutput::error(text))
+    let mut out = ToolOutput::failure(text, failure_of(e.kind));
+    out.after_read = e.after_read;
+    Ok(out)
+}
+
+/// What the person sees about a failed call: declined, refused (nothing ran), unreachable or
+/// failed. Every kind is placed here, so a new one doesn't build until it is.
+pub fn failure_of(kind: ToolErrorKind) -> dn_agent::ToolFailure {
+    use dn_agent::ToolFailure::{Declined, Failed, Refused, Unreachable};
+    match kind {
+        ToolErrorKind::Denied => Declined,
+        ToolErrorKind::Blocked
+        | ToolErrorKind::Changing
+        | ToolErrorKind::PermissionChanged
+        | ToolErrorKind::InFlight
+        | ToolErrorKind::Held
+        | ToolErrorKind::NeedsSandboxChoice
+        | ToolErrorKind::NeedsSandboxPermission
+        | ToolErrorKind::Unavailable
+        | ToolErrorKind::Config
+        | ToolErrorKind::Ledger
+        | ToolErrorKind::Cancelled => Refused,
+        ToolErrorKind::Connection | ToolErrorKind::Timeout | ToolErrorKind::AuthRequired => {
+            Unreachable
+        }
+        ToolErrorKind::ToolFailed
+        | ToolErrorKind::NotFound
+        | ToolErrorKind::InvalidInput
+        | ToolErrorKind::OutcomeUnknown => Failed,
+    }
 }
 
 /// MCP content → chat content. Text blocks pass through; images can't be referenced as
@@ -324,13 +388,45 @@ pub fn to_tool_output(out: &McpCallOutput) -> ToolOutput {
     ToolOutput {
         content: parts,
         is_error: out.is_error,
+        // The server says its tool failed: it ran.
+        failure: out.is_error.then_some(dn_agent::ToolFailure::Failed),
         origins: dn_core::origin::Origins::new(),
+        after_read: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asked_first_mark_reaches_the_output() {
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no").after_read();
+        assert!(map_error(e).unwrap().after_read);
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no");
+        assert!(!map_error(e).unwrap().after_read);
+    }
+
+    #[test]
+    fn a_failed_call_carries_why() {
+        use dn_agent::ToolFailure;
+        let out = |k| {
+            map_error(ToolError::new("mcp.s.t", k, "detail"))
+                .unwrap()
+                .failure
+        };
+        assert_eq!(out(ToolErrorKind::Denied), Some(ToolFailure::Declined));
+        assert_eq!(out(ToolErrorKind::Blocked), Some(ToolFailure::Refused));
+        assert_eq!(out(ToolErrorKind::Held), Some(ToolFailure::Refused));
+        assert_eq!(out(ToolErrorKind::InFlight), Some(ToolFailure::Refused));
+        assert_eq!(
+            out(ToolErrorKind::Connection),
+            Some(ToolFailure::Unreachable)
+        );
+        assert_eq!(out(ToolErrorKind::Timeout), Some(ToolFailure::Unreachable));
+        assert_eq!(out(ToolErrorKind::ToolFailed), Some(ToolFailure::Failed));
+        assert_eq!(out(ToolErrorKind::InvalidInput), Some(ToolFailure::Failed));
+    }
 
     #[test]
     fn error_mapping() {

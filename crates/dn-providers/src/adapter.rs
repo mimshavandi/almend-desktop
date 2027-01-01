@@ -4,6 +4,7 @@ use crate::http::unavailable;
 use crate::policy::{ReasoningPolicy, is_reasoning_model};
 use crate::util::BoxFuture;
 use crate::{anthropic, gemini, openai};
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{ChatModel, ChatRequest, ContentPart};
 use dn_core::model::ModelRef;
 use dn_core::{CoreError, RecoveryAction};
@@ -22,6 +23,9 @@ pub enum ProviderKind {
     Gemini,
     /// Any server speaking OpenAI Chat Completions: Ollama, LM Studio, vLLM, OpenRouter, ...
     OpenAiCompatible,
+    /// Moonshot's Kimi API: Chat Completions with Kimi's own thinking settings, and its
+    /// reasoning sent back with the turn's tool calls (`moonshot.rs`).
+    Moonshot,
 }
 
 impl ProviderKind {
@@ -30,6 +34,7 @@ impl ProviderKind {
             Self::OpenAi => Some("https://api.openai.com/v1"),
             Self::Anthropic => Some("https://api.anthropic.com/v1"),
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
+            Self::Moonshot => Some("https://api.moonshot.ai/v1"),
             Self::OpenAiCompatible => None,
         }
     }
@@ -78,6 +83,9 @@ pub enum ServerFamily {
     Ollama,
     /// LM Studio: no request-level switch; nothing extra is sent.
     LmStudio,
+    /// Strata (a local inference server): reads `chat_template_kwargs.enable_thinking` and
+    /// answers `GET /props` like `llama-server`.
+    Strata,
     #[default]
     Unknown,
 }
@@ -89,6 +97,7 @@ impl ServerFamily {
             "llamacpp" | "llama.cpp" | "llama-server" => Self::LlamaCpp,
             "vllm" => Self::Vllm,
             "organization_owner" => Self::LmStudio,
+            "strata" => Self::Strata,
             "library" | "ollama" => Self::Ollama,
             _ => Self::Unknown,
         }
@@ -148,6 +157,16 @@ async fn probe_family(cfg: &ProviderConfig) -> ServerFamily {
         && v["version"].is_string()
     {
         return ServerFamily::Ollama;
+    }
+    // Strata asks for the key on `/v1/models` but not on `/health`, which names the service,
+    // so a Strata server that needs a key is still recognised before one is entered.
+    if let Ok(r) = client.get(format!("{root}/health")).send().await
+        && r.status().is_success()
+        && let Ok(b) = r.bytes().await
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
+        && v["service"].as_str() == Some("strata")
+    {
+        return ServerFamily::Strata;
     }
     ServerFamily::Unknown
 }
@@ -287,6 +306,10 @@ pub struct ModelInfo {
     /// (ADR-0022 §4a: such a model counts as cloud).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_remotely: Option<bool>,
+    /// The thinking levels Almend sends for this model, lowest first (`thinking_levels`).
+    /// Empty: no thinking control.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +320,9 @@ pub struct ModelCaps {
     pub reasoning: bool,
     pub embedding: bool,
     pub context_window: Option<u32>,
+    /// The thinking levels Almend sends for this model, lowest first. Empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 /// A BYOK provider: streams chat (via [`ChatModel`]) and can check itself.
@@ -367,6 +393,8 @@ pub(crate) fn guess_caps(
             ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
                 .iter()
                 .any(|k| m.contains(k)),
+            // Images aren't sent to Kimi yet.
+            ProviderKind::Moonshot => false,
         };
     // Hosted providers support tool calls on every chat model. An OpenAI-compatible server
     // supports them only when it says so: a model it says nothing about isn't assumed to.
@@ -381,6 +409,11 @@ pub(crate) fn guess_caps(
         reasoning: chat && is_reasoning_model(model_id),
         embedding,
         context_window: info.and_then(|i| i.context_window),
+        thinking_levels: if chat {
+            crate::thinking::thinking_levels(kind, model_id)
+        } else {
+            vec![]
+        },
     }
 }
 
@@ -402,7 +435,9 @@ pub fn build(cfg: ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>
         limits: Default::default(),
     });
     Ok(match inner.cfg.kind {
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => Arc::new(openai::OpenAi(inner)),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::Moonshot => {
+            Arc::new(openai::OpenAi(inner))
+        }
         ProviderKind::Anthropic => Arc::new(anthropic::Anthropic(inner)),
         ProviderKind::Gemini => Arc::new(gemini::Gemini(inner)),
     })

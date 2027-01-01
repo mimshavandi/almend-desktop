@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Almend Desktop",
   "mainBinaryName": "almend-desktop",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "identifier": "ai.almend.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -46,9 +46,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "license": "LicenseRef-PolyForm-Shield-1.0.0",
-    "publisher": "DigiNote, Inc.",
-    "copyright": "Copyright © 2026 DigiNote, Inc. Licensed under the PolyForm Shield License 1.0.0.",
+    "license": "LicenseRef-PolyForm-Shield-1.0.0 AND Elastic-2.0",
+    "publisher": "Mahdi Shavandi",
+    "copyright": "Copyright © 2026 Mahdi Shavandi. Licensed under the PolyForm Shield License 1.0.0, and the paid features under the Elastic License 2.0.",
     "category": "Productivity",
     "shortDescription": "Chat with AI models on your own computer, or with your own provider API keys.",
     "longDescription": "Almend Desktop is a source-available app for chatting with AI models. Download a model from the built-in list or from Hugging Face and run it on your computer with llama.cpp, or add an API key for Anthropic, OpenAI or Google Gemini and chat with their models under your own account. Web pages, small apps, diagrams and documents the model makes open next to the chat, sealed off from your computer, with every version kept. Add tool servers (MCP) to give models tools: tools that change something show exactly what they will do and wait for your OK. There is no Almend account and no Almend server: chats and settings stay on your computer, keys stay in your system keychain, and the app collects no usage data. Delete all local data removes everything the app stored, in one step. Answers come from the AI model you chose and can be wrong. Check important facts.",
@@ -64,8 +64,8 @@
       "../../skills/": "skills/"
     },
     "linux": {
-      "deb": { "conflicts": ["demios-desktop"], "replaces": ["demios-desktop"] },
-      "rpm": { "obsoletes": ["demios-desktop"] }
+      "deb": { "conflicts": ["demios-desktop"], "replaces": ["demios-desktop"], "recommends": ["fonts-noto-cjk"] },
+      "rpm": { "obsoletes": ["demios-desktop"], "recommends": ["google-noto-sans-cjk-ttc-fonts"] }
     }
   },
   "plugins": {

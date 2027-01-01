@@ -112,6 +112,12 @@ pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, Counts), BridgeEr
             format!("The request is over {MAX_INPUT_CHARS} characters"),
         ));
     }
+    // A page's chat starts with the person's turn: a chat template that wants the roles to
+    // alternate can't render one that starts with the assistant, and the check no longer
+    // tests such a chat as something the app can send.
+    if out.first().map(|m| m.role) != Some(Role::User) {
+        return Err(err("invalid", "the first turn must be from \"user\""));
+    }
     if out.last().map(|m| m.role) != Some(Role::User) {
         return Err(err("invalid", "the last turn must be from \"user\""));
     }
@@ -215,6 +221,8 @@ pub async fn complete(
     cfg.max_tokens = Some(max_tokens);
     cfg.reasoning = Reasoning::Auto;
     let cancel = CancelToken::new();
+    // Stop everything ends this call too (#1252).
+    let _listed = app.track_side_call(&cancel);
     // Checked once more right before the model is asked, then while it answers.
     let wanted = {
         let (app, alive) = (Arc::clone(&app), Arc::clone(&alive));
@@ -428,7 +436,7 @@ fn prepare(
             tracing::info!(%artifact, "artifact model: {}", e.message);
             err(
                 "unavailable",
-                "Your Chat model can't run right now: choose one that works in Settings › Models",
+                "Your Chat model can't run right now: choose one that works in a chat's model menu",
             )
         })?;
     let db = app
@@ -482,7 +490,7 @@ fn prepare(
         tracing::info!(%artifact, "artifact model: {}", crate::agent::model_error(e).message);
         err(
             "unavailable",
-            "Your Chat model can't run right now: choose one that works in Settings › Models",
+            "Your Chat model can't run right now: choose one that works in a chat's model menu",
         )
     })?;
     let measured = crate::chat::measured_context(app, &model);
@@ -627,6 +635,9 @@ mod tests {
         assert_eq!(bad(system), "invalid");
         let ends_assistant = json!({"messages": [{"role": "assistant", "content": "x"}]});
         assert_eq!(bad(ends_assistant), "invalid");
+        let starts_assistant = json!({"messages": [
+            {"role": "assistant", "content": "x"}, {"role": "user", "content": "y"}]});
+        assert_eq!(bad(starts_assistant), "invalid");
         let long = "x".repeat(MAX_INPUT_CHARS + 1);
         assert_eq!(
             bad(json!({"messages": [{"role": "user", "content": long}]})),

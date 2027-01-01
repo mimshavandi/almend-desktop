@@ -6,6 +6,7 @@
 // through the link confirmation, and the height.
 
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../messages/useT";
 import { InlineMessage } from "./primitives";
 
 /** Where the artifact origin serves a message's suggestions. */
@@ -23,6 +24,7 @@ export function SearchSuggestions({
   messageId: string;
   onOpenLink?: ((href: string) => void) | undefined;
 }) {
+  const t = useT("chat");
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(60);
   // Loads of the frame: after the first, it has navigated away from Google's document
@@ -52,10 +54,10 @@ export function SearchSuggestions({
     return () => window.removeEventListener("message", on);
   }, [onOpenLink]);
   return (
-    <section className="search-suggestions" aria-label="Google search suggestions" data-testid="search-suggestions">
+    <section className="search-suggestions" aria-label={t("search-suggestions-label")} data-testid="search-suggestions">
       <iframe
         ref={frame}
-        title="Google search suggestions"
+        title={t("search-suggestions-label")}
         src={suggestionsUrl(messageId)}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
@@ -70,5 +72,6 @@ export function SearchSuggestions({
 
 /** A grounded Gemini answer whose suggestions Google didn't send: said, not hidden. */
 export function NoSearchSuggestions() {
-  return <InlineMessage tone="info">Google sent no search suggestions with this answer.</InlineMessage>;
+  const t = useT("chat");
+  return <InlineMessage tone="info">{t("search-suggestions-none")}</InlineMessage>;
 }

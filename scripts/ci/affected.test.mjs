@@ -98,6 +98,8 @@ test("run on this repository, the app, the iPhone core and the docs are told apa
   assert.equal(affects(["crates/dn-core/src/lib.rs"], ios), true);
   assert.equal(affects(["crates/dn-core/src/lib.rs"], desktop), true);
   assert.equal(affects(["crates/dn-memory/src/lib.rs"], ios), false);
+  assert.equal(affects(["commercial/crates/dn-node/src/lib.rs"], desktop), true);
+  assert.equal(affects(["evals/model-check/cases.json"], desktop), true);
   assert.equal(affects(["docs/README.md"], desktop), false);
   assert.equal(affects(["docs/README.md"], ios), false);
 });

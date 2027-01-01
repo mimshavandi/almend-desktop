@@ -1,7 +1,8 @@
 ---
 name: artifact-checklist
 description: "A to-do, packing or shopping list that remembers what is ticked: real checkboxes, saved on this computer."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
 license: Apache-2.0
 ---
 Call `artifact_guide("artifact-design")` too if you have not read it.
@@ -13,18 +14,27 @@ Use this for a to-do, packing, shopping or any other list the person ticks off. 
 - Add, edit, delete and reorder items. The sandbox blocks form submission, so use buttons with `onClick` and an Enter key handler, never `<form onSubmit>`. Reorder with Up and Down buttons, which work from the keyboard.
 - Show "n of m done". Show an empty state when there are no items. Offer "Clear done items" only when something is done.
 - Show a loading state until storage answers (never flash the empty state first), and say so when loading or saving fails.
-- Items are text: show them as `{it.text}`, never as HTML. If stored JSON is missing or the wrong shape, start with an empty list.
+- Items are text: show them as `{it.text}`, never as HTML. Nothing stored yet (`null`) starts with the seed items; a saved empty list stays empty; stored JSON of the wrong shape starts empty.
 
-**How to start.** Copy the template below, then change what the brief asks for: the title, the key, the starting items (if the person asked for a ready-made list, such as a packing list for a trip, fill `items` with it on the first load, when nothing is stored yet), the groups, the wording. Keep the checkboxes, the saving, the states and the labels. Do not remove them to make the page shorter. For a list in groups (days, rooms, categories), keep one `items` array with a `group` field and show a heading per group.
+**The items belong in the page.** When the brief names a topic (a fishing trip, a sailing course), the page must open with that list already in it. Writing the items only in your reply leaves the page empty. Keep what the person saved: seed only when nothing is stored.
+
+**How to start.** Copy the template below, then change what the brief asks for: the title, the key, the starting items (`SEED`: put the items the person asked for there, specific and complete, because the page must show them when nothing is stored yet; an empty `SEED` is only right when they asked for a blank list), the groups, the wording. Keep the checkboxes, the saving, the states and the labels. Do not remove them to make the page shorter. For a list in groups (days, rooms, categories), keep one `items` array with a `group` field and show a heading per group.
 
 ```tsx
 import { useEffect, useRef, useState } from "react";
 
 type Item = { id: string; text: string; done: boolean };
 const KEY = "checklist.v1";
+// The items the person asked for. Replace these with the real ones for the brief (a dozen or so, specific to it).
+// They are what the page shows when nothing is saved yet, so the page itself holds the list, not only your reply.
+const SEED: Item[] = [
+  { id: "s1", text: "First item for this request", done: false },
+  { id: "s2", text: "Second item for this request", done: false },
+  { id: "s3", text: "Third item for this request", done: false },
+];
 
 function parse(raw: string | null): Item[] {
-  if (!raw) return [];
+  if (raw === null) return SEED;
   try {
     const v: unknown = JSON.parse(raw);
     if (!Array.isArray(v)) return [];

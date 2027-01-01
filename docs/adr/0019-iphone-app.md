@@ -1,9 +1,9 @@
 # ADR-0019: The iPhone app: a companion for approvals and add-on views, paired with a Node
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-26 · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md) (§9), [ADR-0014](0014-demios-node.md) (§4a), [ADR-0016](0016-demios-relay.md) · **Issue:** #264
+**Status:** Accepted (2026-11-26) · **Date:** 2026-11-26 · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md) (§9), [ADR-0014](0014-almend-node.md) (§4a), [ADR-0016](0016-almend-relay.md) · **Issue:** #264
 
 ## Context
-A Demios Node runs jobs while nobody is at the desk (ADR-0014). Anything risky a job prepares is **held** until a person answers (ADR-0013 §2, ADR-0014 §6). Today, the only place to answer is the desktop app. So a reply prepared at 08:00 waits until the person sits down, and an answer given "on the go" doesn't exist.
+An Almend Node runs jobs while nobody is at the desk (ADR-0014). Anything risky a job prepares is **held** until a person answers (ADR-0013 §2, ADR-0014 §6). Today, the only place to answer is the desktop app. So a reply prepared at 08:00 waits until the person sits down, and an answer given "on the go" doesn't exist.
 
 The pieces a phone needs are already decided:
 - **Pairing and the device group** (ADR-0014 §2). The paired transport is merged (#243): TLS 1.3 in `rustls` with **RFC 7250 raw public keys**, not certificates.
@@ -47,11 +47,11 @@ Those stay on the desktop and the Node for now. **The app contains no add-on cod
   - the Keychain;
   - push registration;
   - the app lifecycle.
-- **The bridge is UniFFI** (Mozilla, MPL-2.0): generated Swift bindings, async functions, and Swift implementations of Rust traits. Options are in the table below. It's a new dependency, approved by the owner on 2026-11-26 with this ADR and listed in `docs/dependencies.md`.
+- **The bridge is UniFFI** (Mozilla, MPL-2.0): generated Swift bindings, async functions, and Swift implementations of Rust traits. Options are in the table below. It's a new dependency, approved 2026-11-26 with this ADR and listed in `docs/dependencies.md`.
 - **The unsafe-code rule (ADR-0009).**
   - UniFFI's generated scaffolding contains `unsafe` blocks, and a crate-level `forbid` also applies to macro-generated code. So **`dn-mobile` becomes the second crate allowed to opt out of `forbid(unsafe_code)`**, after `dn-inference`.
   - It may contain generated bindings only, never hand-written `unsafe`, and a CI check enforces that.
-  - This changes ADR-0009's baseline. The owner approved it with this ADR on 2026-11-26, and ADR-0009 points here.
+  - This changes ADR-0009's baseline. It was approved with this ADR on 2026-11-26, and ADR-0009 points here.
 - **Build:** an XCFramework for the device and the Simulator (arm64), built by a script in `apps/ios`. CI builds it on a macOS runner and runs the core's tests on the host.
 
 ### 3. What the phone keeps: a subset, sealed to the phone
@@ -99,7 +99,7 @@ Those stay on the desktop and the Node for now. **The app contains no add-on cod
 - **The phone never listens for connections.**
 
 ### 6. Notifications
-- **Push** (after a paid Apple Developer membership, §7): the Node asks the hosted Relay to send a **content-free alert** through APNs ("Something is waiting in Demios"), as ADR-0016 §4.2 describes.
+- **Push** (after a paid Apple Developer membership, §7): the Node asks the hosted Relay to send a **content-free alert** through APNs ("Something is waiting in Almend"), as ADR-0016 §4.2 describes.
   - Tapping it opens the app, which fetches and decrypts.
   - Push is opt-in per phone, and the opt-in screen says what the Relay and Apple see (that a wake-up was sent, and when).
   - A self-hosted Relay can't send official app pushes.
@@ -183,7 +183,7 @@ Those stay on the desktop and the Node for now. **The app contains no add-on cod
 - **`dn-sync` and its design note:** the subset member (§3), and approval keys that are P-256 and presence-bound.
 - **dn-jobs (#252):** its `AnswerVerifier` on the Node accepts ECDSA P-256 answers from a device's registered approval key.
 - **ADR-0009:** a second, generated-only exception to the unsafe-code lint.
-- **`docs/dependencies.md`:** `uniffi` is listed (owner approved 2026-11-26), and added to the workspace when `dn-mobile` first uses it.
+- **`docs/dependencies.md`:** `uniffi` is listed (approved 2026-11-26), and added to the workspace when `dn-mobile` first uses it.
 - **Design:** the phone screens are designed in the design reference first (ADR-0010; design standard §8). They are pairing, pending items and the review, Face ID approval, receipts, views, status, and the notification opt-in.
 
 ## Action items (to be filed as issues)

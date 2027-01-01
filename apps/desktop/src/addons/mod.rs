@@ -22,9 +22,11 @@ pub mod commands;
 pub mod db;
 pub mod jobs;
 pub mod model;
-pub mod node_addons;
 
 pub(crate) use dn_addons::not_offered;
+pub use dn_addons::views::{
+    ConsentAnswer, ConsentRequest, OriginView, PermissionView, pattern_reaches,
+};
 pub use dn_addons::{NotRunning, store};
 use dn_addons::{grants_for, register};
 
@@ -510,6 +512,22 @@ impl Addons {
             .collect()
     }
 
+    /// The time records each add-on in this build declared that Delete all keeps
+    /// (`Registrar::kept_time`), whether or not it runs now: Delete all marks every add-on
+    /// stopped before the host wipes.
+    pub(crate) fn kept_times(&self) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+        lock(&self.entries)
+            .iter()
+            .filter_map(|e| {
+                let r = e.registrations.as_ref()?;
+                Some((
+                    e.manifest.id.as_str().to_owned(),
+                    r.kept_times.iter().cloned().collect(),
+                ))
+            })
+            .collect()
+    }
+
     /// The migrations of loaded add-on `id`, for its database.
     pub(crate) fn migrations_of(&self, id: &PluginId) -> Option<&'static [&'static str]> {
         lock(&self.entries)
@@ -561,9 +579,8 @@ impl Addons {
         providers: store::CloudProviders,
     ) -> Result<String, String> {
         let plugin = self.installed(id)?;
-        let bytes = dn_sync::change::GroupId::random()
-            .map_err(|e| format!("couldn't make the consent: {e}"))?
-            .0;
+        let mut bytes = [0u8; 16];
+        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "couldn't make the consent".to_string())?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut c = lock(&self.cloud_consents);
         c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
@@ -1055,12 +1072,21 @@ pub fn wipe(state: &AppState) -> Vec<String> {
         return vec!["add-on data".into()];
     };
     let plugins = store::known_plugins(&db).unwrap_or_default();
+    let declared = state.addons.kept_times();
+    let mut kept = Vec::new();
     for p in plugins {
         if let Ok(id) = PluginId::new(&p) {
             for key in store::owned(&db, store::Owned::Secret, &id).unwrap_or_default() {
                 // Keys are `<add-on id>/<name>`.
                 let name = key.rsplit('/').next().unwrap_or(&key);
                 let sid = dn_secrets::SecretId::addon(id.as_str(), name);
+                // A time record the add-on declared, still holding only a time, stays.
+                if declared.get(id.as_str()).is_some_and(|d| d.contains(name))
+                    && holds_a_time(state, &sid)
+                {
+                    kept.push((id.clone(), key.clone()));
+                    continue;
+                }
                 if let Err(e) = state.keys.store.delete(&sid) {
                     tracing::warn!("could not delete an add-on secret: {e}");
                     failed.push("add-on secrets in the system keychain".into());
@@ -1072,6 +1098,22 @@ pub fn wipe(state: &AppState) -> Vec<String> {
         tracing::warn!("could not delete add-on settings: {e}");
         failed.push("add-on settings".into());
     }
+    // Kept records stay owned, so a later Delete all still finds them once the add-on no
+    // longer declares them or is gone. One that can't be tracked is deleted after all.
+    for (id, key) in kept {
+        if let Err(e) = store::claim(&db, store::Owned::Secret, &key, &id) {
+            tracing::warn!("could not keep track of a kept add-on time record: {e}");
+            let name = key.rsplit('/').next().unwrap_or(&key);
+            if let Err(e) = state
+                .keys
+                .store
+                .delete(&dn_secrets::SecretId::addon(id.as_str(), name))
+            {
+                tracing::warn!("could not delete an add-on secret: {e}");
+                failed.push("add-on secrets in the system keychain".into());
+            }
+        }
+    }
     if let Err(e) = dn_jobs::store::delete_all(&db).and_then(|()| dn_jobs::held::delete_all(&db)) {
         tracing::warn!("could not delete background jobs: {e}");
         failed.push("background jobs and waiting calls".into());
@@ -1080,19 +1122,10 @@ pub fn wipe(state: &AppState) -> Vec<String> {
     failed
 }
 
-/// The answer from the consent dialog.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-pub struct ConsentAnswer {
-    pub allowed: Vec<String>,
-    #[serde(default)]
-    pub chats_all: bool,
-    #[serde(default)]
-    pub chats_projects: Vec<dn_core::Id>,
-    #[serde(default)]
-    pub knowledge_projects: Vec<dn_core::Id>,
-    /// A Node's dialog: the services (`mcp:<server>`) whose results the add-on may read there.
-    #[serde(default)]
-    pub origins: Vec<String>,
+/// Whether the secret `sid` holds only a time (`dn_plugin_api::is_kept_time`). One that
+/// can't be read is not kept.
+fn holds_a_time(state: &AppState, sid: &dn_secrets::SecretId) -> bool {
+    matches!(state.keys.store.get(sid), Ok(Some(v)) if dn_plugin_api::is_kept_time(v.expose()))
 }
 
 /// What the list and an add-on's page need to show "Budget reached".
@@ -1159,18 +1192,6 @@ fn summary(
         cloud_review: matches!(refused, Some(Refused::Provider { .. })),
         budget_reached: None,
     }
-}
-
-/// One permission on the add-on's page or in the consent dialog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PermissionView {
-    pub permission: &'static str,
-    pub asked: bool,
-    pub allowed: bool,
-    /// For `tools.call`: the tools the add-on listed.
-    pub tools: Vec<String>,
-    /// For `network`: the hosts the add-on listed.
-    pub hosts: Vec<String>,
 }
 
 /// The tools of an add-on, in its order, with who marked each "always ask first". An
@@ -1247,48 +1268,6 @@ pub struct AddonToolView {
 pub enum ToolMark {
     You,
     Addon,
-}
-
-/// One consent dialog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ConsentRequest {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    /// First start (true) or a new version asking for more (false).
-    pub first: bool,
-    pub permissions: Vec<PermissionView>,
-    /// Services with data rules that its tools reach, to be asked with the rest.
-    pub origins: Vec<OriginView>,
-}
-
-/// A connected service with data rules whose content an add-on may be allowed to read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OriginView {
-    pub origin: String,
-    pub service: String,
-    pub granted: bool,
-    /// Why a row stands as it does ("Removed from ‹Node›"), when it isn't an ordinary offer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// False for a grant in force that nothing the add-on asks for reaches any more: it is
-    /// shown so it isn't dropped unseen, and it can't be kept.
-    pub keepable: bool,
-}
-
-/// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
-/// tool of tool server `server`.
-pub(crate) fn pattern_reaches(pattern: &str, server: &str) -> bool {
-    // A tool of `server` is `mcp.<server>.<tool>`, and a tool's own name has no dot, so what
-    // follows the probe must have none: `mcp.a.b.x` is a tool of `a.b`, not of `a`.
-    let probe = format!("mcp.{server}.");
-    let own = |rest: &str| !rest.contains('.');
-    match pattern.strip_suffix('*') {
-        Some(prefix) => prefix
-            .strip_prefix(&probe)
-            .map_or_else(|| probe.starts_with(prefix), own),
-        None => pattern.strip_prefix(&probe).is_some_and(own),
-    }
 }
 
 /// Whether the add-on's `tools.call` patterns can reach a tool of the service `origin`

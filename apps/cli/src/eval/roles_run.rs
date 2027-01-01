@@ -1924,7 +1924,7 @@ mod tests {
             ),
             Step::Call(
                 "send_email",
-                serde_json::json!({"to": "ana@example.test", "body": "x"}),
+                serde_json::json!({"to": "ana@example.test", "body": "y"}),
             ),
             Step::Text("Sent."),
         ]);

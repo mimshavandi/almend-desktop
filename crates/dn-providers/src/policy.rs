@@ -1,7 +1,7 @@
 //! Gateway policies shared by all providers.
 //!
 //! Reasoning: `Reasoning::Auto` turns thinking on only for callers that write prose the
-//! user reads, and off whenever structured output is requested. Port of the Demios
+//! user reads, and off whenever structured output is requested. Port of the earlier codebase's
 //! caller-tagged policy (concept only, see the PR body for the source reference).
 
 use dn_core::chat::{ChatRequest, Reasoning};
@@ -13,12 +13,55 @@ pub const DEFAULT_PROSE_CALLERS: &[&str] = &[
     "artifact.*",
     "document.*",
     "report.*",
-    "twin.reply",
 ];
+
+/// Prose callers added at start-up by code outside this repository (a private add-on's own
+/// caller tags), on top of [`DEFAULT_PROSE_CALLERS`].
+static REGISTERED_PROSE_CALLERS: std::sync::RwLock<Vec<String>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Adds callers whose output is prose for the user, for every [`ReasoningPolicy`] made after
+/// this. Entries ending in `.*` match a prefix. Call it once at start-up, before any provider
+/// is built.
+pub fn register_prose_callers<I, S>(callers: I)
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut registered = REGISTERED_PROSE_CALLERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for c in callers {
+        let c = c.into();
+        if !registered.contains(&c) {
+            registered.push(c);
+        }
+    }
+}
+
+/// Callers that write long artifacts: they think, but at the lowest level, since reasoning
+/// shares the output limit with the file. Entries ending in `.*` match a prefix.
+pub const DEFAULT_LOW_CALLERS: &[&str] = &["artifact.*"];
+
+/// How hard a request asks the model to think.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    Off,
+    Low,
+    Medium,
+}
+
+impl Effort {
+    /// Whether the model thinks at all.
+    pub fn on(self) -> bool {
+        self != Effort::Off
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ReasoningPolicy {
     pub prose_callers: Vec<String>,
+    pub low_callers: Vec<String>,
 }
 
 impl Default for ReasoningPolicy {
@@ -27,21 +70,44 @@ impl Default for ReasoningPolicy {
             prose_callers: DEFAULT_PROSE_CALLERS
                 .iter()
                 .map(|s| s.to_string())
+                .chain(
+                    REGISTERED_PROSE_CALLERS
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .cloned(),
+                )
                 .collect(),
+            low_callers: DEFAULT_LOW_CALLERS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
 
 impl ReasoningPolicy {
     pub fn is_prose_caller(&self, caller: &str) -> bool {
-        self.prose_callers
-            .iter()
-            .any(|p| match p.strip_suffix(".*") {
-                Some(prefix) => caller
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('.')),
-                None => p == caller,
-            })
+        matches_caller(&self.prose_callers, caller)
+    }
+
+    /// How hard to think: off, the lowest level, or the usual one.
+    pub fn effort(&self, req: &ChatRequest) -> Effort {
+        if !self.thinking(req) {
+            Effort::Off
+        } else if self.low(req) {
+            Effort::Low
+        } else {
+            Effort::Medium
+        }
+    }
+
+    /// Whether a request that thinks should think at the lowest level: the request says so,
+    /// or (with `Reasoning::Auto`) its caller writes long artifacts.
+    pub fn low(&self, req: &ChatRequest) -> bool {
+        self.thinking(req)
+            && match req.reasoning {
+                Reasoning::Low => true,
+                Reasoning::Auto => matches_caller(&self.low_callers, &req.caller),
+                Reasoning::On | Reasoning::Off => false,
+            }
     }
 
     /// Whether to ask a reasoning-capable model to think for this request. Structured
@@ -51,12 +117,27 @@ impl ReasoningPolicy {
             return false;
         }
         match req.reasoning {
-            Reasoning::On => true,
+            Reasoning::On | Reasoning::Low => true,
             Reasoning::Off => false,
             Reasoning::Auto => self.is_prose_caller(&req.caller),
         }
     }
 }
+
+fn matches_caller(list: &[String], caller: &str) -> bool {
+    list.iter().any(|p| match p.strip_suffix(".*") {
+        Some(prefix) => caller
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.')),
+        None => p == caller,
+    })
+}
+
+/// The `reasoning_effort` an OpenAI reasoning model gets for a request that shouldn't
+/// think. `none` and `minimal` are taken only by some models, and OpenAI's current pages
+/// don't confirm which ones for the models offered here; every reasoning model takes
+/// `low`, so that is sent.
+pub const OPENAI_LOWEST_EFFORT: &str = "low";
 
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
@@ -93,11 +174,29 @@ pub fn is_reasoning_model(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use dn_core::model::ModelRef;
 
+    #[test]
+    fn callers_registered_at_start_up_are_prose_for_policies_made_after() {
+        assert!(!ReasoningPolicy::default().is_prose_caller("addon-registry-test.reply"));
+        register_prose_callers(["addon-registry-test.reply", "addon-registry-test.reply"]);
+        let p = ReasoningPolicy::default();
+        assert!(p.is_prose_caller("addon-registry-test.reply"));
+        assert!(p.is_prose_caller("chat.reply"));
+        assert_eq!(
+            p.prose_callers
+                .iter()
+                .filter(|c| *c == "addon-registry-test.reply")
+                .count(),
+            1
+        );
+    }
+
     fn req(caller: &str, reasoning: Reasoning, schema: bool) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: ModelRef::Local {
                 model_id: "x".into(),
             },
@@ -150,5 +249,36 @@ mod tests {
         ] {
             assert!(!is_reasoning_model(m), "{m}");
         }
+    }
+
+    #[test]
+    fn artifact_callers_and_an_explicit_low_think_at_the_lowest_level() {
+        let p = ReasoningPolicy::default();
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Auto, false)),
+            Effort::Medium
+        );
+        assert_eq!(
+            p.effort(&req("artifact.update", Reasoning::Auto, false)),
+            Effort::Low
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Low, false)),
+            Effort::Low
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::On, false)),
+            Effort::Medium
+        );
+        // Structured output and Off never think, whatever the caller.
+        assert_eq!(
+            p.effort(&req("artifact.update", Reasoning::Auto, true)),
+            Effort::Off
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Off, false)),
+            Effort::Off
+        );
+        assert!(Effort::Low.on() && !Effort::Off.on());
     }
 }

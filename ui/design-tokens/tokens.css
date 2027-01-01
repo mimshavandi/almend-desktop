@@ -1,6 +1,7 @@
 /* GENERATED from tokens.json by scripts/build.mjs — do not edit. ADR-0010. */
 :root {
   --dn-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, Ubuntu, "Noto Sans", sans-serif;
+  --dn-font-sans-ja: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   --dn-font-serif: "Iowan Old Style", "Charter", "Georgia", serif;
   --dn-font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
   --dn-text-xs: 12px;
@@ -57,6 +58,7 @@
   --dn-color-surface: #FFFFFF;
   --dn-color-surface-sunken: #F3F3F6;
   --dn-color-surface-raised: #FFFFFF;
+  --dn-color-control-hover: #E8E8EE;
   --dn-color-sidebar: #F3F3F6;
   --dn-color-border: #E3E3E9;
   --dn-color-border-strong: #8A8A98;
@@ -76,6 +78,14 @@
   --dn-color-warning-soft: #FDF3E1;
   --dn-color-success: #177040;
   --dn-color-success-soft: #E6F5EC;
+  --dn-color-thumb-light-bg: #FBFAF8;
+  --dn-color-thumb-light-side: #EFECE7;
+  --dn-color-thumb-light-bar: #D9D4CC;
+  --dn-color-thumb-light-accent: #6D5DF0;
+  --dn-color-thumb-dark-bg: #1B1A1D;
+  --dn-color-thumb-dark-side: #141316;
+  --dn-color-thumb-dark-bar: #3A383E;
+  --dn-color-thumb-dark-accent: #8B7FF5;
   --dn-color-focus: #5658DD;
   --dn-color-code-bg: #F3F3F6;
   --dn-color-overlay: rgba(22, 22, 29, 0.40);
@@ -91,6 +101,7 @@
     --dn-color-surface: #18181D;
     --dn-color-surface-sunken: #0D0D10;
     --dn-color-surface-raised: #212128;
+    --dn-color-control-hover: #0D0D10;
     --dn-color-sidebar: #141418;
     --dn-color-border: #2B2B34;
     --dn-color-border-strong: #6B6B78;
@@ -110,8 +121,17 @@
     --dn-color-warning-soft: #36290F;
     --dn-color-success: #5BD68D;
     --dn-color-success-soft: #14301F;
+    --dn-color-thumb-light-bg: #FBFAF8;
+    --dn-color-thumb-light-side: #EFECE7;
+    --dn-color-thumb-light-bar: #D9D4CC;
+    --dn-color-thumb-light-accent: #6D5DF0;
+    --dn-color-thumb-dark-bg: #1B1A1D;
+    --dn-color-thumb-dark-side: #141316;
+    --dn-color-thumb-dark-bar: #3A383E;
+    --dn-color-thumb-dark-accent: #8B7FF5;
     --dn-color-focus: #A1AAEF;
     --dn-color-code-bg: #0D0D10;
+    --dn-color-scrollbar: #45454F;
     --dn-color-overlay: rgba(0, 0, 0, 0.60);
     --dn-color-text-on-danger: #111115;
     --dn-shadow-1: 0 1px 2px rgba(0,0,0,0.40);
@@ -125,6 +145,7 @@
   --dn-color-surface: #18181D;
   --dn-color-surface-sunken: #0D0D10;
   --dn-color-surface-raised: #212128;
+  --dn-color-control-hover: #0D0D10;
   --dn-color-sidebar: #141418;
   --dn-color-border: #2B2B34;
   --dn-color-border-strong: #6B6B78;
@@ -144,8 +165,17 @@
   --dn-color-warning-soft: #36290F;
   --dn-color-success: #5BD68D;
   --dn-color-success-soft: #14301F;
+  --dn-color-thumb-light-bg: #FBFAF8;
+  --dn-color-thumb-light-side: #EFECE7;
+  --dn-color-thumb-light-bar: #D9D4CC;
+  --dn-color-thumb-light-accent: #6D5DF0;
+  --dn-color-thumb-dark-bg: #1B1A1D;
+  --dn-color-thumb-dark-side: #141316;
+  --dn-color-thumb-dark-bar: #3A383E;
+  --dn-color-thumb-dark-accent: #8B7FF5;
   --dn-color-focus: #A1AAEF;
   --dn-color-code-bg: #0D0D10;
+  --dn-color-scrollbar: #45454F;
   --dn-color-overlay: rgba(0, 0, 0, 0.60);
   --dn-color-text-on-danger: #111115;
   --dn-shadow-1: 0 1px 2px rgba(0,0,0,0.40);

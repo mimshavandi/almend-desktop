@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10); amended 2026-12-10 (§3b, searching again, owner) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (2026-12-10); amended 2026-12-10 (§3b, searching again); amended 2026-12-19 (§2a, a message sent from an inline block) · **Date:** 2026-11-29 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-almend-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -20,7 +20,7 @@ Google's Workspace AI Tools Addendum and its user-data policy (#484, with source
 - transfers only for the user-facing feature, with consent;
 - no human reading and no training.
 
-The owner decided (2026-11-29) to go further than the text requires:
+Decided (2026-11-29): go further than the text requires:
 - stored copies of mail expire after 30 days, as well as derived data;
 - everything is purged on disconnect or revocation;
 - the same rules apply whichever OAuth app is used (the person's own now, Almend's registered app later).
@@ -37,7 +37,7 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - whether disconnecting or revoking purges it (`purge_on_revoke`);
   - whether sending it to a cloud model needs consent (`cloud_consent`).
   Servers added by hand, and entries without `data_rules`, have no rule. Nothing about them changes.
-- **Rules are declared per catalogue entry** (owner, 2026-11-29). Mail and calendar from Google and Microsoft have them on. Other services have them off, unless their own terms require them; turning a rule on for an entry is a catalogue change, reviewed and signed like any other.
+- **Rules are declared per catalogue entry** (2026-11-29). Mail and calendar from Google and Microsoft have them on. Other services have them off, unless their own terms require them; turning a rule on for an entry is a catalogue change, reviewed and signed like any other.
 - A stored row carries an **origin set**: for each origin, the time of the **oldest** content from it in that row (`first_at`). Rows read from no ruled origin carry an empty set, which costs nothing.
 - The types live in `dn-core` (`origin` module). Changing them is a contract change under this ADR.
 
@@ -49,7 +49,7 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - the context assembler's compaction summaries;
   - the memories, artifacts and past messages it puts into the prompt.
   Without this, an answer quoting old mail through past-chat search would be stored untagged and never expire.
-- **The person's own messages never inherit.** We don't guess what a person typed or pasted. Text the person copies out of a mail into their own message is theirs, and Google's terms don't reach it.
+- **The person's own messages never inherit.** We don't guess what a person typed or pasted. Text the person copies out of a mail into their own message is theirs, and Google's terms don't reach it. The one exception is a message sent from an inline block (§2a).
 - **Across stores**, anything made from tagged content takes the union of its inputs' origin sets, keeping the oldest `first_at` per origin:
   - a memory from its source messages;
   - an artifact version from the run that wrote it;
@@ -58,6 +58,16 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - a ledger entry from its capability's origin.
 - **Edits keep origins.** Editing a tagged memory or making a new artifact version from a tagged one keeps the earlier origins; only deleting the item clears them. An Undo never restores content whose origin was removed or expired during its window.
 - **Mixed content isn't split.** A row with several origins follows all of their rules: it expires at the earliest `first_at + max_age` among them and is purged when any one of them is revoked. A memory built from a chat message and a mail is treated as mail.
+
+### 2a. Amendment (owner's decision in [ADR-0034](0034-inline-blocks-a2ui.md) §9.6, accepted 2026-12-18; written 2026-12-19): a message sent from an inline block inherits the origins of the message that held the block
+
+A button or form in an inline block is written by the model, yet pressing it sends a message that enters the chat as the person's own. If that message carried no origin, a block written after a mail result could put the mail's content in its label, and one click would turn it into an untagged message that escapes expiry and revocation. So:
+
+- A message sent from a block takes the origin set of the message that held the block, as if the run that wrote the block had written it. This covers typed form values too, because the form's labels are model-written and sit next to them.
+- The labels the model wrote (a button's text, a form's title and field labels) reach the model as quoted, untrusted text through the untrusted renderer ([ADR-0020](0020-agent-runtime.md) §1); only the typed values count as the person's.
+- It is stored with a `from_block` marker (ADR-0034 §5 rule 4). The marker does not change the origins; it tells the history and the model that the model-written parts of the message are quoted, untrusted text. It never reaches a top-trust path (memory writes, approvals, settings).
+- Cloud consent (§4) applies to the message like any other tagged content.
+- Every other message of the person's still never inherits.
 
 ### 3. Expiry and purge remove content, not history
 
@@ -72,13 +82,13 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   While a removal's Undo window is open, the origin's tools can't be called and its content can't go to a cloud model. The revocation is a synced record, so every device and the Node purge the origin's rows at once, and so does any device that comes online later. Reconnecting starts a new origin generation (the highest known plus one, merged across devices), and earlier content stays gone. Once a generation is revoked, a change carrying it is refused when it arrives, so an offline device can't bring it back.
 - **What removal means per store:**
   - Where a row can go without breaking anything, it is deleted: memories, index chunks, held approvals, ledger output.
-  - Where a row holds a place in a history (a chat message, an artifact version), its content is replaced by a short marker ("Removed: this came from Gmail and is kept for 30 days."). The row and its id stay, so chats and version chains keep their shape. Chats are never deleted whole for this (owner, 2026-11-29).
+  - Where a row holds a place in a history (a chat message, an artifact version), its content is replaced by a short marker ("Removed: this came from Gmail and is kept for 30 days."). The row and its id stay, so chats and version chains keep their shape. Chats are never deleted whole for this (2026-11-29).
   - Deletions and redactions sync, carrying no content. Redaction wins over any edit, whatever order they arrive in.
   - **Sync's own copies go too.** Sync's logs, queues, conflicts and snapshots hold the content of every change, on devices and on the Node. Each change records its origins in its unencrypted metadata. Removal drops the matching log entries, inbox and outbox rows and conflicts, then makes a new snapshot without them.
   - **On disk:** the stores turn on SQLite's `secure_delete`, which also covers the full-text index tables, and checkpoint the write-ahead log after a sweep, so deleted text doesn't stay in free pages. Copies the app can't reach (Time Machine, iCloud or other OS backups) are named in the privacy text.
 - Redacting a message also redacts every copy of it: the index chunk built from it, and memories whose only sources it was. That is the same cascade ADR-0020 §4.1 already uses.
 
-### 3b. Amendment (owner, 2026-12-10): expired content can be searched for again, never rebuilt from what was kept
+### 3b. Amendment (2026-12-10): expired content can be searched for again, never rebuilt from what was kept
 
 An earlier proposal kept the Gmail message or thread id in the marker so a removed message could be opened again. The owner rejected it: no id or other data from the service is kept past its rule (#484). Instead:
 
@@ -113,7 +123,7 @@ An earlier proposal kept the Gmail message or thread id in the marker so a remov
   Only cloud needs consent. A remote endpoint on localhost (Ollama) counts as local only once the person has confirmed it answers by itself (§4a).
 - Memory extraction already sends third-party content only to a local model (ADR-0020 §4). Tagged content counts as third-party.
 
-### 4a. Amendment (owner, 2026-12-02): a server on this computer or the network can send requests on to the cloud
+### 4a. Amendment (2026-12-02): a server on this computer or the network can send requests on to the cloud
 
 A server at a local address doesn't always answer by itself. Ollama's cloud models, a LiteLLM proxy or a company gateway on `*.internal` take the request on to a cloud provider. Counting such a server as local would send a service's content to the cloud without consent. So:
 
@@ -144,7 +154,7 @@ A server at a local address doesn't always answer by itself. Ollama's cloud mode
 - **Sync** (the revocation collection, redaction of append-only records): the sync owner, against the shape in the design note.
 - **The contract both sides build against** is fixed in the design note (§2): the types, and one pair of functions per storing crate. The two sides can then work in parallel.
 
-### 7. Amendment A (accepted by the lead, by the owner's delegation, 2026-12-10): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
+### 7. Amendment A (Accepted 2026-12-10): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
 
 Until now an add-on never got content of a ruled origin: its tool calls to such a server were refused, and chat text holding it reached the add-on as a "Left out" marker. The meeting brief and mail triage add-ons need Gmail and Calendar, so this amendment says how an add-on gets them without the content escaping these rules.
 
@@ -191,7 +201,7 @@ Until now an add-on never got content of a ruled origin: its tool calls to such 
 ## Tests that prove each rule
 
 Each rule has a test that fails if the rule breaks. The design note lists them per crate. In short:
-1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it, and so does a run that reads tagged rows back (past-chat search, memory, compaction). The person's messages don't.
+1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it, and so does a run that reads tagged rows back (past-chat search, memory, compaction). The person's messages don't, except a message sent from an inline block, which takes the origins of the message that held the block (§2a).
 2. A memory, an artifact version, a held approval, an index chunk and a ledger entry made from tagged content carry the union of origins with the oldest `first_at`.
 3. At `first_at + 30 days − 1 minute` nothing is removed. At `+ 30 days`, every store has redacted or deleted the row. A row with two origins goes at the earlier time.
 4. Revoking an origin purges its rows in every store at once, including rows that have other origins too. Rows of other origins stay.

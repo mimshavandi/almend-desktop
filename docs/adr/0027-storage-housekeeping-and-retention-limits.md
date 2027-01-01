@@ -1,6 +1,6 @@
 # ADR-0027: Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed
 
-**Status:** Accepted by the project owner on 2026-12-14, with every default as written. Nothing here is built yet, and no code changes with this document. · **Date:** 2026-12-15 · **Deciders:** project owner, lead · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
+**Status:** Accepted 2026-12-14, with every default as written. Nothing here is built yet, and no code changes with this document. · **Date:** 2026-12-15 · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
 
 ## Context
 
@@ -10,7 +10,7 @@ This ADR lists what grows (from `main`), proposes a keep rule for each, and sets
 
 ### What was measured
 
-On the maintainer's Mac, the only large store is the models folder (about 58 GB: ten models, plus one unfinished 14 GB download left as a `.part` file). The older `demios` folder from before the rename still holds one 1.9 GB model. The webview cache is 12 MB. No chat database or Node database exists on that machine, so there are no real sizes for the tables below; the growth notes come from reading the code, and the first build of §6 should record real sizes from long-lived installs before the defaults in §8 are fixed. Models aside, nothing on the machine was over 15 MB.
+On the maintainer's Mac, the only large store is the models folder (about 58 GB: ten models, plus one unfinished 14 GB download left as a `.part` file). The older folder from before the rename still holds one 1.9 GB model. The webview cache is 12 MB. No chat database or Node database exists on that machine, so there are no real sizes for the tables below; the growth notes come from reading the code, and the first build of §6 should record real sizes from long-lived installs before the defaults in §8 are fixed. Models aside, nothing on the machine was over 15 MB.
 
 ## 1. What grows today
 
@@ -24,7 +24,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 | Chat change log (`store_sync_log`) | triggers on every insert, update and delete, plus once more when streaming ends | none found beyond wipe and snapshot install (*to check*) | per message write, unbounded |
 | Summaries | chat summarising | with the chat (*to check*) | per summarised chat |
 | Tool ledger (`tool_ledger_runs`) | each tool call | with the chat; the origin sweep | per tool call, unbounded |
-| Activity list (`tool_activity`) | each tool call, reads included | 90 days; with the chat; "Delete activity" | per tool call, bounded by the 90 days |
+| Activity list (`tool_activity`) | each tool call, reads included; with "Keep full text" on, its result too (up to 64 KB a row, 200 MB of result text in all) | 90 days; with the chat; "Delete activity"; the result text when "Keep full text" goes off; past the 200 MB the oldest results lose their text first | per tool call, bounded by the 90 days; result text bounded by the 200 MB |
 | Full tool results (`tool_result_full`) | each large tool result, up to 2 MB a row | with the chat; the origin sweep | unbounded in total |
 | Run records (`app_runs`) | each model run | with the chat | per run, unbounded |
 | Projects and project files | person adds files | person deletes; limits of 100 files and 50 MiB a file | per project, capped per project |
@@ -57,7 +57,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 |---|---|
 | Models folder | **Remove** on a model (with Undo); **Delete all**. A cancelled download leaves a `.part` file so it can resume; no sweep of old ones was found (*to check*). One such file is 14 GB on the maintainer's Mac. |
 | Speech models (`speech/` in the models folder) | removable; recordings are never kept |
-| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never deletes from it; it is not Almend's to trim |
+| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never trims it; it deletes a model's files only when the person chooses "Delete the file too" for that model and confirms (rule 10) |
 | Sandbox run folders | removed when the run ends; a sweep exists for leftovers after a crash, but a call from the running app was not found (*to check*) |
 | Chat and project file copies | with the chat or project; **Delete all** |
 | Prompt cache | in memory only; nothing is written to disk (#611 is about memory) |
@@ -71,7 +71,7 @@ Logs go to standard error and are not kept. The desktop writes one line per fini
 
 ### 1.5 The phone app
 
-One small database (`demios-phone.db`, complete file protection) with pairing and Node link state; keys are in the Keychain. It holds no chats or models, and has no growth worth limiting.
+One small database (`almend-phone.db`, complete file protection; a database the earlier build named `demios-phone.db` is renamed on first start) with pairing and Node link state; keys are in the Keychain. It holds no chats or models, and has no growth worth limiting.
 
 ### 1.6 The database file never shrinks
 
@@ -90,7 +90,7 @@ These come first; every keep rule below gives way to them.
 7. **A lapsed licence deletes nothing** (ADR-0014 §9a). No trimming rule may depend on licence state.
 8. **Delete all means all.** Anything this ADR adds (the log file, cleared-space bookkeeping, a trim journal) is covered by **Delete all local data** and by the Node's delete-all.
 9. **No content in logs, diagnostics or crash files** (ADR-0022 §5), and no secret anywhere but the keychain.
-10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend.
+10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend. The one deletion in the cache is a single model's own files, on that model's bin: "Stop using in Almend" is the main choice and leaves the file; "Delete the file too" is a second choice with its own confirmation that names the folder, the size, and that other programs using the cache lose the model. It deletes only that model's files (a file another model in the cache uses stays), never follows a path out of the cache, and refuses with nothing deleted when anything about the files is unexpected.
 11. **Nothing is trimmed silently.** Anything an automatic rule removes that the person might want is announced once (what and how much), and where it makes sense can be undone for a short time; the exception is data that only exists to be thrown away (stale partial files, leftover temporary folders).
 
 ## 3. Keep rules, by store
@@ -102,7 +102,7 @@ Who trims: **Sweep** is an automatic job at start and then every hour or day; **
 | Chats and messages | kept until the person deletes them | Person | anything inside an expiring origin's window (rule 1) |
 | Chat change log | rows already carried by a snapshot every member holds | Sweep, with compaction | rows not yet acknowledged |
 | Tool ledger | keep the newest N per chat and everything from the last D days; older rows keep their summary line but lose the stored arguments | Sweep | rows of a held or running approval; the record that a tool changed something and was approved |
-| Activity list (`tool_activity`) | 90 days (owner decision), then the row goes; no per-chat cap | Sweep at start and hourly; Person ("Delete activity"); with the chat | none (it is a read-only record; "Delete all" and a deleted chat remove it) |
+| Activity list (`tool_activity`) | 90 days (owner decision), then the row goes; no per-chat cap; stored result text (only with "Keep full text" on, 64 KB a row) is capped at 200 MB in all, oldest text dropped first | Sweep at start and hourly; Person ("Delete activity"); with the chat | none (it is a read-only record; "Delete all" and a deleted chat remove it) |
 | Full tool results | after D days, the stored result is replaced with its size and a "removed to save space" marker | Sweep | results in a chat the person pinned; results not yet shown |
 | Run records | after D days, drop the large context field and keep the row (model, time, counts) | Sweep | the row itself while its chat exists |
 | Summaries | follow the chat | Sweep with the chat | a summary the chat still needs |
@@ -186,7 +186,7 @@ Each is a recommendation with its reason; all are settings, not constants.
 
 ## 9. Questions for the owner
 
-The project owner answered all ten as recommended on 2026-12-14. Each default in this document stands as written.
+All ten were answered as recommended on 2026-12-14. Each default in this document stands as written.
 
 1. **Should Almend ever remove old tool results and run history by itself?** The proposal is yes, after 90 days for tool results and 30 days for run debug data, with a one-time notice and a switch to turn it off. The other choice is to keep everything and only offer buttons.
 2. **A cap on how large Almend's own data may grow on a desktop.** The proposal has none for chats, only a warning when the disk is nearly full. Do you want a cap the person can set (for example "keep Almend under 20 GB, excluding models")?
@@ -195,7 +195,7 @@ The project owner answered all ten as recommended on 2026-12-14. Each default in
 5. **Should the Node make backups?** It makes none today. The proposal is a command plus an optional schedule, off by default, keeping three. Is that a feature you want in the first version, or later?
 6. **The log file and support.** May a log file be kept on the person's computer at all (no message text, 14 days, 25 MB)? And is "the person looks at it and attaches it themselves" the only way it leaves the computer?
 7. **Unfinished downloads.** Delete a stopped `.part` file after 30 days (with a notice at 14), or never delete one without asking?
-8. **The old `demios` folder.** After the rename, a computer can hold two folders. Should the app offer to move or delete the old one (it can hold gigabytes) once the new one is working, and never do it by itself?
+8. **The old folder.** After the rename, a computer can hold two folders. Should the app offer to move or delete the old one (it can hold gigabytes) once the new one is working, and never do it by itself?
 9. **Artifact versions.** Keep all versions up to the cap and then ask, as proposed, or trim old unpinned versions by age?
 10. **Clear buttons.** Is it right that the Storage page never deletes chats, projects or memories, and only offers to clear derived or disposable data?
 

@@ -33,6 +33,10 @@ pub enum StopReason {
     ToolErrors,
     /// The run reached its wall-clock limit (#513). What it did so far is kept.
     TimeLimit,
+    /// The run used the most tokens one answer may use (#1252, ADR-0020 §8): everything it
+    /// sent to and got from the model, summed over its steps. What it did so far is kept; this
+    /// is not a failure.
+    TokenLimit,
 }
 
 /// The context assembler's slots, in their fixed order (ADR-0020 §2.2, as amended:
@@ -200,8 +204,11 @@ impl RunMeter {
             StreamEvent::Done { usage, .. } => self.usage.add(usage),
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::ToolCallRefused { .. }
             | StreamEvent::WebCitations { .. }
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::WebSearchRan
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
 
@@ -250,6 +257,23 @@ mod tests {
         ModelRef::Local {
             model_id: "m".into(),
         }
+    }
+
+    /// The run result (what runs.rs stores) carries the thinking level of its answer.
+    #[test]
+    fn the_run_result_keeps_the_thinking_level() {
+        use crate::chat::ThinkingLevel::{High, Off};
+        let mut m = RunMeter::start(Id::new(), "chat.reply", local());
+        for l in [High, Off] {
+            m.observe(&StreamEvent::Done {
+                finish_reason: FinishReason::Stop,
+                usage: Usage {
+                    thinking: Some(l),
+                    ..Usage::default()
+                },
+            });
+        }
+        assert_eq!(m.finish(StopReason::Completed).usage.thinking, Some(High));
     }
 
     #[test]

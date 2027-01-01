@@ -1,17 +1,13 @@
 // AI disclosure (T-STORE-09, readiness audit S-11; EU AI Act Art. 50). One place for the
-// words and for the machine-readable "AI-generated" marker that model-made content carries.
+// machine-readable "AI-generated" marker that model-made content carries. The sentences shown
+// on screen (`ai-disclosure`, `ai-first-run-notice`) are in locales/chat/en.ftl.
 //
-// Stable API: artifacts (W-artifacts, T-ART-06) and exports use `aiGeneratorMeta`,
+// The marker is not screen text: it is read by programs, so it stays in English in every language.
+//
+// Stable API: artifacts and exports use `aiGeneratorMeta`,
 // `aiGeneratorComment` and `aiFrontMatter`. Change their names, parameters or output format
 // only together with those callers. `model` is the `ModelRef` string of the message that
 // made the content (`local:<id>`, `byok:<provider>:<model>`), or null when unknown.
-
-/** The persistent line by the composer (screen-reader readable via aria-describedby). */
-export const AI_DISCLOSURE = "Answers come from the AI model you chose and can be wrong. Check important facts.";
-
-/** Shown once on first run, until the user dismisses it. */
-export const AI_FIRST_RUN_NOTICE =
-  "Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.";
 
 /** Escapes text for an HTML attribute value. */
 function attr(s: string): string {

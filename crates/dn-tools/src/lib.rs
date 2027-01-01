@@ -18,6 +18,7 @@ pub mod activity;
 mod activity_writer;
 pub mod agent;
 pub mod approval;
+pub mod blocked_models;
 pub mod capability;
 pub mod catalogue;
 pub mod client;
@@ -31,20 +32,26 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+mod outbound;
 pub mod redact;
 pub mod results;
+mod schema_check;
 pub mod secrets;
 pub mod server_text;
 pub mod token;
+pub mod web;
 
-pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant};
+pub use approval::{
+    ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, PausedChoice,
+    ReadKind, ReadSource, SecretIn,
+};
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};
 pub use config::{
     McpServerConfig, McpTransport, OAuthSettings, SandboxSettings, StdioSandbox, ValueRef,
 };
 pub use executor::{
-    CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
+    BuiltinCall, CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
 };
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;

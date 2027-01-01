@@ -47,6 +47,113 @@ pub fn schema() -> &'static Value {
     S.get_or_init(|| generate_schema(catalog()))
 }
 
+/// The model-facing name of the tool that shows a block.
+pub const TOOL_NAME: &str = "show_block";
+
+/// What the model is told about `show_block`. The app and `dn eval blocks` both use it, so what
+/// is measured is what ships.
+pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the only way to show a chart, \
+    table, number card, status, checklist, progress bar, button or form: never write one as a \
+    markdown table, list or ASCII picture. Call it when the person asks to see a chart, a headline number, a table, a status, a \
+    checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
+    (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
+    plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
+    fix. Always send {\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
+    \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
+    {\"component\":\"Chart\",\"kind\":\"bar\",\"title\":\"Tickets\",\"points\":[{\"label\":\"Mon\",\"value\":41}]} (kind bar, line or pie); \
+    {\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\",\"delta\":\"+4%\",\"trend\":\"up\"}; \
+    {\"component\":\"Table\",\"columns\":[\"Name\",\"Price\"],\"rows\":[[\"A\",\"10\"]]}; \
+    {\"component\":\"Status\",\"level\":\"ok\",\"title\":\"Done\"}; \
+    {\"component\":\"List\",\"kind\":\"numbered\",\"items\":[\"Unplug\",\"Wait\"]}; \
+    {\"component\":\"ProgressBar\",\"label\":\"Pages\",\"value\":120,\"max\":300}; \
+    {\"component\":\"ActionButton\",\"label\":\"More examples\",\"action\":{\"event\":{\"name\":\"send_message\"}}} (its label is sent as the person's next message); \
+    {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options).";
+
+/// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
+/// in text.
+pub const EVAL_WANTED: u32 = 14;
+pub const EVAL_PLAIN: u32 = 12;
+/// A model is offered the tool only if it gets the right block at least this often (of
+/// [`EVAL_WANTED`])…
+pub const MIN_RIGHT: u32 = 8;
+/// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]).
+pub const MAX_FALSE_POSITIVES: u32 = 2;
+
+/// Whether a measured run is good enough for the tool to be offered to that model: `right` of
+/// `wanted` runs got the right block and `false_positives` of `plain` runs called the tool when
+/// text was better. The thresholds are rates, so a run of several repeats counts the same as one
+/// pass (`wanted` = 14 × repeats, `plain` = 12 × repeats).
+pub fn qualifies(right: u32, wanted: u32, false_positives: u32, plain: u32) -> bool {
+    wanted > 0
+        && right * EVAL_WANTED >= MIN_RIGHT * wanted
+        && false_positives * EVAL_PLAIN <= MAX_FALSE_POSITIVES * plain
+}
+
+/// The result of a `show_block` call: a short text when the block passed, or the refusal the
+/// model reads, listing what to fix.
+pub fn reply(arguments: &Value) -> Result<String, String> {
+    match check_value(arguments) {
+        Ok(_) => Ok("The block is shown.".into()),
+        Err(problems) => Err(format!(
+            "The block was not shown. Fix these and call {TOOL_NAME} again:\n{}",
+            problems
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
+}
+
+/// The schema for the `show_block` tool's argument: [`schema`] with every reference resolved in
+/// place and the bookkeeping keywords removed, so a grammar converter or a provider's
+/// structured-output mode that does not follow `#/components/…` pointers still gets the whole
+/// shape, without `version`: that field is the constant `"1.0"`, so the model is not shown it
+/// (a model shown a constant sometimes writes it as a number) and [`check_value`] adds it before
+/// validating the strict message. A `version` that is sent anyway must still be exactly `"1.0"`
+/// when [`check_value`] sees it.
+pub fn tool_schema() -> &'static Value {
+    static S: OnceLock<Value> = OnceLock::new();
+    S.get_or_init(|| {
+        let root = schema();
+        let mut v = inline_refs(root, root, 0);
+        if let Some(o) = v.as_object_mut() {
+            for k in ["$schema", "$id", "$defs", "components"] {
+                o.remove(k);
+            }
+            if let Some(Value::Array(req)) = o.get_mut("required") {
+                req.retain(|r| r != "version");
+            }
+            if let Some(Value::Object(props)) = o.get_mut("properties") {
+                props.remove("version");
+            }
+        }
+        v
+    })
+}
+
+fn inline_refs(v: &Value, root: &Value, depth: usize) -> Value {
+    // The catalog has no recursion; a deeper chain than any real one means a loop.
+    assert!(depth < 16, "reference loop in the catalog");
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::String(r)) = m.get("$ref")
+                && let Some(path) = r.strip_prefix('#')
+                && let Some(target) = root.pointer(path)
+            {
+                return inline_refs(target, root, depth + 1);
+            }
+            Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), inline_refs(x, root, depth)))
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| inline_refs(x, root, depth)).collect()),
+        _ => v.clone(),
+    }
+}
+
 /// Builds the message schema for a catalog. The catalog's `components` and `$defs` are copied
 /// into the schema, so every `#/components/…` and `#/$defs/…` reference resolves inside it.
 pub fn generate_schema(catalog: &Value) -> Value {
@@ -209,6 +316,18 @@ pub fn check_value(v: &Value) -> Result<Block, Vec<String>> {
             "the block is {size} bytes; the most is {MAX_BYTES}"
         )]);
     }
+    // `version` is a constant, so a message without it gets it here, before the strict check.
+    // One that is present and not exactly "1.0" (a number, say) is refused as before.
+    let filled;
+    let v = match v.as_object() {
+        Some(o) if !o.contains_key("version") => {
+            let mut m = o.clone();
+            m.insert("version".into(), Value::String("1.0".into()));
+            filled = Value::Object(m);
+            &filled
+        }
+        _ => v,
+    };
     let mut problems: Vec<String> = validator()
         .iter_errors(v)
         .map(|e| format!("{}: {e}", e.instance_path()))
@@ -297,6 +416,54 @@ mod tests {
         wrap(
             json!({"id":"root","component":"Form","fields":f,"submitLabel":"Ok","action":{"event":{"name":"submit_form"}}}),
         )
+    }
+
+    #[test]
+    fn the_tool_schema_has_no_references_and_accepts_what_the_message_schema_accepts() {
+        let s = tool_schema();
+        let text = s.to_string();
+        assert!(!text.contains("$ref"), "{text:.200}");
+        assert!(s.get("$defs").is_none() && s.get("components").is_none());
+        let v = jsonschema::validator_for(s).expect("compiles");
+        let good = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
+        assert!(v.is_valid(&good));
+        assert!(
+            s["properties"].get("version").is_none(),
+            "the model is not shown the constant"
+        );
+        for bad in [
+            json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Video"}]}}),
+            json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"x","action":{"event":{"name":"submit_form"}}}]}}),
+        ] {
+            assert!(!v.is_valid(&bad));
+        }
+        // The model is not asked for the constant `version`; everything else stays required.
+        assert_eq!(s["required"], json!(["createSurface"]));
+        assert_eq!(schema()["required"], json!(["version", "createSurface"]));
+    }
+
+    #[test]
+    fn a_missing_version_is_filled_in_and_a_wrong_one_is_still_refused() {
+        let msg = |version: Option<Value>| {
+            let mut m = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
+            if let Some(v) = version {
+                m["version"] = v;
+            }
+            m
+        };
+        let with = check_value(&msg(Some(json!("1.0")))).unwrap();
+        let without = check_value(&msg(None)).unwrap();
+        assert_eq!(with.component, without.component);
+        for bad in [json!(1.0), json!(1), json!("2.0"), json!("1"), json!(null)] {
+            let e = check_value(&msg(Some(bad.clone()))).unwrap_err();
+            assert!(e[0].contains("version"), "{bad}: {e:?}");
+        }
+        // The check still rejects what is wrong with the rest of the message.
+        let mut broken = msg(None);
+        broken["createSurface"]["components"][0]["component"] = json!("Video");
+        assert!(check_value(&broken).is_err());
+        // A message that is not an object is refused, not patched.
+        assert!(check_value(&json!([1])).is_err());
     }
 
     #[test]

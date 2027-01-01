@@ -667,6 +667,7 @@ mod tests {
                     conversation_id: None,
                     title: "A mail".into(),
                     at: 1,
+                    quote: None,
                 },
                 authenticated: true,
                 sent_by_user: false,

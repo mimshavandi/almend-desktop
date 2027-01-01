@@ -1,7 +1,8 @@
 import { Check, ExternalLink } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorCode, errorMessage, type McpServerStatus, type SandboxPermission } from "../ipc/types";
+import { useT } from "../messages/useT";
 import { Dialog } from "./Dialog";
 import { Badge, Button, ICON, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
@@ -9,7 +10,7 @@ import { useToast } from "./toast";
 /**
  * Linux, on an Ubuntu that restricts user namespaces: the person's permission for the
  * sandbox to give tool servers their own network (ADR-0021 Amendment B, Option 1 with
- * consent; Design System › SandboxPermission, approved by the owner 2026-11-30).
+ * consent; Design System › SandboxPermission).
  *
  * - The dialog never opens on its own: only from Review permission or Allow….
  * - Allow runs a fixed root helper through pkexec; the system asks for the password.
@@ -19,6 +20,34 @@ import { useToast } from "./toast";
 /** "About the sandbox": the user docs' section on this permission. */
 export const SANDBOX_DOCS_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/tools-and-approvals.md#tool-servers-that-need-the-internet-on-ubuntu";
+
+// i18n-ok: the place of a file, not a word
+const LAUNCHER = "/usr/bin/dn-sandbox-launch";
+
+/** Stands for a name in a message that sets it in code type: the message decides where it goes. */
+export const MARK = "\uE000";
+
+/**
+ * `text` with the mark replaced by `node`. A sentence about what the rule changes must never lose
+ * the program's path: a text that doesn't place the mark exactly once gets the path after it.
+ */
+export function around(text: string, node: ReactNode): ReactNode {
+  const parts = text.split(MARK);
+  if (parts.length !== 2) {
+    return (
+      <>
+        {parts.join("")} {node}
+      </>
+    );
+  }
+  return (
+    <>
+      {parts[0]}
+      {node}
+      {parts[1]}
+    </>
+  );
+}
 
 /**
  * Whether a server's row shows "Needs permission" with Review permission (ToolServers): it
@@ -57,6 +86,7 @@ export function SandboxPermissionDialog({
   /** A new version changes the rule: the same dialog, titled for review. */
   review?: boolean;
 }) {
+  const t = useT("sandbox");
   const toast = useToast();
   const [phase, setPhase] = useState<Phase>({ kind: "asking" });
   const notNow = useRef<HTMLButtonElement>(null);
@@ -71,7 +101,7 @@ export function SandboxPermissionDialog({
       const s = await api.sandboxPermissionAllow();
       onAllowed(s);
       onOpenChange(false);
-      toast({ tone: "success", title: "The sandbox can now give tool servers their own network." });
+      toast({ tone: "success", title: t("sandbox-allowed-toast") });
     } catch (e) {
       if (errorCode(e) === "sandbox_permission_cancelled") setPhase({ kind: "cancelled" });
       else setPhase({ kind: "failed", message: errorMessage(e) });
@@ -93,47 +123,38 @@ export function SandboxPermissionDialog({
       open={open}
       onOpenChange={close}
       size="medium"
-      title={
-        review
-          ? "Almend changes the sandbox's rule"
-          : "Let the sandbox give tool servers their own network?"
-      }
-      description="On this Ubuntu, a program can make the private network a sandboxed tool server needs only if the system allows it for that program. Almend can add that rule for its sandbox program, and nothing else."
+      title={review ? t("sandbox-title-review") : t("sandbox-title")}
+      description={t("sandbox-description")}
       testId="sandbox-permission"
     >
       <div className="sp-body" aria-busy={waiting || undefined}>
         {phase.kind === "failed" && <InlineMessage tone="error">{phase.message}</InlineMessage>}
-        {phase.kind === "cancelled" && <InlineMessage tone="info">Password cancelled. Nothing was changed.</InlineMessage>}
+        {phase.kind === "cancelled" && <InlineMessage tone="info">{t("sandbox-password-cancelled")}</InlineMessage>}
         {waiting && (
           <p className="dn-visually-hidden" role="status">
-            Waiting for your password
+            {t("sandbox-waiting-status")}
           </p>
         )}
-        <p className="sp-h">What changes</p>
+        <p className="sp-h">{t("sandbox-what-changes")}</p>
         <ul>
-          <li>
-            Almend's sandbox program, <code className="sp-mono">/usr/bin/dn-sandbox-launch</code>, may create a private
-            network for each tool server.
-          </li>
-          <li>Each tool server in it can still reach only its allowed hosts, through Almend.</li>
-          <li>Your other programs stay as they are.</li>
+          <li>{around(t("sandbox-change-program", { path: MARK }), <code className="sp-mono">{LAUNCHER}</code>)}</li>
+          <li>{t("sandbox-change-hosts")}</li>
+          <li>{t("sandbox-change-others")}</li>
         </ul>
-        <p className="sp-h">What to know</p>
+        <p className="sp-h">{t("sandbox-what-know")}</p>
         <p className="sp-p">
-          Ubuntu restricts this because flaws in this part of Linux have been used to break out of other sandboxes. With
-          the rule, any program already running as you could use Almend's sandbox program to get past Ubuntu's
-          restriction. Tool servers inside the sandbox can't.{" "}
+          {t("sandbox-know")}{" "}
           <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={openDocs}>
-            About the sandbox
+            {t("sandbox-about")}
           </Button>
         </p>
-        <p className="dn-help sp-foot">Adding the rule needs your password once. You can remove it in Settings › Tools.</p>
+        <p className="dn-help sp-foot">{t("sandbox-foot")}</p>
         <div className="dn-dialog-actions">
           <Button ref={notNow} onClick={() => close(false)} autoFocus>
-            Not now
+            {t("sandbox-not-now")}
           </Button>
           <Button variant="primary" loading={waiting} aria-disabled={waiting || undefined} onClick={() => !waiting && void allow()}>
-            {waiting ? "Waiting…" : phase.kind === "failed" ? "Try again" : "Allow"}
+            {waiting ? t("sandbox-waiting-button") : phase.kind === "failed" ? t("sandbox-try-again") : t("sandbox-allow")}
           </Button>
         </div>
       </div>
@@ -154,6 +175,7 @@ export function SandboxPermissionCard({
   api: PermissionApi;
   onChanged?: (() => void) | undefined;
 }) {
+  const t = useT("sandbox");
   const toast = useToast();
   const [status, setStatus] = useState<SandboxPermission | null>(null);
   const [dialog, setDialog] = useState(false);
@@ -179,7 +201,7 @@ export function SandboxPermissionCard({
     setRemoving(true);
     try {
       changed(await api.sandboxPermissionRemove());
-      toast({ tone: "info", title: "Removed. Tool servers that need the internet stop and can't start until you allow it again." });
+      toast({ tone: "info", title: t("sandbox-removed-toast") });
     } catch (e) {
       if (errorCode(e) !== "sandbox_permission_cancelled") toast({ tone: "error", title: errorMessage(e) });
     } finally {
@@ -192,36 +214,36 @@ export function SandboxPermissionCard({
   let action: ReactElement | null = null;
   switch (status.state) {
     case "no_package":
-      line = "Tool servers that need the internet need Almend's .deb on this system.";
+      line = t("sandbox-no-package");
       break;
     case "not_allowed":
-      line = "Tool servers that need the internet can't run here until you allow it.";
-      badge = <Badge>Not allowed</Badge>;
+      line = t("sandbox-not-allowed-line");
+      badge = <Badge>{t("sandbox-badge-not-allowed")}</Badge>;
       action = (
         <Button size="sm" onClick={() => setDialog(true)}>
-          Allow…
+          {t("sandbox-button-allow")}
         </Button>
       );
       break;
     case "allowed":
-      line = `Tool servers get their own private network. Added on ${addedOn(status.since_ms)}.`;
+      line = t("sandbox-allowed-line", { date: addedOn(status.since_ms) });
       badge = (
         <Badge tone="success" icon={<Check size={12} strokeWidth={1.5} aria-hidden="true" />}>
-          Allowed
+          {t("sandbox-badge-allowed")}
         </Badge>
       );
       action = (
         <Button size="sm" loading={removing} onClick={() => !removing && void remove()}>
-          Remove permission
+          {t("sandbox-button-remove")}
         </Button>
       );
       break;
     case "needs_review":
-      line = "This version of Almend changes the sandbox's rule. It's off until you review it.";
-      badge = <Badge tone="warning">Needs your review</Badge>;
+      line = t("sandbox-needs-review-line");
+      badge = <Badge tone="warning">{t("sandbox-badge-review")}</Badge>;
       action = (
         <Button size="sm" onClick={() => setDialog(true)}>
-          Review…
+          {t("sandbox-button-review")}
         </Button>
       );
       break;
@@ -229,10 +251,10 @@ export function SandboxPermissionCard({
 
   return (
     <section className="card" aria-labelledby="sandbox-permission-h">
-      <h2 id="sandbox-permission-h">Sandbox on this computer</h2>
+      <h2 id="sandbox-permission-h">{t("sandbox-card-title")}</h2>
       <div className="row" data-state={status.state}>
         <div className="row-main">
-          <span className="row-title">Network for tool servers</span>
+          <span className="row-title">{t("sandbox-network-title")}</span>
           <span className="dn-help">{line}</span>
         </div>
         {(badge || action) && (

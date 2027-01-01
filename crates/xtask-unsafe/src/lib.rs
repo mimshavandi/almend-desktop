@@ -13,6 +13,8 @@
 //!
 //!   The launcher may not define, import or alias `rustix` or `UnshareFlags`, glob-import
 //!   from `dn_sandbox`, or use `extern crate` or `macro_rules!`.
+//! - **dn-sandbox, on Windows:** `src/winjob.rs` must be exactly the approved file (the job
+//!   object that limits a local server's memory, #1243), doc comments aside.
 //! - **dn-models:** `src/winfile.rs` must be exactly the approved file (#471), doc comments
 //!   aside.
 //!
@@ -57,10 +59,28 @@ use std::str::FromStr;
 pub const MOBILE: &str = "crates/dn-mobile";
 pub const SANDBOX: &str = "crates/dn-sandbox";
 pub const MODELS: &str = "crates/dn-models";
+/// The address list dn-sandbox depends on; kept free of dependencies.
+pub const NETGUARD: &str = "crates/dn-netguard";
 pub const GUARDED: [&str; 3] = [MOBILE, SANDBOX, MODELS];
 pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
 pub const WINFILE: &str = "crates/dn-models/src/winfile.rs";
+pub const WINJOB: &str = "crates/dn-sandbox/src/winjob.rs";
+/// The only `windows-sys` features each guarded crate may enable, and that only under
+/// `[target.'cfg(windows)'.dependencies]` (a feature is more unsafe-free API surface to review).
+const WINDOWS_SYS_FEATURES: [(&str, &[&str]); 2] = [
+    (
+        SANDBOX,
+        &[
+            "Win32_Foundation",
+            "Win32_System_IO",
+            "Win32_System_JobObjects",
+            "Win32_System_Threading",
+        ],
+    ),
+    (MODELS, &["Win32_Storage_FileSystem"]),
+];
+
 const PROTECTED_CRATES: [&str; 2] = ["windows-sys", "rustix"];
 
 /// A crate name as Cargo compares them: `-` and `_` are the same.
@@ -91,6 +111,9 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
     (
         SANDBOX,
         &[
+            // dn-netguard: the address list, internal, no unsafe code and no dependencies
+            // (checked below); reviewed when it was added.
+            "dn-netguard",
             "landlock",
             "rustix",
             "seccompiler",
@@ -99,6 +122,7 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "sysinfo",
             "thiserror",
             "tokio",
+            "windows-sys",
         ],
     ),
     (
@@ -107,6 +131,10 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
+            // The free space of one folder's volume, `statvfs` (#1620): the crate dn-sandbox
+            // and dn-skillscan use; approved 2026-12-26. Its features are not checked
+            // here: they are reviewed in dn-models' manifest and docs/dependencies.md.
+            "rustix",
             // The adapter catalogue (#589): only as a normal dependency (NORMAL_ONLY).
             "rusqlite",
             "serde",
@@ -122,7 +150,7 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
 
 /// Allowed dependencies of a guarded crate that may only be a plain normal dependency:
 /// `[dependencies] name = { workspace = true }`, nothing else (no features, no dev, build or
-/// target tables). rusqlite in dn-models: the owner's approval, 2026-11-30.
+/// target tables). rusqlite in dn-models: approved 2026-11-30.
 const NORMAL_ONLY: [(&str, &str); 1] = [(MODELS, "rusqlite")];
 
 /// The `path` attributes and `include!` calls outside the guarded crates, per file, exactly
@@ -138,9 +166,14 @@ const PINNED_PULLS: [(&str, &[&str]); 2] = [
     ),
 ];
 
-/// The approved `src/winfile.rs` (#471, the owner's decision, 2026-11-30). Doc comments
+/// The approved `src/winfile.rs` (#471, decided 2026-11-30). Doc comments
 /// don't count; any other change must be approved and copied here.
 const WINFILE_APPROVED: &str = include_str!("approved/winfile.rs.txt");
+
+/// The approved `crates/dn-sandbox/src/winjob.rs` (decided 2026-12-20, #1243):
+/// the Windows job object that limits a local server's memory. Doc comments don't count; any
+/// other change must be approved and copied here.
+const WINJOB_APPROVED: &str = include_str!("approved/winjob.rs.txt");
 
 /// The approved `unshare_user_and_net` (ADR-0021 A3), signature and body.
 const UNSHARE_APPROVED: &str = "fn unshare_user_and_net() -> ::rustix::io::Result<()> {
@@ -431,6 +464,14 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             )],
         };
     }
+    if rel == WINJOB {
+        return match TokenStream::from_str(WINJOB_APPROVED) {
+            Ok(approved) if same_tokens(ts.clone(), approved.clone()) => vec![],
+            _ => vec![format!(
+                "{rel}: differs from the approved Windows job (#1243); copy it to crates/xtask-unsafe/src/approved/winjob.rs.txt only with an approved change"
+            )],
+        };
+    }
     let mut found = vec![];
     if !t.lowering.is_empty() {
         found.push(format!(
@@ -488,7 +529,7 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
     if t.unsafe_kw > 0 {
         let where_ = match krate {
             MOBILE => "dn-mobile (only UniFFI's generated code may use it)",
-            SANDBOX => "dn-sandbox outside the launcher's two approved functions",
+            SANDBOX => "dn-sandbox outside the launcher's two approved functions and src/winjob.rs",
             _ => "dn-models outside src/winfile.rs",
         };
         found.push(format!("{rel}: `unsafe` in {where_}"));
@@ -899,8 +940,8 @@ fn target_path_ok(p: &str) -> bool {
         && !p.split('/').any(|c| c == "..")
 }
 
-/// Where a path dependency may point: a folder under `crates/` or `apps/` (both read in
-/// full), never into a build folder or an npm project's `node_modules`.
+/// Where a path dependency may point: a folder under `crates/`, `commercial/crates/` or `apps/`
+/// (all read in full), never into a build folder or an npm project's `node_modules`.
 fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
     let mut found = vec![];
     for (where_, table) in dependency_tables(doc) {
@@ -920,14 +961,16 @@ fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
                 base
             };
             let ok = resolve(base, path).is_some_and(|t| {
-                (t.starts_with("crates/") || t.starts_with("apps/"))
+                (t.starts_with("crates/")
+                    || t.starts_with("commercial/crates/")
+                    || t.starts_with("apps/"))
                     && !t
                         .split('/')
                         .any(|c| c == "node_modules" || c == "target" || c.starts_with("target-"))
             });
             if !ok {
                 found.push(format!(
-                    "{file}: [{where_}] {name}: path {path:?} must be a crate under crates/ or apps/"
+                    "{file}: [{where_}] {name}: path {path:?} must be a crate under crates/, commercial/crates/ or apps/"
                 ));
             }
         }
@@ -1004,6 +1047,26 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
     {
         found.push(format!("{file}: build = {b} must be \"build.rs\" or false"));
     }
+    if rel == NETGUARD {
+        // Reviewed into dn-sandbox's dependencies on these terms: nothing else may come in
+        // through it unreviewed.
+        for (where_, table) in dependency_tables(&doc) {
+            for name in table.keys() {
+                found.push(format!(
+                    "{file}: [{where_}] {name}: dn-netguard stays dependency-free (dn-sandbox depends on it)"
+                ));
+            }
+        }
+        let inherits = lints
+            .and_then(|l| l.get("workspace"))
+            .and_then(|w| w.as_bool())
+            == Some(true);
+        if !inherits {
+            found.push(format!(
+                "{file}: must take `[lints] workspace = true` (the workspace forbids unsafe code)"
+            ));
+        }
+    }
     if GUARDED.contains(&rel) {
         // `[lints.rust]` exactly `unsafe_code = "deny"`: no second spelling (`unsafe-code`)
         // with another level or priority.
@@ -1023,7 +1086,7 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
             for (name, spec) in table {
                 if !allowed.contains(&crate_name(name).as_str()) {
                     found.push(format!(
-                        "{file}: [{where_}] {name}: a new dependency of this crate needs the lead's OK and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
+                        "{file}: [{where_}] {name}: a new dependency of this crate needs a review and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
                     ));
                     continue;
                 }
@@ -1055,6 +1118,25 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
                     ));
                     continue;
                 };
+                if crate_name(name) == "windows-sys" {
+                    let mut got: Vec<&str> = resolved
+                        .get("features")
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                        .unwrap_or_default();
+                    got.sort_unstable();
+                    let mut want: Vec<&str> = WINDOWS_SYS_FEATURES
+                        .iter()
+                        .find(|(c, _)| *c == rel)
+                        .map(|(_, f)| f.to_vec())
+                        .unwrap_or_default();
+                    want.sort_unstable();
+                    if where_ != "target.cfg(windows).dependencies" || got != want {
+                        found.push(format!(
+                            "{file}: [{where_}] {name}: only under [target.'cfg(windows)'.dependencies], with exactly the features {want:?} (found {got:?})"
+                        ));
+                    }
+                }
                 if let Some(t) = resolved.as_table() {
                     if let Some(pkg) = t.get("package").and_then(|v| v.as_str())
                         && crate_name(pkg) != crate_name(name)

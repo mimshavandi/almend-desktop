@@ -538,6 +538,108 @@ fn set_forwards(s: &AppState, server_id: &str, forwards: bool) -> IpcResult<Mode
     catalog(s)
 }
 
+/// What to do with a server's key when its settings are saved.
+#[derive(Debug)]
+enum KeyChange {
+    Keep,
+    Replace(Secret),
+    Remove,
+}
+
+/// Renames a server and changes or removes its key. A new key is tried first: the server's
+/// models are listed with it, and nothing is saved if that fails. The key goes only to the
+/// keychain. The address stays: a server at another address is added as a new server.
+#[tauri::command]
+pub async fn update_remote_server(
+    state: AppStateRef<'_>,
+    server_id: String,
+    name: String,
+    api_key: Option<String>,
+    remove_key: bool,
+) -> IpcResult<ModelCatalog> {
+    let change = key_change(api_key, remove_key)?;
+    let id = server_id.clone();
+    let server = blocking(&state, move |s| {
+        Ok(find(&s.settings()?.remote_servers, &id)?.clone())
+    })
+    .await?;
+    // Checked before the key is tried, so a bad name costs no request.
+    let name = clean_name(&name, &server.name)?;
+    let models = match &change {
+        KeyChange::Replace(k) => {
+            let cfg = ProviderConfig::new(&server.id, ProviderKind::OpenAiCompatible)
+                .with_base_url(&server.base_url)
+                .with_key(k.clone());
+            let preset = server.preset.as_deref().and_then(presets::preset);
+            Some(probe(cfg, preset).await?)
+        }
+        _ => None,
+    };
+    let tried_at = server.base_url;
+    blocking(&state, move |s| {
+        update_server(s, &server_id, &tried_at, &name, change, models)
+    })
+    .await
+}
+
+fn key_change(api_key: Option<String>, remove_key: bool) -> IpcResult<KeyChange> {
+    Ok(match (clean_key(api_key)?, remove_key) {
+        (Some(_), true) => return Err(IpcError::invalid("Either paste a new key or remove it.")),
+        (Some(k), false) => KeyChange::Replace(k),
+        (None, true) => KeyChange::Remove,
+        (None, false) => KeyChange::Keep,
+    })
+}
+
+/// Saves the key change, then the name and the models listed with a new key.
+///
+/// - `tried_at`: the address the new key was tried at. A server removed and added again at
+///   another address meanwhile is refused, so a key never goes to an address it wasn't tried at.
+/// - The user's tool-call answers are read now, not before the key was tried, so an answer
+///   given meanwhile is kept.
+/// - The keychain goes first. If the settings then can't be saved, a replaced key still
+///   works (it was tried) and a removed one is gone: the server answers without it.
+fn update_server(
+    s: &AppState,
+    server_id: &str,
+    tried_at: &str,
+    name: &str,
+    change: KeyChange,
+    models: Option<(ServerFamily, Vec<RemoteModel>)>,
+) -> IpcResult<ModelCatalog> {
+    let mut settings = s.settings()?;
+    let r = find_mut(&mut settings.remote_servers, server_id)?;
+    if r.base_url != tried_at {
+        return Err(IpcError::invalid(
+            "This server changed meanwhile. Open its settings again.",
+        ));
+    }
+    let name = clean_name(name, &r.name.clone())?;
+    let key_id = r.key_id();
+    match &change {
+        KeyChange::Keep => {}
+        KeyChange::Replace(k) => s.keys.set(&key_id, k).map_err(key_store_error)?,
+        KeyChange::Remove if r.preset.is_some() => {
+            return Err(IpcError::invalid(
+                "This plan needs a key. Remove the server instead.",
+            ));
+        }
+        KeyChange::Remove => clear_key(&s.keys, &key_id)?,
+    }
+    // The cached client holds the old key: drop it even if the save below fails.
+    s.models.invalidate(&remote_key_id(server_id));
+    r.name = name;
+    if let Some((family, mut models)) = models {
+        for m in &mut models {
+            m.tool_calls_user = r.model(&m.id).and_then(|o| o.tool_calls_user);
+        }
+        r.family = family;
+        r.models = models;
+    }
+    s.save_settings(&settings)?;
+    catalog(s)
+}
+
 fn find_mut<'a>(servers: &'a mut [RemoteServer], id: &str) -> IpcResult<&'a mut RemoteServer> {
     servers
         .iter_mut()
@@ -656,6 +758,148 @@ mod tests {
 
     fn no_keychain() -> SecretError {
         SecretError::Unavailable("no Secret Service".into())
+    }
+
+    const LOCAL: &str = "http://localhost:11434/v1";
+
+    fn memory_state() -> AppState {
+        let conn = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        AppState::new(
+            conn,
+            crate::models::ModelRegistry::default(),
+            Keys::memory(),
+        )
+    }
+
+    #[test]
+    fn a_server_is_renamed_and_keeps_its_key() {
+        let st = memory_state();
+        save_new_server(&st, server("ol"), Some(Secret::new("k1"))).unwrap();
+        update_server(&st, "ol", LOCAL, "  Studio  ", KeyChange::Keep, None).unwrap();
+        let r = st.settings().unwrap().remote_servers.remove(0);
+        assert_eq!(r.name, "Studio");
+        assert_eq!(
+            stored_key(&st.keys, &r.key_id()).unwrap().unwrap().expose(),
+            "k1"
+        );
+        // An empty name keeps the current one; a long one or one with a control character is refused.
+        update_server(&st, "ol", LOCAL, " ", KeyChange::Keep, None).unwrap();
+        assert_eq!(st.settings().unwrap().remote_servers[0].name, "Studio");
+        assert!(update_server(&st, "ol", LOCAL, &"x".repeat(61), KeyChange::Keep, None).is_err());
+        assert!(update_server(&st, "ol", LOCAL, "a\nb", KeyChange::Keep, None).is_err());
+        assert!(update_server(&st, "gone", LOCAL, "X", KeyChange::Keep, None).is_err());
+    }
+
+    #[test]
+    fn a_key_is_replaced_or_removed_in_the_keychain() {
+        let st = memory_state();
+        save_new_server(&st, server("ol"), Some(Secret::new("k1"))).unwrap();
+        let listed = vec![RemoteModel {
+            id: "m".into(),
+            ..Default::default()
+        }];
+        update_server(
+            &st,
+            "ol",
+            LOCAL,
+            "ol",
+            KeyChange::Replace(Secret::new("k2")),
+            Some((ServerFamily::Ollama, listed)),
+        )
+        .unwrap();
+        let r = st.settings().unwrap().remote_servers.remove(0);
+        assert_eq!(
+            stored_key(&st.keys, &r.key_id()).unwrap().unwrap().expose(),
+            "k2"
+        );
+        assert_eq!(r.family, ServerFamily::Ollama);
+        assert_eq!(r.models.len(), 1);
+        update_server(&st, "ol", LOCAL, "ol", KeyChange::Remove, None).unwrap();
+        assert!(stored_key(&st.keys, &r.key_id()).unwrap().is_none());
+        // Never stored in the settings.
+        assert!(
+            !serde_json::to_string(&st.settings().unwrap())
+                .unwrap()
+                .contains("k2")
+        );
+    }
+
+    #[test]
+    fn a_new_key_keeps_tool_answers_and_only_goes_to_the_address_it_was_tried_at() {
+        let st = memory_state();
+        let mut s = server("ol");
+        s.models = vec![RemoteModel {
+            id: "m".into(),
+            tool_calls_user: Some(true),
+            ..Default::default()
+        }];
+        save_new_server(&st, s, Some(Secret::new("k1"))).unwrap();
+        let listed = || {
+            Some((
+                ServerFamily::Ollama,
+                vec![RemoteModel {
+                    id: "m".into(),
+                    ..Default::default()
+                }],
+            ))
+        };
+        let other = "http://192.168.1.9:11434/v1";
+        assert!(
+            update_server(
+                &st,
+                "ol",
+                other,
+                "ol",
+                KeyChange::Replace(Secret::new("k2")),
+                listed()
+            )
+            .is_err()
+        );
+        let r = st.settings().unwrap().remote_servers.remove(0);
+        assert_eq!(
+            stored_key(&st.keys, &r.key_id()).unwrap().unwrap().expose(),
+            "k1"
+        );
+        update_server(
+            &st,
+            "ol",
+            LOCAL,
+            "ol",
+            KeyChange::Replace(Secret::new("k2")),
+            listed(),
+        )
+        .unwrap();
+        let r = st.settings().unwrap().remote_servers.remove(0);
+        assert_eq!(r.models[0].tool_calls_user, Some(true));
+    }
+
+    #[test]
+    fn a_free_plan_server_keeps_its_key() {
+        let st = memory_state();
+        let mut s = server("or");
+        s.preset = Some("openrouter-free".into());
+        save_new_server(&st, s, Some(Secret::new("k1"))).unwrap();
+        assert!(update_server(&st, "or", LOCAL, "or", KeyChange::Remove, None).is_err());
+        let r = st.settings().unwrap().remote_servers.remove(0);
+        assert_eq!(
+            stored_key(&st.keys, &r.key_id()).unwrap().unwrap().expose(),
+            "k1"
+        );
+    }
+
+    #[test]
+    fn a_new_key_and_remove_key_are_not_asked_together() {
+        assert!(key_change(Some("k".into()), true).is_err());
+        assert!(matches!(
+            key_change(Some(" k ".into()), false),
+            Ok(KeyChange::Replace(_))
+        ));
+        assert!(matches!(
+            key_change(Some("  ".into()), false),
+            Ok(KeyChange::Keep)
+        ));
+        assert!(matches!(key_change(None, true), Ok(KeyChange::Remove)));
+        assert!(key_change(Some("a b".into()), false).is_err());
     }
 
     #[test]

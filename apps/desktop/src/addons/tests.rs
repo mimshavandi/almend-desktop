@@ -211,6 +211,12 @@ impl Plugin for TestAddon {
     }
 }
 
+/// Whether `failed`, what "Delete all" couldn't delete, names `id`'s database (not only
+/// the add-on, whose own `delete_all` has entries of its own).
+fn reported(failed: &[String], id: &str) -> bool {
+    failed.contains(&format!("{id}'s database"))
+}
+
 fn with_state(f: impl AsyncFnOnce(Arc<AppState>)) {
     let dir = std::env::temp_dir().join(format!("dn-addons-{}", Id::new()));
     let path = dir.join("db.sqlite3");
@@ -2111,14 +2117,22 @@ fn an_add_ons_database_keeps_where_its_content_came_from() {
         assert_eq!(crate::origins::run_file_removers(&st, &removal), 1);
 
         // "Delete all local data": the file, then its key.
-        st.addons.delete_all(&st).await;
-        assert!(!path.exists());
+        let failed = st.addons.delete_all(&st).await;
+        // The file goes, then its key. If something else has the file open (a virus scanner on
+        // a Windows runner) it stays, "Delete all" reports it, and the key is kept with it.
+        let left = path.exists();
         assert!(
+            !left || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
+        assert_eq!(
             st.keys
                 .store
                 .get(&dn_addons::db::key_id(&manifest.id))
                 .unwrap()
-                .is_none()
+                .is_none(),
+            !left,
+            "the key goes with its file, not before"
         );
     });
 }
@@ -2282,6 +2296,51 @@ fn an_add_on_leaving_the_build_loses_its_granted_content_in_its_db() {
     });
 }
 
+/// A database file that can't be removed (here: its folder can't be written to; on Windows
+/// it is a file something else has open) stays, is named in what "Delete all" couldn't
+/// delete, and keeps its key: the file goes first, then the key.
+#[cfg(unix)]
+#[test]
+fn delete_all_names_an_add_on_database_it_could_not_delete_and_keeps_its_key() {
+    use std::os::unix::fs::PermissionsExt;
+    with_state(async |st| {
+        let (caller, _) = two_rows(&st, "brief").await;
+        let dir = st.data_dir().unwrap().join("addons/brief");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root can write into a read-only folder, so there is nothing to refuse.
+        let probe = dir.join("probe");
+        if std::fs::File::create(&probe).is_ok() {
+            std::fs::remove_file(&probe).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let failed = st.addons.delete_all(&st).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(dir.join("db.sqlite").exists());
+        assert!(reported(&failed, "brief"), "{failed:?}");
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&caller.plugin_id))
+                .unwrap()
+                .is_some()
+        );
+    });
+}
+
+/// A sweep that reaches an add-on database after "Delete all" began opens nothing, whatever
+/// it read before: the deleted flag and the open share one lock.
+#[test]
+fn a_sweep_after_delete_all_began_does_not_open_a_database() {
+    with_state(async |st| {
+        two_rows(&st, "brief").await;
+        super::db::close_all(&st);
+        super::db::mark_deleted(&st);
+        // It has tagged rows (the same call lists one before the flag is set).
+        assert!(super::db::present(&st).unwrap().is_empty());
+    });
+}
+
 /// After "Delete all", nothing opens an add-on database again until the app restarts.
 #[test]
 fn after_delete_all_no_add_on_db_is_made_again() {
@@ -2289,8 +2348,15 @@ fn after_delete_all_no_add_on_db_is_made_again() {
         use dn_plugin_api::{HostBackend, SqlValue};
         let (caller, _) = two_rows(&st, "brief").await;
         let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
-        st.addons.delete_all(&st).await;
-        assert!(!path.exists());
+        let failed = st.addons.delete_all(&st).await;
+        // Almend closes its own handle first, so the file only stays when something else has
+        // it open (on a Windows runner, a virus scanner in the temp folder). Then "Delete all"
+        // says so, which is what it guarantees; the file is not asserted gone.
+        let left = path.exists();
+        assert!(
+            !left || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
         let e = backend::AppBackend::new(&st)
             .db_execute(
                 &caller,
@@ -2300,7 +2366,49 @@ fn after_delete_all_no_add_on_db_is_made_again() {
             .await
             .unwrap_err();
         assert!(e.message.contains("deleted"), "{}", e.message);
-        assert!(!path.exists());
+        assert_eq!(
+            path.exists(),
+            left,
+            "the refused call made or removed no database"
+        );
+    });
+}
+
+/// A call that is opening an add-on database when "Delete all" starts: the deletion waits for
+/// that open to finish and removes what it made, instead of running before it and leaving the
+/// file (and its key) to be made again afterwards (#1264).
+#[test]
+fn delete_all_waits_for_a_database_being_opened() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, SqlValue};
+        let (caller, _) = two_rows(&st, "brief").await;
+        let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
+        super::db::close_all(&st);
+        // A call that has passed the "deleted" check is opening the database.
+        let opening = super::db::hold_opening(&st);
+        let st2 = st.clone();
+        let deleting = std::thread::spawn(move || super::db::delete_every(&st2));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !deleting.is_finished(),
+            "Delete all ran while a database was being opened"
+        );
+        drop(opening);
+        let failed = deleting.join().unwrap();
+        // Whatever the open made is deleted after it; nothing opens again.
+        assert!(
+            !path.exists() || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
+        let e = backend::AppBackend::new(&st)
+            .db_execute(
+                &caller,
+                "INSERT INTO notes (text) VALUES (?1)".into(),
+                vec![SqlValue::Text("x".into())],
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("deleted"), "{}", e.message);
     });
 }
 
@@ -2515,7 +2623,7 @@ fn lock_report(st: &AppState) -> String {
     };
     [
         held("tool_sync", &a.tool_sync),
-        held("main db", st.db_mutex()),
+        held("main db", st.db_handle()),
         jobs_db,
         held("entries", &a.entries),
         held("cloud_refused", &a.cloud_refused),
@@ -2562,7 +2670,7 @@ fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
 
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
-/// (the lock order on `Addons`; a bug W-artifacts found).
+/// (the lock order on `Addons`; a bug found in review).
 #[test]
 fn listing_add_ons_while_one_is_switched_does_not_hang() {
     with_state(async |st| {
@@ -2891,5 +2999,86 @@ fn a_views_redraws_are_coalesced_and_only_for_its_own_views() {
         assert_eq!(heard.lock().unwrap().len(), 1);
         assert!(Addons::view_changed(&st, &id, "nope").is_err());
         assert!(Addons::view_changed(&st, &PluginId::new("other").unwrap(), "brief").is_err());
+    });
+}
+
+/// "Delete all local data" keeps only the time records an add-on declared, and only while
+/// they hold just a time; every other secret goes. A kept record stays owned, so a later
+/// Delete all still finds it.
+#[test]
+fn delete_all_keeps_only_declared_time_records_that_hold_a_time() {
+    struct Clock(PluginManifest, &'static [&'static str]);
+    impl Plugin for Clock {
+        fn manifest(&self) -> &PluginManifest {
+            &self.0
+        }
+        fn register(&self, r: &mut Registrar) -> Result<(), PluginError> {
+            for name in self.1 {
+                r.kept_time(name)?;
+            }
+            Ok(())
+        }
+        fn forget_conversation<'a>(
+            &'a self,
+            _: &'a Host,
+            _: Id,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    with_state(async |st| {
+        let clock = PluginManifest::new(PluginId::new("clock").unwrap(), "Clock", "1.0.0");
+        let other = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
+        Addons::install(
+            &st,
+            vec![
+                Arc::new(Clock(clock.clone(), &["seen", "note"])),
+                Arc::new(Clock(other.clone(), &[])),
+            ],
+        );
+        let set = async |m: &PluginManifest, name: &str, value: &str| {
+            let grants = st
+                .addons
+                .loaded()
+                .into_iter()
+                .find(|(lm, ..)| lm.id == m.id)
+                .unwrap()
+                .1;
+            let (h, _) = Addons::job_host(&st, m, grants, "daily", None, Id::new());
+            h.secrets().set(name, value).await.unwrap();
+        };
+        set(&clock, "seen", "1800000000").await;
+        // Declared, but it holds something that isn't a time.
+        set(&clock, "note", "jo@example.com").await;
+        set(&clock, "token", "1800000000").await;
+        // The same name, not declared by this add-on.
+        set(&other, "seen", "1800000000").await;
+
+        let failed = st.delete_all_local_data().await;
+        assert!(failed.is_empty(), "{failed:?}");
+        let get = |id: &str, name: &str| {
+            st.keys
+                .store
+                .get(&dn_secrets::SecretId::addon(id, name))
+                .unwrap()
+                .map(|v| v.expose().to_owned())
+        };
+        assert_eq!(get("clock", "seen").as_deref(), Some("1800000000"));
+        assert_eq!(get("clock", "note"), None);
+        assert_eq!(get("clock", "token"), None);
+        assert_eq!(get("other", "seen"), None);
+        let db = st.db().unwrap();
+        assert_eq!(
+            store::owned(&db, store::Owned::Secret, &clock.id).unwrap(),
+            vec!["clock/seen".to_owned()]
+        );
+        drop(db);
+        // A build without the add-on: the next Delete all finds the record and deletes it.
+        Addons::install(&st, vec![Arc::new(Clock(other.clone(), &[]))]);
+        assert!(wipe(&st).is_empty());
+        assert_eq!(get("clock", "seen"), None);
     });
 }

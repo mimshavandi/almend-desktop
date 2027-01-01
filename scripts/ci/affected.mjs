@@ -24,7 +24,8 @@ const COMMON_FILES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".githu
 /** What each answer is about: the workspace package, and the directories outside its crates
  * that end up in it (desktop: see apps/desktop/build.rs, tauri.conf.json, vite.config.ts). */
 export const TARGETS = {
-  desktop: { package: "demios-desktop", dirs: ["ui/", "skills/"] },
+  // evals/model-check/ is compiled into dn-modelcheck (include_str!).
+  desktop: { package: "almend-desktop", dirs: ["ui/", "skills/", "evals/model-check/"] },
   ios: { package: "dn-mobile", dirs: ["apps/ios/"] },
 };
 

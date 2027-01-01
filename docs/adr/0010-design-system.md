@@ -1,9 +1,9 @@
 # ADR-0010: One design system — tokens + headless primitives
 
-**Status:** Accepted (2026-11-24) · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Accepted (2026-11-24) · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
-The app shell (W-shell) and the artifact sandbox chrome (W-artifacts) are built in parallel by different sessions. Demios had a design-system folder but hard-coded values and three overlapping UI libraries crept in. The owner asked for one standard design based on best practice before UI work starts.
+The app shell (W-shell) and the artifact sandbox chrome (W-artifacts) are built in parallel by different sessions. Almend had a design-system folder but hard-coded values and three overlapping UI libraries crept in. The owner asked for one standard design based on best practice before UI work starts.
 
 ## Decision
 - A framework-neutral token package `ui/design-tokens` (JSON source → generated CSS variables + TS helpers) with light/dark themes and a contrast check in CI.
@@ -27,7 +27,7 @@ T-DES-01 tokens + standard (this ADR); T-DES-02 stylelint + behaves audit in CI 
 
 ## Amendment A (accepted, 2026-12-19): a starter set of tokens inside free-form artifacts
 
-**Status:** Accepted (owner, 2026-12-19): artifacts follow the app's theme, including a theme the person forced, resolved by the host as in item 4, and match the app's look exactly. Follows the owner's decision of 2026-12-19 that artifacts start from a small set of the app's own styles, exposed safely to the sandbox. The code follows in separate PRs. **Card:** `docs/design/artifact-starter.html` (a starter page, light and dark). **Relates to:** [ADR-0024](0024-artifacts-target-architecture.md) §3 and its Amendment A.
+**Status:** Accepted (2026-12-19): artifacts follow the app's theme, including a theme the person forced, resolved by the host as in item 4, and match the app's look exactly. Follows the decision of 2026-12-19 that artifacts start from a small set of the app's own styles, exposed safely to the sandbox. The code follows in separate PRs. **Card:** `docs/design/artifact-starter.html` (a starter page, light and dark). **Relates to:** [ADR-0024](0024-artifacts-target-architecture.md) §3 and its Amendment A.
 
 ### Why
 Artifacts of type `html` and `react` get no app CSS. That is stated in ADR-0024 (§3 and Amendment A's "no app CSS" rule) and in the comment above `PAPER_CSS` in `ui/artifact-sandbox/src/document.ts`, not in this ADR. The only defaults are `color-scheme: light dark`, the system colours and `system-ui`, and the artifact-design skill tells the model that `var(--dn-…)` tokens "don't exist in artifacts". So a model that writes a timer from a one-line request draws black on white with the browser's default buttons: this is what the owner saw (a gpt-oss 20B pomodoro, 2026-12-19). A small local model cannot invent a design system from a paragraph, but it can copy a starter. Typed documents already get light tokens (`PAPER_CSS`); free-form pages get none.
@@ -50,7 +50,7 @@ Artifacts of type `html` and `react` get no app CSS. That is stated in ADR-0024 
 6. **Read-only and no leak.** The values are constants compiled at build time. They are the same for every person and every chat. Nothing is read at run time: no user choice, locale, model, chat or file, and no JavaScript API. The one app fact that can reach the style is the theme (item 4), which the page can already learn from `prefers-color-scheme` when the app follows the OS. The artifact can override the variables in its own CSS but cannot change the app's: the frame stays sandboxed without `allow-same-origin` (ADR-0004, ADR-0024).
 7. **Guards against drift (all in the code PR; each fails CI):**
    - `build.mjs --check` covers `artifact-tokens.css` as it covers `tokens.css`: stale output fails.
-   - It fails if the allowlist names a token that does not exist, or lists a name outside the allowed prefixes,. The allowlist check is the guard: a new name is a reviewed change to that file.
+   - It fails if the allowlist names a token that does not exist, or lists a name outside the allowed prefixes. The allowlist check is the guard: a new name is a reviewed change to that file.
    - A test parses the emitted `artifact-tokens.css` and asserts the exact set of names, in both themes, equals the allowlist, and that `--dn-color-local*`, `sidebar`, `overlay`, `z-` and layout names are absent.
    - A document test asserts that only `html` and `react` documents receive the style, and `svg`, `mermaid`, `markdown`, `code` and typed documents do not.
    - A golden test asserts the style text is byte-identical whatever the app settings (accent, density, language, model, chat): the only input that may change it is the theme, and each theme's text is a fixed golden.

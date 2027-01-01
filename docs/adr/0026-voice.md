@@ -1,6 +1,6 @@
 # ADR-0026: Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens in §11 go to the owner before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
+**Status:** Accepted (2026-12-11). Nothing here is built yet; the screens in §11 go to review before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
 
 ## Context
 
@@ -21,7 +21,7 @@ Three things shape the design:
 | **1. Dictation** | Presses the mic button (or holds a key), speaks, and gets text in the composer to check and edit. Nothing is sent until they press Send. | Desktop |
 | **2. Read aloud** | Presses "Read aloud" on an answer; a Stop button stops it at once. | Desktop |
 | **3. Conversation** | Starts a hands-free conversation. Almend listens, answers aloud, and stops talking when the person starts (barge-in). It ends with a button, a key, or after a silence. | Desktop; phone on a direct path |
-| **4. Voice on the Node** | The phone and the gadget send speech to the Node and get text and audio back. | Node (Pro) |
+| **4. Voice on the Node** | The phone and the gadget send speech to the Node and get text and audio back. | Node (paid) |
 
 Stages are numbered by feature; they are built in the order in Rollout (stage 4 before stage 3). Each stage ships behind a setting and is measured (§8) before it is on by default. A later stage never changes what an earlier one does.
 
@@ -52,7 +52,7 @@ Sizes are from the published ggml files; memory figures are whisper.cpp's own es
 
 - **The operating system's own voices** for stage 2: AVSpeechSynthesizer on macOS and iOS, Windows' speech synthesis (WinRT), and speech-dispatcher on Linux where it is installed. They cost nothing to download, cover many languages, run locally, and are what screen-reader users already know. The UI names which voice speaks. On Linux without speech-dispatcher, read aloud says so ("No system voice is installed") and offers the Kokoro download; it does not fail silently.
 - **Kokoro-82M** (weights Apache-2.0) as the optional, more natural local voice, downloaded from the catalogue. It first turns text into sounds (phonemes) with misaki (Apache-2.0). For unknown words misaki falls back to **espeak-ng, which is GPL-3.0**. Almend is PolyForm Shield (ADR-0017) and cannot link GPL code. So we use Kokoro only without espeak-ng: misaki's dictionary path, and only for the languages where it covers words without espeak-ng. Other languages use the system voice.
-- **How it runs:** Kokoro needs an ONNX runtime (ort, MIT/Apache-2.0) or a ggml port. We prefer a ggml port if one exists and is maintained when we build; otherwise ort, as one new dependency for the lead and owner to approve (§12).
+- **How it runs:** Kokoro needs an ONNX runtime (ort, MIT/Apache-2.0) or a ggml port. We prefer a ggml port if one exists and is maintained when we build; otherwise ort, as one new dependency for the maintainers to approve (§12).
 - **Not reused: Piper.** The maintained Piper (piper1-gpl) is GPL-3.0 and needs espeak-ng (GPL-3.0); the MIT original is archived. Several Piper voices also carry non-commercial dataset terms. Running it as a separate GPL program is possible but is not done (§13, Q6).
 
 **Latency target:** the first audio of an answer starts within 400 ms of its first sentence being generated (sentences are spoken as they finish; Almend does not wait for the whole answer).
@@ -188,11 +188,11 @@ A thin client: push-to-talk audio up, text and audio down, through its Node. Whe
 
 The benchmark harness gets a voice suite: word error rate on a fixed set of recordings per language we list, and these latencies per hardware tier, cold and warm. A stage turns on by default only when it meets its target.
 
-### 9. Free or Pro
+### 9. Free or paid
 
-Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is Pro**, because the Node is Pro (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
+Decided: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is paid**, because the Node is paid (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
 
-**Amendment (decided by the owner, 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** an app paired through Open Model Link on the same network may use the host's voice models without For teams. This exception covers same-network app pairing only; the rest of this section is unchanged.
+**Amendment (2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** an app paired through Open Model Link on the same network may use the host's voice models without a paid licence. This exception covers same-network app pairing only; the rest of this section is unchanged.
 
 ### 10. Threat model
 
@@ -244,7 +244,7 @@ Wording follows the Design System: verb plus noun, sentence case, no full stops 
 
 The owner answered every question as recommended.
 
-- **Q1. Free or Pro?** **Decided:** local voice on the desktop is free; voice through the Node (phone, gadget) is Pro.
+- **Q1. Free or paid?** **Decided:** local voice on the desktop is free; voice through the Node (phone, gadget) is paid.
 - **Q2. Order of stages?** **Decided:** dictation, then read aloud, then voice on the Node (push-to-talk, which the gadget needs), then the hands-free conversation last.
 - **Q3. Keep recordings?** **Decided:** off by default, with the 24-hour and keep-with-chat options.
 - **Q4. Cloud voice at all in the first release?** **Decided:** not in the first release; add it after local voice is measured, with the consent rules in §3.

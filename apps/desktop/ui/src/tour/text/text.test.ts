@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { LANGS, type Lang } from "../../i18n";
 import { ITEMS } from "../model";
-import { AI_FIRST_RUN_NOTICE } from "../../ai";
-import { fill, tourText } from "./index";
-import { en } from "./en";
+import { ACTION } from "../steps";
+import { textOf } from "../../messages/useT";
+import { tourText } from "./index";
 
+const en = tourText("en");
 const OTHERS = LANGS.filter((l) => l !== "en");
 
 /** Every string of a text, with the functions called on sample words (as the app calls them). */
@@ -29,7 +30,7 @@ describe("the tour's text in every language", () => {
       expect(s.title, `${lang} ${id} title`).not.toBe("");
       expect(s.text, `${lang} ${id} text`).not.toBe("");
       expect(s.where, `${lang} ${id} where`).not.toBe("");
-      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(en.steps[id].waiting !== undefined);
+      expect(s.waiting !== undefined, `${lang} ${id} waiting`).toBe(ACTION.has(id));
     }
   });
 
@@ -62,14 +63,14 @@ describe("the tour's text in every language", () => {
   });
 
   it("the controls are called what the app's own English labels say, in every language, until the controls are translated", () => {
-    // SetDefault.tsx: "Use for Chat" and "Set as default"; Settings: "Settings › General › Help and legal".
+    // SetDefault.tsx: "Use for Chat" and "Set as default"; Settings: "Settings › About › Help and legal".
     expect(en.controls).toEqual({
       downloadModel: "Download model",
       open: "Open",
-      useForChat: "Use for Chat",
+      useForChat: "Use for new chats",
       setAsDefault: "Set as default",
-      chat: "Chat",
-      settingsPath: "Settings › General › Help and legal",
+      chat: "New chats",
+      settingsPath: "Settings › About › Help and legal",
       skillSummarize: "Summarize",
       skillWriteEmail: "Write email",
     });
@@ -81,8 +82,7 @@ describe("the tour's text in every language", () => {
     const words = (l: Lang) => strings({ ...tourText(l), controls: {} as never });
     const mine = words(lang);
     const english = new Set(words("en"));
-    // The Pro badge is a name, not a word.
-    for (const s of mine) if (s !== "Pro") expect(english.has(s), `${lang}: ${s}`).toBe(false);
+    for (const s of mine) expect(english.has(s), `${lang}: ${s}`).toBe(false);
   });
 
   it("Arabic and Persian are written in their own script, with the digits and punctuation of the language", () => {
@@ -108,6 +108,19 @@ describe("the tour's text in every language", () => {
     expect(joined).not.toMatch(/(^|\s)(می|نمی) /);
   });
 
+  it("Japanese is written in kana and kanji with full-width sentence stops, and in the polite form", () => {
+    const t = tourText("ja");
+    const all = strings(t);
+    // The control names are the app's own English labels in every language.
+    for (const s of all.filter((x) => !Object.values(t.controls).includes(x))) {
+      expect(s, s).toMatch(/[぀-ヿ一-鿿]/);
+      expect(s, s).not.toMatch(/[.!?] |[.!?]$/);
+    }
+    // Sentences end in です/ます (or a request in ください), never in the plain form of the verb.
+    const polite = /(です|でした|ます|ません|ました|ください|でしょう|ましょう)$/;
+    for (const s of all) for (const sentence of s.match(/[^。]+(?=。)/g) ?? []) expect(sentence, sentence).toMatch(polite);
+  });
+
   it("French sets a no-break space before : ; ? ! and », and after «", () => {
     const t = tourText("fr");
     expect(t.steps["get-model"].text).toContain("exécute sur cet appareil : rien");
@@ -119,21 +132,17 @@ describe("the tour's text in every language", () => {
     expect(strings(t).join(" ")).not.toMatch(/\S [:;?!»]/);
   });
 
-  it("fills a {name} from the controls, and refuses a name that isn't one", () => {
-    expect(fill("Select {open}.", en.controls, "en")).toBe("Select Open.");
-    expect(() => fill("Select {nothing}.", en.controls, "en")).toThrow(/unknown control: \{nothing\}/);
-  });
-
   it("says the 14-day trial in every language, in its digits", () => {
-    const trial = { en: "14", de: "14", fr: "14", es: "14", it: "14", ar: "١٤", fa: "۱۴" } as const;
+    const trial = { en: "14", de: "14", fr: "14", es: "14", it: "14", ar: "١٤", fa: "۱۴", ja: "14" } as const;
     for (const lang of LANGS) expect(tourText(lang).steps.node.text, lang).toContain(trial[lang]);
   });
 
   it("start.help translates the AI notice as it is today: change the notice, change all six", () => {
-    expect(AI_FIRST_RUN_NOTICE).toBe(
+    const notice = textOf("chat", "en")("ai-first-run-notice");
+    expect(notice).toBe(
       "Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.",
     );
-    expect(tourText("en").start.help.startsWith(AI_FIRST_RUN_NOTICE)).toBe(true);
+    expect(tourText("en").start.help.startsWith(notice)).toBe(true);
   });
 
   it("English is the approved text, unchanged", () => {
@@ -142,9 +151,9 @@ describe("the tour's text in every language", () => {
       "Select Download model on the recommended model. It runs on this device: nothing you type leaves it. Downloading contacts Hugging Face; your chats are never sent there. Or add a provider key instead.",
     );
     expect(t.chooseModel.menu).toBe(
-      "Your model is ready. Almend never picks one for you, so open <strong>Set as default</strong> and choose <strong>Chat</strong> to answer chats with it.",
+      "Your model is ready. Almend never picks one for you, so open <strong>Set as default</strong> and choose <strong>New chats</strong> to answer chats with it.",
     );
-    expect(t.toasts.stopped).toBe("Tour stopped. Replay it in Settings › General › Help and legal. Your checklist is in the sidebar.");
+    expect(t.toasts.stopped).toBe("Tour stopped. Replay it in Settings › About › Help and legal. Your checklist is in the sidebar.");
     expect(t.card.progress("3", "4")).toBe("3 of 4 essentials done");
   });
 });

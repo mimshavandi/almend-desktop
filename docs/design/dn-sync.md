@@ -1,6 +1,6 @@
 # dn-sync: how devices and the Node keep one data set
 
-**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-demios-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-demios-relay.md) §4.3 · **Crate:** `dn-sync`
+**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-almend-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-almend-relay.md) §4.3 · **Crate:** `dn-sync`
 
 This note specifies sync before any sync code is written. It covers:
 - what a record is;
@@ -50,7 +50,7 @@ Pairing, the paired transport, the Node runtime and the server secret stores eac
 | Collection | Source today | Kind (§3.3) | Notes |
 |---|---|---|---|
 | `chat` | `store_conversations` | fields | Title is text; model, project and the trash time are scalars |
-| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming |
+| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming. Carries `parent_id` from minor 10 (§6.3) |
 | `project` | `store_projects` | fields | Name and instructions are text |
 | `project_file` | `store_project_files` + the file | fields + blob | The content goes as a blob addressed by SHA-256 (§10.3). `source_path` is per device and doesn't sync |
 | `artifact`, `artifact_version` | `artifact_*` | fields, append | Needs a version id; see §6.4 |
@@ -131,7 +131,63 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 - **Sync never merges text** automatically. A character-level merge (a CRDT) is a possible later change for long text; it isn't needed for the fields here.
 
 ### 6.3 Messages
-Messages are append records, so two devices that add to one chat at the same time both keep their messages. They are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations. The chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+Messages are append records, so two devices that add to one chat at the same time both keep their messages.
+
+**From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn.
+- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided 2026-12-19). Until then, every device shows a chat in `(created_at, id)` order as today (`created_at` is the author's time, carried in the record), and Edit replaces a message and what came after it, as today.
+- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by `(created_at, id)` until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved 2026-12-19). Nothing is merged or dropped.
+- **Which version a device shows** (`store_message_choice`) is local and never syncs.
+- **A parent always arrives first.** A record's deps name every change its author had seen, the parent included, so a device applies the parent before the child.
+- **The notice.** Once versions are on, the arrows replace the "two devices" notice. Until then the notice stays as it is.
+- **A device in no sync group** has versions on from the start.
+
+Before minor 10, and until versions are on, messages are shown in order of `(created_at, id)`, as the store orders them today. All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+
+#### 6.3.1 The message tree and versions (protocol minor 10)
+With message versions on, Edit keeps the old message and its answers, and the chat switches between versions with arrows (ADR-0007 Amendment A). Sync carries that as a tree of messages.
+
+**The tree**
+- Each message names the message it follows in `parent_id`. `''` marks a chat's first message. NULL means "not stored": the parent is worked out when the chat is read, as the message before it in (time, id) order. Rows written before versions keep NULL.
+- A stored parent is used only if it sorts before the message; otherwise the parent is worked out as for NULL. So a bad or clamped time can't make a loop.
+- Two or more messages that follow the same one are its **versions**. The newest is shown, unless this device chose another one. That choice stays on this device and is never synced.
+- Hidden versions never reach a model, the search index, memory or an export. Sync, retention, purge, expiry and redaction see every message.
+- A message keeps at most 20 versions. Edit refuses more, but sync doesn't count versions that arrive from other devices.
+
+**Checks when a message arrives.** A message can't follow itself, and a parent already held here must be in the same chat. A new message that fails is skipped and counted, never an error that stops the inbox. A move (below) that names another chat than the one the message is held in is skipped the same way, and its write isn't recorded.
+
+**Putting content back** (`add_message_after`, #484). Content put back after the marker that replaced it takes the marker's id + 1 and the marker's time, so nothing can sort between them. Messages whose stored parent was the marker now follow the put-back. That change to their `parent_id` is the only change ever made to an appended record. It syncs as a field write named `parent_id`, and the later write by (HLC, author) wins, on devices and on the Node alike. If two devices put content back after the same marker, both copies get the same id, and every device keeps the first one it gets.
+
+**Message times stay close to the clock**
+- A new message is dated at most `max(now, clock floor) + 10 minutes + 1 ms`. The clock floor is the latest HLC this device has applied. Every applied change raises it, and so does a snapshot install (each write counted no later than the snapshot's own HLC).
+- When a change is applied, its messages' times are clamped to the change's HLC + 10 minutes.
+- Before each scan, this device's own unsent messages dated past the bound are dated again, parent first, still within the bound. A put-back takes the new time of the message it follows.
+- The Node writes no messages of its own, so the bound doesn't apply there.
+
+**When versions turn on.** A device below minor 10 orders a chat by time only. It would show a new version right after the old one's answer and give both to its model. So versions start off in a group, and turn on only once every member is at minor 10.
+- **The Node:**
+  - It records the minor each member reports at every sync start, in one transaction with the switch.
+  - It counts every chain member and every device on its list that isn't removed, so a device that has paired but isn't in the chain yet counts too. A member it hasn't seen counts as below 10.
+  - Pairing through a Relay records the new device at 0. A Relay request can't carry a minor, because older Nodes refuse unknown fields in it.
+  - It checks at every sync start, at pairing and at removal. Once every member is at 10 it switches versions on, and from then on it refuses any device below 10 ("update Almend on this device").
+- **Devices:**
+  - A device reads `SyncState.versions_on` before it sends anything. If it's on, the device turns versions on and remembers it. If it's off, the device turns versions off, but only if it holds no versions.
+  - A device that already holds versions sends nothing and names the member to update or remove ("Update *Work laptop*, or remove it, first."). A Node below minor 10 sends no minors, so it is the member named.
+  - With no Node paired, versions are on.
+- **A restored Node:** a device that has seen versions on sends `SyncStart.versions_on`. The Node accepts that claim only from a device at minor 10, and never while a member is recorded below 10. A Node restored from a backup has no minors recorded yet, so the claim is accepted, and a device below 10 is refused at its next sync.
+
+**What devices keep for the chat**
+- Every member's minor from the Node's `SyncState.minors`, so a chat with versions off can say which device to update.
+- **Forks made on two devices at the same time:** when two devices continue the same message without knowing of each other's message, each device notes the fork as it applies the other's message. That is the case when the other device's change doesn't include the message already held here (by its `deps`), or when that message is this device's own and not sent yet. A version made after seeing the other one, such as an edit, isn't a fork.
+- The chat marks such versions "Continued on two devices" and names the devices. The marker is only a hint, since a member chooses its own `deps`.
+- Leaving the group clears both.
+
+**Alternatives considered**
+- **Hold back an edit until every device is at 10.** Versions would be on at once on the device that makes an edit. The edit and everything after it would stay on that device until every member is at minor 10, then be sent.
+  - The sync side: a `sync_held_back` list skipped when records are sealed; a `VersionsReleased` request that the Node checks against every member's minor, with retries; held redactions and deletes; and the same lock-out after release.
+  - *For it:* versions at once, where the person edits.
+  - *Against it:* a much more complex sync path, and held edits are lost if their device is lost before release.
+- **Keep versions only on the device that made them, never synced.** Other devices see an edit as today, as a replacement, so there's no protocol change. A version can't be seen on any other device, and is lost with its device.
+- **The decision (2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
 
 ### 6.4 Artifact versions
 Today a version is numbered `n` inside its artifact, so two devices that each add a version would both create the same `n`. Before artifacts sync, `dn-artifacts` needs a migration:
@@ -184,7 +240,7 @@ Change {
 - Any device can pass on another device's envelope without being able to forge it.
 
 ### 7.3 Crypto and dependencies
-- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the lead's approval and a `docs/dependencies.md` row, in the first PR that uses it.
+- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the maintainers' approval and a `docs/dependencies.md` row, in the first PR that uses it.
 - **Key wrapping to one device** (§8.3) uses **HPKE** (RFC 9180, base mode: X25519, HKDF-SHA256, AES-256-GCM), the suite ADR-0016 already names. `aws-lc-rs` has no HPKE API, and sync won't hand-roll one. The candidate is the `hpke` crate, to be approved with the Relay client, which needs it anyway.
 - No other crypto. No new crypto designs: everything above is a standard building block.
 
@@ -334,7 +390,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 | A removed device reads new changes | Group key rotated; it can't fetch from the new mailboxes or the Node | New epoch can't be opened with the old key |
 | A member signs two histories | Equivocation detected; the Node's copy wins everywhere (§9.3) | Second copy refused, devices converge on the Node's, and the device is flagged |
 | The device that asked for a removal and the others disagree | The asking device holds, never refuses, until `Remove` arrives (§8.2) | Removal asked offline: every device ends with the same changes |
-| A device's clock is far off | The 10-minute limit; the change is held, and the device is named (§4.3) | Change from the future held, then applied once the clock allows |
+| A device's clock is far off | The 10-minute limit; the change is held, and the device is named (§4.3). A message's own `created_at` is capped by its writer, re-dated before sealing if it's still ahead, and clamped on apply to the change's HLC + 10 minutes (§6.3.1) | Change from the future held, then applied once the clock allows. A clock set far ahead and then corrected leaves the device's HLC ahead, so its later changes stay held on the others under §4.3, with the notice naming the device. The way out today is to remove the device and pair it again. A reset rule for §4.3 is a follow-up (#1202) |
 | A purge leaves content behind | Tombstones win; the log is compacted once all have applied; Relay TTL | Content gone from state and logs after acknowledgements |
 | Sync drops an edit without saying so | Text conflicts keep both versions; dropped writes to purged records show a notice | Concurrent text edit keeps both; notice on a dropped edit |
 | Forged or replayed approval answer | Signed answer, checked against members; arguments hash; applies once (§6.5) | Forged answer refused; second answer not applied |
@@ -358,7 +414,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 1. **A group with no Node** (a desktop and a phone only). This note requires a Node, because it orders removals. Is that fine for now?
 2. **The 90-day line** for a device that's been away (§9.2), and the **10-minute clock limit** (§4.3). Are these the right numbers?
 3. **The 64 MiB limit** for blobs through a Relay (§10.3), against the 256 MiB restricted mailbox cap.
-4. **Message order across devices** (§6.3): shown by HLC with a notice. The alternative is showing them as two branches.
+4. **Message order across devices** (§6.3): decided. Until versions are on, messages are shown by `(created_at, id)` with a notice; after, concurrent adds are two versions (2026-12-19).
 
 ## 14. Implementation order for `dn-sync`
 Each step is its own PR with tests, after pairing and the paired transport land:

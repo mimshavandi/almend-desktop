@@ -65,6 +65,13 @@ const marked = new Marked({
       const label = name === "" ? "" : `<span class="code-lang">${escapeHtml(name)}</span>`;
       return `<pre class="code">${label}<code class="hljs${known ? ` language-${name}` : ""}">${body}</code></pre>`;
     },
+    // A remote image never loads by itself: it would send the page's address, and whatever
+    // the model put in the URL, to a server the moment the answer is shown. It reads as a
+    // link, which only opens when the person clicks it.
+    image({ href, text }: Tokens.Image): string {
+      const label = escapeHtml(text === "" ? "image" : text);
+      return `<a href="${escapeHtml(href)}">${label} (image)</a>`;
+    },
     // Raw HTML from the model is shown as text, never parsed.
     html({ text }: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(text);
@@ -74,7 +81,7 @@ const marked = new Marked({
 
 const purifyConfig = {
   ALLOWED_TAGS: [
-    "a", "b", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6",
+    "a", "b", "blockquote", "br", "code", "del", "div", "em", "h1", "h2", "h3", "h4", "h5", "h6",
     "hr", "i", "input", "li", "ol", "p", "pre", "span", "strong", "table", "tbody", "td",
     "th", "thead", "tr", "ul",
   ],
@@ -83,7 +90,7 @@ const purifyConfig = {
 };
 
 // Only our own highlighting classes survive; model output cannot borrow app styles.
-const CLASS_OK = /^(?:hljs(?:-[\w-]+)?|language-[\w-]+|code|code-lang)$/;
+const CLASS_OK = /^(?:hljs(?:-[\w-]+)?|language-[\w-]+|code|code-lang|md-table)$/;
 DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
   if (data.attrName === "class") {
     const kept = data.attrValue.split(/\s+/).filter((c) => CLASS_OK.test(c));
@@ -93,6 +100,11 @@ DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
 });
 
 export function renderMarkdown(src: string): string {
-  const html = marked.parse(src, { async: false });
+  // A table gets a box of its own to scroll in. Text that looks like a tag is escaped by now,
+  // so these two strings only match the tables marked made.
+  const html = marked
+    .parse(src, { async: false })
+    .replaceAll("<table>", '<div class="md-table"><table>')
+    .replaceAll("</table>", "</table></div>");
   return DOMPurify.sanitize(html, purifyConfig);
 }

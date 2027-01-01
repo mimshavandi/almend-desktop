@@ -1,19 +1,23 @@
-import { FileSpreadsheet, Paperclip, TriangleAlert, X } from "lucide-react";
-import { forwardRef } from "react";
+import { FileSpreadsheet, FileText, TriangleAlert, X } from "lucide-react";
 import type { ChatFile } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 
 /**
- * Data files attached to a chat (#370; design: ChatAttachments, approved 2026-11-28).
+ * Data files and documents (PDF, Word) attached to a chat (#370; design: ChatAttachments).
  * The files belong to the chat, not to one message: sending doesn't clear them.
  */
 
+/** A PDF or Word file: its text is searched for each question, where a table is computed from. */
+export const isDocument = (name: string): boolean => /\.(pdf|docx)$/i.test(name);
+
 /** "676 B", "2.4 KB", "2.4 MB". */
-export function fileSize(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`;
-  if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
-  if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
-  return `${(bytes / 1e9).toFixed(1)} GB`;
+export function fileSize(bytes: number, t: T): string {
+  const one = { decimals: 1 };
+  if (bytes < 1000) return t("attach-size-b", { n: t.num(bytes) });
+  if (bytes < 1e6) return t("attach-size-kb", { n: t.num(bytes / 1e3, one) });
+  if (bytes < 1e9) return t("attach-size-mb", { n: t.num(bytes / 1e6, one) });
+  return t("attach-size-gb", { n: t.num(bytes / 1e9, one) });
 }
 
 /** Cuts a long name in the middle, so the extension stays visible. */
@@ -24,33 +28,13 @@ export function middleCut(name: string, max = 28): string {
   return `${name.slice(0, keep - tail)}…${name.slice(name.length - tail)}`;
 }
 
-export const MISSING_HELP = "This file can't be read any more. Remove it and attach it again.";
-
-export const COPY_HELP = "Almend keeps a copy in this chat. Changes to the original file don't show here.";
-
 /** What a provider gets from the chat's files (approved wording, DS ChatAttachments). */
-export function providerHelp(provider: string): string {
-  return `${provider} gets what the data tools compute from these files to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries.`;
+export function providerHelp(provider: string, files: ChatFile[], t: T): string {
+  const data = files.some((f) => !isDocument(f.name));
+  const documents = files.some((f) => isDocument(f.name));
+  if (!data && !documents) return "";
+  return t("attach-provider-help", { provider, kinds: data && documents ? "both" : data ? "data" : "documents" });
 }
-
-/** The paperclip in the composer bar. */
-export const AttachButton = forwardRef<
-  HTMLButtonElement,
-  { disabled: boolean; busy: boolean; onAttach: () => void }
->(function AttachButton({ disabled, busy, onAttach }, ref) {
-  return (
-    <IconButton
-      ref={ref}
-      label="Attach a data file"
-      data-testid="attach-button"
-      disabled={disabled || busy}
-      aria-busy={busy || undefined}
-      onClick={onAttach}
-    >
-      <Paperclip {...ICON} aria-hidden="true" />
-    </IconButton>
-  );
-});
 
 /** "Files in this chat": the chips, with the copy (and provider) help under the label. */
 export function FileChips({
@@ -69,32 +53,38 @@ export function FileChips({
   /** Lets the composer move focus to a chip's remove button after a removal. */
   removeRef: (index: number, el: HTMLButtonElement | null) => void;
 }) {
+  const t = useT("chat");
   if (files.length === 0 && copying.length === 0) return null;
+  const withProvider = provider !== null && files.length > 0;
   return (
     <div className="chat-files" data-testid="chat-files">
       <p className="chat-files-label" id="chat-files-h">
-        Files in this chat
+        {t("attach-heading")}
       </p>
       <p className="chat-files-help" id="chat-files-help">
-        {COPY_HELP}
-        {provider !== null && ` ${providerHelp(provider)}`}
+        {t("attach-help", {
+          withProvider: withProvider ? "yes" : "no",
+          providerHelp: withProvider ? providerHelp(provider, files, t) : "",
+        })}
       </p>
       <ul className="chat-files-list" aria-labelledby="chat-files-h" aria-describedby="chat-files-help">
         {files.map((f, i) => (
           <li key={f.id} className="chat-file">
             {f.missing ? (
-              <TriangleAlert {...ICON} className="chat-file-missing" role="img" aria-label={MISSING_HELP} />
+              <TriangleAlert {...ICON} className="chat-file-missing" role="img" aria-label={t("attach-missing")} />
+            ) : isDocument(f.name) ? (
+              <FileText {...ICON} aria-hidden="true" />
             ) : (
               <FileSpreadsheet {...ICON} aria-hidden="true" />
             )}
-            <span className="chat-file-name" title={f.missing ? MISSING_HELP : f.name}>
+            <span className="chat-file-name" title={f.missing ? t("attach-missing") : f.name}>
               {middleCut(f.name)}
             </span>
-            <span className="chat-file-size">{fileSize(f.size)}</span>
+            <span className="chat-file-size">{fileSize(f.size, t)}</span>
             <IconButton
               ref={(el) => removeRef(i, el)}
               size="sm"
-              label={`Remove ${f.name}`}
+              label={t("attach-remove", { name: f.name })}
               onClick={() => onRemove(f, i)}
             >
               <X {...ICON} aria-hidden="true" />
@@ -115,6 +105,36 @@ export function FileChips({
   );
 }
 
+/** What was left out of an attached document's text, in the engine's words. */
+export function AttachNotes({
+  notes,
+  onDismiss,
+}: {
+  notes: { name: string; note: string }[];
+  onDismiss: () => void;
+}) {
+  const t = useT("chat");
+  if (notes.length === 0) return null;
+  const dismiss = (
+    <IconButton size="sm" label={t("attach-dismiss")} onClick={onDismiss}>
+      <X {...ICON} aria-hidden="true" />
+    </IconButton>
+  );
+  return (
+    <div className="chat-files-notice" data-testid="attach-notes">
+      <InlineMessage tone="info" action={dismiss}>
+        <ul className="chat-files-skipped">
+          {notes.map((n) => (
+            <li key={`${n.name}:${n.note}`}>
+              {t("attach-file-line", { name: n.name, text: n.note })}
+            </li>
+          ))}
+        </ul>
+      </InlineMessage>
+    </div>
+  );
+}
+
 /** Why files weren't attached, in the engine's words: one sentence, or a list for several. */
 export function NotAttached({
   skipped,
@@ -123,9 +143,10 @@ export function NotAttached({
   skipped: { name: string; reason: string }[];
   onDismiss: () => void;
 }) {
+  const t = useT("chat");
   if (skipped.length === 0) return null;
   const dismiss = (
-    <IconButton size="sm" label="Dismiss" onClick={onDismiss}>
+    <IconButton size="sm" label={t("attach-dismiss")} onClick={onDismiss}>
       <X {...ICON} aria-hidden="true" />
     </IconButton>
   );
@@ -134,14 +155,14 @@ export function NotAttached({
     <div className="chat-files-notice" data-testid="not-attached">
       <InlineMessage tone="warning" action={dismiss}>
         {skipped.length === 1 && only !== undefined ? (
-          `${only.name} wasn't attached: ${only.reason}`
+          t("attach-skipped-one", { name: only.name, reason: only.reason })
         ) : (
           <>
-            These files weren't attached:
+            {t("attach-skipped-many")}
             <ul className="chat-files-skipped">
               {skipped.map((s) => (
                 <li key={s.name}>
-                  {s.name}: {s.reason}
+                  {t("attach-file-line", { name: s.name, text: s.reason })}
                 </li>
               ))}
             </ul>

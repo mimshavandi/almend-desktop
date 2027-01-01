@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-block-check"
+description = "Enables the block_check command without any pre-configured scope."
+commands.allow = ["block_check"]
+
+[[permission]]
+identifier = "deny-block-check"
+description = "Denies the block_check command without any pre-configured scope."
+commands.deny = ["block_check"]

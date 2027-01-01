@@ -12,12 +12,19 @@ use crate::state::AppState;
 use dn_agent::ToolOutput;
 use dn_core::Id;
 use dn_core::chat::{ToolCall, ToolSpec};
+use dn_knowledge::QueryVector;
 use dn_memory::chats;
 use std::sync::Arc;
 
 pub use chats::TOOL_NAME;
 /// The capability an agent manifest names to allow the tool.
 pub const CAPABILITY_ID: &str = "memory.search_chats";
+
+/// What the model and the person are told when the search model isn't downloaded: it can be
+/// downloaded from Settings › Models › On this device.
+pub const SEARCH_MODEL_NEEDED: &str = "Earlier chats can't be searched yet: searching them needs \
+     the search model, which isn't downloaded. Tell the person to download \"Nomic Embed Text v2 \
+     MoE\" in Settings › Models › On this device (371 MB, once).";
 
 pub struct ChatSearch {
     pub state: Arc<AppState>,
@@ -47,6 +54,17 @@ impl ChatSearch {
     }
 
     pub async fn execute(&self, call: &ToolCall) -> ToolOutput {
+        self.execute_with(call, crate::knowledge::query_vector)
+            .await
+    }
+
+    /// [`Self::execute`] with the way the question is embedded given (tests give a stand-in for
+    /// the search model, which isn't there in a unit test).
+    async fn execute_with(
+        &self,
+        call: &ToolCall,
+        embed: impl FnOnce(&AppState, &str) -> Result<Option<QueryVector>, String> + Send + 'static,
+    ) -> ToolOutput {
         let query = match call.arguments.get("query").and_then(|q| q.as_str()) {
             Some(q) if !q.trim().is_empty() => q.to_owned(),
             _ => return ToolOutput::error("search_chats needs a `query`: what to look for."),
@@ -64,20 +82,47 @@ impl ChatSearch {
                 }
             }
             // The question's embedding, made without holding the database (#519: hybrid
-            // finds what the person paraphrases). No model: keyword search, as for project
-            // files.
-            let qv = crate::knowledge::query_vector(&state, &query).map_err(|e| {
-                tracing::warn!("search_chats: {e}");
-                "Earlier chats couldn't be searched: the embedding model failed. Check it in \
-                 Settings › Models."
-                    .to_owned()
-            })?;
+            // finds what the person paraphrases). Earlier chats are searched with the search
+            // model or not at all: no keyword stand-in (#1667).
+            let qv = embed(&state, &query)
+                .map_err(|e| {
+                    tracing::warn!("search_chats: {e}");
+                    "Earlier chats couldn't be searched: the search model failed to run. Try \
+                     again."
+                        .to_owned()
+                })?
+                .ok_or_else(|| SEARCH_MODEL_NEEDED.to_owned())?;
             let db = state.db().map_err(|e| e.message)?;
             // Read again: what may be searched is decided by the chat as it is now.
             let asking = dn_store::chat::get_conversation(&db, conversation_id)
                 .map_err(|e| e.to_string())?;
             let found =
-                chats::search(&db, &asking, &query, qv.as_ref()).map_err(|e| e.to_string())?;
+                chats::search(&db, &asking, &query, Some(&qv)).map_err(|e| e.to_string())?;
+            // A found chat that read outside content (a document, a tool's result) passes
+            // those reads on: its text is now in this chat too (ADR-0033 §3.5).
+            if let Some(exec) = &state.executor {
+                let scope = format!("conv:{conversation_id}");
+                for f in &found {
+                    let from = format!("conv:{}", f.conversation_id);
+                    if let Ok(id) = serde_json::from_value::<Id>(serde_json::Value::String(
+                        f.conversation_id.clone(),
+                    )) {
+                        for name in
+                            crate::chat_files::document_names(&db, id).map_err(|e| e.to_string())?
+                        {
+                            exec.note_document_read(&from, &name);
+                        }
+                    }
+                    let read = exec.carry_reads(&from, &scope).map_err(|e| {
+                        format!(
+                            "Earlier chats couldn't be searched: what they read is unknown ({e})."
+                        )
+                    })?;
+                    if read {
+                        exec.remember_read_text(&scope, &f.excerpt);
+                    }
+                }
+            }
             // What was found carries where it came from (ADR-0022): the run inherits it.
             let origins = found
                 .iter()
@@ -154,8 +199,129 @@ mod offer_tests {
         let db = st.db().unwrap();
         let c = store::create_conversation_with(&db, title, None, incognito).unwrap();
         store::add_message(&db, c.id, NewMessage::user_text(text)).unwrap();
-        chats::index_chat(&db, c.id, None).unwrap();
+        chats::index_chat(&db, c.id, None, &|_| false).unwrap();
         c.id
+    }
+
+    /// Stands in for the search model, which a unit test doesn't have: a vector no chat has.
+    fn standin(_: &AppState, _: &str) -> Result<Option<QueryVector>, String> {
+        Ok(Some(QueryVector {
+            model_id: "local:test".into(),
+            values: vec![1.0, 0.0],
+        }))
+    }
+
+    /// Whether a search from `asking` finds chat `c` with `query`, after indexing `c` again.
+    fn finds(st: &AppState, asking: Id, c: Id, query: &str) -> bool {
+        let db = st.db().unwrap();
+        chats::index_chat(&db, c, None, &|_| false).unwrap();
+        let asking = store::get_conversation(&db, asking).unwrap();
+        let v = standin(st, query).unwrap();
+        chats::search(&db, &asking, query, v.as_ref())
+            .unwrap()
+            .iter()
+            .any(|f| f.conversation_id == c.to_string())
+    }
+
+    fn answer(db: &rusqlite::Connection, c: Id, text: &str) -> store::StoredMessage {
+        let a = store::add_message(db, c, NewMessage::assistant_placeholder(None)).unwrap();
+        store::finish_message(
+            db,
+            a.id,
+            store::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text { text: text.into() }],
+                tool_calls: vec![],
+                status: store::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        store::get_message(db, a.id).unwrap()
+    }
+
+    /// #1738, with versions on: what an edit or Regenerate hid isn't found once the chat is
+    /// indexed again, and what replaced it is.
+    #[test]
+    fn with_versions_on_a_hidden_version_leaves_the_index_and_its_replacement_joins() {
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let (c, q, a) = {
+            let db = st.db().unwrap();
+            store::set_versions_on(&db, true).unwrap();
+            let c = store::create_conversation(&db, "Travel").unwrap().id;
+            let q = store::add_message(&db, c, NewMessage::user_text("I live in Lisbon.")).unwrap();
+            let a = answer(&db, c, "Noted: your dentist is on Friday.");
+            (c, q, a)
+        };
+        assert!(finds(&st, asking, c, "Lisbon") && finds(&st, asking, c, "dentist"));
+        // Regenerate: a new version of the answer.
+        {
+            let db = st.db().unwrap();
+            let again =
+                store::edit_message(&db, c, a.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message(
+                &db,
+                again.id,
+                store::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Noted: your physio is on Monday.".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: store::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
+                },
+            )
+            .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "dentist"));
+        assert!(finds(&st, asking, c, "physio"));
+        // An edit: a new version of the question.
+        {
+            let db = st.db().unwrap();
+            store::edit_message(&db, c, q.id, NewMessage::user_text("I live in Porto.")).unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Lisbon"));
+        assert!(finds(&st, asking, c, "Porto"));
+        // Back to the first version: found again.
+        {
+            let db = st.db().unwrap();
+            store::choose_version(&db, c, q.id).unwrap();
+        }
+        assert!(finds(&st, asking, c, "Lisbon"));
+    }
+
+    #[test]
+    fn a_redacted_message_stays_out_of_the_index() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let c = {
+            let db = st.db().unwrap();
+            let c = store::create_conversation(&db, "Mail").unwrap().id;
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            store::add_message(
+                &db,
+                c,
+                NewMessage::user_text("The flight leaves from Hamburg.")
+                    .with_origins(Origins::one(gmail.clone(), stamp)),
+            )
+            .unwrap();
+            c
+        };
+        assert!(finds(&st, asking, c, "Hamburg"));
+        {
+            let mut db = st.db().unwrap();
+            dn_store::retention::revoke_and_remove(&mut db, &gmail, crate::origins::REMOVERS)
+                .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Hamburg"));
     }
 
     fn call(query: &str) -> ToolCall {
@@ -166,15 +332,48 @@ mod offer_tests {
         }
     }
 
-    #[test]
-    fn the_shipped_assistant_doesnt_offer_it_yet() {
-        let st = state(false);
-        let conv = chat(&st, "a", false, "x");
+    /// No keyword stand-in: without the search model the tool fails, and says what to do.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_the_search_model_the_search_fails_and_says_why() {
+        let st = state(true);
+        chat(&st, "Dentist", false, "Dentist in Lisbon on Friday");
+        let asking = chat(&st, "Today", false, "hi");
         let t = ChatSearch {
             state: st,
-            conversation_id: conv,
+            conversation_id: asking,
         };
-        assert!(t.specs().is_empty(), "turned on with the Memory page");
+        // The real path: the search model isn't downloaded in a unit test.
+        let out = t.execute(&call("dentist")).await;
+        assert!(out.is_error);
+        let text = summary_text(&out);
+        assert_eq!(text, SEARCH_MODEL_NEEDED);
+        assert!(text.contains("search model") && text.contains("Settings › Models"));
+        // A model that is there but fails to run is another error, and doesn't send the
+        // person to download it.
+        let failed = t
+            .execute_with(&call("dentist"), |_, _| Err("boom".into()))
+            .await;
+        assert!(failed.is_error);
+        assert!(summary_text(&failed).contains("failed to run"));
+        assert!(!summary_text(&failed).contains("Settings"));
+    }
+
+    #[test]
+    fn the_shipped_assistant_offers_it_but_not_in_an_incognito_chat() {
+        let st = state(false);
+        assert!(st.agent.manifest.allows_tool(CAPABILITY_ID));
+        let conv = chat(&st, "a", false, "x");
+        let secret = chat(&st, "b", true, "y");
+        let offered = |conversation_id| {
+            ChatSearch {
+                state: Arc::clone(&st),
+                conversation_id,
+            }
+            .specs()
+            .len()
+        };
+        assert_eq!(offered(conv), 1);
+        assert_eq!(offered(secret), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -188,7 +387,7 @@ mod offer_tests {
             conversation_id: asking,
         };
         assert_eq!(t.specs().len(), 1);
-        let out = t.execute(&call("dentist")).await;
+        let out = t.execute_with(&call("dentist"), standin).await;
         assert!(!out.is_error);
         let text = match &out.content[0] {
             dn_core::chat::ContentPart::Text { text } => text.clone(),
@@ -203,7 +402,7 @@ mod offer_tests {
             conversation_id: secret,
         };
         assert!(inc.specs().is_empty());
-        assert!(inc.execute(&call("dentist")).await.is_error);
+        assert!(inc.execute_with(&call("dentist"), standin).await.is_error);
         // Memory off: not offered, and refused at the call too.
         dn_memory::set_settings(
             &st.db().unwrap(),
@@ -215,8 +414,8 @@ mod offer_tests {
         )
         .unwrap();
         assert!(t.specs().is_empty());
-        assert!(t.execute(&call("dentist")).await.is_error);
-        assert!(t.execute(&call("  ")).await.is_error);
+        assert!(t.execute_with(&call("dentist"), standin).await.is_error);
+        assert!(t.execute_with(&call("  "), standin).await.is_error);
     }
 
     /// ADR-0022: a hit from a chat that read a connected service carries that origin, so
@@ -250,7 +449,7 @@ mod offer_tests {
                 &Origins::one(gmail.clone(), stamp),
             )
             .unwrap();
-            chats::index_chat(&db, c.id, None).unwrap();
+            chats::index_chat(&db, c.id, None, &|_| false).unwrap();
             c.id
         };
         let asking = chat(&st, "Today", false, "hi");
@@ -258,7 +457,7 @@ mod offer_tests {
             state: Arc::clone(&st),
             conversation_id: asking,
         };
-        let out = t.execute(&call("invoice")).await;
+        let out = t.execute_with(&call("invoice"), standin).await;
         assert!(!out.is_error);
         assert!(
             out.origins.get(&gmail).is_some(),
@@ -291,5 +490,39 @@ mod offer_tests {
         let cloud = gate(Locality::Cloud);
         assert!(!cloud.admit(out).is_error);
         assert!(cloud.read().get(&gmail).is_some());
+    }
+
+    /// ADR-0033 §3.5: text found in a chat that read a document brings that read along, so
+    /// the searching chat's risky calls ask too. A chat that read nothing passes nothing on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hit_from_a_chat_that_read_a_document_marks_the_searching_chat() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-search-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let exec = st.executor.clone().expect("the app has an executor");
+        let reads = |id: Id| exec.gate().reads(&format!("conv:{id}"));
+        let plain = chat(&st, "Lunch", false, "Lunch on Friday at noon");
+        let asking = chat(&st, "Today", false, "hi");
+        let t = ChatSearch {
+            state: Arc::clone(&st),
+            conversation_id: asking,
+        };
+        assert!(!t.execute_with(&call("lunch"), standin).await.is_error);
+        assert!(reads(asking).is_empty(), "{plain} read nothing outside");
+
+        let contract = chat(
+            &st,
+            "Contract",
+            false,
+            "The contract says the rent is due Friday",
+        );
+        exec.note_document_read(&format!("conv:{contract}"), "contract.pdf");
+        // A restart: only the ledger knows what that chat read.
+        exec.gate().forget_all_reads();
+        assert!(!t.execute_with(&call("rent"), standin).await.is_error);
+        let r = reads(asking);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].kind, dn_tools::ReadKind::Document);
+        assert_eq!(r[0].name, "contract.pdf");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
