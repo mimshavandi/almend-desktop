@@ -81,7 +81,10 @@ fn has_element(text: &str) -> bool {
 /// `s` (the text after a `<`) starts a tag name that ends the way a tag's name does, so `i<n;`
 /// is not an element and `<p>` and `<canvas id=…>` are.
 fn starts_element(s: &str) -> bool {
-    if is_doctype(&format!("<{s}")) {
+    if s.as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"!doctype"))
+    {
         return true;
     }
     let b = s.as_bytes();
@@ -91,11 +94,8 @@ fn starts_element(s: &str) -> bool {
         .count();
     name > 0
         && b[0].is_ascii_alphabetic()
-        && b.get(name).is_none_or(|c| c.is_ascii_whitespace() || *c == b'>' || *c == b'/')
-}
-
-fn is_doctype(s: &str) -> bool {
-    s.len() >= 9 && s[..9].eq_ignore_ascii_case("<!doctype")
+        && b.get(name)
+            .is_none_or(|c| c.is_ascii_whitespace() || *c == b'>' || *c == b'/')
 }
 
 /// `text` without `<script>…</script>`, `<style>…</style>` and `<!-- … -->`. An open block that
@@ -119,7 +119,9 @@ fn strip_blocks(text: &str) -> String {
             match rest.find(close) {
                 Some(at) => {
                     let after = i + at + close.len();
-                    i = lower[after..].find('>').map_or(text.len(), |g| after + g + 1);
+                    i = lower[after..]
+                        .find('>')
+                        .map_or(text.len(), |g| after + g + 1);
                     if close == "-->" {
                         i = after;
                     }
@@ -145,8 +147,7 @@ fn tag_ends_name(s: &str, at: usize) -> bool {
 fn exports_default(text: &str) -> bool {
     text.lines().any(|l| {
         let l = l.trim_start();
-        l.starts_with("export default")
-            || (l.starts_with("export {") && l.contains(" as default"))
+        l.starts_with("export default") || (l.starts_with("export {") && l.contains(" as default"))
     })
 }
 
@@ -176,8 +177,17 @@ mod tests {
 
     #[test]
     fn a_page_of_only_a_script_block_is_refused() {
-        assert!(check_page_shape(&ArtifactType::Html, "<p>x</p>", "<script>run()</script>").is_err());
-        assert!(check_page_shape(&ArtifactType::Html, "<p>x</p>", "<style>p{}</style><!-- <p>x</p> -->").is_err());
+        assert!(
+            check_page_shape(&ArtifactType::Html, "<p>x</p>", "<script>run()</script>").is_err()
+        );
+        assert!(
+            check_page_shape(
+                &ArtifactType::Html,
+                "<p>x</p>",
+                "<style>p{}</style><!-- <p>x</p> -->"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -188,7 +198,9 @@ mod tests {
 
     #[test]
     fn a_comparison_in_script_text_is_not_an_element() {
-        assert!(check_page_shape(&ArtifactType::Html, "<p>x</p>", "for (let i=0;i<n;i++) {}").is_err());
+        assert!(
+            check_page_shape(&ArtifactType::Html, "<p>x</p>", "for (let i=0;i<n;i++) {}").is_err()
+        );
     }
 
     #[test]
@@ -196,7 +208,12 @@ mod tests {
         let ok = "export default function App() { return <p/>; }\n";
         check_page_shape(&ArtifactType::React, ok, ok).unwrap();
         check_page_shape(&ArtifactType::React, ok, "export { App as default };\n").unwrap();
-        let e = check_page_shape(&ArtifactType::React, ok, "function App() { return <p/>; }\n").unwrap_err();
+        let e = check_page_shape(
+            &ArtifactType::React,
+            ok,
+            "function App() { return <p/>; }\n",
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("default export"), "{e}");
         let e = check_page_shape(&ArtifactType::React, ok, SNAKE_V1).unwrap_err();
         assert!(e.to_string().contains("not a whole HTML page"), "{e}");
@@ -211,6 +228,20 @@ mod tests {
         check_page_shape(&ArtifactType::Html, &old, &long(100)).unwrap();
         // A short page may change a lot.
         check_page_shape(&ArtifactType::Html, &long(10), "<p>x</p>").unwrap();
+    }
+
+    #[test]
+    fn text_with_non_ascii_after_a_less_than_sign_does_not_panic() {
+        for bad in ["x<aéééé", "<ü€€€€€€€€", "a<bé…é…é…", "<!doctypé ééé", "<é"]
+        {
+            let _ = check_page_shape(&ArtifactType::Html, "<p>x</p>", bad);
+            let _ = check_page_shape(&ArtifactType::Html, bad, "<p>x</p>");
+        }
+    }
+
+    #[test]
+    fn a_doctype_is_an_element_in_any_case() {
+        check_page_shape(&ArtifactType::Html, "<p>x</p>", "<!DocType html>").unwrap();
     }
 
     #[test]

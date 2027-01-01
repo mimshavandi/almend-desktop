@@ -3488,19 +3488,31 @@ pub(crate) mod tests {
         let v1 = "<!doctype html>\n<html><body><canvas id=\"c\"></canvas>\n<script>\nctx.nothere.x = 1;\n</script></body></html>\n";
         let a = make(&s, conv, &ArtifactType::Html, v1, &m).unwrap();
         let id = a.artifact_id;
-        let bare = "const ctx = document.getElementById('c').getContext('2d');\nsetInterval(tick, 100);\n";
+        let bare =
+            "const ctx = document.getElementById('c').getContext('2d');\nsetInterval(tick, 100);\n";
         let err = s.rewrite(conv, id, None, bare, None, &m).unwrap_err();
         assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
         assert!(err.to_string().contains("<script> tag"), "{err}");
         // An update that swaps the whole page for the code is the same refusal.
-        let err = s.update(conv, id, None, v1.trim_end(), bare.trim_end(), &m).unwrap_err();
+        let err = s
+            .update(conv, id, None, v1.trim_end(), bare.trim_end(), &m)
+            .unwrap_err();
         assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
         assert_eq!(s.latest(id).unwrap().n, 1);
         // The honest fix, a change inside the script, is saved.
-        s.update(conv, id, None, "ctx.nothere.x = 1;", "const ctx = document.getElementById('c').getContext('2d');", &m).unwrap();
+        s.update(
+            conv,
+            id,
+            None,
+            "ctx.nothere.x = 1;",
+            "const ctx = document.getElementById('c').getContext('2d');",
+            &m,
+        )
+        .unwrap();
         assert_eq!(s.latest(id).unwrap().n, 2);
         // A person's own edit is not checked.
-        s.rewrite(conv, id, None, bare, None, &OpContext::user()).unwrap();
+        s.rewrite(conv, id, None, bare, None, &OpContext::user())
+            .unwrap();
     }
 
     #[test]
