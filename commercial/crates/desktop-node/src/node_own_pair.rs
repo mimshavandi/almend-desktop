@@ -316,7 +316,9 @@ mod tests {
             PairProgress::None
         );
         cancel(&state).await.unwrap();
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort, after the state lets go of its database: Windows won't delete an open file.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Joining shows the numbers; a yes or no for another attempt or other numbers is

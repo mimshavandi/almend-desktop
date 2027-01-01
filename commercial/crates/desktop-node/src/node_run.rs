@@ -153,6 +153,8 @@ mod tests {
         drop(guard);
         let err = try_start(state.clone(), dir).await;
         assert!(!err.contains("being deleted"), "{err}");
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort, after the state lets go of its database: Windows won't delete an open file.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
