@@ -38,8 +38,8 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
   when the tool's risk, approval or on/off state changes, when the chat's model or provider
   changes, when a remote model server is removed, and on restart (grants are in memory). A
   grant set aside for an Undo is void if its chat was reset meanwhile, or its reset count
-  can't be read. The 8 hours and the wording were approved by the lead under the owner's
-  delegation, 2026-12-15.
+  can't be read. The 8 hours and the wording were approved on
+  2026-12-15.
 - Ledger replay never bypasses a decision: a replay returns the output of a run that was
   already approved and executed; it performs no new side effect.
 - **Residual:** reads auto-run, and a read can exfiltrate through its *arguments* to an
@@ -155,6 +155,10 @@ an error message echoes a header.*
   the person typed that isn't in a known shape. A model that is steering the call can also
   avoid it (a paraphrase, a translation, base64, hex or ROT encoding), so it is a speed bump and the activity list is the
   backstop. Known gaps are tracked in #1558.
+  **Closed (#1244):** a key, token or password in a call's arguments always asks first, even
+  for a read (Allow once or Deny only), and the same in a result asks before it goes to the
+  model or is kept. The patterns are the activity list's (`dn_tools::redact`, ADR-0009
+  addendum); a value that can't be scanned counts as a hit.
 - The ledger stores write arguments and outputs in the app database (encrypted at rest once
   SQLCipher lands). Developer messages may include server stderr; they go to logs, not to
   other services.

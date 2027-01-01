@@ -1,6 +1,6 @@
 # ADR-0003: Inference layer — backend trait, llama.cpp default
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
 Users bring their own model: local or BYOK. Goal: run **bigger models on small laptops**. Almend Edge already proved llama.cpp on Apple Silicon, but only on macOS and without streaming or tool calls. FreeToken was evaluated: strong MoE-offload technique, but Linux+NVIDIA+CUDA 13 only, Python runtime, 4 months old.
@@ -47,7 +47,7 @@ T-INF-01 trait + types, T-INF-02 llama.cpp backend with streaming + tool calls, 
 
 ## Amendment A (2026-12-14): a provider's limit is its own recovery action
 
-Accepted by the lead under the owner's delegation (#854).
+Accepted (#854).
 
 - An HTTP 429 from a remote provider becomes `RecoveryAction::RateLimited` in `dn-core`. It does not become `Retry`. `Retry` keeps its meaning: a passing fault (5xx, a timeout) that can be tried again.
 - A limit means the person should wait, or choose another model. Nothing retries on its own, nothing switches provider or model, and nothing rotates keys.
@@ -61,7 +61,7 @@ Accepted by the lead under the owner's delegation (#854).
 
 ## Amendment B (2026-12-19): a tool call being written is reported by name and size
 
-Accepted by the lead under the owner's delegation (the owner asked for it after a local model spent minutes writing an artifact with no sign of progress).
+Accepted (asked for after a local model spent minutes writing an artifact with no sign of progress).
 
 - `StreamEvent::ToolCallProgress { name, bytes }` (`dn-core`) says that a tool call has begun and hasn't closed: the function's name and how many bytes of arguments the model has written so far. It is a new variant, so every `match` on `StreamEvent` names it. A backend that receives a call whole sends none; the variant is for showing that a long call is under way.
 - **Names and sizes only.** No argument text, and no model text of any kind other than the function name. The name is sent only when it is 1 to 64 characters of letters, digits, `_`, `.` and `-`; otherwise no progress is sent for that call and the call itself is unaffected.

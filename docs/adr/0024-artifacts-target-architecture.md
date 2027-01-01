@@ -1,8 +1,8 @@
 # ADR-0024: Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps
 
-**Status:** Accepted (owner, 2026-11-30: "All as you recommended"); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
+**Status:** Accepted (2026-11-30); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
 
-The owner decided the five points below in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed the owner's OK here; the answers are at the end.
+The five points below were decided in chat (2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed approval here; the answers are at the end.
 
 ## Context
 
@@ -35,7 +35,7 @@ People ask for what Claude-style artifacts do: interactive tools with charts and
   - So **the artifact origin serves no new path and no new document**. Today's frame CSP (C3) stays unchanged, there are no cross-version URLs, and one version can never ask for another's files. (A per-version route was considered and dropped: every frame requests with `Origin: null`, so the server couldn't tell which artifact asked, and an asset an artifact could navigate itself to would be a new document without the bridge's guards.)
 - **Imports between the artifact's own files** use relative paths (`./chart`, `../data/sales.csv?raw`), resolved in the frame against the file table.
 
-**Compiler: A, sucrase in the frame** (owner, 2026-11-30). The options, as they were weighed:
+**Compiler: A, sucrase in the frame** (2026-11-30). The options, as they were weighed:
 
 | Option | How | For | Against |
 |---|---|---|---|
@@ -241,7 +241,7 @@ Before opening, an independent review of the design (2026-11-30) found two High 
   - artifact content parsed by the editor and the diff in the main webview (§6).
 - **Low:** the import map isn't a control, and CORS on the custom scheme needs a spike; locked model requests; a spec for the fetch client; ADR-0022 gaps (refused URLs, storage keys, edits, an installed app's copy); C5's wording.
 
-The lead runs an independent review of the PR as well.
+The maintainers run an independent review of the PR as well.
 
 ## Rollout order
 
@@ -260,7 +260,7 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 
 | Option | Verdict |
 |---|---|
-| **A. This ADR:** fixed offline libraries, a declared-and-granted bridge, installed apps in the same sandbox | Chosen by the owner. |
+| **A. This ADR:** fixed offline libraries, a declared-and-granted bridge, installed apps in the same sandbox | Chosen. |
 | B. Allow any npm import, fetched from a CDN at render time | No: the network for every artifact, no pinning, and a CDN outage or compromise reaches every artifact. |
 | C. Give artifacts the app's IPC behind a filter | No: one filter bug is a full local compromise (threat model, assets). |
 | D. Installed apps as real desktop apps (own process, file access) | No: that's a different trust level from a model-written page, and it would look like Almend's own windows. |
@@ -271,7 +271,7 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 - **Harder:** the library set is ours to update and vet; every capability adds host code, UI and tests; the per-artifact grants need careful design so they stay readable.
 - **Revisit:** the compiler choice, if very large artifacts are slow; the library list each half year (a library nobody uses goes).
 
-## The owner's answers (2026-11-30, "All as you recommended")
+## The answers (2026-11-30)
 
 1. **Libraries:** an OK to every row of §3's table (react and react-dom, Tailwind, recharts, lucide-react, d3, three, papaparse, SheetJS Community Edition, mathjs, date-fns, `@almend/ui`), and the 5–10 MB budget. They're listed in `docs/dependencies.md` as approved, and pinned when rollout step 1 adds them.
 2. **Compiler:** **A**, sucrase in the frame, for single and multi-file artifacts. oxc isn't added.
@@ -286,7 +286,7 @@ Also decided: the `.deb` depends on `pkexec` (ADR-0021 Amendment B's consent flo
 
 ## Amendment A (accepted, 2026-12-11): typed documents (Docs, Sheets, Slides, Board) with exports to PDF and Office formats
 
-**Status:** Accepted (owner, 2026-12-11: "all as recommended", on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions only the owner can answer, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
+**Status:** Accepted (2026-12-11, on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions that need a decision, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
 
 ### A.1 Why, and what this is not
 
@@ -638,7 +638,7 @@ Before opening, two independent reviews were run on the first draft: one on secu
 
 ## Amendment B (accepted, 2026-12-14): tagged PDF for Docs, written by our own layout with `krilla`
 
-**Status:** Accepted by the project owner on 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until the owner allows adding it to CI (a workflow change). **Issue:** #826.
+**Status:** Accepted 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until adding it to CI is approved (a workflow change). **Issue:** #826.
 
 ### B.1 Why
 
@@ -702,11 +702,11 @@ PDF/UA-1 includes rules that a program can't check (reading order that makes sen
 
 ### B.10 Decision
 
-Accepted for Docs. Adding `krilla` happens with the crate, with the lead's approval of that PR and a row in `docs/dependencies.md`.
+Accepted for Docs. Adding `krilla` happens with the crate, with the maintainers' approval of that PR and a row in `docs/dependencies.md`.
 
 ## Amendment C (proposed, 2026-12-15): free-form artifacts that work: skills hold the know-how, the app holds the guarantees
 
-**Status:** Proposed. This amendment changes no code. Each step in C.9 is built in its own PR, and screens go to the Design System before they are built. It covers the artifacts that are **not** typed documents (A.2): React and HTML pages a model writes freely, such as a to-do list, a tracker, a table, a dashboard, a form or a trip plan. It ends with the questions only the owner can answer, each with a recommended answer.
+**Status:** Proposed. This amendment changes no code. Each step in C.9 is built in its own PR, and screens go to the Design System before they are built. It covers the artifacts that are **not** typed documents (A.2): React and HTML pages a model writes freely, such as a to-do list, a tracker, a table, a dashboard, a form or a trip plan. It ends with the questions that need a decision, each with a recommended answer.
 
 ### C.1 Why, and what this is not
 
@@ -928,7 +928,7 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 
 ## Amendment D (accepted, 2026-12-19): a base stylesheet in the app's look for every HTML artifact
 
-**Status:** Accepted (owner, 2026-12-19: all seven questions in D.11 as recommended). This amendment changes no code. The owner decided on 2026-12-19 that every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
+**Status:** Accepted (2026-12-19: all seven questions in D.11 as recommended). This amendment changes no code. Decided 2026-12-19: every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
 
 ### D.1 Why
 
@@ -970,7 +970,8 @@ Cascade layers need Safari 15.4+ (WKWebView uses the system WebKit), Chromium 99
 |---|---|---|
 | `html` | **Yes** | The case this is for. |
 | `react` | **Yes, at the same lowest priority** | A React page that renders bare `<h1>` and `<button>` is the same problem. Tailwind's preflight lives in Tailwind's own `base` layer, which comes after `dn-base`, so Tailwind's reset and utilities override it. **On a Tailwind page the layer therefore helps little:** preflight zeroes the body's padding and flattens bare buttons and headings, and utilities do the rest. It does no harm, and it covers the elements the page left bare. We do not fight preflight, we sit under it. |
-| `svg`, `mermaid`, `markdown`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `DOC_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `svg`, `mermaid`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `markdown` | No | It is drawn on the same light paper page as `doc` (`PAPER_CSS` and the light tokens), the approved document design, in light and dark alike (accepted 2026-12-25). |
 
 Injection is the same as for the tokens: one `<style id="dn-base">` in the document head, built by the host from a committed source file at build time, constant text, after `<style id="dn-starter">`. The CSP already allows inline styles for the artifact's own CSS (`style-src 'unsafe-inline'`); there is no nonce or hash path for styles, so none is added, and no script is involved. Nothing from the page or the app's settings reaches the text (the same golden-hash test as the tokens).
 
@@ -1024,11 +1025,11 @@ Budget: the minified sheet at most **5 KB** (now about 4.8 KB, minified as in D.
 5. **The size budget of 5 KB: fine?** Recommended: yes.
 6. **May the look go to the Design System first as the card `artifact-base.html`, and the code PR start only after you approve it?** Recommended: yes, as you asked.
 7. **Browser floor:** plain HTML artifacts now need cascade layers (Safari 15.4+; an un-updated macOS 11 loses the base look and shows browser defaults, with the notice in D.3; Windows 10 and 11 are fine; Debian 11 does not run the app). Accept that, or block until a layer check passes? Recommended: accept, with the one-line notice and the recorded check. A hard block would stop every HTML artifact on an old Mac for a styling feature.
-8. **(After the card review) Two button looks, by `type`?** *Accepted by the owner, 2026-12-19, as recommended.* The owner saw buttons that were too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
+8. **(After the card review) Two button looks, by `type`?** *Accepted 2026-12-19, as recommended.* Buttons were seen to be too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
 
 ## Amendment E (accepted, 2026-12-20): an artifact reaches only the sites on its own list
 
-**Status:** Accepted by the owner (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
+**Status:** Accepted (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
 
 ### E.1 The rule
 
@@ -1061,7 +1062,7 @@ One PR with the egress proxy's per-artifact list and the removal of the all-`htt
 
 ## Amendment F (accepted, 2026-12-25): changing an artifact that exists: read, patch, check
 
-**Status:** Accepted by the owner (2026-12-25, all seven points). Build: one PR. It amends the tool protocol of [ADR-0004](0004-artifacts-runtime.md) and the replay of history; it adds no dependency and changes no `dn-core` type.
+**Status:** Accepted (2026-12-25, all seven points). Build: one PR. It amends the tool protocol of [ADR-0004](0004-artifacts-runtime.md) and the replay of history; it adds no dependency and changes no `dn-core` type.
 
 ### F.1 The problem
 
@@ -1273,3 +1274,47 @@ A6 becomes four steps, each behind its own screens:
 9. **Rollout G1 to G4 as in G.10?** Accepted: yes.
 
 Screens for each step are in the Design System entry **SlidesEditor** (the deck in the pane, editing a slide, the sorter, present mode with the presenter view, the export dialog and the themes, each in light and dark), with a card that shows all twelve themes in their fonts.
+
+## Amendment H (accepted, 2027-01-01): the model tests its artifact before handover
+
+**Status:** Accepted, 1 Jan 2027. Screens and words: [`docs/design/artifact-selftest.md`](../design/artifact-selftest.md). Issue: #2048. This amendment changes no code; the build follows in small steps.
+
+**Problem.** A page that fails is found by the person, not before handover. The sandbox's script errors lose their details on macOS, repair lives in the pane and not in the model's turn, nothing checks that an HTML page is a page, and the model's "it works" has no result behind it.
+
+**Decision.**
+1. **`artifact_test`**, a read-only tool beside `artifact_view`. It renders the latest version in a hidden webview of the kind Windows uses for artifacts (no capability, token-checked routes), waits for the page to settle, and returns: rendered, document (HTML), mounted (React), the errors with message, file, line and the lines around it, what the sandbox blocked, and the version tested. The bridge answers every request with a fixed "not available while testing"; a page that waits for a permission is reported as needing it, not as an error. Types: `html`, `react`, `svg`, `mermaid`; the others say "nothing to run".
+2. **The loop runs inside the turn:** at most 3 fix rounds per artifact; a round that leaves the same first error stops it. The pane's automatic repair for HTML and Mermaid is removed; React's line-based repair stays.
+3. **The app writes the result line** under every reply that makes or changes an artifact: one line per artifact, with exactly these strings: **"Tested: runs without errors."** (the latest version passed); **"Not working yet: ‹first error, one line›."** with **Show details** and **Ask to fix** (the rounds ended with a failed test); **"Not tested."** (no test of the latest version was made, which is also what shows on a platform where the tool is gated off). Artifact types with nothing to run (markdown, doc, sheet, slides) show no line. The model's wording is never trusted over this line.
+4. **Ask to fix stays only as the last resort,** after the rounds fail, or for a page the person edited or opened from an earlier chat.
+5. **The validator refuses a fix that changes the page's shape** (`artifact_update`, `artifact_rewrite`): an HTML page that is only script, a change of type, a React page without a default export, and a fix that removes more than 60% of the lines.
+6. **The webview is hidden; no off-screen fallback.** A spike on macOS showed that a hidden webview runs the page and its timers, and that the page must be the top-level document, without the CSP `sandbox` directive, for an error to keep its message and line (the threat model below says what that changes).
+
+**Threat model.**
+
+*What changes.* In the pane, an artifact runs in an iframe whose CSP carries `sandbox allow-scripts`. That directive gives the page an opaque origin, so it cannot touch the app's origin, storage or routes, cannot navigate the window, open popups or submit forms, and cannot use plugins or downloads. A spike on macOS (WKWebView) showed that the directive also hides every script error's message and line ("Script error."), and so does any iframe. A test that returns "no details" is no test, so the test webview loads the page as its **top-level document, without the `sandbox` directive**. This is a weaker control than the pane's, for the length of one test, and it is the one decision in this amendment that changes a security control.
+
+*What replaces it.* All of these, each with a test:
+1. **Its own label, named by no capability** (ADR-0012's design). The test webview gets a label constant of its own, not the pane's `artifact` label. Tauri's ACL refuses every call from it, so the IPC scripts Tauri injects into every webview reach no command. A unit test fails if any capability names the label, and a gate test shows `ipc://` and `postMessage` invokes from a top-level page are refused. The page loads from the artifact scheme (`artifact://`, `http://artifact.localhost` on Windows), which Tauri treats as a local origin; the ACL is what stands between it and the IPC. **A one-off origin per test:** the host part of the page's URL is a fresh random name for each test (`artifact://t-<random>/`, `http://t-<random>.artifact.localhost/` on Windows), so no test shares an origin, storage or service worker with another or with the pane; the scheme handler accepts only names it issued for a test that is running. If an engine cannot resolve such a host, the tool's PR says so here and the explicit wipe in control 3 stands in for it on that engine.
+2. **Its own scheme-handler answer.** The handler serves this label only the artifact document and `/lib/`; every other route (search suggestions, `/host/`, `/frame/`) answers 404 for it, with a test for each.
+3. **A non-persistent store.** The mechanism is chosen per platform in the tool's PR and written here before it merges: an incognito or non-default data store where the webview library exposes one for a child webview (WebView2 needs the main window's browser arguments, so the Windows way may be an explicit wipe instead), and otherwise an explicit wipe of cookies, local storage, IndexedDB, caches and service workers before and after each test. In every case a gate proves the store is empty at the start of a test.
+4. **No network:** `default-src 'none'` (no `connect-src`, images, frames, media or fonts), with `form-action 'none'` and `base-uri 'none'`. The CSP does not govern WebRTC, DNS prefetch, preconnect, `<link rel=prefetch>` or `navigator.sendBeacon` in every engine, so the gate checks them with a local listener and a DNS probe on each engine, not by assuming the CSP covers them.
+5. **No microphone, camera, location or clipboard, proved by an automatic check.** WebKit ignores `Permissions-Policy`, and wry grants microphone requests without checking the origin (`NO_MICROPHONE` in `lib.rs`: no artifact may have a top-level webview on macOS or Linux before #827 lands). **Hard ship gate:** the test webview ships on macOS only once an automatic check shows that microphone, camera, location and clipboard requests from the test page are all denied; Linux has the same gate. The check is a CI or e2e test that runs on each platform and fails the build if any request is granted, not a manual check. If it cannot pass on a platform, `artifact_test` stays off there until #827 has landed, and the model gets no test tool on that platform (the validator refusals and the result line still apply).
+6. **No bridge:** the test host answers no request from the page.
+7. **Navigation, new windows and downloads refused.** The repo has only a navigation handler today; the tool's PR adds a new-window handler that denies and a download handler that cancels, and tests `window.open`, `target=_blank`, `<a download>` and navigation to a blob or data URL.
+8. **A kill and a timeout:** a test lasts at most 8 seconds, then the webview is destroyed, whatever the page is doing, and one test runs at a time. A busy-loop page and a memory-hungry page are in the gate.
+9. **No person input:** the page gets no clicks or keys.
+
+*What a hostile artifact could still reach.* Its own page and its own temporary store; CPU and memory for up to 8 seconds; the text it prints to the console, which goes to the model inside the ARTIFACT_REPORT block as untrusted data (a page can try to talk the model into something, as it can today through the pane's fix report). The test loop runs with nobody watching, so the report is limited: at most 20 errors, 200 characters per message and 5 source lines each, control and invisible characters removed (the rule `dn-blocks` already has), and wrapped as untrusted data. `artifact_test` never changes which tools the model may call next. It cannot reach the app's data, the keychain, files, other windows, the network or any Tauri command, if the nine controls above hold. Two things the CSP does not govern in every engine are checked by tests before the tool ships: WebRTC and DNS prefetch (no outbound connection may be seen), and `window.open` (no window may appear).
+
+*The rAF shim is test-only.* A hidden page's `requestAnimationFrame` stops after one frame, so the test webview replaces it with a 16 ms timer so a game loop runs and its errors show. The shim is injected only into the test webview and never into a page that a person sees.
+
+*Hard gate for the tool's PR.* The spike used a plain WKWebView. Before `artifact_test` merges, its PR repeats the spike inside Tauri's own (child) webview on macOS, and runs on Windows and Linux CI: (a) an error in a top-level page keeps its message and line; (b) a hidden or zero-size webview runs the page; (c) a call to any Tauri command from the test page is refused, and no capability names the label; (d) every route but the document and `/lib/` answers 404; (e) no outbound connection (HTTP, WebRTC, DNS, beacon) and no new window or download can be made; (f) the store is empty at the start of each test and `navigator.serviceWorker.register` fails; (g) a busy-loop page and a memory-hungry page are killed within the timeout; (h) the automatic check of control 5 passes on macOS and Linux (or #827 has landed). If any of these fails, the PR does not merge and this amendment is reopened.
+
+### H.1 A written spec first, and a clean last round (accepted, 2027-01-01)
+
+Builds on Amendment H; the card has the screens and words. Observed with an 8B Q4 local model: a direct request for a game failed repeatedly and each same-chat fix made it worse, while the model's own written prompt, run in a new chat, worked first time. Two generic causes: a small model plans and codes better in two steps, and failed attempts in the context are copied by the next fix.
+
+1. **Spec step.** `artifact_create` takes an optional `spec` (plain text, at most 2,000 characters) before `content`, for `html`, `react`, `svg` and `mermaid`. It is stored with the version and carried forward like the design (ADR-0040); the validator refuses a `spec` on another type and a spec over the limit. The pane shows it as a collapsed **Spec** line; it is data, rendered as text, never markup.
+2. **Clean last round.** When the first two fix rounds fail, the third is one separate model turn whose context is the core profile, the artifact guide, the spec, the person's request and the latest test report (at most 3 errors, inside the ARTIFACT_REPORT block as untrusted data). It asks for the whole artifact with `artifact_rewrite`. It carries no failed attempts. An artifact with no spec has an ordinary third fix round. This turn gets no tools beyond `artifact_rewrite` and `artifact_test`, so a hostile test report cannot widen what the model may do. The rule in Amendment H that a round leaving the same first error stops the loop does not skip this round: it still runs once, because a fresh context is the point.
+3. **Off until measured.** Each step sits behind its own setting, off by default. It is turned on by default only when the artifact eval set, on the small local models and at least 3 runs per case and arm, shows the share of pages that pass within the rounds up by at least 10 points for the small models, not down for the others, and the share that fail the first test not up. The numbers go in the PR that turns it on.
+4. **No domain rules.** Neither step names a kind of page; the spec's outline (what it does, controls and inputs, states, layout) is the same for every artifact.

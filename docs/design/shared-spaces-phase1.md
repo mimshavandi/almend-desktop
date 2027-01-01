@@ -13,7 +13,7 @@ Organisations, directives, OIDC, SAML and SCIM are phases 2 and 3. They are left
 
 References such as "ADR-0035 §8" and "dn-sync §10.2" point to those documents. Screens are listed only; their design goes through the Design System first.
 
-**Plan rules.** A few points refine the ADR at the level of mechanism, where the ADR is silent or the code forces a choice. Each is marked **plan rule** where it appears, and they are collected in §10 for the lead's review. None of them answers an owner's open question.
+**Plan rules.** A few points refine the ADR at the level of mechanism, where the ADR is silent or the code forces a choice. Each is marked **plan rule** where it appears, and they are collected in §10 for the maintainers' review. None of them answers an open question.
 
 ## 1. What must exist first
 
@@ -102,7 +102,7 @@ They are added through `dn_sync::migrations()`.
 - **One relay session per space:** no connection, token or client id is shared between a device's spaces, or with its device group, so the Relay can't link them by session.
 - `dn-sync` has an **in-memory implementation** from step 1b, so the steps before step 7 test over it. One integration test (step 7) runs over the real `dn_relay::store::Store`.
 - **The adapters for artifacts and definitions live in `apps/desktop`.** `dn-artifacts` and `dn-data` don't depend on `dn-sync`, and the app already depends on all three. This avoids new workspace edges.
-- If a step finds it needs one anyway, the edge is added to `docs/dependencies.md` and named to the lead.
+- If a step finds it needs one anyway, the edge is added to `docs/dependencies.md` and named to the maintainers.
 
 ### 2.5 Which records belong to a space
 
@@ -122,10 +122,10 @@ They are added through `dn_sync::migrations()`.
 | `dn-store` | `sync_rows` lists rows by id set, so a space adapter reads only its items. Project files' content moves to blobs (§1) |
 | `dn-artifacts` | dn-sync §6.4 (§1) |
 | `dn-data` | `definition_version` as an append collection (§1) |
-| `dn-secrets` | **A change, for the lead:** a `SecretKind` for space keys, or the flat names in §3.4 under `DeviceKey`. Today ids allow `[A-Za-z0-9-_.:]`, at most 128 characters, a slash only for add-ons, and the store has no list or rename |
+| `dn-secrets` | **A change, for the maintainers:** a `SecretKind` for space keys, or the flat names in §3.4 under `DeviceKey`. Today ids allow `[A-Za-z0-9-_.:]`, at most 128 characters, a slash only for add-ons, and the store has no list or rename |
 | `dn-node` | A Node can be a space's steward: it runs `space::steward` for the spaces it stewards (step 6). No jobs run for a space |
 | `dn-relay` | Implements `SpaceRelay` (step 7). No server change is planned; step 7 confirms the caps (§4.3) |
-| `dn-core` | Only if the app needs space types in its contracts. Any such change cites ADR-0035 and goes to the lead first |
+| `dn-core` | Only if the app needs space types in its contracts. Any such change cites ADR-0035 and goes to the maintainers first |
 | `apps/desktop` | The adapters (§2.4), the screens (§6), the commands, and tainting content from other members (ADR-0035 §2) |
 
 **New third-party dependencies: none.** Phase 1 uses only primitives already in `dn-sync`: HPKE, Ed25519, X25519, SHA-256, HKDF, AES-256-GCM and canonical JSON. A CRDT or an MLS library would be new; neither is in phase 1. A step that finds it needs a crate stops and lists it for the owner.
@@ -178,7 +178,7 @@ They are added through `dn_sync::migrations()`.
 **Equivocation** (ADR-0035 §5.1, dn-sync §9.3):
 - **Only signature-valid pairs count.** Two different changes with one (author, `seq`) are equivocation only when **both signatures verify** against the author's key in the chain. A change held under `WaitChain` whose signature can't be checked yet (its author's key is in an entry this device hasn't fetched) is never paired; once the chain reaches its `head` and the signature fails, it is **discarded as forged**, without advancing the vector or counting against anyone. So a member can't suppress another member's (author, `seq`) by planting a fake.
 - A device holding two signature-valid changes with one (author, `seq`) holds both and sends the evidence to the steward by request.
-- **Which entry records the steward's choice is not in ADR-0035 §3's list.** It goes to the lead as an ADR gap (§10). Until it is decided, the space shows the conflict and applies neither.
+- **Which entry records the steward's choice is not in ADR-0035 §3's list.** It goes to the maintainers as an ADR gap (§10). Until it is decided, the space shows the conflict and applies neither.
 
 ### 3.2 Changes, values and encoding
 
@@ -219,7 +219,7 @@ They are only the author's claim (ADR-0035 §8 step 1).
 - **Plausibility:** a change whose `head_pos` is more than `MAX_HEAD_AHEAD` positions beyond this device's chain length (proposed: 64) is **dropped without advancing the vector**, and triggers one chain fetch. Once the chain catches up, it arrives again through the gap resend (dn-sync), so an honest change is delayed, never lost.
 - **Per space:** at most `MAX_HELD_PER_SPACE` held changes (proposed: 10,000, or 64 MiB), on top of the inbox's per-author limits. When full, newly held changes are dropped the same way, and the space shows "Waiting for membership updates from ‹device›".
 - **Eviction after a fetch:** after every successful chain fetch, held changes whose `head_pos` is still beyond the fetched tip are **evicted** (dropped without advancing the vector). The chain answered, so they claim a position that doesn't exist; an honest one arrives again through the gap resend. So junk can't fill `MAX_HELD_PER_SPACE` for good.
-- Both constants are proposed in step 3 for the lead to confirm.
+- Both constants are proposed in step 3 for the maintainers to confirm.
 
 **The other steps** follow ADR-0035 §8 steps 2 to 5, all judged against the chain up to `prefix`:
 - the role is the role at `head`;
@@ -238,7 +238,7 @@ While no member can serve them, the space shows "Not caught up with ‹member›
 
 ### 3.4 Per-space keys and secret names
 
-**Proposed names** under the existing `DeviceKey` kind (flat, within `dn-secrets`' character set and 128-character limit), pending the lead's choice in §2.6:
+**Proposed names** under the existing `DeviceKey` kind (flat, within `dn-secrets`' character set and 128-character limit), pending the maintainers' choice in §2.6:
 
 | Secret | What | Made by |
 |---|---|---|
@@ -295,7 +295,7 @@ Every sealed or signed kind has its own label, and each label binds the space id
 ### 3.7 Requests
 
 - **Shape:** ADR-0035 §3's request shape, signed by the device's space identity. The signer is looked up in the space chain.
-- **Times.** `signed_at` may be at most 10 minutes ahead of the steward's clock (clock skew, as ADR-0014 §6a's window). `expires_at` must be after `signed_at`, at most 7 days after it (ADR-0035 §3), and not yet passed. Anything else is refused. **There is no 10-minute bound into the past:** the steward may be offline for hours, and the request's own lifetime is the bound. This is a plan rule for the lead (§10).
+- **Times.** `signed_at` may be at most 10 minutes ahead of the steward's clock (clock skew, as ADR-0014 §6a's window). `expires_at` must be after `signed_at`, at most 7 days after it (ADR-0035 §3), and not yet passed. Anything else is refused. **There is no 10-minute bound into the past:** the steward may be offline for hours, and the request's own lifetime is the bound. This is a plan rule for the maintainers (§10).
 - **The signer's role is judged at apply time,** against the steward's current chain, not the chain when it was signed. A request from a device that has since been removed, or a member since demoted below what the request needs, is refused.
 - **The steward's nonce table** keeps (`signer`, `nonce`) until the request's `expires_at` (so at most 7 days and 10 minutes), with a per-signer cap. The cap is a constant to confirm in step 6.
 - **Refusals are kept by nonce.** A refused request's (`signer`, `nonce`) is recorded with its reason until `expires_at`. A replay of that nonce gets the same refusal **whatever its request hash**, so a request refused for its role can't apply later after a promotion.
@@ -336,7 +336,7 @@ Every sealed or signed kind has its own label, and each label binds the space id
   - each member device's requests are rate-limited by honest clients;
   - the steward drains the mailbox on every wake.
 
-  Step 7 tests that a flood from one member doesn't keep a removal request from landing. A removal asked from the steward's own device needs no mailbox at all. If the Relay's caps can't guarantee that, it goes to the lead as a risk (§8).
+  Step 7 tests that a flood from one member doesn't keep a removal request from landing. A removal asked from the steward's own device needs no mailbox at all. If the Relay's caps can't guarantee that, it goes to the maintainers as a risk (§8).
 - **Size limits.** Two constants: the largest space (Open question 6) and devices per member. Both are proposed in step 7 for the owner to confirm (§9). Invitations and `AddDevice` past them are refused with a plain message.
 
 ### 4.4 What depends on ADR-0016 Amendment C
@@ -445,7 +445,7 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 
 | # | Step | Tests |
 |---|---|---|
-| 0 | **Threat document** `docs/security/shared-spaces.md` from Appendix A, with the phase 1 test map; the ADR-0014 §2 note on per-space identities | Review by the lead |
+| 0 | **Threat document** `docs/security/shared-spaces.md` from Appendix A, with the phase 1 test map; the ADR-0014 §2 note on per-space identities | Review by the maintainers |
 | 1a | **`Scope` refactor** of `records.rs` and `inbox.rs`, no behaviour change | Device-group tests unchanged; byte-for-byte round trip |
 | 1b | **Space storage and identities.** `sync_space_*` tables, `SpaceId`, `MemberId`, `SpaceIdentity`, the secret names and index, the value rule, the `SpaceRelay` trait with typed errors and an in-memory implementation | **Two spaces in one database don't see each other's rows. Nothing is shared between a device's spaces, or with its device group: identity keys, device ids, mailbox ids and labels all differ.** Pending identity copied and deleted on welcome. A join for a space already held is refused. Leaving deletes exactly the indexed secrets. Values: floats, 2^60 integers and the maximum HLC are refused or hex-encoded as specified. **`SpaceRelay` and its in-memory implementation:** each typed error is raised and handled; two spaces on one device use separate relay sessions (no shared connection, token or client id) |
 | 2 | **The label table and the space chain.** Labels (§3.6), entry types, signing, fold and checks, `Handover` with acceptance, ordering rules, per-device delivery | Cross-label test: each kind fails to open under every other. Each entry's checks. **A fork stops sync. An entry not signed by the current steward is refused. Removing or demoting the steward's own member, or removing the steward's own device, without a `Handover`, is refused. A `Handover` without the target's acceptance is refused. The last owner can't leave or be demoted. A cutoff without its `Rotate` and `Checkpoint` is refused. A `Rotate` with a bad wrap for one device: that device reports "This device's key for ‹space› is wrong" and stops retrying; the others carry on. A back-dated cutoff is shown in the activity list** |
@@ -457,7 +457,7 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 | 7 | **Space sync over the Relay.** The `dn-relay` implementation of `SpaceRelay`; sync and request mailboxes; descriptors, grants, renewal and rotation records; fan-out; the epoch signal with limits; re-sealing; the size constants for the owner | Delivery and catch-up through a fake Relay in `dn-sync`, and one test over the real Relay store. Gaps in `seq` noticed and resent after delay. **An envelope with a newer epoch is held and fetches once (no fetch storm from a forged epoch). A re-sealed change keeps its signature, opens under the v2 rule and is recognised as a duplicate. A re-sealed change whose signed epoch is above the chain's epoch at its `head` is refused. After a request-mailbox rotation, a request left in the old mailbox is still answered within the 7-day drain, a device removed by the rotation can't deliver to the old mailbox (its grant is gone at once), the real gap resend brings back a change dropped for `MAX_HEAD_AHEAD`, and a device that missed the rotation gets the new descriptor from the steward's push. Steward pushes arrive while a forged epoch has a sender in back-off. A descriptor epoch more than a day ahead is dropped. A delivery without a valid grant is refused. A lower or different same-epoch descriptor is dropped. A flood of requests from one member doesn't stop a removal request.** A full mailbox is reported. **The bytes the Relay stores contain no plaintext (no field value, name or label text)** |
 | 8 | **Invitations and joining.** Links, the 4 KiB-padded reply, the check phrase, the welcome, the first copy, a member's second device | **Without a confirmed check phrase, a wrong joiner is caught by a mismatched phrase. A link used twice: the second reply is refused and both sides are told. The first copy uses step 5's format. A welcome not from the link's steward (or a `Handover` chain from it) is refused. A different chain shown to one joiner is detected as a fork when it meets a change whose `head` differs. A first copy that doesn't match is refused, whoever sent it.** An expired link is refused. A link holds no space name or member names |
 | 9 | **Removal, leaving and rotation** | **The asking device stops delivering at once. After every remaining device applies a removal, nothing new opens for the removed member. Before that, a device that hasn't applied it still delivers to them (the ADR's window), and the count says so. Changes after a removed device's `last_seq` are refused. A removed device can't deliver to the new mailboxes. The steward hands over before its own member leaves** |
-| 10 | **Equivocation**, once the lead settles the entry (§10) | **Two changes with one (author, `seq`) are both held, evidence reaches the steward, and the steward's choice converges everywhere** |
+| 10 | **Equivocation**, once the maintainers settle the entry (§10) | **Two changes with one (author, `seq`) are both held, evidence reaches the steward, and the steward's choice converges everywhere** |
 | 11a | **Item scoping** (`sync_space_items`) and the `project` and `space_setting` adapters; device-group exclusion | A listed item never appears in a device-group change. An incoming space change doesn't echo as a local edit. **An editor's edit of the project record or settings is refused** |
 | 11b | `project_file` with blobs and keep-both content | Concurrent replacements keep both, as "‹file› (‹member›'s version)". Oversized blobs show "Too large to sync through the Relay" |
 | 11c | `artifact` and `artifact_version` (after dn-sync §6.4) | Forks: "Edited by two people". **An editor's purge is refused; editors' trash and restore work** |
@@ -518,9 +518,9 @@ ADR-0035 lists 13 open questions. This plan doesn't answer them. Here is when ea
 - a decision on **ADR-0016 Amendment C** before step 7;
 - **Handover between one owner's own devices** (for example from a desktop to their new Node): the ADR says "another owner's device", which leaves a space with one owner unable to move its steward at all. Needed before step 2.
 
-## 10. For the lead: plan rules and ADR gaps
+## 10. For the maintainers: plan rules and ADR gaps
 
-These are mechanism choices this plan makes, or gaps in ADR-0035 it found. They need the lead's review; if any changes the ADR's meaning, it goes to the owner.
+These are mechanism choices this plan makes, or gaps in ADR-0035 it found. They need the maintainers' review; if any changes the ADR's meaning, it needs a new decision.
 
 1. **The space value rule** (§3.2): space values must be canonical-JSON encodable, and a change with a float or an over-range integer is refused whole.
 2. **Hex encoding** of u64 values in canonical forms (§3.2).

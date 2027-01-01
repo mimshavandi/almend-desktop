@@ -1,6 +1,6 @@
 # ADR-0011: Model sources — Hugging Face Hub first, no in-house registry
 
-**Status:** Accepted (2026-11-24) · **Date:** 2026-11-24 · **Deciders:** project owner · **Extends:** [ADR-0003](0003-inference-layer.md)
+**Status:** Accepted (2026-11-24) · **Date:** 2026-11-24 · **Deciders:** maintainers · **Extends:** [ADR-0003](0003-inference-layer.md)
 
 ## Context
 The owner wants open models to come from free public hubs so Almend never runs its own model registry. Almend Edge served a tier-filtered catalogue from its own backend (`GET /models`, SAS/HF download URLs). PR #12 already downloads GGUF files from Hugging Face through a compiled-in, commit-pinned `catalog.json` of 12 models, with resumable SHA-256-verified downloads and a fit estimator.

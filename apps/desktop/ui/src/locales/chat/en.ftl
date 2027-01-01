@@ -162,6 +162,9 @@ found-pill-search = Found by search: { $query }
 # Screen-reader name and tooltip of the pill's × button: removes the highlight.
 found-clear = Clear highlight
 
+# Button over the bottom of the messages, shown while the reader has scrolled up to read. Takes them to the newest line and back to following what is written; keep it short, it is on one line.
+jump-latest = Jump to latest
+
 ### The message box
 
 # Label of the message box, read to screen readers. Never shown.
@@ -817,3 +820,10 @@ ai-disclosure = Answers come from the AI model you chose and can be wrong. Check
 
 # The notice shown once, the first time Almend starts, until the person dismisses it. "AI models you choose" means a model running on this computer or one from a provider the person adds a key for. The same sentence begins the first line of the tour (the message start-help of the tour catalogue): keep the two the same.
 ai-first-run-notice = Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.
+
+# The line under the card of an artifact that runs code, written by the app from the result of testing the latest version.
+artifact-result-passed = Tested: runs without errors.
+# { $first } is the first error in one line, without its final full stop.
+artifact-result-failed = Not working yet: { $first }.
+# Also what shows where the test tool is off.
+artifact-result-untested = Not tested.

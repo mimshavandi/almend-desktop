@@ -1,6 +1,6 @@
 # ADR-0046: Source-linked memory: every memory points at the words it came from, and recall cites the message
 
-**Status:** Accepted (owner, 2026-12-27) · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766, #1768, #1769
+**Status:** Accepted (2026-12-27) · **Date:** 2026-12-27 · **Relates to:** [ADR-0020](0020-agent-runtime.md) §4 (memory), §5 (retrieval); [ADR-0022](0022-data-origin-and-retention.md) (origin and retention); [ADR-0013](0013-plugin-api.md) §5 (purge); [ADR-0027](0027-storage-housekeeping-and-retention-limits.md); [ADR-0038](0038-local-data-encryption.md) (local data encryption); #1766, #1768, #1769
 
 No code changes with this document, and no new dependency.
 

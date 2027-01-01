@@ -1,6 +1,6 @@
 # Design note: Connect on the Node
 
-Issue #479. ADR-0018 §5, action item 6. **Status: Accepted (lead, by the owner's delegation, 2026-12-10).** Nothing is built yet. The decisions below came with amendments; they are written into the sections they change.
+Issue #479. ADR-0018 §5, action item 6. **Status: Accepted (2026-12-10).** Nothing is built yet. The decisions below came with amendments; they are written into the sections they change.
 
 The goal: a Connect server the person adds for their Node works from a Node job while the desktop is closed. The Node uses the same executor (dn-tools), with the same risk levels, approvals, held calls and one-time tokens. Send tools always wait for a paired device's answer. Tokens and client secrets stay in the Node's server secret store.
 
@@ -160,7 +160,7 @@ It goes to the Design System before it's built, alongside the "On ‹Node›" ca
 
 ## Decisions
 
-Accepted by the lead, by the owner's delegation, 2026-12-10, with these amendments:
+Accepted 2026-12-10, with these amendments:
 
 1. **Scope:** phase 1 is the services without data rules. Phase 2 (Gmail and Calendar) has the conditions under "Scope" above, and isn't tied to a tester round.
 2. **Signed held answers:** their own issue and PR before #479, specified in §3a.

@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "performance_unload",
     "report_problem",
     "open_link",
+    "open_trusted_link",
     "list_mcp_servers",
     // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
     "sandbox_permission_status",
@@ -189,7 +190,7 @@ const COMMANDS: &[&str] = &[
     "plan_enter_licence",
     "plan_restore",
     "plan_refresh",
-    "plan_subscription_page",
+    "plan_open_subscription_page",
     "plan_reminder_shown",
     "set_provider_key",
     "add_remote_server",
@@ -318,6 +319,7 @@ const COMMANDS: &[&str] = &[
     "voice_transcribe",
     // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
+    "list_unsearchable_files",
     "knowledge_download",
     "knowledge_skip_setup",
     // Search over message text and project files (#1718).
