@@ -1,6 +1,6 @@
 # ADR-0007: Local storage, knowledge index and secrets
 
-**Status:** Proposed; Amendment A (message tree, edit versions): Proposed 2026-12-19 · **Date:** 2026-11-24 · **Deciders:** maintainers
+**Status:** Proposed; Amendment A (message tree, edit versions): Accepted 2027-01-01 · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Decision
 - **SQLite** (via `sqlx` or `rusqlite`, decided in T-CORE-02) for conversations, messages, artifacts + versions, skills config, ledger. Migrations in `dn-store`. Optional at-rest encryption via SQLCipher with a key held in the OS keychain.
@@ -11,7 +11,7 @@
 ## Consequences
 Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so schema must carry stable UUIDs and `updated_at`/HLC timestamps from day one.
 
-## Amendment A (Proposed, 2026-12-19): chat messages form a tree, so an edited message keeps its versions
+## Amendment A (Accepted, 2027-01-01): chat messages form a tree, so an edited message keeps its versions
 
 **Context.** Editing a sent message with its versions kept was approved: "1 of 2" arrows under the message, and the answer that followed each version kept with it. Today `store_messages` is a flat list ordered by `(created_at, id)`, and the only way to change the past is `truncate_from`, which deletes a message and everything after it (regenerate uses it). Keeping versions needs the store to hold more than one continuation of a chat.
 
