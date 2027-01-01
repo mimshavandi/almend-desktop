@@ -64,8 +64,9 @@ fn check_share_removed(old: &str, new: &str) -> Result<()> {
     let removed = before - after;
     if removed * 100 > before * MAX_REMOVED_SHARE {
         return refuse(format!(
-            "This would remove {removed} of {before} lines. A fix changes the part that is \
-             wrong; to start over, say so and write a new version as a new artifact."
+            "This would remove {removed} of {before} lines (the page would be {after} lines). To \
+             change most of the page, call artifact_create for a new artifact; otherwise change \
+             only the wrong part with artifact_update."
         ));
     }
     Ok(())
@@ -145,10 +146,31 @@ fn tag_ends_name(s: &str, at: usize) -> bool {
 
 /// Whether the module has a default export: `export default …` or `export { X as default }`.
 fn exports_default(text: &str) -> bool {
-    text.lines().any(|l| {
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
         let l = l.trim_start();
-        l.starts_with("export default") || (l.starts_with("export {") && l.contains(" as default"))
-    })
+        if l.starts_with("export default") {
+            return true;
+        }
+        if l.starts_with("export {") || l.starts_with("export{") {
+            // The list may run over several lines: read up to its closing brace.
+            let mut list = l.to_owned();
+            while !list.contains('}') {
+                let Some(next) = lines.next() else { break };
+                list.push(' ');
+                list.push_str(next.trim());
+            }
+            if list
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(" as default")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -208,6 +230,18 @@ mod tests {
         let ok = "export default function App() { return <p/>; }\n";
         check_page_shape(&ArtifactType::React, ok, ok).unwrap();
         check_page_shape(&ArtifactType::React, ok, "export { App as default };\n").unwrap();
+        check_page_shape(
+            &ArtifactType::React,
+            ok,
+            "function App() {}\nexport {\n  App as default,\n  helper\n};\n",
+        )
+        .unwrap();
+        check_page_shape(
+            &ArtifactType::React,
+            ok,
+            "export {\r\n  App as default\r\n}\r\n",
+        )
+        .unwrap();
         let e = check_page_shape(
             &ArtifactType::React,
             ok,
@@ -224,10 +258,28 @@ mod tests {
         let old = long(180);
         let new = long(40);
         let e = check_page_shape(&ArtifactType::Html, &old, &new).unwrap_err();
-        assert!(e.to_string().contains("remove 140 of 180 lines"), "{e}");
+        assert!(
+            e.to_string()
+                .contains("remove 140 of 180 lines (the page would be 40 lines)"),
+            "{e}"
+        );
+        assert!(
+            e.to_string().contains("artifact_create for a new artifact"),
+            "{e}"
+        );
+        assert!(
+            e.to_string()
+                .contains("only the wrong part with artifact_update"),
+            "{e}"
+        );
         check_page_shape(&ArtifactType::Html, &old, &long(100)).unwrap();
-        // A short page may change a lot.
+        // A short page may change a lot, and a small page may grow.
         check_page_shape(&ArtifactType::Html, &long(10), "<p>x</p>").unwrap();
+        check_page_shape(&ArtifactType::Html, &long(10), &long(300)).unwrap();
+        // A page with Windows line ends counts its lines the same way.
+        let crlf_old = old.replace('\n', "\r\n");
+        let crlf_new = new.replace('\n', "\r\n");
+        assert!(check_page_shape(&ArtifactType::Html, &crlf_old, &crlf_new).is_err());
     }
 
     #[test]

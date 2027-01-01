@@ -918,12 +918,12 @@ impl<'c> ArtifactStore<'c> {
         }
         if ctx.author == Author::Model {
             check_markdown_is_not_json(&ty, &content)?;
-            if is_entry(&ty, path) {
-                crate::shape::check_page_shape(&ty, text, &content)?;
-            }
         }
         let before_fence = content.clone();
         let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
+        if ctx.author == Author::Model && is_entry(&ty, path) {
+            crate::shape::check_page_shape(&ty, text, &content)?;
+        }
         // A removed opening fence line moves every line number up by one.
         let first_line = if content != before_fence && before_fence.trim_start().starts_with("```")
         {
@@ -1802,13 +1802,13 @@ fn checked_typed(
     Ok(json)
 }
 
-/// The file name an artifact of one file would have, from its type; `None` when the type has no
-/// natural one (code in any language, documents).
 /// Whether a write to `path` (none: the page) is a write to the artifact's entry file.
 fn is_entry(ty: &ArtifactType, path: Option<&str>) -> bool {
     path.is_none_or(|p| Some(p) == entry_name(ty))
 }
 
+/// The file name an artifact of one file would have, from its type; `None` when the type has no
+/// natural one (code in any language, documents).
 fn entry_name(ty: &ArtifactType) -> Option<&'static str> {
     match ty {
         ArtifactType::Html => Some("index.html"),
@@ -4188,6 +4188,41 @@ mod multi_file_tests {
 
     fn body<'v>(v: &'v ArtifactVersion, path: &str) -> &'v FileBody {
         &v.files.iter().find(|f| f.path == path).unwrap().body
+    }
+
+    /// The shape check is for the page (the entry file); another file of the artifact is not held
+    /// to it.
+    #[test]
+    fn the_shape_check_applies_to_the_entry_file_and_not_to_the_others() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let a = s
+            .create(conv, &ArtifactType::React, "App", "", &app(), &[], &ctx)
+            .unwrap();
+        let id = a.artifact_id;
+        // chart.tsx is a helper: losing its default export is not the page losing its own.
+        s.update(
+            conv,
+            id,
+            Some("chart.tsx"),
+            "export default () => <p>v1</p>;",
+            "export const Chart = () => <p>v2</p>;",
+            &ctx,
+        )
+        .unwrap();
+        let err = s
+            .update(
+                conv,
+                id,
+                Some("index.tsx"),
+                "export default () => <Chart />;",
+                "export const Page = () => <Chart />;",
+                &ctx,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
     }
 
     #[test]

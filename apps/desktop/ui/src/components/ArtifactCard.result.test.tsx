@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import { ArtifactCard, resultLine } from "./ArtifactPane";
+import { ArtifactCard } from "./ArtifactPane";
+import { resultState } from "./ArtifactResultLine";
 
 const html = { kind: "html" } as const;
 
@@ -13,14 +14,19 @@ describe("the result line under an artifact card", () => {
   });
 
   it("says what the test found, in the app's words", () => {
-    expect(resultLine(html, { status: "passed" })).toBe("Tested: runs without errors.");
-    expect(resultLine(html, { status: "failed", first: "ctx.nothere is undefined.  " })).toBe("Not working yet: ctx.nothere is undefined.");
+    expect(resultState(html, { status: "passed" })).toBe("passed");
+    expect(resultState(html, { status: "failed", first: "x" })).toBe("failed");
+    render(<ArtifactCard title="Snake" type={html} version={2} test={{ status: "failed", first: "ctx.nothere is undefined." }} onOpen={() => {}} />);
+    expect(screen.getByTestId("artifact-card-result").textContent).toBe("Not working yet: ctx.nothere is undefined.");
+    cleanup();
+    render(<ArtifactCard title="Snake" type={html} version={2} test={{ status: "passed" }} onOpen={() => {}} />);
+    expect(screen.getByTestId("artifact-card-result").textContent).toBe("Tested: runs without errors.");
   });
 
   it("is on every type that runs and on none that has nothing to run", () => {
-    for (const kind of ["html", "react", "svg", "mermaid"] as const) expect(resultLine({ kind })).toBe("Not tested.");
+    for (const kind of ["html", "react", "svg", "mermaid"] as const) expect(resultState({ kind })).toBe("untested");
     for (const t of [{ kind: "markdown" }, { kind: "doc" }, { kind: "slides" }, { kind: "code", language: "rust" }] as const) {
-      expect(resultLine(t)).toBeNull();
+      expect(resultState(t)).toBeNull();
     }
     render(<ArtifactCard title="Notes" type={{ kind: "markdown" }} version={1} onOpen={() => {}} />);
     expect(screen.queryByTestId("artifact-card-result")).toBeNull();
