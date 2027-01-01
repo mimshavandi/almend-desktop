@@ -4290,6 +4290,113 @@ mod tests {
             }
         }
 
+        /// An app can drive a pairing as events and answers: the code comes out, the device
+        /// joins, both sides show the same numbers, the app answers yes and the device is in.
+        #[tokio::test]
+        async fn an_app_drives_a_pairing_through_a_session() {
+            let dir = TempDir::new("session");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let node_pub = DeviceList::members(&lock(&node.db)).unwrap()[0].keys;
+            let db = node.db.clone();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let laptop = DeviceKeys::generate().unwrap();
+
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Offer { link, expires_at }) = session.events.recv().await
+            else {
+                panic!("no code");
+            };
+            assert!(expires_at > now_secs() as u64);
+            let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+            let want = CheckNumbers::new(&node_pub, &laptop.public()).to_string();
+            let device = {
+                tokio::spawn(async move {
+                    let stream = TcpStream::connect(addr).await.unwrap();
+                    let pending =
+                        transport::join(stream, &laptop, &link, "MacBook Pro", DeviceKind::Desktop)
+                            .await?;
+                    pending.answer().await.map(|_| ())
+                })
+            };
+            let Some(control::PairEvent::Joining { name, numbers, .. }) =
+                session.events.recv().await
+            else {
+                panic!("no joining device");
+            };
+            assert_eq!(name, "MacBook Pro");
+            assert_eq!(numbers, want);
+            session.answer(true).await;
+            assert!(matches!(
+                session.events.recv().await,
+                Some(control::PairEvent::Paired { .. })
+            ));
+            device.await.unwrap().unwrap();
+            let members = DeviceList::members(&lock(&db)).unwrap();
+            assert_eq!(members.len(), 2);
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// The app's pairing (a session) is refused with the licence's reason when the Node's
+        /// licence has ended, as `dn node pair` is, and no code is made.
+        #[tokio::test]
+        async fn a_session_is_refused_when_the_licence_has_ended() {
+            let dir = TempDir::new("sessionended");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            add_licence(&dir.0, &SecretsConfig::InsecurePlaintext, &ended_licence());
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Ended { reason }) = session.events.recv().await else {
+                panic!("expected the refusal");
+            };
+            assert!(
+                reason.contains("can't pair devices: the Node's licence ended"),
+                "{reason}"
+            );
+            // Nothing else follows: no code was made.
+            assert!(session.events.recv().await.is_none());
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// Dropping the session closes the pairing, so the code stops working and a new one
+        /// can be opened.
+        #[tokio::test]
+        async fn dropping_a_session_frees_the_pairing_for_the_next() {
+            let dir = TempDir::new("sessiondrop");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut first = control::pair_session(&dir.0, addr.to_string());
+            assert!(matches!(
+                first.events.recv().await,
+                Some(control::PairEvent::Offer { .. })
+            ));
+            // A second one while the first is open is refused.
+            let mut second = control::pair_session(&dir.0, addr.to_string());
+            assert!(matches!(
+                second.events.recv().await,
+                Some(control::PairEvent::Busy)
+            ));
+            drop(first);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let mut third = control::pair_session(&dir.0, addr.to_string());
+            assert!(matches!(
+                third.events.recv().await,
+                Some(control::PairEvent::Offer { .. })
+            ));
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
         /// #377: while the licence has ended, `dn node pair` is refused. A new licence added
         /// to the running Node with `dn node licence add` lets it sync again at once.
         #[tokio::test]

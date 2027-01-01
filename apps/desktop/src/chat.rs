@@ -3856,7 +3856,8 @@ mod tests {
     }
 
     /// A chat whose model reads pictures, with one message sent with a picture.
-    async fn chat_with_a_sent_picture(versions: bool) -> (Arc<AppState>, Id, Id, Id) {
+    /// A state whose chat slot is a model that reads pictures, with `local:dev-plain` that doesn't.
+    fn pictures_state(versions: bool) -> Arc<AppState> {
         let mut models = crate::models::ModelRegistry::default();
         models.register_reading_pictures(
             "local:dev-fake".parse().unwrap(),
@@ -3879,16 +3880,27 @@ mod tests {
             .insert("chat".into(), "local:dev-fake".into());
         st.save_settings(&settings).unwrap();
         store::set_versions_on(&st.db().unwrap(), versions).unwrap();
-        let conv = st.create_conversation().unwrap();
+        st
+    }
+
+    /// A picture waiting in the composer of `conv`: the next message of the person's takes it.
+    fn wait_a_picture(st: &AppState, conv: Id) -> Id {
         let picture = Id::new();
         st.db()
             .unwrap()
             .execute(
                 "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
                  VALUES (?1, ?2, 'floorplan.png', 'image/png', 1, 'x', 0)",
-                rusqlite::params![picture.to_string(), conv.id.to_string()],
+                rusqlite::params![picture.to_string(), conv.to_string()],
             )
             .unwrap();
+        picture
+    }
+
+    async fn chat_with_a_sent_picture(versions: bool) -> (Arc<AppState>, Id, Id, Id) {
+        let st = pictures_state(versions);
+        let conv = st.create_conversation().unwrap();
+        let picture = wait_a_picture(&st, conv.id);
         let (_e, s1) = sink();
         send(&st, conv.id, "What's in it?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
@@ -3993,6 +4005,45 @@ mod tests {
         set_model(&st, conv, "local:dev-fake").unwrap();
         let other = st.create_conversation().unwrap();
         set_model(&st, other.id, "local:dev-plain").unwrap();
+    }
+
+    /// Pictures on a version that isn't shown don't stop a model change (#2079): the model never
+    /// sees that version. Showing it again brings them back into what is sent, so the send and
+    /// the retry check them and refuse, writing nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pictures_on_a_hidden_version_are_checked_when_it_is_shown_again() {
+        let st = pictures_state(true);
+        let conv = st.create_conversation().unwrap().id;
+        let (_e, s1) = sink();
+        let first = send(&st, conv, "Hello".into(), s1).unwrap();
+        wait_idle(&st, conv).await;
+        wait_a_picture(&st, conv);
+        let (_e, s2) = sink();
+        send(&st, conv, "What's in it?".into(), s2).unwrap();
+        wait_idle(&st, conv).await;
+        let q = first.user_message.unwrap().id;
+        let (_e, s3) = sink();
+        edit(&st, conv, q, "Hi".into(), s3).unwrap();
+        wait_idle(&st, conv).await;
+        set_model(&st, conv, "local:dev-plain").unwrap();
+        choose_version(&st, conv, q).unwrap();
+        let before = store::list_all_messages(&st.db().unwrap(), conv)
+            .unwrap()
+            .len();
+        let (_e, s4) = sink();
+        assert_eq!(
+            send(&st, conv, "And now?".into(), s4).unwrap_err().code,
+            "no_vision"
+        );
+        let (_e, s5) = sink();
+        assert_eq!(
+            regenerate(&st, conv, None, s5).unwrap_err().code,
+            "no_vision"
+        );
+        let after = store::list_all_messages(&st.db().unwrap(), conv)
+            .unwrap()
+            .len();
+        assert_eq!(after, before, "nothing written");
     }
 
     #[tokio::test(flavor = "multi_thread")]

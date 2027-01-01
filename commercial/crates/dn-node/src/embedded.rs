@@ -52,6 +52,8 @@ impl Embedded {
         addons: Vec<Arc<dyn Plugin>>,
         models: &dyn BackgroundModels,
     ) -> Result<(), String> {
+        #[cfg(unix)]
+        check_socket_path(data_dir)?;
         let mut slot = self.slot.lock().await;
         // Checked under the lock a stop takes, so a start that was already past it is stopped
         // by `block` and a later one is refused.
@@ -99,6 +101,37 @@ impl Embedded {
             .is_some_and(|r| !r.task.is_finished())
     }
 
+    /// Stops the Node unless a device is paired with it: a Node nobody is paired with listens
+    /// only while a pairing is open. When the device list can't be read it stops too, and
+    /// says why.
+    pub async fn stop_unless_paired(&self, data_dir: &Path) {
+        let dir = data_dir.to_path_buf();
+        self.stop_unless(move || has_paired_devices(&dir)).await;
+    }
+
+    /// [`Embedded::stop_unless_paired`] with the way to read it: the read blocks (SQLite), so it
+    /// runs off the async threads; a read that fails counts as nobody.
+    async fn stop_unless(&self, paired: impl FnOnce() -> Result<bool, String> + Send + 'static) {
+        let paired = match tokio::task::spawn_blocking(paired).await {
+            Ok(Ok(paired)) => paired,
+            Ok(Err(e)) => {
+                eprintln!(
+                    "dn node: stopping the Node, whether a device is paired can't be read: {e}"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "dn node: stopping the Node, whether a device is paired wasn't read: {e}"
+                );
+                false
+            }
+        };
+        if !paired {
+            self.stop().await;
+        }
+    }
+
     /// Stops the Node and waits for it to let go of its port, its control socket and its
     /// database. Does nothing when none runs.
     pub async fn stop(&self) {
@@ -111,6 +144,27 @@ impl Embedded {
             task.abort();
         }
     }
+}
+
+/// The longest control-socket path the system takes (macOS's `sun_path` is 104 bytes, with the
+/// end mark).
+#[cfg(unix)]
+const SOCKET_PATH_MAX: usize = 103;
+
+/// The Node's control socket lives in its folder, and a socket path has a length limit: a
+/// folder deeper than that says so, instead of the system's "path must be shorter".
+#[cfg(unix)]
+fn check_socket_path(data_dir: &Path) -> Result<(), String> {
+    let path = data_dir.join(crate::control::SOCKET_FILE);
+    let len = path.as_os_str().len();
+    if len > SOCKET_PATH_MAX {
+        return Err(format!(
+            "the Node's folder is too deep for its control socket ({len} characters, at most \
+             {SOCKET_PATH_MAX}): {}. Keep Almend's data in a shorter path (ALMEND_DATA_DIR)",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the Node in `data_dir` has a device paired with it (anything but the Node
@@ -202,6 +256,72 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A device paired with the Node is what makes the app start it when it opens; the Node's
+    /// own entry is not. A database that can't be read is an error, not "nobody".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_device_is_the_reason_to_start_the_node() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        // Starting makes the Node's database; stopping lets go of it.
+        start(&e, &dir).await.unwrap();
+        e.stop().await;
+        assert!(!has_paired_devices(&dir).unwrap());
+
+        let db = dir.join(config::DATABASE_FILE);
+        {
+            let conn = dn_store::open_connection(&db).unwrap();
+            let phone = DeviceKeys::generate().unwrap().public();
+            DeviceList::add(&conn, &phone, "Phone", DeviceKind::Phone, None, 1).unwrap();
+        }
+        assert!(has_paired_devices(&dir).unwrap());
+
+        for extra in ["-wal", "-shm"] {
+            let mut name = db.clone().into_os_string();
+            name.push(extra);
+            let _ = std::fs::remove_file(name);
+        }
+        std::fs::write(
+            &db,
+            b"this is not a database, and it is long enough to have a header",
+        )
+        .unwrap();
+        let err = has_paired_devices(&dir).unwrap_err();
+        assert!(err.contains("couldn't read the Node"), "{err}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// With nobody paired, ending a pairing stops the Node; once a device is paired it stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_nobody_is_paired_with_stops_when_its_pairing_ends() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        assert!(e.is_on().await);
+        e.stop_unless_paired(&dir).await;
+        assert!(!e.is_on().await);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A Node is stopped when whether a device is paired can't be read: failing closed, and
+    /// a paired one is left running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_error_stops_the_node_and_a_paired_device_keeps_it() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        e.stop_unless(|| Ok(true)).await;
+        assert!(e.is_on().await, "a paired device keeps the Node on");
+        e.stop_unless(|| Err("the database is locked".into())).await;
+        assert!(!e.is_on().await, "a read error stops it");
+        start(&e, &dir).await.unwrap();
+        e.stop_unless(|| panic!("the read itself failed")).await;
+        assert!(!e.is_on().await, "a read that panics stops it too");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// A folder with no role can't start a Node, and says so.
     #[tokio::test]
     async fn a_folder_with_no_role_starts_nothing() {
@@ -268,5 +388,16 @@ mod tests {
         assert!(e.is_on().await);
         e.stop().await;
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder too deep for the control socket is refused with a reason that names the limit.
+    #[tokio::test]
+    async fn a_folder_too_deep_for_the_control_socket_is_said_before_anything_starts() {
+        let deep = Path::new("/tmp").join("d".repeat(95)).join("node");
+        let e = Embedded::default();
+        let err = start(&e, &deep).await.unwrap_err();
+        assert!(err.contains("too deep"), "{err}");
+        assert!(err.contains("103"), "{err}");
+        assert!(!e.is_on().await);
     }
 }

@@ -1152,7 +1152,9 @@ impl AppState {
         let mut failed = Vec::new();
         // A join waiting for confirmation on a Node must not record it afterwards.
         // A sync round still running must end before its keys and tables are deleted.
-        crate::node_host::stop_for_delete_all(self).await;
+        // Held to the end: this computer's own Node can't start while data is being deleted,
+        // however the deletion ends.
+        let _node_blocked = crate::node_host::stop_for_delete_all(self).await;
         if !self.stop_all_and_wait(REPLY_STOP_TIMEOUT).await {
             tracing::warn!("some replies did not stop in time; deleting anyway");
             failed.push("an answer that was still being written (it may have been saved again)");

@@ -81,6 +81,8 @@ pub struct NodeState {
     /// This computer's own Node, when it holds the role and has a reason to run it
     /// (crate::node_run).
     pub run: dn_node::embedded::Embedded,
+    /// The pairing this computer's own Node has open (crate::node_own_pair).
+    pub own_pair: crate::node_own_pair::Own,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

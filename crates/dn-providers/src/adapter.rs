@@ -404,7 +404,10 @@ pub(crate) fn guess_caps(
                     || m.starts_with("gpt-4.1")
                     || m.starts_with("gpt-5")
                     || m == crate::policy::GPT_6_3_ASTRA
-                    || m.starts_with("o")
+                    || (m.starts_with('o')
+                        && !["o1-mini", "o1-preview", "o3-mini"]
+                            .iter()
+                            .any(|t| m.starts_with(t)))
             }
             ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
                 .iter()

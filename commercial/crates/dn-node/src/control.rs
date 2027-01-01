@@ -196,7 +196,10 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
 #[cfg(unix)]
 pub(crate) use unix::session_io;
 #[cfg(unix)]
-pub use unix::{bind, client_pair, client_pair_relay, client_request, client_rotate, serve};
+pub use unix::{
+    PairEvent, PairSession, bind, client_pair, client_pair_relay, client_request, client_rotate,
+    pair_session, serve,
+};
 
 #[cfg(unix)]
 mod unix {
@@ -802,6 +805,146 @@ mod unix {
                     return Err("the Node sent an unexpected reply".into());
                 }
             }
+        }
+    }
+
+    /// What a pairing opened with [`pair_session`] reports, in order. The last event ends it.
+    #[derive(Clone, PartialEq, Eq)]
+    pub enum PairEvent {
+        /// The code to show, and when it runs out (Unix seconds).
+        Offer { link: String, expires_at: u64 },
+        /// A device proved it has the code: compare the numbers and [`PairSession::answer`].
+        Joining {
+            name: String,
+            kind: String,
+            numbers: String,
+        },
+        /// The device was added.
+        Paired { name: String },
+        /// The pairing was declined, by the person or on the numbers, and nothing was added.
+        Declined,
+        /// A pairing is already open on the Node (another app window or `dn node pair`), so
+        /// none was started.
+        Busy,
+        /// It ended without adding a device, for another reason.
+        Ended { reason: String },
+    }
+
+    /// `Debug` hides the link: it is a live one-time secret.
+    impl std::fmt::Debug for PairEvent {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Offer { expires_at, .. } => f
+                    .debug_struct("Offer")
+                    .field("link", &"***")
+                    .field("expires_at", expires_at)
+                    .finish(),
+                Self::Joining { name, kind, .. } => f
+                    .debug_struct("Joining")
+                    .field("name", name)
+                    .field("kind", kind)
+                    .finish(),
+                Self::Paired { name } => f.debug_struct("Paired").field("name", name).finish(),
+                Self::Declined => f.write_str("Declined"),
+                Self::Busy => f.write_str("Busy"),
+                Self::Ended { reason } => f.debug_struct("Ended").field("reason", reason).finish(),
+            }
+        }
+    }
+
+    /// One pairing on the running Node, driven by an app: `dn node pair` as events out and
+    /// answers in. Dropping it closes the pairing, and the code stops working.
+    pub struct PairSession {
+        pub events: tokio::sync::mpsc::Receiver<PairEvent>,
+        answers: tokio::sync::mpsc::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl PairSession {
+        /// "They match" (`true`) or "They don't match" (`false`) for the numbers shown.
+        pub async fn answer(&self, accepted: bool) {
+            let _ = self.answers.send(accepted).await;
+        }
+    }
+
+    impl Drop for PairSession {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// Opens a pairing on the Node running in `data_dir`; devices connect to `address`
+    /// (`host:port`).
+    pub fn pair_session(data_dir: &Path, address: String) -> PairSession {
+        let (events_tx, events) = tokio::sync::mpsc::channel(8);
+        let (answers, mut answers_rx) = tokio::sync::mpsc::channel(1);
+        let path = data_dir.join(SOCKET_FILE);
+        let task = tokio::spawn(async move {
+            let ended = |reason: String| PairEvent::Ended { reason };
+            let stream = match UnixStream::connect(&path).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = events_tx
+                        .send(ended(format!("couldn't reach the Node: {e}")))
+                        .await;
+                    return;
+                }
+            };
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            if let Err(e) = write_line(&mut write, &Request::Pair { address }).await {
+                let _ = events_tx.send(ended(e)).await;
+                return;
+            }
+            loop {
+                let next = tokio::select! {
+                    reply = read_line::<Reply>(&mut reader) => reply,
+                    Some(accepted) = answers_rx.recv() => {
+                        if let Err(e) = write_line(&mut write, &Request::Confirm { accepted }).await {
+                            let _ = events_tx.send(ended(e)).await;
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                let event = match next {
+                    Ok(Some(Reply::Offer { link, expires_at })) => PairEvent::Offer {
+                        link: link.as_str().to_owned(),
+                        expires_at,
+                    },
+                    Ok(Some(Reply::Joining {
+                        name,
+                        kind,
+                        numbers,
+                    })) => PairEvent::Joining {
+                        name,
+                        kind,
+                        numbers,
+                    },
+                    Ok(Some(Reply::Paired { name })) => PairEvent::Paired { name },
+                    Ok(Some(Reply::Declined)) => PairEvent::Declined,
+                    Ok(Some(Reply::Error { message })) => ended(message),
+                    Ok(Some(Reply::PairingOpen)) => PairEvent::Busy,
+                    Ok(Some(_)) => ended("the Node sent an unexpected reply".into()),
+                    Ok(None) => ended("the Node closed the pairing".into()),
+                    Err(e) => ended(e),
+                };
+                let last = matches!(
+                    event,
+                    PairEvent::Paired { .. }
+                        | PairEvent::Declined
+                        | PairEvent::Busy
+                        | PairEvent::Ended { .. }
+                );
+                if events_tx.send(event).await.is_err() || last {
+                    return;
+                }
+            }
+        });
+        PairSession {
+            events,
+            answers,
+            task,
         }
     }
 

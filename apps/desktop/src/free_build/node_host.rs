@@ -11,7 +11,12 @@ pub fn start(_state: &Arc<AppState>) {}
 
 pub fn stop_at_exit(_state: &Arc<AppState>) {}
 
-pub async fn stop_for_delete_all(_state: &Arc<AppState>) {}
+/// Nothing to hold in this build.
+pub struct DeleteGuard;
+
+pub async fn stop_for_delete_all(_state: &Arc<AppState>) -> DeleteGuard {
+    DeleteGuard
+}
 
 /// A pairing made by a build with the paid features keeps group keys and sync tables only
 /// that build knows how to remove; say so rather than leave them silently.

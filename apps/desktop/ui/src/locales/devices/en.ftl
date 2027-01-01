@@ -703,7 +703,7 @@ fact-network = Network
 network-off = Off. Nothing is listening yet.
 
 # Says when the Node turns on.
-network-off-help = It listens only while Almend is open, and only once devices are paired with it.
+network-off-help = It listens only while Almend is open, and only once devices are paired with it or while you pair one.
 
 # Says the Node is listening for the person's devices.
 network-on = On. This computer is listening for your devices.
