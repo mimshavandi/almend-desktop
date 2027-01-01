@@ -70,6 +70,27 @@ export interface ArtifactPaneProps {
  */
 export const NO_ARTIFACT_TOOLS = "This model can't make artifacts: it doesn't support tool calls.";
 
+/** What the last test of an artifact's latest version said (ADR-0024 Amendment H). */
+export type TestResult = { status: "passed" } | { status: "failed"; first: string };
+
+/** Whether an artifact of this type has anything to run, so a test can say something about it. */
+export function runsCode(t: ArtifactType): boolean {
+  return t.kind === "html" || t.kind === "react" || t.kind === "svg" || t.kind === "mermaid";
+}
+
+/**
+ * The line under an artifact's card, written by the app and never by the model: "Tested: runs
+ * without errors.", "Not working yet: ‹first error›." or "Not tested." (no test of the latest
+ * version, which is also what shows where the test tool is off). None for a type with nothing
+ * to run.
+ */
+export function resultLine(t: ArtifactType, result?: TestResult): string | null {
+  if (!runsCode(t)) return null;
+  if (result?.status === "passed") return "Tested: runs without errors.";
+  if (result?.status === "failed") return `Not working yet: ${result.first.replace(/\s+/g, " ").trim().replace(/[.!]+$/, "")}.`;
+  return "Not tested.";
+}
+
 export function typeLabel(t: ArtifactType): string {
   switch (t.kind) {
     case "html":
@@ -728,13 +749,17 @@ export function ArtifactCard({
   title,
   type,
   version,
+  test,
   onOpen,
 }: {
   title: string;
   type: ArtifactType;
   version: number;
+  /** The last test of this version; none means it was not tested. */
+  test?: TestResult | undefined;
   onOpen: () => void;
 }) {
+  const line = resultLine(type, test);
   return (
     <div className="artifact-card" data-testid="artifact-card">
       <span className="artifact-card-icon">
@@ -745,6 +770,11 @@ export function ArtifactCard({
         <span className="artifact-card-meta">
           {typeLabel(type)} · v{version}
         </span>
+        {line !== null && (
+          <span className="artifact-card-result" data-testid="artifact-card-result">
+            {line}
+          </span>
+        )}
       </span>
       <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" data-tour="open-artifact" aria-label={`Open ${title}`}>
         Open
