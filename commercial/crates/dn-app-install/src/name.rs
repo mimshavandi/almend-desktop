@@ -89,7 +89,7 @@ mod tests {
             "My ALMEND",
             "Al mend",
             "A.l.m.e.n.d",
-            "Almend-Pro",
+            "Almend-App",
             "xalmendx",
         ] {
             assert_eq!(check_name(n), Err(NameError::Reserved), "{n}");
