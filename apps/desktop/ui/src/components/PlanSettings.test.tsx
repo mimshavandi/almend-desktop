@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { NodeLicence, NodeOverview, PlanView } from "../ipc/types";
-import { PlanSettings, usePlanReminder } from "./PlanSettings";
+import { PlanSettings, resetPlanAutoCheck, usePlanReminder } from "./PlanSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
+// Each test opens Plan afresh: the once-a-minute limit on automatic checks starts over.
+beforeEach(resetPlanAutoCheck);
 
 // Purchases are closed for now (#2006). These tests keep them open, except the block that says.
 const buy = vi.hoisted(() => ({ open: true }));
@@ -25,6 +27,8 @@ globalThis.ResizeObserver ??= class {
 
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
+/** "12 March 2027", as the renewal row writes it. */
+const longDate = (s: number) => new Date(s * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 
 const free: PlanView = { node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] };
 const noNode: NodeOverview = {
@@ -46,9 +50,9 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
   const api = {
     planView: async () => view,
     nodeOverview: async () => noNode,
-    openLink: async (url: string) => {
+    openTrustedLink: async (url: string) => {
       calls.push(["open", url]);
-      return null;
+      return true;
     },
     planSendCode: async (email: string, restore: boolean) => {
       calls.push(["code", email, restore]);
@@ -70,7 +74,10 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
       view = { ...view, waiting_for_payment: false };
       return false;
     },
-    planSubscriptionPage: async () => "https://portal.example/s",
+    planOpenSubscriptionPage: async () => {
+      calls.push(["portal"]);
+      return null;
+    },
     planRefresh: async () => {
       calls.push(["refresh"]);
       return view;
@@ -222,10 +229,52 @@ describe("Settings › Plan (#1486)", () => {
       ),
     );
     show(api);
-    expect(await screen.findByText("Renews")).toBeTruthy();
+    expect(await screen.findByText(`Renews on ${longDate(end - 14 * DAY)}`)).toBeTruthy();
     expect(screen.getByText("Almend Pro")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
-    await waitFor(() => expect(calls).toContainEqual(["open", "https://portal.example/s"]));
+    await waitFor(() => expect(calls).toContainEqual(["portal"]));
+  });
+
+  it("Manage subscription opens the page from the backend, with no confirmation and no address on the page (#2033)", async () => {
+    const end = now() + 300 * DAY;
+    const opened: string[] = [];
+    const { api, calls } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+        { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
+      ),
+      {
+        openLink: async (url: string) => {
+          opened.push(url);
+          return true;
+        },
+        openTrustedLink: async (url: string) => {
+          opened.push(url);
+          return true;
+        },
+      },
+    );
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
+    expect(await screen.findByText("Opened in your browser")).toBeTruthy();
+    expect(calls).toContainEqual(["portal"]);
+    expect(opened).toEqual([]);
+  });
+
+  it("a subscription page that can't be opened says why, with no address", async () => {
+    const end = now() + 300 * DAY;
+    const { api } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+        { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
+      ),
+      { planOpenSubscriptionPage: async () => Promise.reject({ code: "unavailable", message: "Couldn't open your browser." }) },
+    );
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
+    expect(await screen.findByText(/Couldn't open your browser\./)).toBeTruthy();
+    expect(screen.queryByText("Opened in your browser")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/https?:/);
   });
 
   it("in the grace days a renewal not yet seen asks to Check now", async () => {
@@ -503,5 +552,184 @@ describe("Purchases closed for now (#2006)", () => {
     expect(await screen.findByText(/^Your trial ends on .*\. Your Node and sync pause then\. Nothing is deleted\.$/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Upgrade/ })).toBeNull();
     expect(calls).toContainEqual(["shown", `${end}:ending`]);
+  });
+});
+
+describe("Plan keeps itself current (#2034)", () => {
+  const end = now() + 300 * DAY;
+  const pro = (sub: Partial<PlanView["subscription"]> = {}) =>
+    active(
+      { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+      {
+        from_service: true,
+        subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() - 3600, ...sub },
+      },
+    );
+  const refreshes = (calls: unknown[][]) => calls.filter((c) => c[0] === "refresh").length;
+
+  it("a refund seen on open drops the paid plan to Free without restarting the app", async () => {
+    const withdrawn = active(
+      { state: "unusable", reason: "it was withdrawn (a refund or a replacement)" } as NodeLicence,
+      { from_service: true, subscription: { state: "ended", checked_at: now() } },
+    );
+    const { api, calls } = fakeApi(pro(), { planRefresh: async () => (calls.push(["refresh"]), withdrawn) } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText(/The licence can't be used: it was withdrawn/)).toBeTruthy();
+    expect(screen.getByText("Your plan changed.")).toBeTruthy();
+    expect(screen.getByText("Free")).toBeTruthy();
+    expect(refreshes(calls)).toBe(1);
+  });
+
+  it("checks on open at most once a minute, and once when back from the subscription page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { api, calls } = fakeApi(pro());
+      const first = show(api);
+      await waitFor(() => expect(refreshes(calls)).toBe(1));
+      first.unmount();
+      // Opened again within the minute: no second automatic check.
+      show(api);
+      await screen.findByText(/Renews on/);
+      expect(refreshes(calls)).toBe(1);
+      // Focus without Manage subscription: nothing.
+      window.dispatchEvent(new Event("focus"));
+      expect(refreshes(calls)).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
+      await waitFor(() => expect(calls).toContainEqual(["portal"]));
+      // Back inside the minute: the check waits for the minute to pass, then runs once.
+      window.dispatchEvent(new Event("focus"));
+      expect(refreshes(calls)).toBe(1);
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(refreshes(calls)).toBe(2));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(refreshes(calls)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Check now in Free reads the plan again and says it's up to date", async () => {
+    let reads = 0;
+    const { api, calls } = fakeApi(free, { planView: async () => (reads++, free) } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText("Checked on this computer just now")).toBeTruthy();
+    const before = reads;
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Up to date.")).toBeTruthy();
+    expect(screen.getByText(/Checked just now\./)).toBeTruthy();
+    expect(reads).toBe(before + 1);
+    expect(refreshes(calls)).toBe(0);
+  });
+
+  it("a check that can't reach almend.ai keeps the plan and says so", async () => {
+    const { api } = fakeApi(pro(), {
+      planRefresh: async () => Promise.reject({ code: "plan_unreachable", message: "Can't reach almend.ai." }),
+    } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText(/Couldn't reach almend.ai, so your plan stays as it was\. Checked (today|\d+ \w+) at /)).toBeTruthy();
+    expect(screen.getByText(/Renews on/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/Couldn't reach almend.ai/)).toBeTruthy();
+  });
+
+  it("an automatic check that gets through clears an earlier couldn't-reach line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reach = false;
+      const { api, calls } = fakeApi(pro(), {
+        planRefresh: async () => {
+          calls.push(["refresh"]);
+          if (!reach) return Promise.reject({ code: "plan_unreachable", message: "Can't reach almend.ai." });
+          return pro();
+        },
+      } as Partial<Api>);
+      show(api);
+      expect(await screen.findByText(/Couldn't reach almend.ai/)).toBeTruthy();
+      reach = true;
+      fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
+      await waitFor(() => expect(calls).toContainEqual(["portal"]));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(refreshes(calls)).toBe(2));
+      await waitFor(() => expect(screen.queryByText(/Couldn't reach almend.ai/)).toBeNull());
+      expect(screen.getByText(/^Checked (today|\d+ \w+) at /)).toBeTruthy();
+      expect(screen.queryByText("Up to date.")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("on a paired device with its Node away, Check now says nothing was checked", async () => {
+    const away: NodeOverview = { ...noNode, paired: { name: "Studio" } as NodeOverview["paired"], online: false };
+    const { api } = fakeApi(free, { nodeOverview: async () => away } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText("Your plan shows when your Node answers.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Couldn't check: your Node didn't answer. Your plan stays as it was.")).toBeTruthy();
+    expect(screen.queryByText("Up to date.")).toBeNull();
+  });
+
+  it("only the result is announced; the time of the last check isn't", async () => {
+    const { api } = fakeApi(pro());
+    show(api);
+    const line = await screen.findByText(/^Checked (today|\d+ \w+) at /);
+    expect(line.closest("[role=status]")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    const result = await screen.findByText("Up to date.");
+    expect(result.closest("[role=status]")).not.toBeNull();
+  });
+
+  it("Check now while the opening check runs: the latest answer wins, once", async () => {
+    let release: (v: PlanView) => void = () => {};
+    const withdrawn = active(
+      { state: "unusable", reason: "it was withdrawn (a refund or a replacement)" } as NodeLicence,
+      { from_service: true, subscription: { state: "ended", checked_at: now() } },
+    );
+    let calls = 0;
+    const { api } = fakeApi(pro(), {
+      planRefresh: () =>
+        ++calls === 1 ? new Promise<PlanView>((r) => (release = r)) : Promise.resolve(withdrawn),
+    } as Partial<Api>);
+    show(api);
+    const button = await screen.findByRole("button", { name: "Check now" });
+    // Check now only once the opening check is waiting for its answer.
+    await waitFor(() => expect(calls).toBe(1));
+    fireEvent.click(button);
+    expect(await screen.findByText("Your plan changed.")).toBeTruthy();
+    // The opening check answers late, with the old plan: it's dropped.
+    release(pro());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByText(/The licence can't be used: it was withdrawn/)).toBeTruthy();
+    expect(screen.getAllByText("Your plan changed.")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Check now" }).getAttribute("aria-busy")).not.toBe("true");
+  });
+
+  it("an ended subscription ends on its date, without the renewal help", async () => {
+    const { api } = fakeApi({ ...pro(), subscription: { state: "ended", ends_at: end - 14 * DAY, checked_at: now() } });
+    show(api);
+    expect(await screen.findByText(`Ends on ${longDate(end - 14 * DAY)}`)).toBeTruthy();
+    expect(screen.queryByText(/turn renewal back on/)).toBeNull();
+  });
+
+  it("a cancelled subscription ends on its date and won't renew", async () => {
+    const { api } = fakeApi({ ...pro(), subscription: { state: "cancelled", ends_at: end - 14 * DAY, checked_at: now() } });
+    show(api);
+    expect(await screen.findByText(`Ends on ${longDate(end - 14 * DAY)}, won't renew`)).toBeTruthy();
+    expect(screen.getByText(/turn renewal back on in Manage subscription/)).toBeTruthy();
+  });
+
+  it("with the renewal warning, its Check now is the only one", async () => {
+    const soon = now() + 5 * DAY;
+    const { api } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: soon },
+        { from_service: true, subscription: { state: "active", renews_at: soon - 14 * DAY, checked_at: now() - 20 * DAY } },
+      ),
+    );
+    show(api);
+    expect(await screen.findByText(/Couldn't check your renewal/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Check now" })).toHaveLength(1);
   });
 });

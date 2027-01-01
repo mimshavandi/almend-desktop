@@ -372,12 +372,13 @@ mod tests {
         );
         assert!(!dir.exists());
         assert_eq!(read(&dir).unwrap(), RoleView::NotActive);
-        std::fs::remove_dir_all(&base).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A licence kept for a failed set-up shows as `Failed` with the cause, survives reading,
     /// and is dropped by Delete all. A licence that won't do is refused and keeps nothing.
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "the Node isn't available on Windows yet (#261)")]
     async fn a_kept_licence_shows_as_failed_and_delete_all_drops_it() {
         let base = folder("kept");
         std::fs::create_dir_all(&base).unwrap();
@@ -434,7 +435,9 @@ mod tests {
 
         delete_all(&state).unwrap();
         assert_eq!(status(&state).await.unwrap(), RoleView::NotActive);
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A keychain that refuses every write.
@@ -474,7 +477,9 @@ mod tests {
         ));
         settle(&state, Ok(RoleView::NotActive), "kept text".into(), None).unwrap();
         assert!(read_pending(&state).unwrap().is_none());
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// When even the licence can't be kept, the error says so instead of losing it silently.
@@ -490,7 +495,9 @@ mod tests {
             "{}",
             err.message
         );
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A kept record that can't be read shows as a failed set-up with the fixed message (so
@@ -527,7 +534,9 @@ mod tests {
         };
         assert_eq!(with_kept(&state, active.clone()).unwrap(), active);
         assert!(read_pending(&state).unwrap().is_none());
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort, after the state lets go of its database: Windows won't delete an open file.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn paired(name: &str) -> rusqlite::Connection {

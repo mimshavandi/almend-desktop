@@ -2283,6 +2283,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             paused: None,
+            secret: None,
         }
     }
 
@@ -2517,7 +2518,7 @@ mod tests {
             for conv in [secret.id, kept.id] {
                 store::add_message(&c, conv, store::NewMessage::user_text("party at Lisbon"))
                     .unwrap();
-                dn_memory::chats::index_chat(&c, conv, None).unwrap();
+                dn_memory::chats::index_chat(&c, conv, None, &|_| false).unwrap();
             }
             let arts = dn_artifacts::ArtifactStore::new(&c);
             let ctx = dn_artifacts::OpContext::model(None);

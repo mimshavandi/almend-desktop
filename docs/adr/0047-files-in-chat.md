@@ -1,6 +1,6 @@
 # ADR-0047: Files in the chat: a request for a file gives a file card with Download, made from typed data
 
-**Status:** Accepted (owner, 2026-12-27) · **Date:** 2026-12-27 · **Deciders:** project owner, lead · **Extends:** [ADR-0024](0024-artifacts-target-architecture.md) Amendment A (the typed documents and their writers), [ADR-0034](0034-inline-blocks-a2ui.md) (a card that is data in a message, drawn from a tool call) · **Follows:** [ADR-0013](0013-plugin-api.md) §5 (purge and "Delete all"), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0038](0038-local-data-encryption.md) · **Issue:** #1771
+**Status:** Accepted (2026-12-27) · **Date:** 2026-12-27 · **Extends:** [ADR-0024](0024-artifacts-target-architecture.md) Amendment A (the typed documents and their writers), [ADR-0034](0034-inline-blocks-a2ui.md) (a card that is data in a message, drawn from a tool call) · **Follows:** [ADR-0013](0013-plugin-api.md) §5 (purge and "Delete all"), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0038](0038-local-data-encryption.md) · **Issue:** #1771
 
 This is a design. Nothing is built, and no code changes with this document. The card's design is in the project's design system, entry `FileCard`.
 
@@ -125,7 +125,7 @@ Cases for a type are added with its step in §3, and run before and after on the
 - **Download takes a moment** for large files, since the bytes are made on demand.
 - **ADR-0027 gets one line when this is built:** the file document lives in the message, so the tool ledger's argument trimming never touches it (the ledger and the message hold separate copies).
 
-## Decisions (owner, 2026-12-27)
+## Decisions (2026-12-27)
 
 The seven questions, each with the owner's answer. All seven went the way the suggestion said.
 

@@ -233,7 +233,10 @@ pub async fn plan_refresh(_state: AppStateRef<'_>) -> IpcResult<PlanView> {
 }
 
 #[tauri::command]
-pub async fn plan_subscription_page(_state: AppStateRef<'_>) -> IpcResult<String> {
+pub async fn plan_open_subscription_page(
+    _app: tauri::AppHandle,
+    _state: AppStateRef<'_>,
+) -> IpcResult<()> {
     Err(not_in_this_build())
 }
 

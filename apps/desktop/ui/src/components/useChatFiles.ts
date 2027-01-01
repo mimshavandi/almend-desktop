@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type ChatFile, type Id } from "../ipc/types";
+import { errorMessage, type AddedChatFiles, type ChatFile, type ChatFilesProgress, type Id } from "../ipc/types";
+import { useAttachNotices } from "./ChatAttachments";
 import type { Attachments } from "./ChatView";
 import type { useToast } from "./toast";
 
 /** How long a removed file can be brought back (design: ChatAttachments). */
 export const UNDO_MS = 10_000;
+
+/** How long a notice about attaching stays; hovering or focusing it holds it (design: ChatFileDrop, #2053). */
+export const NOTICE_MS = 30_000;
 
 /**
  * The chat's data files for the composer (#370): loads them with the chat, attaches
@@ -33,8 +37,8 @@ export function useChatFiles({
   onCreated: (id: Id) => Promise<void>;
   focusComposer: () => void;
 }): Attachments {
+  const notices = useAttachNotices();
   const [files, setFiles] = useState<ChatFile[]>([]);
-  const [skipped, setSkipped] = useState<{ name: string; reason: string }[]>([]);
   const [notes, setNotes] = useState<{ name: string; note: string }[]>([]);
   const [busy, setBusy] = useState(false);
   // Names picked and still being copied: one chip each until the copies are made.
@@ -44,6 +48,8 @@ export function useChatFiles({
   openId.current = conversationId;
   // The chat an attach just created: switching to it keeps what that attach reported.
   const created = useRef<Id | null>(null);
+  // Chats whose copy and provider text was shown once as a notice; after that it's behind the ⓘ.
+  const told = useRef(new Set<Id>());
 
   const load = useCallback(
     async (id: Id) => {
@@ -60,7 +66,6 @@ export function useChatFiles({
   useEffect(() => {
     if (conversationId === null || conversationId !== created.current) {
       setFiles([]);
-      setSkipped([]);
       setNotes([]);
       setStatus("");
     }
@@ -68,13 +73,14 @@ export function useChatFiles({
     if (conversationId !== null) void load(conversationId);
   }, [conversationId, load]);
 
-  const onAttach = useCallback(() => {
+  // The picker's and a drop's attach: `run` adds the files, telling each one's progress.
+  const attach = useCallback(
+    (run: (onProgress: (p: ChatFilesProgress) => void) => Promise<AddedChatFiles>) => {
     void (async () => {
       setBusy(true);
-      setSkipped([]);
       setNotes([]);
       try {
-        const r = await api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, (p) => {
+        const r = await run((p) => {
           if (p.state === "copying") {
             setCopying((names) => [...names, p.name]);
           } else if (p.state === "skipped") {
@@ -83,13 +89,21 @@ export function useChatFiles({
           }
         });
         if (r.cancelled) return;
+        const chat = conversationId ?? r.conversation_id;
         if (conversationId === null && r.conversation_id !== null) {
           created.current = r.conversation_id;
           await onCreated(r.conversation_id);
         }
         setFiles((f) => [...f, ...r.added]);
-        setSkipped(r.skipped);
         setNotes(r.notes);
+        if (r.skipped.length > 0) {
+          toast({ tone: "warning", duration: NOTICE_MS, ...notices.notAttached(r.skipped, r.added.length + r.skipped.length) });
+        }
+        // The first time a chat's files would go to a provider, what it gets is said once.
+        if (provider !== null && chat !== null && r.added.length > 0 && !told.current.has(chat)) {
+          told.current.add(chat);
+          toast({ tone: "info", duration: NOTICE_MS, title: notices.help(provider, [...files, ...r.added]) });
+        }
         const [only] = r.added;
         setStatus(
           r.added.length === 0
@@ -106,7 +120,25 @@ export function useChatFiles({
         setBusy(false);
       }
     })();
-  }, [api, conversationId, projectId, model, onCreated, focusComposer, toast]);
+    },
+    [conversationId, onCreated, focusComposer, toast, notices, provider, files],
+  );
+
+  const onAttach = useCallback(
+    () =>
+      attach((p) =>
+        api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, p),
+      ),
+    [attach, api, conversationId, projectId, model],
+  );
+
+  const onDrop = useCallback(
+    (token: number) =>
+      attach((p) =>
+        api.addDroppedFiles(token, conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, p),
+      ),
+    [attach, api, conversationId, projectId, model],
+  );
 
   const onRemove = useCallback(
     (f: ChatFile) => {
@@ -147,7 +179,6 @@ export function useChatFiles({
 
   return {
     files,
-    skipped,
     notes,
     busy,
     copying,
@@ -155,8 +186,14 @@ export function useChatFiles({
     // While copying, the status names the file in progress: a refused one drops out of it.
     status: copying.length > 0 ? `Adding ${copying[copying.length - 1] ?? ""}` : status,
     onAttach,
+    watchDrags: api.watchFileDrags,
+    onDrop,
+    onRelease: (token: number) => {
+      void api.releaseDroppedFiles(token).catch(() => {
+        // Nothing to tell: the paths go anyway with the next drag or after 30 s.
+      });
+    },
     onRemove,
-    onDismissSkipped: () => setSkipped([]),
     onDismissNotes: () => setNotes([]),
   };
 }

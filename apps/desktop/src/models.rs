@@ -47,6 +47,9 @@ pub struct ModelRegistry {
     listing_started: Mutex<std::collections::HashSet<String>>,
     /// Catalogue models on this device (llama.cpp); `None` in tests that don't need them.
     pub local: Option<Arc<crate::local::LocalModels>>,
+    /// Where provider models read a message's pictures (#2053); set once at start
+    /// ([`Self::set_images`]). Unset, a request with a picture fails clearly.
+    images: std::sync::OnceLock<Arc<dyn dn_providers::ImageSource>>,
 }
 
 /// Cached adapters plus a generation per provider: a key change bumps it, so an adapter
@@ -298,6 +301,20 @@ impl ModelRegistry {
         lock(&self.remotes).iter().find(|r| r.id == id).cloned()
     }
 
+    /// Sets where provider models read pictures, before any adapter is built. A second call
+    /// changes nothing.
+    pub fn set_images(&self, images: Arc<dyn dn_providers::ImageSource>) {
+        let _ = self.images.set(images);
+    }
+
+    /// `cfg` with the picture source, if one is set.
+    fn with_images(&self, cfg: ProviderConfig) -> ProviderConfig {
+        match self.images.get() {
+            Some(i) => cfg.with_images(Arc::clone(i)),
+            None => cfg,
+        }
+    }
+
     pub fn contains_fixed(&self, model: &str) -> bool {
         self.fixed.contains_key(model)
     }
@@ -388,7 +405,8 @@ impl ModelRegistry {
                     vec![RecoveryAction::AddProviderKey],
                 )
             })?;
-        let adapter = build(ProviderConfig::new(provider_id, def.kind).with_key(key))?;
+        let adapter =
+            build(self.with_images(ProviderConfig::new(provider_id, def.kind).with_key(key)))?;
         self.cache_if_current(provider_id, generation, &adapter);
         let a: Arc<dyn ChatModel> = adapter;
         Ok(a)
@@ -417,7 +435,7 @@ impl ModelRegistry {
             }
             p.generation.get(&cache_id).copied().unwrap_or(0)
         };
-        let adapter = build(remote_config(&server, keys)?)?;
+        let adapter = build(self.with_images(remote_config(&server, keys)?))?;
         self.cache_if_current(&cache_id, generation, &adapter);
         let a: Arc<dyn ChatModel> = adapter;
         Ok(a)
@@ -634,6 +652,12 @@ pub const PROVIDERS: &[ProviderDef] = &[
         name: "Google Gemini",
         terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
+    },
+    ProviderDef {
+        id: "moonshot",
+        name: "Moonshot (Kimi)",
+        terms_url: "https://platform.kimi.ai/docs/agreement/modeluse",
+        kind: ProviderKind::Moonshot,
     },
 ];
 
@@ -1210,6 +1234,34 @@ mod tests {
         assert!(!reg.cached("anthropic"));
         reg.get(&m, &keys).unwrap();
         assert!(reg.cached("anthropic"));
+    }
+
+    /// Provider adapters are built with the picture source once it's set (#2053).
+    #[test]
+    fn provider_adapters_get_the_picture_source() {
+        #[derive(Debug)]
+        struct NoPictures;
+        impl dn_providers::ImageSource for NoPictures {
+            fn read(&self, _: &str) -> Result<dn_providers::Picture, CoreError> {
+                unreachable!()
+            }
+        }
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("k")).unwrap();
+        let m: ModelRef = "byok:anthropic:claude-sonnet-5-5".parse().unwrap();
+        let built_with = |reg: &ModelRegistry| {
+            let mut has = None;
+            reg.get_with(&m, &keys, &AtomicBool::new(false), |cfg| {
+                has = Some(cfg.images.is_some());
+                dn_providers::build(cfg)
+            })
+            .unwrap();
+            has.unwrap()
+        };
+        assert!(!built_with(&ModelRegistry::default()));
+        let reg = ModelRegistry::default();
+        reg.set_images(Arc::new(NoPictures));
+        assert!(built_with(&reg));
     }
 
     fn remote(id: &str, base_url: &str, models: Vec<crate::settings::RemoteModel>) -> RemoteServer {

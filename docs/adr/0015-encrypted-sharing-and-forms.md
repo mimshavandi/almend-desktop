@@ -1,9 +1,9 @@
 # ADR-0015: Sharing artifacts through encrypted links, and forms that collect encrypted responses
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md), [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #204 · **Threat model it builds on:** [artifact sandbox](../security/artifact-sandbox.md)
+**Status:** Accepted (2026-11-26) · **Date:** 2026-11-25 · **Extends:** [ADR-0004](0004-artifacts-runtime.md), [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #204 · **Threat model it builds on:** [artifact sandbox](../security/artifact-sandbox.md)
 
 ## Context
-Artifacts (ADR-0004) live only in the app today. The owner decided that a user can **share an artifact through a link**. That includes **forms that collect responses while the owner's computer is off**.
+Artifacts (ADR-0004) live only in the app today. It was decided that a user can **share an artifact through a link**. That includes **forms that collect responses while your computer is off**.
 
 That needs something on the internet that serves the shared artifact, and something that holds responses until the owner comes back. The second is a mailbox on the **Almend Relay** (ADR-0016), the general encrypted store-and-forward service. This ADR doesn't define its own store. Almend has no server and no account, and the rest of the product is built so Almend can't read user data. This ADR keeps it that way:
 - **The share host stores ciphertext only.**
@@ -227,7 +227,7 @@ If a form fills up with junk, the owner can see it, close the link or raise the 
 - **`ui/artifact-sandbox`** gains the `submit` bridge call and the viewer page with its review panel and notice. The escape suite is extended to run against the viewer in Chromium, Firefox and WebKit.
 - **The app** gains a share sheet, Settings › Shared links (list, update, revoke, responses), response fetching, and link revocation in "Delete all".
 - **The Node** (ADR-0014) gains an optional public share server (viewer and frame shell, with the same headers), next to its own Relay (ADR-0016).
-- **New dependencies**, each to be approved by the lead and recorded in `docs/dependencies.md`: AES-GCM, HPKE and Ed25519 implementations on the Rust side, and the share endpoint's HTTP server (`axum`, pre-approved for a server use; this use still goes through the lead). The viewer uses WebCrypto only.
+- **New dependencies**, each to be approved by the maintainers and recorded in `docs/dependencies.md`: AES-GCM, HPKE and Ed25519 implementations on the Rust side, and the share endpoint's HTTP server (`axum`, pre-approved for a server use; this use still needs the maintainers' approval). The viewer uses WebCrypto only.
 - **The privacy policy** gets a sharing-and-forms section in a separate PR for the owner to approve (§9).
 
 ## Action items (to be filed as issues)

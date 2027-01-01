@@ -18,6 +18,8 @@ mod matching;
 pub mod model_use;
 pub mod protocol;
 pub mod save_name;
+mod shape;
+pub mod sheet;
 pub mod sites;
 pub mod slides;
 pub mod storage;

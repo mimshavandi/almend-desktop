@@ -182,6 +182,18 @@ approval-read-server = Tool server · { $name }
 # Button that lets this one call run. It is followed by the key that does the same.
 approval-allow-once = Allow once
 
+# Label above a tool's result that looks like it holds a secret. { $what } is the tool's name with its server (for example "files · read_file"), or the capability's own name: do not translate it.
+approval-result-of = Result of { $what }
+
+# Reason line on an approval card whose arguments look like they hold a key, token or password.
+approval-secret-arguments = These arguments look like they hold a key, token or password. Check them before they go anywhere.
+
+# Reason line on an approval card for a tool's result that looks like it holds a key, token or password.
+approval-secret-result = This result looks like it holds a key, token or password. Let it through only if you expect that.
+
+# Button that lets a tool's result, which looks like it holds a secret, through to the chat. It is followed by the key that does the same.
+approval-let-through = Let it through
+
 # Button that lets this tool run for the rest of the chat for the next 8 hours without asking again.
 approval-allow-8h = Allow 8 hours
 

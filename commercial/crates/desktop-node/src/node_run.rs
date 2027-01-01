@@ -108,7 +108,9 @@ mod tests {
         stop(&state).await;
         resume(&state);
         assert!(!is_on(&state).await);
-        std::fs::remove_dir_all(&base).unwrap();
+        // Best effort, after the state lets go of its database: Windows won't delete an open file.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The block Delete all puts on starting the Node is lifted when its guard is dropped,

@@ -680,13 +680,13 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         // The backfill is the migration before the model-use table, the paused flag, the images, the
-        // sites, the design column and the library's delete column. The last two are applied too:
-        // creating a version needs them.
+        // sites, the design column, the library's delete column and the installed apps. The two
+        // before the installed apps are applied too: creating a version needs them.
         let migrations = crate::store::migrations();
-        let all = &migrations[..migrations.len() - 6];
+        let all = &migrations[..migrations.len() - 7];
         for m in all[..all.len() - 1]
             .iter()
-            .chain(&migrations[migrations.len() - 2..])
+            .chain(&migrations[migrations.len() - 3..migrations.len() - 1])
         {
             c.execute_batch(m).unwrap();
         }

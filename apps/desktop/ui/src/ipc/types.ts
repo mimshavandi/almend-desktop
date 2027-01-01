@@ -200,6 +200,17 @@ export interface ChatFilesProgress {
   state: "copying" | "attached" | "skipped";
 }
 
+/**
+ * Files dragged onto the window (#2053), told by the app: where the pointer is, in CSS pixels
+ * from the window's top left, and how many files. Never their paths: a `drop` gives a token,
+ * which `addDroppedFiles` turns into the files.
+ */
+export type FileDrag =
+  | { kind: "enter"; count: number; x: number; y: number }
+  | { kind: "over"; x: number; y: number }
+  | { kind: "leave" }
+  | { kind: "drop"; token: number; count: number; x: number; y: number };
+
 export interface AddedChatFiles {
   /** The file picker was closed without a choice: nothing was created or added. */
   cancelled: boolean;
@@ -454,6 +465,11 @@ export interface ApprovalPrompt {
   read?: ReadSource[];
   /** The standing choice paused for this call because of `read`. */
   paused?: "chat_grant" | "run_without_asking" | null;
+  /**
+   * A key, token or password was found in the arguments, or in the result (then the card
+   * asks whether to let the result through). Allow once and Deny only (#1244).
+   */
+  secret?: "arguments" | "result";
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -915,6 +931,7 @@ export type InlineBlockComponent =
   | { id: "root"; component: "List"; title?: string; kind?: "bullet" | "numbered"; items: string[] }
   | { id: "root"; component: "ProgressBar"; label: string; value: number; max: number; unit?: string }
   | { id: "root"; component: "ActionButton"; label: string; action: BlockEvent }
+  | { id: "root"; component: "Choices"; title: string; options: string[] }
   | {
       id: "root";
       component: "Form";
@@ -934,8 +951,14 @@ export interface SentBlock {
   holder_id: Id;
   call_id: string;
   values: Record<string, string>;
+  /** The words of the button or option that was pressed; null for a form, or once the sent message was removed. */
+  picked: string | null;
 }
-export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<string, string> };
+export type BlockAction =
+  | { kind: "click" }
+  | { kind: "submit"; values: Record<string, string> }
+  /** An option of a Choices block, by its position (never its text). */
+  | { kind: "pick"; index: number };
 
 /** What the start says about how the data is stored (the window says it once). */
 export type StartNotice =
@@ -1608,7 +1631,7 @@ export interface ArtifactDetail {
 // ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
 
 /** The type kinds the library filters by. */
-export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides";
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides" | "sheet";
 export type LibrarySort = "recent" | "name" | "created";
 
 /** What a page asks for; every field may be left out. */

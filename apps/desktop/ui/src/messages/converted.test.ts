@@ -19,6 +19,7 @@ type Names = Partial<Record<"t" | "tc", Area>>;
 /** The converted files (under `ui/src`) and the area each of their text functions reads. */
 const CONVERTED: Record<string, Names> = {
   "components/Sidebar.tsx": { t: "sidebar", tc: "chat" },
+  "components/ArtifactResultLine.tsx": { t: "chat" },
   "components/ChatView.tsx": { t: "chat" },
   "components/ChatTitle.tsx": { t: "chat" },
   "components/chatMenu.tsx": { t: "chat" },
@@ -28,12 +29,14 @@ const CONVERTED: Record<string, Names> = {
   "components/RunProgress.tsx": { t: "chat", tc: "tools" },
   "components/RateLimited.tsx": { t: "chat" },
   "components/PurchaseWait.tsx": { t: "plan" },
+  "components/PlanCheck.tsx": { t: "plan" },
   "components/Sources.tsx": { t: "chat" },
   "components/WebSources.tsx": { t: "chat" },
   "components/SearchSuggestions.tsx": { t: "chat" },
   "components/FileCard.tsx": { t: "chat" },
   "components/InlineBlock.tsx": { t: "chat" },
   "components/ChatAttachments.tsx": { t: "chat" },
+  "components/FileDrop.tsx": { t: "chat" },
   "components/RetryButton.tsx": { t: "chat" },
   "components/Dialog.tsx": { t: "common" },
   "components/ConfirmDialog.tsx": { t: "common" },
@@ -52,7 +55,14 @@ const CONVERTED: Record<string, Names> = {
   "components/ProjectsPage.tsx": { t: "projects" },
   "components/ProjectView.tsx": { t: "projects" },
   "components/ProjectHome.tsx": { t: "projects" },
+  "components/App.tsx": { t: "shell" },
   "components/projectText.ts": { t: "projects" },
+  "components/Addons.tsx": { t: "addons" },
+  "components/AddonConsent.tsx": { t: "addons" },
+  "components/AddonTools.tsx": { t: "addons" },
+  "components/AddonView.tsx": { t: "addons" },
+  "components/addonText.ts": { t: "addons" },
+  "components/SettingsView.tsx": { t: "settings" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
