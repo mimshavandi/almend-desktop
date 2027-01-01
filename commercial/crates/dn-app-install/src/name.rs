@@ -77,12 +77,29 @@ pub fn check_name(raw: &str) -> Result<String, NameError> {
     // Control, format (zero width, bidi) and private-use characters hide or reorder text.
     if name.chars().any(|c| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e000}'..='\u{f8ff}'
+            || matches!(c, '\u{200b}' | '\u{200d}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e000}'..='\u{f8ff}'
                 | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e007f}' | '\u{2065}' | '\u{206a}'..='\u{206f}')
     }) {
         return Err(NameError::Control);
     }
+    // The Persian half-space (ZWNJ, U+200C) is part of ordinary names, so it is allowed between
+    // two letters: not first, not last, never twice in a row. The comparisons below read the
+    // name without it, so "Set\u{200c}tings" is still "Settings".
+    let chars: Vec<char> = name.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\u{200c}' {
+            let letter = |j: Option<usize>| {
+                j.and_then(|j| chars.get(j))
+                    .is_some_and(|c| c.is_alphabetic() || is_mark(*c))
+            };
+            if !letter(i.checked_sub(1)) || !chars.get(i + 1).is_some_and(|c| c.is_alphabetic()) {
+                return Err(NameError::Control);
+            }
+        }
+    }
+    let shown = name;
+    let name: String = shown.chars().filter(|&c| c != '\u{200c}').collect();
     // A stack of combining marks ("zalgo") hides the letters under it.
     let mut run = 0;
     for c in name.nfd() {
@@ -110,7 +127,7 @@ pub fn check_name(raw: &str) -> Result<String, NameError> {
             return Err(NameError::Reserved);
         }
     }
-    Ok(name)
+    Ok(shown)
 }
 
 #[cfg(test)]
@@ -190,6 +207,47 @@ mod tests {
         ] {
             assert_eq!(check_name(n), Err(NameError::Reserved), "{n}");
         }
+    }
+
+    #[test]
+    fn persian_arabic_and_hebrew_names_are_allowed() {
+        // Persian with the half-space between letters.
+        assert!(check_name("\u{62f}\u{641}\u{62a}\u{631}\u{686}\u{647}\u{200c}\u{6cc}\u{627}\u{62f}\u{62f}\u{627}\u{634}\u{62a}").is_ok());
+        // Plain Arabic, and Arabic with shadda and fatha on one letter.
+        assert!(check_name("\u{62f}\u{641}\u{62a}\u{631}").is_ok());
+        assert!(check_name("\u{645}\u{62f}\u{651}\u{64e}\u{631}\u{633}\u{629}").is_ok());
+        // Hebrew.
+        assert!(check_name("\u{5e4}\u{5e0}\u{5e7}\u{5e1}").is_ok());
+    }
+
+    #[test]
+    fn a_half_space_must_sit_between_two_letters() {
+        for n in [
+            "\u{200c}\u{62f}\u{641}",
+            "\u{62f}\u{641}\u{200c}",
+            "\u{62f}\u{200c}\u{200c}\u{641}",
+            "a \u{200c}b",
+            "a\u{200c} b",
+            "\u{200c}",
+        ] {
+            assert_eq!(check_name(n), Err(NameError::Control), "{n:?}");
+        }
+        // The joiner, the direction marks and the zero-width space stay refused.
+        for n in ["a\u{200d}b", "a\u{200e}b", "a\u{200f}b", "a\u{200b}b"] {
+            assert_eq!(check_name(n), Err(NameError::Control), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_half_space_does_not_hide_a_reserved_word() {
+        for n in ["Set\u{200c}tings", "Al\u{200c}mend", "Sign\u{200c} in"] {
+            let r = check_name(n);
+            assert!(
+                r == Err(NameError::Reserved) || r == Err(NameError::Control),
+                "{n:?} {r:?}"
+            );
+        }
+        assert_eq!(check_name("Set\u{200c}tings"), Err(NameError::Reserved));
     }
 
     #[test]

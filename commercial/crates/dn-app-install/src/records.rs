@@ -130,13 +130,29 @@ impl<'c> Records<'c> {
         Self { conn }
     }
 
-    /// That `artifact_id` still has `version_n`.
-    fn source_exists(&self, artifact_id: Id, version_n: u32) -> Result<(), RecordsError> {
-        match ArtifactStore::new(self.conn).version(artifact_id, version_n) {
-            Ok(_) => Ok(()),
-            Err(ArtifactError::VersionNotFound { .. }) => Err(RecordsError::SourceMissing),
-            Err(e) => Err(RecordsError::Store(e.to_string())),
+    /// That `artifact_id` still has `version_n`. `live` also refuses an artifact the person
+    /// deleted and that is waiting to be purged: a new app or pin can't name it, while an app
+    /// that was already installed keeps its deleted artifact (restore passes `false`).
+    fn source_exists(
+        &self,
+        artifact_id: Id,
+        version_n: u32,
+        live: bool,
+    ) -> Result<(), RecordsError> {
+        let store = ArtifactStore::new(self.conn);
+        match store.version(artifact_id, version_n) {
+            Ok(_) => {}
+            Err(ArtifactError::VersionNotFound { .. }) => return Err(RecordsError::SourceMissing),
+            Err(e) => return Err(RecordsError::Store(e.to_string())),
         }
+        if live
+            && store
+                .is_removed(artifact_id)
+                .map_err(|e| RecordsError::Store(e.to_string()))?
+        {
+            return Err(RecordsError::SourceMissing);
+        }
+        Ok(())
     }
 
     /// Installs `artifact_id` at `version_n`. The name goes through [`check_name`]. One live
@@ -150,7 +166,7 @@ impl<'c> Records<'c> {
         now: i64,
     ) -> Result<InstalledApp, RecordsError> {
         let name = check_name(name)?;
-        self.source_exists(artifact_id, version_n)?;
+        self.source_exists(artifact_id, version_n, true)?;
         if self.for_artifact(artifact_id)?.is_some() {
             return Err(RecordsError::AlreadyInstalled);
         }
@@ -216,7 +232,7 @@ impl<'c> Records<'c> {
     /// Moves the pin to another version, when the person chose to update.
     pub fn pin(&self, id: Id, version_n: u32) -> Result<(), RecordsError> {
         let app = self.get(id)?.ok_or(RecordsError::NotInstalled)?;
-        self.source_exists(app.artifact_id, version_n)?;
+        self.source_exists(app.artifact_id, version_n, true)?;
         self.changed(self.conn.execute(
             "UPDATE artifact_app_installed SET version_n = ?2 WHERE id = ?1 AND removed_at IS NULL",
             params![id.to_string(), version_n],
@@ -248,7 +264,7 @@ impl<'c> Records<'c> {
             .map(Id)
             .map_err(|_| RecordsError::Damaged(artifact))?;
         // The artifact may have been purged during the Undo period.
-        self.source_exists(artifact, version_n)?;
+        self.source_exists(artifact, version_n, false)?;
         if self.for_artifact(artifact)?.is_some() {
             return Err(RecordsError::AlreadyInstalled);
         }
@@ -377,6 +393,28 @@ mod tests {
         let app = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
         assert!(matches!(r.pin(app.id, 2), Err(RecordsError::SourceMissing)));
         assert_eq!(r.get(app.id).unwrap().unwrap().version_n, 1);
+    }
+
+    #[test]
+    fn a_deleted_artifact_waiting_to_be_purged_can_not_be_installed_or_pinned() {
+        let c = db();
+        let r = Records::new(&c);
+        let s = ArtifactStore::new(&c);
+        let gone = artifact(&c, 2);
+        s.remove(s.get(gone).unwrap().conversation_id, gone)
+            .unwrap();
+        assert!(matches!(
+            r.install(gone, 1, "Snake", Tile::Accent, 1),
+            Err(RecordsError::SourceMissing)
+        ));
+        // An app installed first keeps working when its artifact is deleted, and can be restored.
+        let kept = artifact(&c, 2);
+        let app = r.install(kept, 1, "Kept", Tile::Accent, 1).unwrap();
+        s.remove(s.get(kept).unwrap().conversation_id, kept)
+            .unwrap();
+        assert!(matches!(r.pin(app.id, 2), Err(RecordsError::SourceMissing)));
+        r.remove(app.id, 2).unwrap();
+        assert_eq!(r.restore(app.id).unwrap().id, app.id);
     }
 
     #[test]
