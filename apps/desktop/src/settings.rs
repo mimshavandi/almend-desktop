@@ -302,6 +302,10 @@ pub struct RemoteModel {
     pub tool_calls_user: Option<bool>,
     #[serde(default)]
     pub embedding: bool,
+    /// Whether the server says the model reads pictures, from Ollama's `/api/show` when the
+    /// list was last read (#2079); `None` when it doesn't say, and its name decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
     /// Ollama only: whether it runs the model on its cloud, from `/api/show` when the list
     /// was last read; `None` when that couldn't be read (counts as cloud, ADR-0022 §4a).
     #[serde(default, skip_serializing_if = "Option::is_none")]

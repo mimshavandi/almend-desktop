@@ -378,6 +378,7 @@ impl ProviderAdapter for OpenAi {
                     methods: vec![],
                     tool_calls: None,
                     embedding: None,
+                    vision: None,
                     runs_remotely: None,
                     thinking_levels: crate::thinking::thinking_levels(self.0.cfg.kind, m),
                 })

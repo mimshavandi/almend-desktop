@@ -124,6 +124,7 @@ mod tests {
             methods: methods.iter().map(|s| s.to_string()).collect(),
             tool_calls: None,
             embedding: None,
+            vision: None,
             runs_remotely: None,
             thinking_levels: vec![],
         }

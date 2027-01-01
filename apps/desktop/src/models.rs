@@ -816,8 +816,10 @@ pub fn key_ids(settings: &Settings) -> Vec<String> {
 }
 
 /// Whether `model` reads pictures (#2053), so a picture may go to it: a provider's model by
-/// its vision capability ([`dn_providers::reads_pictures`]), an OpenAI-compatible server's the
-/// same way. An on-device model doesn't yet (#2063): its engine takes no pictures.
+/// its vision capability ([`dn_providers::reads_pictures`]); an OpenAI-compatible server's by
+/// what the server said when its models were last listed, kept with the saved server, or by
+/// its name when it didn't say (#2079). An on-device model doesn't yet (#2063): its engine
+/// takes no pictures.
 pub fn reads_pictures(registry: &ModelRegistry, model: &ModelRef) -> bool {
     let key = model.to_string();
     if registry.fixed.contains_key(&key) {
@@ -828,9 +830,18 @@ pub fn reads_pictures(registry: &ModelRegistry, model: &ModelRef) -> bool {
         ModelRef::Byok {
             provider_id,
             model_id,
-        } => provider(provider_id).is_some_and(|d| dn_providers::reads_pictures(d.kind, model_id)),
-        ModelRef::Remote { model_id, .. } => {
-            dn_providers::reads_pictures(ProviderKind::OpenAiCompatible, model_id)
+        } => provider(provider_id)
+            .is_some_and(|d| dn_providers::reads_pictures(d.kind, model_id, None)),
+        ModelRef::Remote {
+            endpoint_id,
+            model_id,
+        } => {
+            let reported = lock(&registry.remotes)
+                .iter()
+                .find(|r| &r.id == endpoint_id)
+                .and_then(|r| r.model(model_id))
+                .and_then(|m| m.vision);
+            dn_providers::reads_pictures(ProviderKind::OpenAiCompatible, model_id, reported)
         }
     }
 }
@@ -1342,9 +1353,47 @@ mod tests {
             tool_calls: reported,
             tool_calls_user: user,
             embedding: false,
+            vision: None,
             runs_remotely: None,
             hosts: None,
         }
+    }
+
+    /// A saved server's model reads pictures as the server said when it was listed, and by its
+    /// name only when the server didn't say (#2079). Nothing asks the server per turn.
+    #[test]
+    fn a_server_model_reads_pictures_as_its_server_said() {
+        let said = |id: &str, vision| crate::settings::RemoteModel {
+            vision,
+            ..rm(id, None, None)
+        };
+        let reg = ModelRegistry::default();
+        reg.set_remote_servers(&[remote(
+            "lan",
+            "http://192.168.1.2:11434/v1",
+            vec![
+                said("minicpm-v:8b", Some(true)),
+                said("llava:13b", Some(false)),
+                said("llava-phi3:latest", None),
+            ],
+        )]);
+        let reads = |m: &str| reads_pictures(&reg, &format!("remote:lan:{m}").parse().unwrap());
+        assert!(
+            reads("minicpm-v:8b"),
+            "the server says so, though the name doesn't"
+        );
+        assert!(
+            !reads("llava:13b"),
+            "the server says not, though the name does"
+        );
+        assert!(
+            reads("llava-phi3:latest"),
+            "the server didn't say: the name decides"
+        );
+        assert!(
+            !reads("minicpm-v:2b"),
+            "not in the saved list: the name decides"
+        );
     }
 
     #[test]
