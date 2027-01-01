@@ -925,7 +925,7 @@ fn has_live_threads(pid: u32) -> bool {
 }
 
 /// Whether `task_dir` (a `/proc/<pid>/task` folder) lists a thread other than `pid`'s own.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn threads_besides(task_dir: &std::path::Path, pid: u32) -> bool {
     let own = pid.to_string();
     std::fs::read_dir(task_dir).is_ok_and(|mut entries| {
