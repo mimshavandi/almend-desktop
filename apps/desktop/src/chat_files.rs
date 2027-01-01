@@ -949,7 +949,7 @@ pub(crate) mod tests {
         let target = src(&dir, "real.csv", b"a,b\n1,2\n");
         let link = dir.join("src").join("linked.csv");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let r = add(&st, conv.id, &[link.clone()]).unwrap();
+        let r = add(&st, conv.id, std::slice::from_ref(&link)).unwrap();
         assert_eq!(r.added.len(), 1);
         assert_eq!(r.added[0].name, "linked.csv");
         assert_eq!(r.added[0].size, 8);
