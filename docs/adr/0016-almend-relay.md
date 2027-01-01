@@ -1,6 +1,6 @@
 # ADR-0016: Almend Relay: encrypted store-and-forward mailboxes, addressed by public key
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10; Amendment C, call-mailbox exchange, proposed 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
+**Status:** Accepted (2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10; Amendment C, call-mailbox exchange, proposed 2026-12-11) · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
 
 ## Context
 Several features need to hand something to a device that isn't online right now:
@@ -206,7 +206,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 - **ADR-0015** uses a Relay mailbox per form link for responses, instead of defining its own store.
 - **`dn`** gains `relay run`. **`dn-sync`** gains mailbox delivery and chunking. A shared crate (or module) holds the Relay client: sealing, signing, grants and fetching.
 - **The app** shows which Relay is in use, each mailbox's state, and the webhook setting per source, and closes mailboxes in "Delete all".
-- **Dependencies:** HPKE, Ed25519 and an HTTP server, the same ones ADR-0015 needs, each to be approved by the lead and recorded in `docs/dependencies.md`.
+- **Dependencies:** HPKE, Ed25519 and an HTTP server, the same ones ADR-0015 needs, each to be approved by the maintainers and recorded in `docs/dependencies.md`.
 
 ## Action items (to be filed as issues)
 1. Relay server (`dn relay run`): mailboxes, signed owner requests, delivery grants, limits, TTL and deletion.
@@ -219,8 +219,8 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 8. Threat model for the Relay (extends ADR-0009): metadata, webhook plaintext, abuse, and a breach of the operator.
 9. Privacy-policy section and hosted-service terms, for owner approval.
 
-## Amendment B: calls between a paired device and its Node (accepted by the lead under the owner's delegation, 2026-12-10)
-> **Status of this section: accepted** (lead, by the owner's delegation, 2026-12-10). It fills in the `dn-node-call v1` wrapper that ADR-0014 §6a names, and changes nothing else in this ADR. Issue: #704.
+## Amendment B: calls between a paired device and its Node (Accepted 2026-12-10)
+> **Status of this section: accepted** (2026-12-10). It fills in the `dn-node-call v1` wrapper that ADR-0014 §6a names, and changes nothing else in this ADR. Issue: #704.
 
 **Why:** ADR-0014 §6a has a paired desktop ask a Node for its add-ons and send it a signed consent. Directly, these are messages on the paired channel. When the Node is out of reach, the same requests must go through the Relay. This section says how, once, so later requests use the same wrapper and don't each invent one.
 
@@ -307,7 +307,7 @@ It can't read a call and can't forge one, as it holds no device key. A forged or
 
 ## Amendment C: how two devices learn each other's call mailbox, and how grants are kept (proposed, 2026-12-11)
 
-> **Status of this section: proposed.** The lead gave the go-ahead to write it under the owner's delegation; it needs an independent security review before it is built. Issue: #754. It fills in what Amendment B leaves open (a call mailbox is "kept with the device's record in the device list", but no record carries one yet). It changes only the wording of B3 and B7.4 where it says so, and nothing else in this ADR.
+> **Status of this section: proposed.** The go-ahead to write it was given; it needs an independent security review before it is built. Issue: #754. It fills in what Amendment B leaves open (a call mailbox is "kept with the device's record in the device list", but no record carries one yet). It changes only the wording of B3 and B7.4 where it says so, and nothing else in this ADR.
 
 **Why:** a call goes through the Relay only if the sender knows the receiver's call mailbox (id and keys) and holds a delivery grant for it (§1). This section says how mailboxes and grants are exchanged, renewed and rotated, so that a Node paired through a Relay, which never connects directly, can still be managed.
 

@@ -69,6 +69,7 @@ import { ContextSizeTarget } from "./ContextSize";
 import { searchNote } from "./NativeSearch";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
+import { useT, type T } from "../messages/useT";
 import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
@@ -91,27 +92,41 @@ export interface SettingsRoute {
 /** Settings pages the first-run tour points at (its step ids are the section ids). */
 const TOUR_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["tools", "skills", "memory", "node"]);
 
-const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
-  { id: "general", label: "General", icon: SlidersHorizontal },
-  { id: "models", label: "Models", icon: Boxes },
-  { id: "voice", label: "Voice", icon: Mic },
-  { id: "tools", label: "Tools", icon: Wrench },
-  { id: "activity", label: "Activity", icon: ListChecks },
-  { id: "performance", label: "Performance", icon: Gauge },
-  { id: "skills", label: "Skills", icon: Sparkles },
-  { id: "memory", label: "Memory", icon: BookMarked },
-  { id: "node", label: "Devices", icon: MonitorSmartphone },
-  { id: "plan", label: "Plan", icon: BadgeCheck },
+const SECTIONS: { id: SettingsSection; icon: typeof Cpu }[] = [
+  { id: "general", icon: SlidersHorizontal },
+  { id: "models", icon: Boxes },
+  { id: "voice", icon: Mic },
+  { id: "tools", icon: Wrench },
+  { id: "activity", icon: ListChecks },
+  { id: "performance", icon: Gauge },
+  { id: "skills", icon: Sparkles },
+  { id: "memory", icon: BookMarked },
+  { id: "node", icon: MonitorSmartphone },
+  { id: "plan", icon: BadgeCheck },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
-  { id: "addons", label: "Add-ons", icon: Blocks },
-  { id: "about", label: "About", icon: Info },
+  { id: "addons", icon: Blocks },
+  { id: "about", icon: Info },
 ];
 
-const MODEL_TABS: TabItem<ModelsTab>[] = [
-  { id: "device", label: "On this device" },
-  { id: "servers", label: "Model servers" },
-  { id: "providers", label: "Providers" },
-];
+/** What each page of Settings is called, in the list and as its heading. */
+function sectionLabels(t: T): Record<SettingsSection, string> {
+  return {
+    general: t("settings-section-general"),
+    models: t("settings-section-models"),
+    voice: t("settings-section-voice"),
+    tools: t("settings-section-tools"),
+    activity: t("settings-section-activity"),
+    performance: t("settings-section-performance"),
+    skills: t("settings-section-skills"),
+    memory: t("settings-section-memory"),
+    node: t("settings-section-devices"),
+    plan: t("settings-section-plan"),
+    addons: t("settings-section-addons"),
+    about: t("settings-section-about"),
+  };
+}
+
+const MODEL_TABS: readonly ModelsTab[] = ["device", "servers", "providers"];
 
 const ROUTE_PREF = "dn.settings";
 
@@ -120,7 +135,7 @@ export function lastSettingsRoute(): SettingsRoute {
   try {
     const v = JSON.parse(localStorage.getItem(ROUTE_PREF) ?? "null") as Partial<SettingsRoute> | null;
     const section = SECTIONS.find((x) => x.id === v?.section)?.id ?? "general";
-    const tab = MODEL_TABS.find((t) => t.id === v?.tab)?.id;
+    const tab = MODEL_TABS.find((x) => x === v?.tab);
     return tab === undefined ? { section } : { section, tab };
   } catch {
     return { section: "general" };
@@ -192,6 +207,8 @@ export function SettingsView({
     [route.focus, onContextSizeSaved],
   );
   const toast = useToast();
+  const t = useT("settings");
+  const labels = sectionLabels(t);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Settings › Tools: Connect and Tool servers reload when the other changes the servers.
   const [toolsVersion, setToolsVersion] = useState(0);
@@ -210,7 +227,7 @@ export function SettingsView({
       })
       .catch((e: unknown) => {
         setHasAddons(false);
-        toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
+        toast({ tone: "error", title: t("settings-addons-check-failed", { reason: errorMessage(e) }) });
       });
   }, [api, toast]);
   // Devices and Plan: only in a build with the paid features.
@@ -220,7 +237,7 @@ export function SettingsView({
   );
   const section = sections.some((x) => x.id === route.section) ? route.section : "general";
   const tab: ModelsTab = route.tab ?? "device";
-  const title = SECTIONS.find((x) => x.id === section)?.label ?? "Settings";
+  const title = labels[section];
 
   useEffect(() => rememberRoute(route), [route]);
 
@@ -259,13 +276,13 @@ export function SettingsView({
     setLoad({ kind: "error", message }),
   );
 
-  const save = async (catalog: ModelCatalog, next: Settings, what: string, done?: string) => {
+  const save = async (catalog: ModelCatalog, next: Settings) => {
     try {
       const settings = await api.updateSettings(next);
       set({ ...catalog, settings });
-      toast({ tone: "success", title: done ?? `${what} saved` });
+      toast({ tone: "success", title: t("settings-thinking-saved") });
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't save ${what.toLowerCase()}. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("settings-thinking-save-failed", { reason: errorMessage(e) }) });
     }
   };
 
@@ -294,7 +311,7 @@ export function SettingsView({
   const catalogState = (
     <>
       {load.kind === "loading" && (
-        <div className="card" aria-busy="true" aria-label="Loading models">
+        <div className="card" aria-busy="true" aria-label={t("settings-models-loading")}>
           <Skeleton width="30%" />
           <Skeleton kind="block" />
           <Skeleton kind="block" />
@@ -305,11 +322,11 @@ export function SettingsView({
           tone="error"
           action={
             <Button size="sm" onClick={() => void fetch()}>
-              Retry
+              {t("settings-retry")}
             </Button>
           }
         >
-          Couldn't load your models. {load.message}
+          {t("settings-models-load-failed", { reason: load.message })}
         </InlineMessage>
       )}
     </>
@@ -319,9 +336,9 @@ export function SettingsView({
     <ContextSizeTarget.Provider value={contextTarget}>
     <section className="settings" aria-labelledby="settings-h">
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="Settings sections">
+        <nav className="settings-nav" aria-label={t("settings-nav-label")}>
           <ul ref={navRef} onKeyDown={onNavKey}>
-            {sections.map(({ id, label, icon: Icon }) => (
+            {sections.map(({ id, icon: Icon }) => (
               <li key={id}>
                 <button
                   type="button"
@@ -334,7 +351,7 @@ export function SettingsView({
                   onClick={() => go(id)}
                 >
                   <Icon {...ICON} aria-hidden="true" />
-                  {label}
+                  {labels[id]}
                 </button>
               </li>
             ))}
@@ -344,7 +361,7 @@ export function SettingsView({
           {/* Narrow windows: the section list becomes this select (CSS shows one of the two). */}
           <div className="settings-select">
             <label htmlFor="settings-section" className="dn-visually-hidden">
-              Settings section
+              {t("settings-section-select-label")}
             </label>
             <select
               id="settings-section"
@@ -354,7 +371,7 @@ export function SettingsView({
             >
               {sections.map((x) => (
                 <option key={x.id} value={x.id}>
-                  {x.label}
+                  {labels[x.id]}
                 </option>
               ))}
             </select>
@@ -380,9 +397,9 @@ export function SettingsView({
                   info={info}
                   catalog={load.catalog}
                   tab={tab}
-                  onTab={(t) => onRoute({ section: "models", tab: t })}
+                  onTab={(to) => onRoute({ section: "models", tab: to })}
                   onCatalog={set}
-                  onSave={(next, what, done) => void save(load.catalog, next, what, done)}
+                  onSave={(next) => void save(load.catalog, next)}
                   addLink={addLink}
                   {...(onAddLinkClosed !== undefined ? { onAddLinkClosed } : {})}
                 />
@@ -442,9 +459,10 @@ function ModelsPage({
   tab: ModelsTab;
   onTab: (t: ModelsTab) => void;
   onCatalog: (c: ModelCatalog) => void;
-  onSave: (s: Settings, what: string, done?: string) => void;
+  onSave: (s: Settings) => void;
 }) {
   const s = catalog.settings;
+  const t = useT("settings");
   // A download finished: pickers and the composer should see the new model.
   const toast = useToast();
   const refreshCatalog = useCallback(() => {
@@ -453,11 +471,16 @@ function ModelsPage({
       .then(onCatalog)
       // Say so: the pickers would otherwise miss the model that just finished (#141).
       .catch((e: unknown) =>
-        toast({ tone: "error", title: `Couldn't refresh the model list. ${errorMessage(e)}` }),
+        toast({ tone: "error", title: t("settings-refresh-failed", { reason: errorMessage(e) }) }),
       );
-  }, [api, onCatalog, toast]);
+  }, [api, onCatalog, toast, t]);
   // An almend:// add-model link opens On this device, where the add panel is.
   const shown: ModelsTab = addLink !== null ? "device" : tab;
+  const tabs: TabItem<ModelsTab>[] = [
+    { id: "device", label: t("settings-tab-device") },
+    { id: "servers", label: t("settings-tab-servers") },
+    { id: "providers", label: t("settings-tab-providers") },
+  ];
   return (
     <>
       <ThinkingDefaultRow
@@ -466,11 +489,11 @@ function ModelsPage({
           const next = { ...s };
           if (level === null) delete next.default_thinking;
           else next.default_thinking = level;
-          onSave(next, "Thinking level for new chats");
+          onSave(next);
         }}
       />
 
-      <Tabs label="Where models come from" idBase="models" items={MODEL_TABS} value={shown} onChange={onTab} />
+      <Tabs label={t("settings-tabs-label")} idBase="models" items={tabs} value={shown} onChange={onTab} />
       <div {...tabPanelProps("models", shown)}>
         {shown === "device" && (
           <>
@@ -483,20 +506,18 @@ function ModelsPage({
               {...(onAddLinkClosed !== undefined ? { onLinkClosed: onAddLinkClosed } : {})}
             />
             {info?.models_dir != null && (
-              <p className="dn-help settings-note">Downloaded models are stored in {info.models_dir}</p>
+              <p className="dn-help settings-note">{t("settings-models-folder", { folder: info.models_dir })}</p>
             )}
             {info?.dev_fake_model === true && (
               <section className="card" aria-labelledby="dev-h">
-                <h2 id="dev-h">Development</h2>
+                <h2 id="dev-h">{t("settings-dev-title")}</h2>
                 <div className="row">
                   <div className="row-main">
-                    <span className="row-title">Dev fake model</span>
-                    <span className="dn-help">
-                      Streams a canned reply so the app works without a real model. Development builds only.
-                    </span>
+                    <span className="row-title">{t("settings-dev-model")}</span>
+                    <span className="dn-help">{t("settings-dev-model-help")}</span>
                   </div>
                   <Badge tone="local" icon={<Cpu size={12} strokeWidth={1.5} aria-hidden="true" />}>
-                    Ready
+                    {t("settings-dev-ready")}
                   </Badge>
                 </div>
               </section>
@@ -559,18 +580,19 @@ export function KeychainNotice({
   status: KeychainStatus;
   onCatalog: (c: ModelCatalog) => void;
 }) {
+  const t = useT("settings");
   const [slow, setSlow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setSlow(false);
     if (status.state !== "checking") return;
-    const t = setTimeout(() => setSlow(true), KEYCHAIN_SLOW_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setSlow(true), KEYCHAIN_SLOW_MS);
+    return () => clearTimeout(timer);
   }, [status.state]);
   if (status.state === "ok") return null;
   if (status.state === "checking" && !slow) {
-    return <InlineMessage tone="info">Checking your system keychain for saved keys…</InlineMessage>;
+    return <InlineMessage tone="info">{t("settings-keychain-checking")}</InlineMessage>;
   }
   const retry = async () => {
     setBusy(true);
@@ -583,21 +605,17 @@ export function KeychainNotice({
       setBusy(false);
     }
   };
-  const message =
-    status.state === "checking"
-      ? "Your system keychain is locked or not answering, so Almend can't tell which API keys are saved. If it asked for a password, answer it, then choose Retry."
-      : status.message;
+  const message = status.state === "checking" ? t("settings-keychain-slow") : status.message;
   return (
     <InlineMessage
       tone="warning"
       action={
         <Button size="sm" variant="secondary" loading={busy} onClick={() => void retry()}>
-          Retry
+          {t("settings-retry")}
         </Button>
       }
     >
-      {message}
-      {error !== null && ` ${error}`}
+      {error === null ? message : t("settings-keychain-with-reason", { message, reason: error })}
     </InlineMessage>
   );
 }
@@ -613,26 +631,27 @@ function ThinkingDefaultRow({
   catalog: ModelCatalog;
   onChange: (level: ThinkingLevel | null) => void;
 }) {
+  const t = useT("settings");
   const levels = levelsFor(catalog, catalog.settings.slots["chat"] ?? null);
   if (levels.length === 0) return null;
   const current = effectiveLevel(catalog.settings.default_thinking ?? null, null, levels);
   return (
     <section className="card" aria-labelledby="slots-h">
-      <h2 id="slots-h">New chats</h2>
+      <h2 id="slots-h">{t("settings-new-chats-title")}</h2>
       <div className="row">
       <div className="row-main">
         <label htmlFor="thinking-default" className="row-title">
-          Thinking level for new chats
+          {t("settings-thinking-label")}
         </label>
         <span id="thinking-default-d" className="dn-help">
-          How much the model thinks before it answers. Each chat can change it. A chat on a model without the level uses Auto.
+          {t("settings-thinking-help")}
         </span>
       </div>
       <Select
         id="thinking-default"
         value={current ?? ""}
         groups={[{ label: "", options: levels.map((l) => ({ value: l, label: wordFor(l, levels) })) }]}
-        placeholder="Auto"
+        placeholder={t("settings-thinking-auto")}
         emptyText=""
         aria-describedby="thinking-default-d"
         onValueChange={(v) => onChange(v === "" ? null : (v as ThinkingLevel))}
@@ -644,11 +663,12 @@ function ThinkingDefaultRow({
 
 /** The key badge in a provider's row. */
 function KeyBadge({ state }: { state: ProviderInfo["key"] }) {
-  if (state === "saved") return <Badge tone="success">Key saved</Badge>;
-  if (state === "none") return <Badge tone="neutral">No key</Badge>;
+  const t = useT("settings");
+  if (state === "saved") return <Badge tone="success">{t("settings-key-saved-badge")}</Badge>;
+  if (state === "none") return <Badge tone="neutral">{t("settings-key-none-badge")}</Badge>;
   return (
-    <span title="Can't tell whether a key is saved: see the keychain message above this list.">
-      <Badge tone="warning">Can't tell</Badge>
+    <span title={t("settings-key-unknown-hint")}>
+      <Badge tone="warning">{t("settings-key-unknown-badge")}</Badge>
     </span>
   );
 }
@@ -670,6 +690,7 @@ export function ProvidersCard({
   onCatalog: (c: ModelCatalog) => void;
 }) {
   const toast = useToast();
+  const t = useT("settings");
   const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
   const [presetsFailed, setPresetsFailed] = useState<string | null>(null);
   useEffect(() => {
@@ -695,9 +716,9 @@ export function ProvidersCard({
     setBusy(`test:${p.id}`);
     try {
       const n = await api.checkProviderKey(p.id);
-      toast({ tone: "success", title: `Works: ${p.name} lists ${n} model${n === 1 ? "" : "s"}.` });
+      toast({ tone: "success", title: t("settings-key-test-ok", { name: p.name, count: n, shown: t.num(n) }) });
     } catch (e) {
-      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("settings-provider-failed", { name: p.name, reason: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -709,9 +730,9 @@ export function ProvidersCard({
       const c = await api.refreshProviderModels(p.id);
       onCatalog(c);
       const failed = c.providers.find((x) => x.id === p.id)?.models_error ?? null;
-      if (failed === null) toast({ tone: "success", title: `${p.name}'s models are up to date.` });
+      if (failed === null) toast({ tone: "success", title: t("settings-models-up-to-date", { name: p.name }) });
     } catch (e) {
-      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("settings-provider-failed", { name: p.name, reason: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -723,23 +744,23 @@ export function ProvidersCard({
       onCatalog(await api.deleteProviderKey(p.id));
       toast({
         tone: "info",
-        title: `${p.name} key removed`,
+        title: t("settings-key-removed", { name: p.name }),
         duration: 10_000,
         action: {
-          label: "Undo",
+          label: t("settings-key-undo"),
           onAction: () => {
             void api
               .restoreProviderKey(p.id)
               .then((c) => {
                 onCatalog(c);
-                toast({ tone: "success", title: `${p.name} key restored` });
+                toast({ tone: "success", title: t("settings-key-restored", { name: p.name }) });
               })
               .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
           },
         },
       });
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't remove the key. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("settings-key-remove-failed", { reason: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -753,28 +774,23 @@ export function ProvidersCard({
       data-testid="add-provider"
       onClick={() => setAdding(true)}
     >
-      Add provider
+      {t("settings-add-provider")}
     </Button>
   );
 
   return (
     <section className="card" aria-labelledby="keys-h" data-testid="providers">
       <div className="card-head">
-        <h2 id="keys-h">Providers</h2>
+        <h2 id="keys-h">{t("settings-providers-title")}</h2>
         {catalog.providers.length > 0 && addButton}
       </div>
-      <p className="dn-help">
-        Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages in chats
-        that use a provider's models are sent to that provider under your account with them. {WEB_SEARCH_SENT}
-      </p>
+      <p className="dn-help">{t("settings-providers-intro", { store: catalog.key_store, search: WEB_SEARCH_SENT })}</p>
       {presetsFailed !== null && (
-        <InlineMessage tone="error">
-          Couldn't load the free plans, so what each provider does with your data isn't shown. {presetsFailed}
-        </InlineMessage>
+        <InlineMessage tone="error">{t("settings-presets-failed", { reason: presetsFailed })}</InlineMessage>
       )}
       {catalog.providers.length === 0 ? (
-        <EmptyState title="No providers yet" action={addButton}>
-          Start from a free plan, or add a key for a provider you use.
+        <EmptyState title={t("settings-providers-empty-title")} action={addButton}>
+          {t("settings-providers-empty-text")}
         </EmptyState>
       ) : (
         <ul className="compact-list">
@@ -789,8 +805,9 @@ export function ProvidersCard({
                     {p.name} <KeyBadge state={p.key} />
                   </span>
                   <span className="dn-help">
-                    {preset !== null ? "Free plan · " : ""}
-                    {models === 1 ? "1 model" : `${models} models`}
+                    {preset !== null
+                      ? t("settings-provider-free-models", { count: models, shown: t.num(models) })
+                      : t("settings-provider-models", { count: models, shown: t.num(models) })}
                   </span>
                   {use !== null && (
                     <span className="free-plan-data">
@@ -809,7 +826,7 @@ export function ProvidersCard({
                             if (busy === null) void refresh(p);
                           }}
                         >
-                          Retry
+                          {t("settings-retry")}
                         </Button>
                       }
                     >
@@ -818,14 +835,14 @@ export function ProvidersCard({
                   )}
                   {p.models_listing && (
                     <span className="dn-help" role="status">
-                      Listing {p.name}'s models…
+                      {t("settings-provider-listing", { name: p.name })}
                     </span>
                   )}
                 </div>
                 <div className="compact-icons">
                   <IconButton
                     size="sm"
-                    label={`${p.key === "saved" ? "Replace" : "Set"} key for ${p.name}`}
+                    label={p.key === "saved" ? t("settings-key-replace", { name: p.name }) : t("settings-key-set", { name: p.name })}
                     onClick={(e) => open("key", p.id, e.currentTarget)}
                   >
                     <KeyRound {...ICON} aria-hidden="true" />
@@ -833,7 +850,7 @@ export function ProvidersCard({
                   {p.key === "saved" && (
                     <IconButton
                       size="sm"
-                      label={`Test ${p.name}`}
+                      label={t("settings-key-test", { name: p.name })}
                       aria-busy={busy === `test:${p.id}`}
                       onClick={() => {
                         if (busy === null) void test(p);
@@ -845,7 +862,7 @@ export function ProvidersCard({
                   {p.key === "saved" && (
                     <IconButton
                       size="sm"
-                      label={`Refresh ${p.name}'s models`}
+                      label={t("settings-models-refresh", { name: p.name })}
                       aria-busy={busy === `refresh:${p.id}`}
                       onClick={() => {
                         if (busy === null) void refresh(p);
@@ -855,14 +872,14 @@ export function ProvidersCard({
                     </IconButton>
                   )}
                   {models > 0 && (
-                    <IconButton size="sm" label={`Models of ${p.name}`} onClick={(e) => open("models", p.id, e.currentTarget)}>
+                    <IconButton size="sm" label={t("settings-models-of", { name: p.name })} onClick={(e) => open("models", p.id, e.currentTarget)}>
                       <List {...ICON} aria-hidden="true" />
                     </IconButton>
                   )}
                   {(preset !== null || p.terms_url !== undefined) && (
                     <IconButton
                       size="sm"
-                      label={`Data use and terms of ${p.name}`}
+                      label={t("settings-terms-of", { name: p.name })}
                       onClick={(e) => open("terms", p.id, e.currentTarget)}
                     >
                       <Info {...ICON} aria-hidden="true" />
@@ -871,7 +888,7 @@ export function ProvidersCard({
                   {p.key === "saved" && (
                     <IconButton
                       size="sm"
-                      label={`Remove key for ${p.name}`}
+                      label={t("settings-key-remove", { name: p.name })}
                       aria-busy={busy === `remove:${p.id}`}
                       onClick={() => {
                         if (busy === null) void removeKey(p);
@@ -891,8 +908,8 @@ export function ProvidersCard({
         onOpenChange={(o) => {
           if (o || !saving) setAdding(o);
         }}
-        title="Add provider"
-        description="Providers with a free plan. You paste your own key; it's saved in your system keychain. Each says what the provider does with what you send, from its own terms."
+        title={t("settings-add-provider")}
+        description={t("settings-add-provider-description")}
         returnFocusTo={addRef}
         testId="add-provider-dialog"
       >
@@ -906,10 +923,12 @@ export function ProvidersCard({
           }}
           title={
             dialog.kind === "key"
-              ? `${shown.key === "saved" ? "Replace" : "Set"} key for ${shown.name}`
+              ? shown.key === "saved"
+                ? t("settings-key-replace", { name: shown.name })
+                : t("settings-key-set", { name: shown.name })
               : dialog.kind === "models"
-                ? `Models of ${shown.name}`
-                : `${shown.name}: data use and terms`
+                ? t("settings-models-of", { name: shown.name })
+                : t("settings-terms-title", { name: shown.name })
           }
           size={dialog.kind === "models" ? "large" : "medium"}
           returnFocusTo={returnTo}
@@ -947,6 +966,7 @@ function ProviderTerms({
   provider: ProviderInfo;
   onCatalog: (c: ModelCatalog) => void;
 }) {
+  const t = useT("settings");
   const presets = usePresets(api);
   const preset = presetFor(presets, p.id);
   const use = preset === null ? null : dataUseFor(preset, catalog.settings.gemini_region);
@@ -962,17 +982,15 @@ function ProviderTerms({
               </>
             ) : (
               <>
-                <Badge tone="neutral">Depends on your region</Badge>
-                <span className="dn-help">
-                  Used for training and read by people, unless you're in the EEA, Switzerland or the UK.
-                </span>
+                <Badge tone="neutral">{t("settings-terms-region-badge")}</Badge>
+                <span className="dn-help">{t("settings-terms-region-detail")}</span>
               </>
             )}
           </span>
           <p className="dn-help">
             {preset.summary} {preset.limits}
           </p>
-          <span className="dn-help free-plan-checked">Checked {checkedOn(preset.checked)}</span>
+          <span className="dn-help free-plan-checked">{t("settings-terms-checked", { date: checkedOn(preset.checked) })}</span>
         </>
       )}
       {p.id === "gemini" && <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />}
@@ -980,11 +998,11 @@ function ProviderTerms({
         {(preset?.data_use_source ?? p.terms_url) !== undefined && (
           <Button
             variant="ghost"
-            aria-label={`${p.name}'s terms (opens in your browser)`}
+            aria-label={t("settings-terms-link-label", { name: p.name })}
             icon={<ExternalLink {...ICON} aria-hidden="true" />}
             onClick={() => void api.openLink((preset?.data_use_source ?? p.terms_url) as string).catch(() => undefined)}
           >
-            Their terms
+            {t("settings-terms-link")}
           </Button>
         )}
       </div>
@@ -1010,6 +1028,7 @@ export function ProviderRow({
   onBusy?: (busy: boolean) => void;
 }) {
   const toast = useToast();
+  const t = useT("settings");
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1023,11 +1042,11 @@ export function ProviderRow({
 
   const saveKey = async () => {
     if (key.trim() === "") {
-      setError("Paste the key first.");
+      setError(t("settings-key-paste-first"));
       return;
     }
     if (regionPreset !== null && region === undefined) {
-      setError("Say where you are first.");
+      setError(t("settings-key-say-region"));
       return;
     }
     if (use?.tone === "warning" && !confirming) {
@@ -1042,7 +1061,7 @@ export function ProviderRow({
       onCatalog(await api.setProviderKey(provider.id, key));
       setConfirming(false);
       setKey("");
-      toast({ tone: "success", title: `${provider.name} key saved` });
+      toast({ tone: "success", title: t("settings-key-saved", { name: provider.name }) });
       onBusy?.(false);
       onSaved?.();
     } catch (e) {
@@ -1057,7 +1076,7 @@ export function ProviderRow({
   return (
     <form
       className="row row-form"
-      aria-label={`${provider.name} API key`}
+      aria-label={t("settings-key-form-label", { name: provider.name })}
       onSubmit={(e) => {
         e.preventDefault();
         void saveKey();
@@ -1069,15 +1088,15 @@ export function ProviderRow({
         type="password"
         autoComplete="off"
         spellCheck={false}
-        placeholder={provider.key === "saved" ? "Paste a new key to replace it" : "Paste API key"}
+        placeholder={provider.key === "saved" ? t("settings-key-placeholder-replace") : t("settings-key-placeholder-new")}
         value={key}
         error={error}
         help={
           provider.key === "saved"
-            ? "Key saved."
+            ? t("settings-key-help-saved")
             : provider.key === "none"
-              ? "No key yet."
-              : "Can't tell whether a key is saved: see the keychain message on the Providers page."
+              ? t("settings-key-help-none")
+              : t("settings-key-help-unknown")
         }
         onChange={(e) => {
           setKey(e.target.value);
@@ -1092,11 +1111,11 @@ export function ProviderRow({
           loading={busy}
           icon={<KeyRound {...ICON} aria-hidden="true" />}
         >
-          {confirming ? "Use it anyway" : "Save key"}
+          {confirming ? t("settings-key-use-anyway") : t("settings-key-save")}
         </Button>
         {confirming && (
           <Button variant="ghost" onClick={() => setConfirming(false)}>
-            Back
+            {t("settings-key-back")}
           </Button>
         )}
       </div>
@@ -1116,6 +1135,13 @@ export function ProviderRow({
   );
 }
 
+/** The line under the version: the kind of build, and the commit it was made from. */
+function buildLine(t: T, channel: string | null | undefined, commit: string | null | undefined): string {
+  if (channel === "preview") return commit ? t("settings-about-preview-commit", { commit }) : t("settings-about-preview");
+  if (channel) return commit ? t("settings-about-channel-commit", { channel, commit }) : channel;
+  return commit ? t("settings-about-commit", { commit }) : "";
+}
+
 /** What this build is, how it updates, and where the data goes (moved out of General). */
 function AboutPage({
   api,
@@ -1129,13 +1155,14 @@ function AboutPage({
   revealUpdates: boolean;
 }) {
   const toast = useToast();
+  const t = useT("settings");
   const tour = useTour();
   const tourText = useTourText();
   const [waiting, setWaiting] = useState(0);
   const reportProblem = async () => {
     try {
       await api.reportProblem("problem");
-      toast({ tone: "info", title: "Opened the report form in your browser" });
+      toast({ tone: "info", title: t("settings-help-report-opened") });
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
     }
@@ -1146,7 +1173,7 @@ function AboutPage({
     try {
       await api.openLink(url);
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("settings-help-open-failed", { reason: errorMessage(e) }) });
     }
   };
 
@@ -1164,24 +1191,17 @@ function AboutPage({
   return (
     <>
       <section className="card" aria-labelledby="about-h">
-        <h2 id="about-h">Version</h2>
+        <h2 id="about-h">{t("settings-about-version-title")}</h2>
         <div className="row">
           <div className="row-main">
             <span className="row-title about-brand">
               <AlmendLockup height="var(--dn-space-6)" />
-              <span>Desktop {info?.version ?? ""}</span>
+              <span>{t("settings-about-desktop", { version: info?.version ?? "" })}</span>
             </span>
             {(info?.channel != null || info?.commit != null) && (
-              <span className="dn-help">
-                {[info.channel === "preview" ? "Preview build (unsigned)" : info.channel, info.commit && `commit ${info.commit}`]
-                  .filter(Boolean)
-                  .join(", ")}
-              </span>
+              <span className="dn-help">{buildLine(t, info.channel, info.commit)}</span>
             )}
-            <span className="dn-help">
-              Answers come from the AI model you choose, on this computer or from a provider you add a key for. Almend
-              doesn't check them: they can be wrong or made up, so verify anything important.
-            </span>
+            <span className="dn-help">{t("settings-about-answers")}</span>
           </div>
         </div>
         {info !== null && (
@@ -1191,68 +1211,63 @@ function AboutPage({
 
       <section className="card" aria-labelledby="privacy-h">
         <h2 id="privacy-h">
-          Privacy
+          {t("settings-privacy-title")}
           {waiting > 0 && (
             <>
               {" "}
               <Badge tone="warning">
                 <span aria-hidden="true">{waiting}</span>
                 <span className="dn-visually-hidden">
-                  {waiting} activity {waiting === 1 ? "row needs" : "rows need"} your answer
+                  {t("settings-privacy-waiting", { count: waiting, shown: t.num(waiting) })}
                 </span>
               </Badge>
             </>
           )}
         </h2>
-        <p className="dn-help">Almend collects no usage data. There is no Almend account and no Almend server.</p>
+        <p className="dn-help">{t("settings-privacy-no-data")}</p>
         <h3 id="data-flow-h" className="card-subhead">
-          Where your data goes
+          {t("settings-data-title")}
         </h3>
         <ul className="data-flow" aria-labelledby="data-flow-h">
           <li>
-            <span className="row-title">On this computer</span>
+            <span className="row-title">{t("settings-data-local-title")}</span>
             <span className="dn-help">
-              Chats and settings are stored in {info?.data_dir ?? "the app data folder"}. Provider keys and sign-ins are
-              kept in your system keychain. Local models answer without sending anything off this computer.
+              {info?.data_dir != null
+                ? t("settings-data-local-in-folder", { folder: info.data_dir })
+                : t("settings-data-local-no-folder")}
             </span>
           </li>
           <li>
-            <span className="row-title">Model providers you add a key for</span>
+            <span className="row-title">{t("settings-data-providers-title")}</span>
             <span className="dn-help">
-              Messages in chats that use a provider's models are sent to that provider under your account with them, and
-              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT} {WEB_SEARCH_SENT}
+              {t("settings-data-providers-text", {
+                details: `${PROJECT_INSTRUCTIONS_SENT} ${DATA_FILES_SENT} ${WEB_SEARCH_SENT}`,
+              })}
             </span>
           </li>
           <li>
-            <span className="row-title">Hugging Face</span>
-            <span className="dn-help">Downloading a model fetches it from Hugging Face. Your chats are never sent there.</span>
+            <span className="row-title">{t("settings-data-hf-title")}</span>
+            <span className="dn-help">{t("settings-data-hf-text")}</span>
           </li>
           <li>
             <span className="row-title">{NODE_TITLE}</span>
             <span className="dn-help">{NODE_TEXT}</span>
           </li>
           <li>
-            <span className="row-title">Tool servers (MCP)</span>
-            <span className="dn-help">
-              A tool server you add receives what its tools are asked to do, which can include text from your chat.
-              Read-only tools run without asking. Tools that change something ask for your approval first, unless you
-              allowed that tool for the chat.
-            </span>
+            <span className="row-title">{t("settings-data-tools-title")}</span>
+            <span className="dn-help">{t("settings-data-tools-text")}</span>
           </li>
           {info?.updates === "self_update" && (
             <li>
-              <span className="row-title">GitHub, for updates</span>
-              <span className="dn-help">
-                When you select Check for updates, once when Almend starts if you turned that on, and the download after
-                you confirm an update. Nothing else is sent.
-              </span>
+              <span className="row-title">{t("settings-data-github-title")}</span>
+              <span className="dn-help">{t("settings-data-github-text")}</span>
             </li>
           )}
         </ul>
       </section>
 
       <section className="card" aria-labelledby="help-h">
-        <h2 id="help-h">Help and legal</h2>
+        <h2 id="help-h">{t("settings-help-title")}</h2>
         <ul className="link-list">
           {tour !== null && tour.tour !== null && (
             <li>
@@ -1266,35 +1281,36 @@ function AboutPage({
           )}
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void reportProblem()}>
-              Report a problem
+              {t("settings-help-report")}
             </Button>
-            <span className="dn-help">
-              A form on GitHub with the app version and your operating system filled in. Nothing from your chats is sent.
-              To report an answer, use the flag under it.
-            </span>
+            <span className="dn-help">{t("settings-help-report-text")}</span>
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(PRIVACY_URL)}>
-              Privacy policy
+              {t("settings-help-privacy")}
             </Button>
-            <span className="dn-help">What Almend does with your data, on almend.ai.</span>
+            <span className="dn-help">{t("settings-help-privacy-text")}</span>
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(ACCESSIBILITY_URL)}>
-              Accessibility
+              {t("settings-help-accessibility")}
             </Button>
-            <span className="dn-help">How accessible Almend is and how to report a barrier, on almend.ai.</span>
+            <span className="dn-help">{t("settings-help-accessibility-text")}</span>
           </li>
         </ul>
-        <p className="dn-help">Almend asks before it opens a page in your browser.</p>
+        <p className="dn-help">{t("settings-help-asks")}</p>
         <Licences />
       </section>
     </>
   );
 }
 
+/** Stands where the name of the command-line tool goes in a message, so it can be set in its own element. */
+const TOOL_HERE = "";
+
 function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
   const toast = useToast();
+  const t = useT("settings");
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState<LocalDataSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -1308,7 +1324,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
     try {
       setSummary(await api.localDataSummary());
     } catch (e) {
-      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
+      setDeleteError(t("settings-delete-check-failed", { reason: errorMessage(e) }));
     }
   };
 
@@ -1323,7 +1339,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
       }
       setConfirming(false);
       setDeleting(false);
-      toast({ tone: "success", title: "All local data deleted" });
+      toast({ tone: "success", title: t("settings-delete-done") });
       // Start over with an empty app (also drops anything the window kept in memory).
       window.setTimeout(() => window.location.reload(), 600);
     } catch (e) {
@@ -1335,6 +1351,39 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
   const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
   const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
 
+  // The items of the list, each a whole message; a folder that isn't known is left out of its sentence.
+  const where = (dir: string | null) => ({ place: dir === null ? "none" : "folder", folder: dir ?? "" });
+  const encrypted = summary?.encrypted === true ? "yes" : "no";
+  const database =
+    summary === null
+      ? t("settings-delete-database-uncounted", where(dataDir))
+      : t("settings-delete-database-counted", {
+          ...where(dataDir),
+          chats: summary.conversations,
+          chatsShown: t.num(summary.conversations),
+          artifacts: summary.artifacts,
+          artifactsShown: t.num(summary.artifacts),
+        });
+  const projects =
+    summary === null
+      ? t("settings-delete-projects-uncounted")
+      : t("settings-delete-projects-counted", { count: summary.projects, shown: t.num(summary.projects) });
+  const [modelsBefore, modelsAfter] = (
+    summary === null
+      ? t("settings-delete-models-unknown", { ...where(modelsDir), tool: TOOL_HERE })
+      : summary.models_bytes > 0
+        ? t("settings-delete-models-size", { ...where(modelsDir), size: formatBytes(summary.models_bytes), tool: TOOL_HERE })
+        : t("settings-delete-models-none", { ...where(modelsDir), tool: TOOL_HERE })
+  ).split(TOOL_HERE);
+  const keys =
+    summary === null
+      ? t("settings-delete-keys-unknown")
+      : summary.keychain.entries.length > 0
+        ? t("settings-delete-keys-listed", { encrypted, keys: summary.keychain.entries.join(", ") })
+        : summary.keychain.problem === null
+          ? t("settings-delete-keys-none", { encrypted })
+          : t("settings-delete-keys-unlisted", { encrypted });
+
   return (
     <>
       <AppearanceSetting />
@@ -1342,13 +1391,10 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
       <StoredOnThisComputer api={api} />
 
       <section className="card card-danger" aria-labelledby="delete-h">
-        <h2 id="delete-h">Delete local data</h2>
+        <h2 id="delete-h">{t("settings-delete-title")}</h2>
         <div className="row">
           <div className="row-main">
-            <span className="dn-help">
-              Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Almend saved in your
-              keychain, and the key that opens them. You can't undo this.
-            </span>
+            <span className="dn-help">{t("settings-delete-explain")}</span>
           </div>
           <div className="row-actions">
             <Button
@@ -1357,7 +1403,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
               icon={<Trash2 {...ICON} aria-hidden="true" />}
               onClick={() => void openConfirm()}
             >
-              Delete all local data
+              {t("settings-delete-button")}
             </Button>
           </div>
         </div>
@@ -1367,59 +1413,37 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         onOpenChange={(o) => {
           if (!deleting) setConfirming(o);
         }}
-        title="Delete all local data?"
-        confirmLabel="Delete all data"
+        title={t("settings-delete-confirm-title")}
+        confirmLabel={t("settings-delete-confirm")}
         busy={deleting}
         ready={summary !== null}
         error={deleteError}
         onConfirm={() => void deleteAll()}
         returnFocusTo={triggerRef}
       >
-        <p>This deletes from this computer:</p>
+        <p>{t("settings-delete-intro")}</p>
         <ul aria-busy={summary === null || undefined}>
+          <li>{database}</li>
+          <li>{projects}</li>
           <li>
-            The database{dataDir !== null ? ` in ${dataDir}` : ""}:{" "}
-            {summary === null
-              ? "every chat"
-              : `${summary.conversations} ${summary.conversations === 1 ? "chat" : "chats"}`}
-            {" "}(and recently deleted ones),{" "}
-            {summary === null
-              ? "their artifacts"
-              : `${summary.artifacts} ${summary.artifacts === 1 ? "artifact" : "artifacts"}`}
-            , settings and tool history
+            {modelsBefore}
+            {/* i18n-ok: the name of a command, written as it is typed */}
+            <code>dn</code>
+            {modelsAfter}
           </li>
           <li>
-            {summary === null
-              ? "Projects"
-              : `${summary.projects} ${summary.projects === 1 ? "project" : "projects"}`}
-            , with their instructions and the copies of their files
-          </li>
-          <li>
-            Downloaded models{modelsDir !== null ? ` in ${modelsDir}` : ""}
-            {summary !== null && (summary.models_bytes > 0 ? ` (${formatBytes(summary.models_bytes)})` : " (none)")}, also
-            the ones the <code>dn</code> command-line tool uses
-          </li>
-          <li>
-            Keys in your system keychain
-            {summary?.encrypted === true && ", including the key that opens your data"}
-            {summary !== null &&
-              (summary.keychain.entries.length > 0
-                ? `: ${summary.keychain.entries.join(", ")}`
-                : summary.keychain.problem === null
-                  ? ": none saved"
-                  : "")}
+            {keys}
             {summary?.keychain.problem != null && (
               <InlineMessage tone="warning">
-                Couldn't check all of them. {summary.keychain.problem}
+                {t("settings-delete-keys-problem", { problem: summary.keychain.problem })}
               </InlineMessage>
             )}
           </li>
-          <li>App storage of this window</li>
+          <li>{t("settings-delete-app-storage")}</li>
         </ul>
         <p>
-          <strong>This can't be undone.</strong>{" "}
-          {summary?.encrypted === true && "Almend restarts to finish deleting. "}Your accounts with providers are not affected. Skills you wrote
-          yourself stay in your skills folder.
+          <strong>{t("settings-delete-cant-undo")}</strong>{" "}
+          {summary?.encrypted === true ? t("settings-delete-after-restart") : t("settings-delete-after")}
         </p>
       </ConfirmDialog>
     </>

@@ -39,6 +39,25 @@ Rules:
 - A test that passes ends the loop. A test that cannot finish (the frame does not start) says so and counts as failed.
 - The 3 rounds are inside one model turn. The pane's own automatic repair for HTML and Mermaid (the "Artifact … reported problems" message the app sends) is **removed**. React's line-based repair stays as the first try while a page is in view, because it saves only a page that compiles.
 
+## A written spec first, and a clean last round (#2060)
+
+A manual test with an 8B Q4 local model: asking directly for a game failed several times and each fix in the same chat made it worse; asking the model to write a prompt for the game, then running that prompt in a new chat, worked first time. Two generic causes, no rule about any kind of page: a small model does better with a written spec before the code, and failed attempts left in the context are copied by the next fix.
+
+**The spec.** For a new `html`, `react`, `svg` or `mermaid` artifact, the guide tells the model to write a short spec before the code: what the page does, its parts, states and controls, and its layout, at most 2,000 characters, plain text. It is the `spec` argument of `artifact_create`, placed before `content`; the validator refuses it on any other type and over 2,000 characters. It is stored with the version and carried to later versions, as the design is (ADR-0040); a fix does not change it unless the request changes what the page should do. A typed or text artifact has none.
+
+**The clean last round.** The three fix rounds of the loop are unchanged until the third. If the first two tests failed, the third round is not another patch. The app makes one separate model turn whose context holds only the core profile, the artifact guide, the spec, the person's request, and the latest test report (up to 3 errors, in the ARTIFACT_REPORT block as untrusted data). Its tools are only `artifact_rewrite` and `artifact_test`, and it asks for the whole artifact with `artifact_rewrite`; the failed attempts and the earlier fix messages are not in it. The result is saved as a new version and tested like any other; the result line decides what the person sees. The rule that a round leaving the same first error stops the loop does not skip this round: it still runs once, because a fresh context is the point. An artifact with no spec (made before this, or by a model that skipped it) has an ordinary third fix round, and the result line is the same either way.
+
+**Measured before it is on.** Both steps are off by default, each behind its own setting, until the artifact eval set shows them helping on small local models (the 4B and 8B Q4 in the set, at least 3 runs per case and arm) and not hurting the cloud models: the share of pages that pass within the rounds must rise by at least 10 points for the small models and not fall for the others, and the share of pages that fail the first test must not rise. The numbers go in the PR that turns a step on.
+
+**The spec on screen.** Under an artifact's card, a collapsed line in the same style as **Reasoning**: **Spec** with the words "The plan the model wrote first". It is closed by default and shown only when the version has a spec. It opens to the text as plain text (never markup), at most 12 lines tall with its own scroll. The disclosure is a button with `aria-expanded`, opens with Enter and Space, and is a tab stop; it sits between the card and the result line. While the spec is still arriving the line shows **Spec** and the text grows; the card appears when the artifact is made. The pane's "About this artifact" menu also lists the spec, read-only. No edit control: to change what the page should do, the person says so in the chat.
+
+```
+┌─ Snake ───────────────────────── v2 · HTML ─┐  [Open]
+│ Not working yet: ctx.nothere is undefined   │
+└──────────────────────────────────────────────┘
+  ▸ Spec  The plan the model wrote first
+```
+
 ## What is claimed, and by whom
 
 The app, not the model, says whether the page was tested. Under every reply that makes or changes an artifact, one line for each artifact it changed:
@@ -89,9 +108,10 @@ The decision and its threat model are in the ADR (Amendment H). In short: `artif
 2. Up to 3 fix rounds per artifact per turn.
 3. A hidden webview, settled by a spike on macOS: it runs the page. The 1×1 px off-screen frame is not needed and is not built. Running the page without the CSP `sandbox` directive in that webview is a change to a security control; it is decided explicitly, with the threat model in the ADR.
 4. The result line shows under every reply that makes or changes an artifact.
+5. The spec step and the clean last round (#2060) are built behind their own settings, off until measured (see the section above).
 
 ## Build order
 
-Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the validator refusals and the result line first (they do not depend on the webview), then the `artifact_test` tool with its permission-denial test, then the in-turn loop, then removing the pane's repair.
+Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the validator refusals and the result line first (they do not depend on the webview), then the `artifact_test` tool with its permission-denial test, then the in-turn loop, then removing the pane's repair, then the spec step and the clean last round behind settings, with their eval run.
 
 **Ship gate for the test webview:** on macOS, and the same on Linux, it ships only once an automatic CI or e2e check shows that microphone, camera, location and clipboard requests are all denied. If that check cannot pass, the tool stays off on that platform until #827 lands.

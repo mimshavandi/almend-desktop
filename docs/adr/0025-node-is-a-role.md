@@ -1,14 +1,14 @@
 # ADR-0025: The Node is a role: every desktop can be the Node, and the role can move
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-almend-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
+**Status:** Accepted (2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Amends:** [ADR-0014](0014-almend-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-almend-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
 
-> **Note (2026-12-20):** the page this ADR calls Settings › Node is now **Settings › Devices** (approved by the project owner on 2026-12-19). It has four cards: This computer, Your Node, Paired devices and Pair a new device. In §10 Screen 1 the device list no longer has rows for this computer and the Node, and **Unpair this device** is on the Node's card. The text below stays as it was decided.
+> **Note (2026-12-20):** the page this ADR calls Settings › Node is now **Settings › Devices** (approved 2026-12-19). It has four cards: This computer, Your Node, Paired devices and Pair a new device. In §10 Screen 1 the device list no longer has rows for this computer and the Node, and **Unpair this device** is on the Node's card. The text below stays as it was decided.
 
 ## Context
 
 ADR-0014 treats the Node as something a person installs separately: the `dn` binary run as a service on a server, a Mac mini or a VPS. That is right for a headless machine, and a bad first step for most people. They have one desktop and a phone. They would have to find the `dn` install, pick a service manager and pair their own computer with itself.
 
-The owner decided the following:
+Decided:
 
 1. The Node is a **role** that a computer holds, not a separate product. The `dn` engine already ships in every desktop app. The standalone `dn` install stays for headless servers, and it holds the same role.
 2. The role can **move** to another paired desktop.
@@ -132,7 +132,7 @@ Every consent is signed for one Node id (ADR-0014 §6a, `node`). The new Node ha
 
 A thief with the old Node's key and a **device that never syncs again** is the one residual case: that device keeps trusting the old Node. It is the same residual case as a removed device that is offline (ADR-0014 §2). The takeover screen says so and offers **Delete all** on any device that is in reach.
 
-#### 4.7 Recovery from the phone, when the only desktop is lost (decided by the owner)
+#### 4.7 Recovery from the phone, when the only desktop is lost (decided)
 
 The main user has one desktop that is the Node, plus a phone. If the desktop is lost, no desktop is left to claim the role (a phone is never the Node, ADR-0019), and a new desktop can't join without the Node's signature. **The phone starts a recovery and a new desktop becomes the Node.** The phone only authorizes; it does not hold the role. There are two ways to finish: wait 72 hours, or use a recovery code and skip the wait.
 
@@ -152,7 +152,7 @@ The main user has one desktop that is the Node, plus a phone. If the desktop is 
 - **Made when the first Node is set up**, and shown once, with a screen that asks the person to print it or save it in a password manager and to type part of it back to prove it was saved. It is **128 random bits** written as **26 base32 data characters plus 1 check character, 27 in all**, in groups. There is no copy button on the screen (a shared clipboard would put it on the phone); it can be printed or typed into a password manager.
 - **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Almend, and never synced. A copy of the chain reveals only the public key.
 - **Verification is offline.** Every device checks the signature made with the code's key against the chain's current `recovery_key`.
-- **It is never enough alone.** The recover message must also be signed by a member (the phone), unlocked and confirmed with the typed text. Someone with **both the unlocked phone and the code can recover at once**, and the save-the-code screen says so plainly. **Recovery with the code is immediate and can't be cancelled, by the owner's explicit choice;** that is the trade for recovering without waiting. Someone with only the code, or only the phone, can't skip the wait.
+- **It is never enough alone.** The recover message must also be signed by a member (the phone), unlocked and confirmed with the typed text. Someone with **both the unlocked phone and the code can recover at once**, and the save-the-code screen says so plainly. **Recovery with the code is immediate and can't be cancelled, by explicit choice;** that is the trade for recovering without waiting. Someone with only the code, or only the phone, can't skip the wait.
 - **Using the code consumes it.** The `Takeover` carries a new `recovery_key` slot that is empty; the new Node asks the person to **make and save a new code** right away, and the new code's public key is written by a signed `SetRecovery` entry, which replaces the old one. Until the person does that, there is no code and the 72-hour path applies.
 - **Settings › Node can make a new code at any time,** with a typed confirmation. The `SetRecovery` entry **revokes the old code**. It carries the **old code's signature** (the person types the old code), or else it waits 72 hours with a notice and Cancel and needs a member's device-key confirmation (§3). A person who lost the old code uses the 72-hour route. Nobody holding only the Node's key can revoke the code.
 - **Wrong codes are rate-limited locally** (the app allows 5 tries, then waits, doubling up to 1 hour). With 128 random bits this doesn't protect against guessing, which is infeasible anyway. It stops mashing and shows a plain message.
@@ -230,7 +230,7 @@ Fields of each (all in addition to the envelope):
 - **Changing the Relay** is a separate setting (ADR-0016 §7), and it is not part of a move. If the user also wants a different region, they do it after the move.
 - Settings › Node shows which Relay the group uses and where it is.
 
-### 9. Licensing: decided by the owner
+### 9. Licensing: decided
 
 **The Node is not free; it is a paid feature.** ADR-0014 §9a's licence check stays exactly as it is: the signed, offline licence file or trial (ADR-0013 §6), checked by the official Node build, never phoning home, with a 14-day trial in every case and no extension. The trial is a signed licence that the licence service issues on request; the app can't sign one itself.
 
@@ -457,7 +457,7 @@ The wait is over. Nothing has changed yet.
 - **A2.** Takeover waits: a second desktop's approval with a 24-hour minimum wait, or 72 hours without one; an approver must be a member for 7 days. Longer, shorter, or different?
 - **A3.** Handover moves connector sign-ins after the handover is committed (listed, sealed to the new Node, any can be left out), then the old Node deletes its copies. Or never move them and always ask the user to sign in again?
 - **Decided:** licensing (§9): the Node is a paid feature. It is no longer an open question.
-- **Decided by the owner (gap 9):** the only-desktop recovery is §4.7: 72 hours, or the recovery code to skip the wait. It is no longer an open question.
+- **Decided (gap 9):** the only-desktop recovery is §4.7: 72 hours, or the recovery code to skip the wait. It is no longer an open question.
 - **A5.** The old Node's confirmation: a desktop old Node always asks. A headless old Node has no one to ask, so its handover needs the takeover approval (a second desktop, or 72 hours). Keep, or loosen it?
 
 ## Options considered

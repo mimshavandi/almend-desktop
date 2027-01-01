@@ -114,6 +114,92 @@ async fn live_gemini() {
 }
 
 #[tokio::test]
+#[ignore = "needs MOONSHOT_API_KEY"]
+async fn live_moonshot() {
+    let Some(k) = key("MOONSHOT_API_KEY") else {
+        return;
+    };
+    let model = std::env::var("DN_MOONSHOT_MODEL").unwrap_or_else(|_| "kimi-k3".into());
+    let cfg = ProviderConfig::new("moonshot", ProviderKind::Moonshot).with_key(k);
+    smoke(cfg.clone(), &format!("byok:moonshot:{model}")).await;
+    moonshot_tool_turns(cfg, &model).await;
+}
+
+/// A tool call, its continuation with the turn's reasoning sent back, and then a new
+/// question after it, where that earlier tool call goes back with an empty reasoning
+/// (Almend keeps a turn's reasoning in memory only).
+async fn moonshot_tool_turns(cfg: ProviderConfig, model: &str) {
+    use dn_core::chat::{ContentPart, ToolCall, ToolSpec};
+    let p = build(cfg).expect("build");
+    let tool = ToolSpec {
+        name: "get_weather".into(),
+        description: "Current weather for a city".into(),
+        input_schema: serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+    };
+    let req = |messages: Vec<ChatMessage>| ChatRequest {
+        thinking: None,
+        model: format!("byok:moonshot:{model}").parse().unwrap(),
+        messages,
+        tools: vec![tool.clone()],
+        max_tokens: Some(4096),
+        temperature: None,
+        response_schema: None,
+        reasoning: Reasoning::Off,
+        caller: "chat.reply".into(),
+        cache_prefix: None,
+        adapter: None,
+        native_web_search: None,
+    };
+    let turn = |r: ChatRequest| {
+        let p = p.clone();
+        async move {
+            let mut s = p.chat(r);
+            let (mut text, mut calls, mut state) = (String::new(), Vec::<ToolCall>::new(), None);
+            while let Some(ev) = next_event(&mut s).await {
+                match ev.expect("stream") {
+                    StreamEvent::TextDelta { text: t } => text.push_str(&t),
+                    StreamEvent::ToolCall { call } => calls.push(call),
+                    StreamEvent::ProviderState { state: st } => state = Some(st),
+                    _ => {}
+                }
+            }
+            (text, calls, state)
+        }
+    };
+    let ask = ChatMessage::text(Role::User, "What's the weather in Berlin? Use the tool.");
+    let (_, calls, state) = turn(req(vec![ask.clone()])).await;
+    assert_eq!(calls.len(), 1, "{model}: expected one tool call");
+    let mut call = ChatMessage::text(Role::Assistant, "");
+    call.content.clear();
+    call.tool_calls = calls.clone();
+    call.provider_state = state;
+    let mut result = ChatMessage::text(Role::Tool, "");
+    result.content = vec![ContentPart::Text {
+        text: "18°C, cloudy".into(),
+    }];
+    result.tool_call_id = Some(calls[0].id.clone());
+    let (text, ..) = turn(req(vec![ask.clone(), call.clone(), result.clone()])).await;
+    assert!(
+        !text.trim().is_empty(),
+        "{model}: no answer after the tool result"
+    );
+    // The next question: the earlier tool call has no reasoning state any more.
+    call.provider_state = None;
+    let (text2, ..) = turn(req(vec![
+        ask,
+        call,
+        result,
+        ChatMessage::text(Role::Assistant, &text),
+        ChatMessage::text(Role::User, "Thanks. In one word: warm or cold?"),
+    ]))
+    .await;
+    assert!(
+        !text2.trim().is_empty(),
+        "{model}: no answer on the next question"
+    );
+}
+
+#[tokio::test]
 #[ignore = "needs DN_COMPAT_BASE_URL and DN_COMPAT_MODEL"]
 async fn live_openai_compatible() {
     let (Ok(base), Ok(model)) = (

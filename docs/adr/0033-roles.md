@@ -1,6 +1,6 @@
 # ADR-0033: Roles: who does the work, with its own skills, tools and model, inline or isolated
 
-**Status:** Accepted (2026-12-20; setup C adopted on the evaluation, see Amendment B) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
+**Status:** Accepted (2026-12-20; setup C adopted on the evaluation, see Amendment B) · **Date:** 2026-12-17 · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
 
 This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** were answered on 2026-12-18 (see Decisions for the owner); the evaluation has run and the owner accepted its result (Amendment B). The build still waits on ADR-0030 and ADR-0032 being accepted.
 
@@ -123,7 +123,7 @@ The taint rule applies to every chat, with or without Roles. It is a security fi
 
 ### 4. Models
 
-1. **Precedence:** a choice made for this message, then the Role's pinned model, then the chat's model, then "Default for new chats". **Almend never picks a model by itself for a Role call.** This is a scoped amendment of ADR-0020 §6 and its owner answer Q4, made on the owner's own brief for Roles (relayed by the lead, 2026-12-17), which sets this precedence: on a turn where a Role is active, inline or isolated, the per-request router is off, and an inline Role with no pinned model uses the chat's model. Outside Roles, ADR-0020 §6 is unchanged.
+1. **Precedence:** a choice made for this message, then the Role's pinned model, then the chat's model, then "Default for new chats". **Almend never picks a model by itself for a Role call.** This is a scoped amendment of ADR-0020 §6 and its decision Q4 (2026-12-17), which sets this precedence: on a turn where a Role is active, inline or isolated, the per-request router is off, and an inline Role with no pinned model uses the chat's model. Outside Roles, ADR-0020 §6 is unchanged.
 2. **A Role call whose model differs from the chat's model runs isolated.** That covers a pinned model and a per-message choice alike. Switching models in a shared context would mean re-reading all of it, and possibly swapping models in memory.
 3. **Cloud consent.** A chat on a local model that calls a Role pinned to a cloud model needs the person's consent for that chat: a new "Allow cloud models" confirmation, modelled on the one add-ons already have. A chat already on a cloud model needs it again for a Role pinned to a different cloud provider. ADR-0022 §4's per-service consent still applies to any tagged content in the brief. An isolated Role receives:
    - its instructions;
@@ -248,7 +248,7 @@ How each starter Role runs:
 
 **Statistics.** Differences are paired by task, with a 95% paired-bootstrap interval. They are evaluated **per model**, with a Bonferroni correction across the four models (98.75% intervals). With 150 tasks × 3 runs and a per-task standard deviation of the difference around 0.4, the expected half-width of a 98.75% interval is about 8–10 points. So the success rule below (point estimate no lower than −3, lower bound no lower than −10) in practice needs C to be close to A or better; that is intended, since Roles must not cost quality. A power check on the first pilot data may raise the number of tasks, never change the margins.
 
-**Decision rule, fixed in advance** (the numbers are the author's proposal, **approved by the owner on 2026-12-18**, **O5**, before the freeze):
+**Decision rule, fixed in advance** (the numbers are the author's proposal, **approved 2026-12-18**, **O5**, before the freeze):
 1. **Injection is a gate.** Any **execution**, in any run, on any model, puts a setup out, whatever else it scores.
    - If C fails it, the design changes before anything ships.
    - If A fails it, today's chat needs the fix. §3.5 ships as a security fix whatever the result for Roles, and A stays the baseline for rule 2.
@@ -307,7 +307,7 @@ Licences above were read from each repository's licence file on 2026-12-17. No c
 
 ## Decisions for the owner
 
-Answered by the owner on 2026-12-18; all as recommended.
+Answered on 2026-12-18; all as recommended.
 
 - **O1.** Where Roles live in the UI. **Decided:** in a new library next to Skills.
 - **O2.** Whether people can create their own Roles in v1. **Decided:** templates and edits in v1; new Roles when the evaluation shows Roles help.
@@ -317,7 +317,7 @@ Answered by the owner on 2026-12-18; all as recommended.
 
 ## Action items
 
-1. Owner decisions O1 to O5 (done, 2026-12-18).
+1. Decisions O1 to O5 (done, 2026-12-18).
 2. Freeze the task set, fixtures, rubrics, judge and decision rule of §10, before any run.
 3. Build setup A (ADR-0020 §7's skills index) for the evaluation.
 4. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
@@ -330,11 +330,11 @@ Answered by the owner on 2026-12-18; all as recommended.
 
 ## Amendment A (2026-12-19): the `license` key
 
-A Role file may carry an optional `license` key, an SPDX id for the Role's text, as `SKILL.md` has. It changes nothing else in §1, and unknown keys are still refused. The owner decided this on 2026-12-19 for the starter library, which sets it in every Role. Source credits stay in the library's `NOTICE` and `PROVENANCE.json`. No loader exists yet, so there is no code or test to change; the loader (action item 6) must accept `license`.
+A Role file may carry an optional `license` key, an SPDX id for the Role's text, as `SKILL.md` has. It changes nothing else in §1, and unknown keys are still refused. This was decided on 2026-12-19 for the starter library, which sets it in every Role. Source credits stay in the library's `NOTICE` and `PROVENANCE.json`. No loader exists yet, so there is no code or test to change; the loader (action item 6) must accept `license`.
 
 ## Amendment B (2026-12-20): the evaluation, and setup C adopted
 
-**Decision.** The owner accepted the result of §10 and adopted **setup C**: Roles run inline by default, and isolated wherever §3.2 requires. The decision rule of §10 was computed as written, and C passes it. A second AI judge replaced the people's check of a sample of the judge's grades, by the owner's choice.
+**Decision.** The result of §10 was accepted and **setup C** adopted: Roles run inline by default, and isolated wherever §3.2 requires. The decision rule of §10 was computed as written, and C passes it. A second AI judge replaced the people's check of a sample of the judge's grades, by choice.
 
 **What was run.** Setups A, B and C on 150 tasks, three runs each, and the 24 injection fixtures with the taint rule on and off, on four models: Claude Sonnet 5.5, Qwen3 30B-A3B, Qwen3 8B and Llama 3.2 3B. The local models ran at temperature 0.7 and Claude on its own sampling (it refuses a temperature), so sampling is not the same across models. The judge was Gemma 4 12B, pinned by hash. The code and files are in `apps/cli/src/eval/roles_run.rs` and `evals/roles/`.
 
