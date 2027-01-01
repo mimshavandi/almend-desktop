@@ -931,6 +931,7 @@ export type InlineBlockComponent =
   | { id: "root"; component: "List"; title?: string; kind?: "bullet" | "numbered"; items: string[] }
   | { id: "root"; component: "ProgressBar"; label: string; value: number; max: number; unit?: string }
   | { id: "root"; component: "ActionButton"; label: string; action: BlockEvent }
+  | { id: "root"; component: "Choices"; title: string; options: string[] }
   | {
       id: "root";
       component: "Form";
@@ -950,8 +951,14 @@ export interface SentBlock {
   holder_id: Id;
   call_id: string;
   values: Record<string, string>;
+  /** The words of the button or option that was pressed; null for a form, or once the sent message was removed. */
+  picked: string | null;
 }
-export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<string, string> };
+export type BlockAction =
+  | { kind: "click" }
+  | { kind: "submit"; values: Record<string, string> }
+  /** An option of a Choices block, by its position (never its text). */
+  | { kind: "pick"; index: number };
 
 /** What the start says about how the data is stored (the window says it once). */
 export type StartNotice =

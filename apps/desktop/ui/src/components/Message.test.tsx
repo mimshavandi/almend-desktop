@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BlockAction, StoredMessage, ToolFailure } from "../ipc/types";
+import type { BlockAction, SentBlock, StoredMessage, ToolFailure } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
 import { configureBlocks } from "./InlineBlock";
 import { TooltipProvider } from "./primitives";
@@ -467,7 +467,7 @@ describe("inline blocks in an answer (ADR-0034)", () => {
   const showBlock = (id: string) =>
     ({ id, name: "show_block", arguments: { version: "1.0", createSurface: { components: [button] } } }) as StoredMessage["tool_calls"][number];
 
-  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>, sentBlocks?: { holder_id: string; call_id: string; values: Record<string, string> }[]) {
+  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>, sentBlocks?: SentBlock[]) {
     configureBlocks(async () => ({ component: button, problems: [] }));
     return render(
       <ToastProvider>
@@ -504,7 +504,7 @@ describe("inline blocks in an answer (ADR-0034)", () => {
 
   it("a block the engine recorded as used shows Sent after a reload and cannot be clicked", async () => {
     const onBlockAction = vi.fn(async () => true);
-    draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction, [{ holder_id: "m1", call_id: "b1", values: {} }]);
+    draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction, [{ holder_id: "m1", call_id: "b1", values: {}, picked: null }]);
     await screen.findByText("Sent");
     fireEvent.click(screen.getByRole("button", { name: "Summarise" }));
     expect(onBlockAction).not.toHaveBeenCalled();

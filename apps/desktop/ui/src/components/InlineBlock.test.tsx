@@ -178,6 +178,117 @@ describe("InlineBlock", () => {
     expect(screen.queryByLabelText(/Nights/)?.tagName).toBe("OUTPUT");
   });
 
+  describe("Choices", () => {
+    const train: InlineBlockComponent = {
+      id: "root",
+      component: "Choices",
+      title: "Which train do you want?",
+      options: ["08:40, direct", "09:15, one change", "Show me later trains"],
+    };
+    const optionButtons = () => screen.getAllByRole("button") as HTMLButtonElement[];
+
+    it("is a group named by its title with one button per option, in order, and takes no focus on arrival", async () => {
+      passes(train);
+      render(<InlineBlock args={{}} onAction={async () => true} />);
+      const group = await screen.findByRole("group", { name: "Which train do you want?" });
+      expect(Array.from(group.querySelectorAll("button")).map((b) => b.textContent)).toEqual(train.options);
+      expect(optionButtons().every((b) => !b.disabled)).toBe(true);
+      expect(group.contains(document.activeElement)).toBe(false);
+      expect(screen.queryByRole("status")).toBeNull();
+      // Each label and the title read in their own direction (a Persian chat with a Latin option, and the reverse).
+      expect(group.parentElement?.querySelector(".ib-title")?.getAttribute("dir")).toBe("auto");
+      expect(group.querySelectorAll('[dir="auto"]')).toHaveLength(3);
+    });
+
+    it("a tap sends the option's position, not its words, then locks and marks the pick", async () => {
+      passes(train);
+      const onAction = vi.fn(async (_a: BlockAction) => true);
+      render(<InlineBlock args={{}} onAction={onAction} />);
+      fireEvent.click(await screen.findByRole("button", { name: "09:15, one change" }));
+      const status = await screen.findByRole("status");
+      expect(onAction).toHaveBeenCalledWith({ kind: "pick", index: 1 });
+      expect(onAction).toHaveBeenCalledTimes(1);
+      expect(status.textContent).toContain("You chose: 09:15, one change.");
+      expect(status.textContent).toContain("Sent as your message");
+      // Every option is disabled, and only the picked one says so to a screen reader.
+      expect(optionButtons().every((b) => b.disabled)).toBe(true);
+      const picked = screen.getByRole("button", { name: "09:15, one change (your choice)" });
+      expect(picked.classList.contains("is-picked")).toBe(true);
+      expect(picked.querySelector("svg")).not.toBeNull();
+      expect(screen.getByRole("button", { name: "08:40, direct" }).classList.contains("is-picked")).toBe(false);
+      // Focus moves to the line that says it was sent: the button that was tapped is disabled now.
+      await waitFor(() => expect(document.activeElement).toBe(status));
+      fireEvent.click(screen.getByRole("button", { name: "08:40, direct" }));
+      expect(onAction).toHaveBeenCalledTimes(1);
+    });
+
+    it("arrives locked, with the pick marked, when the engine has recorded it; focus stays where it was", async () => {
+      passes(train);
+      const onAction = vi.fn(async (_a: BlockAction) => true);
+      render(<InlineBlock args={{}} onAction={onAction} used={{}} picked="Show me later trains" />);
+      const status = await screen.findByRole("status");
+      expect(status.textContent).toContain("You chose: Show me later trains.");
+      expect(optionButtons().every((b) => b.disabled)).toBe(true);
+      expect(screen.getByRole("button", { name: "Show me later trains (your choice)" }).classList.contains("is-picked")).toBe(true);
+      expect(document.activeElement).not.toBe(status);
+      fireEvent.click(screen.getByRole("button", { name: "08:40, direct" }));
+      expect(onAction).not.toHaveBeenCalled();
+    });
+
+    it("arrives locked with nothing marked when which option was sent is no longer known", async () => {
+      passes(train);
+      render(<InlineBlock args={{}} onAction={async () => true} used={{}} picked={null} />);
+      expect((await screen.findByRole("status")).textContent).toBe("Already answered.");
+      expect(optionButtons().every((b) => b.disabled)).toBe(true);
+      expect(document.querySelector(".is-picked")).toBeNull();
+      expect(screen.queryByText(/your choice/)).toBeNull();
+    });
+
+    it("a send that did not start enables the options again, says so, and puts focus back on the tapped option", async () => {
+      passes(train);
+      const onAction = vi.fn(async (_a: BlockAction) => false);
+      render(<InlineBlock args={{}} onAction={onAction} />);
+      fireEvent.click(await screen.findByRole("button", { name: "09:15, one change" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Couldn’t send your choice. Try again.");
+      expect(screen.queryByRole("status")).toBeNull();
+      await waitFor(() => expect(optionButtons().every((b) => !b.disabled)).toBe(true));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "09:15, one change" })));
+      // The block was not used: another try goes out, and the message goes away while it does.
+      fireEvent.click(screen.getByRole("button", { name: "08:40, direct" }));
+      expect(onAction).toHaveBeenLastCalledWith({ kind: "pick", index: 0 });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
+
+    it("without a handler nothing can be picked", async () => {
+      passes(train);
+      render(<InlineBlock args={{}} />);
+      await screen.findByRole("group");
+      expect(optionButtons().every((b) => b.disabled)).toBe(true);
+    });
+
+    it("draws the model's words as text", async () => {
+      passes({ id: "root", component: "Choices", title: "<b>Pick</b>", options: ["<img src=x onerror=alert(1)>", "[a](https://evil.example)"] });
+      const { container } = render(<InlineBlock args={{}} onAction={async () => true} />);
+      await screen.findByRole("group");
+      expect(container.querySelector("img, a, b")).toBeNull();
+      expect(container.textContent).toContain("<img src=x");
+    });
+
+    it("two Choices blocks name their own groups", async () => {
+      passes(train);
+      render(
+        <>
+          <InlineBlock args={{ n: 1 }} />
+          <InlineBlock args={{ n: 2 }} />
+        </>,
+      );
+      await waitFor(() => expect(screen.getAllByRole("group")).toHaveLength(2));
+      const [a, b] = screen.getAllByRole("group");
+      expect(a?.getAttribute("aria-labelledby")).not.toBe(b?.getAttribute("aria-labelledby"));
+    });
+  });
+
   it("a choice is picked from a list of the options", async () => {
     passes({
       id: "root",
