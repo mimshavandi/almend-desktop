@@ -127,6 +127,7 @@ impl ModelRegistry {
     }
 
     /// Registers a fixed backend that supports tool calls and reads pictures (tests).
+    #[cfg(test)]
     pub fn register_reading_pictures(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
         self.fixed_pictures.insert(model.to_string());
         self.register(model, backend);

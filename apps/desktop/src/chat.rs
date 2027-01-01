@@ -615,7 +615,9 @@ fn send_turn(
                         // Marked sent, or the message is taken back: pictures that stayed
                         // waiting would go again with the next message.
                         if let Err(e) = crate::chat_files::picture_sent(&db, &pictures, user.id) {
-                            store::truncate_from(&db, conversation_id, user.id)?;
+                            if let Err(back) = store::truncate_from(&db, conversation_id, user.id) {
+                                tracing::warn!("could not take back a message: {back}");
+                            }
                             return Err(e.into());
                         }
                         user
@@ -3837,6 +3839,12 @@ mod tests {
                 delay: Duration::from_millis(0),
             }),
         );
+        models.register(
+            "local:dev-plain".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::from_millis(0),
+            }),
+        );
         let mut s = AppState::in_memory().unwrap();
         s.models = models;
         let st = Arc::new(s);
@@ -3909,6 +3917,23 @@ mod tests {
                 "versions on: {versions}: the new text goes with the pictures"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_with_pictures_to_a_model_that_cant_read_them_is_refused_before_any_write() {
+        let (st, conv, first, picture) = chat_with_a_sent_picture(false).await;
+        // The chat's model changes to one that reads no pictures.
+        store::set_conversation_model(&st.db().unwrap(), conv, "local:dev-plain").unwrap();
+        let before = count(&st, conv);
+        let (_e, s2) = sink();
+        let err = edit(&st, conv, first, "And the kitchen?".into(), s2).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert_eq!(count(&st, conv), before, "nothing written");
+        assert_eq!(
+            pictures_of(&st, first),
+            (vec![picture.to_string()], vec![picture.to_string()]),
+            "the message keeps its pictures"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

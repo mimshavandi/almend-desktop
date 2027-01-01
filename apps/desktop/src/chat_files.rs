@@ -214,6 +214,8 @@ fn select(
 /// Deletes the copies of files removed more than [`UNDO_MS`] ago (the rows stay, so a tool
 /// call for one says it was removed). Run by every chat-files command and at start.
 pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Result<()> {
+    // First, so a database error below never leaves pasted bytes behind.
+    forget_stale_pastes(root, std::time::Duration::from_secs(STALE_PASTE_SECS));
     let mut stmt = conn.prepare(
         "SELECT id, conversation_id FROM app_chat_files WHERE removed_at IS NOT NULL AND removed_at <= ?1",
     )?;
@@ -234,7 +236,6 @@ pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Res
             }
         }
     }
-    forget_stale_pastes(root, std::time::Duration::from_secs(STALE_PASTE_SECS));
     forget_orphan_pictures(conn, Some(root))
 }
 
@@ -247,11 +248,18 @@ fn forget_stale_pastes(root: &Path, age: std::time::Duration) {
     let Ok(chats) = std::fs::read_dir(root) else {
         return;
     };
+    // Real folders and files only: a link is never followed.
     for chat in chats.flatten() {
+        if !chat.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         let Ok(files) = std::fs::read_dir(chat.path()) else {
             continue;
         };
         for f in files.flatten() {
+            if !f.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
             let path = f.path();
             let old = f
                 .metadata()
@@ -1656,7 +1664,27 @@ pub(crate) mod tests {
             .unwrap()
             .set_modified(an_hour_ago)
             .unwrap();
+        // A link named like a paste, to an old file outside: neither is touched.
+        #[cfg(unix)]
+        let (outside, link) = {
+            let outside = dir.join("outside.paste");
+            std::fs::write(&outside, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&outside)
+                .unwrap()
+                .set_modified(an_hour_ago)
+                .unwrap();
+            let link = chat.join("d.paste");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            (outside, link)
+        };
         forget_stale_pastes(&dir, std::time::Duration::from_secs(STALE_PASTE_SECS));
+        #[cfg(unix)]
+        {
+            assert!(outside.exists(), "a link's target is never deleted");
+            assert!(link.symlink_metadata().is_ok(), "nor the link");
+        }
         assert!(!old.exists(), "an old paste is deleted");
         assert!(fresh.exists(), "a paste that may still be running stays");
         assert!(kept.exists(), "a kept copy is never touched");
