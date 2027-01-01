@@ -79,7 +79,7 @@ A skill changes how the assistant works in a chat, for example to summarise or t
 
 ## Links in answers
 
-Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the full address, with a note when it uses plain http or contains look-alike letters, and reminds you that the link comes from an AI answer. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
+Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the site it goes to (such as `https://example.com`), with a note when it uses plain http or contains look-alike letters. The rest of the address isn't shown, because it can carry a sign-in code. Open it only if you trust the site. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
 
 ## Artifacts
 

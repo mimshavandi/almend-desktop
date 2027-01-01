@@ -374,6 +374,10 @@ function fakeApi() {
       links.push(url);
       return true;
     },
+    openTrustedLink: async (url) => {
+      links.push(url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       reports.push([kind, messageId ?? null]);
       return null;
@@ -465,6 +469,7 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listUnsearchableFiles: async () => [],
     listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
     setPinned: async (kind, pid, pinned) => {
       if (project.failPin) throw { code: "storage", message: "Could not read or write local data." };
@@ -784,7 +789,7 @@ function fakeApi() {
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },
-    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planOpenSubscriptionPage: async () => { throw new Error("not in this test"); },
     planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
@@ -3440,6 +3445,66 @@ describe("App", () => {
     expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
+  it("a secret in the arguments or the result asks, says so, and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Let the result of Read file through?",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "result",
+          arguments: { tool: "Read file" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Let it through/ })).toBeTruthy();
+    expect(screen.getByText(/Result of/)).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This result looks like it holds a key, token or password");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+  });
+
+  it("a secret in the arguments says what the tool will receive and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret-args",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Read file",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "arguments",
+          arguments: { path: "notes.txt" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    await screen.findByTestId("approval-card");
+    expect(screen.getByText(/will receive/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByTestId("approval-why").textContent).toContain("look like they hold a key, token or password");
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
@@ -4185,6 +4250,30 @@ describe("Projects", () => {
     expect(screen.queryByTestId("project-item")).toBeNull();
     expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
     expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("lists the files left out of search because they hold a key, and says when it can't check", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => ["keys.txt", "notes/old.env"];
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/2 files aren't searchable: they look like they hold a key, token or password/)).toBeTruthy();
+    expect(screen.getByText("keys.txt")).toBeTruthy();
+    expect(screen.getByText("notes/old.env")).toBeTruthy();
+  });
+
+  it("says it couldn't check which files aren't searchable instead of showing none", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/Couldn't check which files can't be searched/)).toBeTruthy();
   });
 
   it("shows an error with Retry when projects can't load", async () => {

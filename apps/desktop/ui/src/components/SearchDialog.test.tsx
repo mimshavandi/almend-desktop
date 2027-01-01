@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Conversation, MessageSearchResult, ProjectSummary } from "../ipc/types";
 import { SearchDialog } from "./SearchDialog";
 import { TooltipProvider } from "./primitives";
@@ -222,7 +222,15 @@ describe("SearchDialog", () => {
   });
 
   describe("message text and files", () => {
-    const hit = (id: string, snippet: string, fromPerson = true) => ({
+    // A message from this year shows "Dec 3", one from another year shows the year too. The
+    // hits are dated December 2026, so the date is pinned (only the date: the dialog's timers
+    // stay real) and the test reads the same in any year.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 11, 20, 12));
+    });
+    afterEach(() => vi.useRealTimers());
+    const hit =(id: string, snippet: string, fromPerson = true) => ({
       conversation_id: "c1",
       message_id: id,
       chat_title: "Garden plan",

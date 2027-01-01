@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, type DragEvent, type MouseEvent } from "rea
 import { renderMarkdown } from "../markdown";
 
 // Links in model output never navigate the app window. A click asks the backend to open it
-// in the system browser; it confirms with the full URL in a native dialog first (T-SHELL-09).
+// in the system browser; it confirms with the site in a native dialog first (T-SHELL-09).
 // Code blocks get a Copy button (design-system §4, Message).
 function makeOnClick(
   onOpenLink: ((href: string) => void) | undefined,
