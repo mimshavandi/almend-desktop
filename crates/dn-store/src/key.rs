@@ -27,6 +27,12 @@ impl DbKey {
         s
     }
 
+    /// The key's bytes, for wrapping another key with it. Don't copy them anywhere that isn't
+    /// wiped.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// Reads the form [`hex`](Self::hex) writes: exactly 64 hex digits, else `None`.
     pub fn from_hex(s: &str) -> Option<DbKey> {
         if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {

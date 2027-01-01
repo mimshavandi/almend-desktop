@@ -1,0 +1,22 @@
+[package]
+name = "dn-node-cli"
+version.workspace = true
+edition.workspace = true
+license = "Elastic-2.0"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "`dn node`: the command line of the Almend Node and the Background model it loads"
+
+[dependencies]
+clap.workspace = true
+dn-core.workspace = true
+dn-inference = { workspace = true, features = ["llamacpp"] }
+dn-models.workspace = true
+dn-node.workspace = true
+dn-plugin-api.workspace = true
+dn-store.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal"] }
+
+[lints]
+workspace = true

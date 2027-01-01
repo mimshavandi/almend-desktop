@@ -15,18 +15,18 @@ import {
   type HeldCall,
   type MissedRunRule,
 } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { AddonConsent } from "./AddonConsent";
 import { AddonTools } from "./AddonTools";
 import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
+  counted,
   dayText,
   isOverBudget,
   originHelp,
   permissionHelp,
   permissionLabel,
-  CLOUD_HELP_BOTH,
-  CLOUD_HELP_CHAT,
   ruleLabel,
   runText,
   scheduleText,
@@ -78,6 +78,7 @@ export function AddonsPage({
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
   const toast = useToast();
+  const t = useT("addons");
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
   const [version, setVersion] = useState(0);
   // "Set budget" on an add-on's page comes back here and asks the budget card for its field.
@@ -124,21 +125,18 @@ export function AddonsPage({
   const anyJobs = list.kind === "ready" && list.value.some((a) => a.has_jobs);
   return (
     <>
-    <section className="card" aria-label="Add-ons in this copy of Almend" aria-busy={list.kind === "loading"}>
-      <p className="dn-help">
-        Built into this copy of Almend. They follow the same rules as everything else: tools ask before they change
-        things, and Delete all local data removes their data too.
-      </p>
+    <section className="card" aria-label={t("addons-list-label")} aria-busy={list.kind === "loading"}>
+      <p className="dn-help">{t("addons-list-intro")}</p>
       {anyJobs && paused !== null && (
         <Switch
-          label="Pause all background jobs"
-          description="Stops every job, catch-up run and pending “Run now?” question until you turn it back on."
+          label={t("addons-pause-label")}
+          description={t("addons-pause-help")}
           checked={paused}
           onCheckedChange={(v) => {
             setPaused(v);
             api.addonsSetPaused(v).catch((e: unknown) => {
               setPaused(!v);
-              toast({ tone: "error", title: `Couldn't change that. ${errorMessage(e)}` });
+              toast({ tone: "error", title: t("addons-change-error", { reason: errorMessage(e) }) });
             });
           }}
         />
@@ -162,11 +160,11 @@ export function AddonsPage({
           tone="error"
           action={
             <Button size="sm" onClick={() => void reloadList()}>
-              Retry
+              {t("addons-retry")}
             </Button>
           }
         >
-          Couldn't load your add-ons. {list.message}
+          {t("addons-load-error", { reason: list.message })}
         </InlineMessage>
       )}
       {list.kind === "ready" && (
@@ -182,21 +180,21 @@ export function AddonsPage({
                     ? a.reason
                     : a.cloud_refused !== null
                       ? firstSentence(a.cloud_refused)
-                      : `Version ${a.version}`}
+                      : t("addons-version", { version: a.version })}
                 </span>
               </div>
               <div className="row-actions">
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label={`Open ${a.name}`}
+                  aria-label={t("addons-open-aria", { name: a.name })}
                   ref={(el) => {
                     if (el === null) openButtons.current.delete(a.id);
                     else openButtons.current.set(a.id, el);
                   }}
                   onClick={() => setOpen(a.id)}
                 >
-                  Open
+                  {t("addons-open")}
                   <ChevronRight {...ICON} aria-hidden="true" />
                 </Button>
               </div>
@@ -230,6 +228,7 @@ function parseTokens(text: string): number | null {
  */
 function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: number }) {
   const toast = useToast();
+  const t = useT("addons");
   const [view, reload] = useLoad(useCallback(() => api.addonsBudget(), [api]));
   const [on, setOn] = useState(false);
   const [text, setText] = useState("");
@@ -245,11 +244,11 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
 
   useEffect(() => {
     if (view.kind !== "ready") return;
-    const t = view.value.tokens;
-    if (t === null) return;
+    const tokens = view.value.tokens;
+    if (tokens === null) return;
     setOn(true);
-    remembered.current = t;
-    setText((typed) => (parseTokens(typed) === t ? typed : t.toLocaleString()));
+    remembered.current = tokens;
+    setText((typed) => (parseTokens(typed) === tokens ? typed : tokens.toLocaleString()));
   }, [view]);
 
   // "Set budget" from a job: the switch goes on and the field is ready, nothing is saved yet.
@@ -263,19 +262,19 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
     if (value.trim() === "") return;
     const n = parseTokens(value);
     if (n === null || n < MIN_BUDGET) {
-      setError(`Enter a whole number of ${MIN_BUDGET.toLocaleString()} or more.`);
+      setError(t("addons-budget-invalid", { min: t.num(MIN_BUDGET, { group: true }) }));
       return;
     }
     setError(null);
     if (view.kind === "ready" && view.value.tokens === n) return;
     try {
       await api.addonsSetBudget(n);
-      setAnnounce("Budget saved");
+      setAnnounce(t("addons-budget-saved"));
       remembered.current = n;
       setText(n.toLocaleString());
       await reload(true);
     } catch (e) {
-      toast({ tone: "error", title: `Couldn't save the budget. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("addons-budget-save-error", { reason: errorMessage(e) }) });
     }
   };
 
@@ -285,18 +284,18 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
     try {
       if (!next) {
         await api.addonsSetBudget(null);
-        setAnnounce("Limit removed");
+        setAnnounce(t("addons-budget-removed"));
       } else if (remembered.current !== null) {
         await api.addonsSetBudget(remembered.current);
         setText(remembered.current.toLocaleString());
-        setAnnounce("Budget saved");
+        setAnnounce(t("addons-budget-saved"));
       } else {
         requestAnimationFrame(() => field.current?.focus());
       }
       await reload(true);
     } catch (e) {
       setOn(!next);
-      toast({ tone: "error", title: `Couldn't change that. ${errorMessage(e)}` });
+      toast({ tone: "error", title: t("addons-change-error", { reason: errorMessage(e) }) });
     }
   };
 
@@ -305,14 +304,11 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
   const reached = b !== null && limit !== null && b.used_today >= limit;
   return (
     <section className="card" aria-labelledby="addon-budget-h" data-testid="addon-budget">
-      <h3 id="addon-budget-h">Daily token budget</h3>
-      <p className="dn-help">
-        Counts the tokens background jobs send to your models and get back, all add-ons together. A run that wouldn't fit
-        doesn't start. A run that has started always finishes.
-      </p>
+      <h3 id="addon-budget-h">{t("addons-budget-title")}</h3>
+      <p className="dn-help">{t("addons-budget-intro")}</p>
       {reached && b !== null && b.reached_at !== null && (
         <InlineMessage tone="warning">
-          Daily budget reached at {timeText(b.reached_at)}. Background jobs run again tomorrow, or raise the budget.
+          {t("addons-budget-reached", { time: timeText(b.reached_at) })}
         </InlineMessage>
       )}
       {view.kind === "error" && (
@@ -320,18 +316,18 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
           tone="error"
           action={
             <Button size="sm" onClick={() => void reload()}>
-              Retry
+              {t("addons-retry")}
             </Button>
           }
         >
-          Couldn't read today's token use. {view.message}
+          {t("addons-budget-read-error", { reason: view.message })}
         </InlineMessage>
       )}
-      <Switch label="Limit tokens a day" checked={on} onCheckedChange={(v) => void toggle(v)} />
+      <Switch label={t("addons-budget-switch")} checked={on} onCheckedChange={(v) => void toggle(v)} />
       {on && (
         <TextField
           ref={field}
-          label="Tokens a day"
+          label={t("addons-budget-field")}
           inputMode="numeric"
           autoComplete="off"
           value={text}
@@ -340,8 +336,8 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
             b === null
               ? undefined
               : b.suggested === null
-                ? "Your jobs haven't used any tokens in the last 7 days."
-                : `Your jobs used at most ${b.suggested.toLocaleString()} tokens on one day in the last 7 days.`
+                ? t("addons-budget-help-none")
+                : t("addons-budget-help-max", { tokens: t.num(b.suggested, { group: true }) })
           }
           onChange={(e) => {
             setText(e.target.value);
@@ -359,20 +355,20 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
             <div
               className="dl-bar"
               role="meter"
-              aria-label="Tokens used today"
+              aria-label={t("addons-budget-meter")}
               aria-valuemin={0}
               aria-valuemax={limit}
               aria-valuenow={Math.min(b.used_today, limit)}
-              aria-valuetext={`${b.used_today.toLocaleString()} of ${limit.toLocaleString()} tokens used today`}
+              aria-valuetext={t("addons-budget-used-of", { used: t.num(b.used_today, { group: true }), limit: t.num(limit, { group: true }) })}
             >
               <span style={{ width: `${Math.min(100, (b.used_today / limit) * 100)}%` }} />
             </div>
             <span className="dn-help">
-              {b.used_today.toLocaleString()} of {limit.toLocaleString()} tokens used today
+              {t("addons-budget-used-of", { used: t.num(b.used_today, { group: true }), limit: t.num(limit, { group: true }) })}
             </span>
           </div>
         ) : (
-          <span className="dn-help">{b.used_today.toLocaleString()} tokens used today</span>
+          <span className="dn-help">{t("addons-budget-used", { used: t.num(b.used_today, { group: true }) })}</span>
         ))}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
@@ -382,37 +378,38 @@ function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: num
 }
 
 function StatusBadge({ a, paused }: { a: AddonSummary; paused: boolean }) {
+  const t = useT("addons");
   if (a.state === "not_running")
     return (
       <Badge tone="danger" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
-        Not running
+        {t("addons-status-not-running")}
       </Badge>
     );
   if (a.state === "off")
     return (
       <Badge icon={<CircleOff {...BADGE_ICON} aria-hidden="true" />}>
-        Off
+        {t("addons-status-off")}
       </Badge>
     );
   if (a.waiting > 0)
     return (
       <Badge tone="warning" icon={<Hand {...BADGE_ICON} aria-hidden="true" />}>
-        Waiting for you · {a.waiting}
+        {t("addons-status-waiting", { count: a.waiting })}
       </Badge>
     );
   if (a.needs_consent)
     return (
       <Badge tone="warning" icon={<ShieldQuestion {...BADGE_ICON} aria-hidden="true" />}>
-        Needs your OK
+        {t("addons-status-needs-ok")}
       </Badge>
     );
   if (a.budget_reached !== null)
     return (
       <Badge tone="warning" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
-        Budget reached · {timeText(a.budget_reached)}
+        {t("addons-status-budget", { time: timeText(a.budget_reached) })}
       </Badge>
     );
-  if (paused && a.has_jobs) return <Badge>Paused</Badge>;
+  if (paused && a.has_jobs) return <Badge>{t("addons-status-paused")}</Badge>;
   return null;
 }
 
@@ -434,6 +431,7 @@ function AddonPage({
   onSetBudget: () => void;
 }) {
   const toast = useToast();
+  const t = useT("addons");
   const [detail, reload] = useLoad(useCallback(() => api.addonDetail(id), [api, id]));
   const [consent, setConsent] = useState<AddonConsentRequest | null>(null);
   const [announce, setAnnounce] = useState("");
@@ -466,7 +464,7 @@ function AddonPage({
     try {
       await api.addonSetJobEnabled(id, job.id, on);
       setNeedsBudget(null);
-      setAnnounce(`${job.name} ${on ? "on" : "off"}`);
+      setAnnounce(on ? t("addons-job-on", { job: job.name }) : t("addons-job-off", { job: job.name }));
     } catch (e) {
       if (errorCode(e) === "budget_required") setNeedsBudget(job.id);
       else toast({ tone: "error", title: errorMessage(e) });
@@ -495,7 +493,7 @@ function AddonPage({
 
   const backButton = (
     <Button variant="ghost" size="sm" onClick={onBack} icon={<ChevronLeft {...ICON} aria-hidden="true" />}>
-      Add-ons
+      {t("addons-back")}
     </Button>
   );
 
@@ -517,11 +515,11 @@ function AddonPage({
           tone="error"
           action={
             <Button size="sm" onClick={() => void reload()}>
-              Retry
+              {t("addons-retry")}
             </Button>
           }
         >
-          Couldn't load this add-on. {detail.message}
+          {t("addons-page-load-error", { reason: detail.message })}
         </InlineMessage>
       </div>
     );
@@ -539,13 +537,15 @@ function AddonPage({
           <h2 ref={heading} tabIndex={-1} className="addon-title">
             {a.name}
           </h2>
-          <p className="dn-help">Version {a.version}</p>
+          <p className="dn-help">{t("addons-version", { version: a.version })}</p>
         </div>
         {running && (
           <Switch
-            label={`Use ${a.name}`}
+            label={t("addons-use", { name: a.name })}
             checked={a.state === "running"}
-            onCheckedChange={(v) => void act(api.addonSetEnabled(a.id, v), v ? `${a.name} is on` : `${a.name} is off`)}
+            onCheckedChange={(v) =>
+              void act(api.addonSetEnabled(a.id, v), v ? t("addons-is-on", { name: a.name }) : t("addons-is-off", { name: a.name }))
+            }
           />
         )}
       </div>
@@ -556,7 +556,7 @@ function AddonPage({
           action={
             a.cloud_review ? (
               <Button size="sm" onClick={() => void askCloud()}>
-                Review…
+                {t("addons-review-ellipsis")}
               </Button>
             ) : undefined
           }
@@ -570,29 +570,29 @@ function AddonPage({
           tone="warning"
           action={
             <Button size="sm" onClick={onSetBudget}>
-              Change budget
+              {t("addons-budget-change")}
             </Button>
           }
         >
-          Daily budget reached at {timeText(a.budget_reached)}. Its jobs run again tomorrow, or raise the budget.
+          {t("addons-budget-reached-page", { time: timeText(a.budget_reached) })}
         </InlineMessage>
       )}
 
       {d.permissions.length > 0 && (
         <section className="card" aria-labelledby="addon-perms-h">
-          <h3 id="addon-perms-h">What it may do</h3>
+          <h3 id="addon-perms-h">{t("addons-perms-title")}</h3>
           {running && a.needs_consent && newPerms > 0 && (
             <InlineMessage
               tone="warning"
               action={
                 <Button size="sm" onClick={() => void askConsent()}>
-                  Review
+                  {t("addons-perms-review")}
                 </Button>
               }
             >
               {d.permissions.every((p) => !p.asked)
-                ? `${a.name} hasn't been allowed anything yet.`
-                : `Version ${a.version} asks for ${newPerms} more permission${newPerms === 1 ? "" : "s"}.`}
+                ? t("addons-perms-none", { name: a.name })
+                : t("addons-perms-more", { version: a.version, ...counted(t, newPerms) })}
             </InlineMessage>
           )}
           {sortPermissions(d.permissions).map((p) => (
@@ -606,7 +606,9 @@ function AddonPage({
                   else
                     void act(
                       api.addonSetPermission(a.id, p.permission, on),
-                      `${permissionLabel(p.permission)} ${on ? "turned on" : "turned off"}`,
+                      on
+                        ? t("addons-perm-on", { label: permissionLabel(t, p.permission) })
+                        : t("addons-perm-off", { label: permissionLabel(t, p.permission) }),
                     );
                 }}
               />
@@ -614,18 +616,18 @@ function AddonPage({
                 (d.origins ?? []).map((o) => (
                   <Switch
                     key={o.origin}
-                    label={`Read what ${o.service} returns`}
-                    description={originHelp(a.name, o.service, o.granted)}
+                    label={t("addons-origin-label", { service: o.service })}
+                    description={originHelp(t, a.name, o.service, o.granted)}
                     checked={o.granted}
                     disabled={!running}
                     onCheckedChange={(on) =>
                       void act(
                         api.addonSetOriginGrant(a.id, o.origin, on),
                         on
-                          ? `${a.name} can read what ${o.service} returns`
-                          : `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.`,
+                          ? t("addons-origin-on", { addon: a.name, service: o.service })
+                          : t("addons-origin-off", { addon: a.name, service: o.service }),
                       ).then((ok) => {
-                        if (ok && !on) toast({ tone: "info", title: `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.` });
+                        if (ok && !on) toast({ tone: "info", title: t("addons-origin-off", { addon: a.name, service: o.service }) });
                       })
                     }
                   />
@@ -661,8 +663,8 @@ function AddonPage({
 
       {d.jobs.length > 0 && (
         <section className="card" aria-labelledby="addon-jobs-h">
-          <h3 id="addon-jobs-h">Background jobs</h3>
-          <p className="dn-help">Jobs run while Almend is open. They never approve anything on their own.</p>
+          <h3 id="addon-jobs-h">{t("addons-jobs-title")}</h3>
+          <p className="dn-help">{t("addons-jobs-intro")}</p>
           {d.jobs.map((j) => (
             <JobRow
               key={j.id}
@@ -674,10 +676,16 @@ function AddonPage({
               needsBudget={needsBudget === j.id ? onSetBudget : null}
               onRule={(r) => void act(api.addonSetMissedRule(a.id, j.id, r))}
               onAnswer={(runNow) =>
-                void act(api.addonAnswerQuestion(a.id, j.id, runNow), runNow ? `${j.name} runs now` : `${j.name} skipped`)
+                void act(
+                  api.addonAnswerQuestion(a.id, j.id, runNow),
+                  runNow ? t("addons-job-runs-now", { job: j.name }) : t("addons-job-skipped", { job: j.name }),
+                )
               }
               onHeld={(h, approve) =>
-                void act(api.addonAnswerHeld(h.id, approve, h.arguments_sha256), approve ? "Allowed once" : "Dismissed")
+                void act(
+                  api.addonAnswerHeld(h.id, approve, h.arguments_sha256),
+                  approve ? t("addons-held-allowed") : t("addons-held-dismissed"),
+                )
               }
             />
           ))}
@@ -744,22 +752,23 @@ function LocalOnlyRow({
   act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
   onAsk: () => void;
 }) {
+  const t = useT("addons");
   const help = !allowed
-    ? "Allow “Use your models” first."
+    ? t("addons-local-only-need")
     : on
-      ? `${name} uses your Chat model only when it runs on this computer.`
+      ? t("addons-local-only-on", { name })
       : coversBackground
-        ? CLOUD_HELP_BOTH
-        : CLOUD_HELP_CHAT;
+        ? t("addons-local-only-both")
+        : t("addons-local-only-chat");
   return (
     <Switch
-      label="Local models only"
-      ariaLabel={`Local models only for ${name}`}
+      label={t("addons-local-only-label")}
+      ariaLabel={t("addons-local-only-aria", { name })}
       description={help}
       checked={on}
       disabled={disabled || !allowed}
       onCheckedChange={(v) => {
-        if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
+        if (v) void act(api.addonSetModelsLocalOnly(id, true), t("addons-local-only-now-on", { name }));
         else onAsk();
       }}
     />
@@ -767,15 +776,11 @@ function LocalOnlyRow({
 }
 
 /** The question's body: the approved text names the providers of the Chat and Background models. */
-export function cloudQuestionBody(name: string, b: CloudConsentBegun): string {
+export function cloudQuestionBody(t: T, name: string, b: CloudConsentBegun): string {
   // No cloud Background model: the dialog that shipped before, word for word.
-  if (b.background_provider === null)
-    return `What ${name} reads (your chats, files or tool results) may then be sent to your Chat model’s provider.`;
-  const to =
-    b.chat_provider !== null && b.background_provider !== null
-      ? `your Chat model’s provider (${b.chat_provider}) and your Background model’s provider (${b.background_provider})`
-      : `your Background model’s provider (${b.background_provider})`;
-  return `${name} reads your mail and other content. If you allow this, what it reads may be sent to ${to}. Each provider’s terms apply.`;
+  if (b.background_provider === null) return t("addons-cloud-body-chat", { name });
+  if (b.chat_provider !== null) return t("addons-cloud-body-both", { name, chat: b.chat_provider, background: b.background_provider });
+  return t("addons-cloud-body-background", { name, background: b.background_provider });
 }
 
 /**
@@ -798,6 +803,7 @@ function CloudConsentQuestion({
   onClose: () => void;
   act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
 }) {
+  const t = useT("addons");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
@@ -809,9 +815,9 @@ function CloudConsentQuestion({
           onClose();
         }
       }}
-      title={begun?.background_provider === null ? `Let ${name} use a cloud model?` : `Let ${name} use cloud models?`}
-      cancelLabel="Keep local only"
-      confirmLabel={begun?.background_provider === null ? "Allow cloud" : "Allow cloud models"}
+      title={begun?.background_provider === null ? t("addons-cloud-title-one", { name }) : t("addons-cloud-title-many", { name })}
+      cancelLabel={t("addons-cloud-keep")}
+      confirmLabel={begun?.background_provider === null ? t("addons-cloud-allow-one") : t("addons-cloud-allow-many")}
       busy={busy}
       error={error}
       onConfirm={() => {
@@ -820,13 +826,13 @@ function CloudConsentQuestion({
         setError(null);
         void api
           .addonSetModelsLocalOnly(id, false, begun.token)
-          .then(() => act(Promise.resolve(), `${name} may use cloud models`))
+          .then(() => act(Promise.resolve(), t("addons-cloud-allowed", { name })))
           .then(onClose)
           .catch((e: unknown) => setError(errorMessage(e)))
           .finally(() => setBusy(false));
       }}
     >
-      <p>{begun === null ? null : cloudQuestionBody(name, begun)}</p>
+      <p>{begun === null ? null : cloudQuestionBody(t, name, begun)}</p>
     </ConfirmDialog>
   );
 }
@@ -842,16 +848,17 @@ function PermissionRow({
   disabled: boolean;
   onChange: (on: boolean) => void;
 }) {
-  let help = permissionHelp(view);
+  const t = useT("addons");
+  let help = permissionHelp(t, view);
   if (view.permission === "chats.read" && view.allowed)
     help = detail.chats_all
-      ? "Its messages and titles, in all chats."
-      : `Its messages and titles, in the chats of ${detail.chats_projects.length} chosen project${detail.chats_projects.length === 1 ? "" : "s"}.`;
+      ? t("addons-chats-all")
+      : t("addons-chats-projects", counted(t, detail.chats_projects.length));
   if (view.permission === "knowledge.search" && view.allowed)
-    help = `In ${detail.knowledge_projects.length} chosen project${detail.knowledge_projects.length === 1 ? "" : "s"}.`;
+    help = t("addons-knowledge-projects", counted(t, detail.knowledge_projects.length));
   return (
     <Switch
-      label={permissionLabel(view.permission)}
+      label={permissionLabel(t, view.permission)}
       description={help}
       checked={view.allowed}
       disabled={disabled}
@@ -891,6 +898,7 @@ function JobRow({
   onAnswer: (runNow: boolean) => void;
   onHeld: (h: HeldCall, approve: boolean) => void;
 }) {
+  const t = useT("addons");
   const [history, setHistory] = useState(false);
   const latest = job.history[0];
   const failed = latest?.outcome === "failed" || latest?.outcome === "timed_out";
@@ -903,39 +911,39 @@ function JobRow({
           {job.name}{" "}
           {waiting && (
             <Badge tone="warning" icon={<Hand {...BADGE_ICON} aria-hidden="true" />}>
-              Waiting for you
+              {t("addons-job-waiting")}
             </Badge>
           )}
           {!waiting && failed && (
             <Badge tone="danger" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
-              Failed
+              {t("addons-job-failed")}
             </Badge>
           )}
         </span>
-        <span className="dn-help">{scheduleText(job.schedule)}</span>
+        <span className="dn-help">{scheduleText(t, job.schedule)}</span>
         <span className="dn-help">
-          {latest === undefined ? (job.enabled ? "Hasn't run yet" : "Off") : runText(latest)}
+          {latest === undefined ? (job.enabled ? t("addons-job-never-ran") : t("addons-job-status-off")) : runText(t, latest)}
           {latest !== undefined && isOverBudget(latest) && (
             <>
               {" "}
-              <Badge>Over budget</Badge>
+              <Badge>{t("addons-over-budget")}</Badge>
             </>
           )}
         </span>
-        {tokensText(job.usage) !== null && <span className="dn-help">{tokensText(job.usage)}</span>}
+        {tokensText(t, job.usage) !== null && <span className="dn-help">{tokensText(t, job.usage)}</span>}
         <div className="addon-job-controls">
           <label className="dn-help" htmlFor={ruleId}>
-            If missed
+            {t("addons-rule-label")}
           </label>
           <Select
             id={ruleId}
             value={job.missed_rule.rule}
-            placeholder={`The add-on's choice: ${ruleLabel(job.proposed_rule)}`}
+            placeholder={t("addons-rule-choice", { rule: ruleLabel(t, job.proposed_rule) })}
             emptyText=""
             groups={[
               {
-                label: "If missed",
-                options: RULES.map((r) => ({ value: r.value, label: ruleLabel(r.rule(job.proposed_rule)) })),
+                label: t("addons-rule-label"),
+                options: RULES.map((r) => ({ value: r.value, label: ruleLabel(t, r.rule(job.proposed_rule)) })),
               },
             ]}
             onValueChange={(v) => {
@@ -948,32 +956,32 @@ function JobRow({
               variant="ghost"
               size="sm"
               aria-expanded={history}
-              aria-label={`History of ${job.name}`}
+              aria-label={t("addons-history-aria", { job: job.name })}
               icon={
                 history ? <ChevronDown {...ICON} aria-hidden="true" /> : <ChevronRight {...ICON} aria-hidden="true" />
               }
               onClick={() => setHistory((h) => !h)}
             >
-              History
+              {t("addons-history")}
             </Button>
           )}
         </div>
         {history && job.usage[0] !== undefined && (
-          <table className="addon-usage" aria-label={`Token use by day for ${job.name}`}>
-            <caption className="dn-help">Token use by day</caption>
+          <table className="addon-usage" aria-label={t("addons-usage-aria", { job: job.name })}>
+            <caption className="dn-help">{t("addons-usage-caption")}</caption>
             <thead>
               <tr>
-                <th scope="col">Day</th>
-                <th scope="col">Runs</th>
-                <th scope="col">Tokens</th>
+                <th scope="col">{t("addons-usage-day")}</th>
+                <th scope="col">{t("addons-usage-runs")}</th>
+                <th scope="col">{t("addons-usage-tokens")}</th>
               </tr>
             </thead>
             <tbody>
               {job.usage.map((d) => (
                 <tr key={d.day}>
-                  <th scope="row">{dayText(d.day, job.usage[0]?.day ?? d.day)}</th>
-                  <td>{d.runs === 0 ? "No runs" : d.runs}</td>
-                  <td>{d.tokens.toLocaleString()}</td>
+                  <th scope="row">{dayText(t, d.day, job.usage[0]?.day ?? d.day)}</th>
+                  <td>{d.runs === 0 ? t("addons-usage-no-runs") : d.runs}</td>
+                  <td>{t.num(d.tokens, { group: true })}</td>
                 </tr>
               ))}
             </tbody>
@@ -983,11 +991,11 @@ function JobRow({
           <ul className="addon-history">
             {job.history.map((r) => (
               <li key={r.id} className="dn-help">
-                {runText(r)}
+                {runText(t, r)}
                 {isOverBudget(r) && (
                   <>
                     {" "}
-                    <Badge>Over budget</Badge>
+                    <Badge>{t("addons-over-budget")}</Badge>
                   </>
                 )}
               </li>
@@ -1000,37 +1008,36 @@ function JobRow({
             action={
               <>
                 <Button size="sm" onClick={() => onAnswer(true)}>
-                  Run now
+                  {t("addons-run-now")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => onAnswer(false)}>
-                  Skip
+                  {t("addons-skip")}
                 </Button>
               </>
             }
           >
-            {job.name} missed {job.question.missed} run{job.question.missed === 1 ? "" : "s"} while Almend was closed.
-            Run it now?
+            {t("addons-question", { job: job.name, ...counted(t, job.question.missed) })}
           </InlineMessage>
         )}
         {held.map((h) => (
           <div key={h.id} className="approval-card" role="group" aria-labelledby={`held-${h.id}`}>
             <p className="addon-who">
-              {addonName} · {job.name} wants to
+              {t("addons-held-who", { addon: addonName, job: job.name })}
             </p>
             <div className="approval-head">
               <h4 id={`held-${h.id}`}>{h.summary}</h4>
               <Badge tone="warning" icon={<ShieldAlert {...BADGE_ICON} aria-hidden="true" />}>
-                Held since {timeText(h.created_at)}
+                {t("addons-held-since", { time: timeText(h.created_at) })}
               </Badge>
             </div>
-            <div className="tool-label">{h.tool} will receive</div>
+            <div className="tool-label">{t("addons-held-receive", { tool: h.tool })}</div>
             <pre className="tool-args">{prettyArgs(h.arguments)}</pre>
             <div className="approval-actions">
               <Button variant="primary" onClick={() => onHeld(h, true)}>
-                Allow once
+                {t("addons-held-allow")}
               </Button>
               <Button variant="ghost" onClick={() => onHeld(h, false)}>
-                Dismiss
+                {t("addons-held-dismiss")}
               </Button>
             </div>
           </div>
@@ -1040,16 +1047,16 @@ function JobRow({
             tone="info"
             action={
               <Button size="sm" onClick={needsBudget}>
-                Set budget
+                {t("addons-job-set-budget")}
               </Button>
             }
           >
-            Set a daily token budget before turning on a job, so background jobs can't use more than you planned.
+            {t("addons-job-needs-budget")}
           </InlineMessage>
         )}
       </div>
       <div className="row-actions">
-        <Switch label={`Run ${job.name}`} checked={job.enabled} disabled={disabled} onCheckedChange={onEnabled} />
+        <Switch label={t("addons-job-run-switch", { job: job.name })} checked={job.enabled} disabled={disabled} onCheckedChange={onEnabled} />
       </div>
     </div>
   );

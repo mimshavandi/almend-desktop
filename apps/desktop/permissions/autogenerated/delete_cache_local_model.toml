@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-cache-local-model"
+description = "Enables the delete_cache_local_model command without any pre-configured scope."
+commands.allow = ["delete_cache_local_model"]
+
+[[permission]]
+identifier = "deny-delete-cache-local-model"
+description = "Denies the delete_cache_local_model command without any pre-configured scope."
+commands.deny = ["delete_cache_local_model"]

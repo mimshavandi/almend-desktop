@@ -229,8 +229,23 @@ describe("Pair a device", () => {
       },
     });
     show(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" })));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    // Focus is checked the moment the new button is on the page, not some time later: moving it
+    // once the page is idle left it on the dialog on a slow machine (#1573).
+    let whenDrawn: boolean | undefined;
+    const watch = new MutationObserver(() => {
+      const again = screen.queryByRole("button", { name: "Try again" });
+      if (again !== null && whenDrawn === undefined) whenDrawn = document.activeElement === again;
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    try {
+      fireEvent.click(retry);
+      await waitFor(() => expect(whenDrawn).toBeDefined());
+    } finally {
+      watch.disconnect();
+    }
+    expect(whenDrawn).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" }));
   });
 
   it("after Show a new code, focus goes to the status line", async () => {

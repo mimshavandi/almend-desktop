@@ -4,6 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFilter,
+  ChatExportResult,
   ActivityView,
   NodeActivityStatus,
   FreePlanPreset,
@@ -17,20 +18,33 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PlanView,
   PairOffer,
   PairProgress,
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
+  MessageSearchResult,
   MessageSources,
   AppInfo,
+  BlockAction,
+  SentBlock,
+  BlockCheck,
+  DiskEncryption,
   ApprovalDecision,
   ArtifactCapability,
   ArtifactDetail,
   ArtifactGrant,
   ArtifactPermissionsView,
+  ArtifactSite,
   ArtifactSummary,
+  DownloadResult,
+  ExportResult,
+  LibraryPage,
+  LibraryQuery,
   LocalModelEvent,
+  CheckEvent,
+  CheckResult,
   DenylistStatus,
   LocalModelRow,
   ToolEvent,
@@ -72,6 +86,7 @@ import type {
   MemoryWhy,
   ProjectSummary,
   ModelCatalog,
+  ThinkingLevel,
   ModelContext,
   RemoteServerStatus,
   ServerAddress,
@@ -79,9 +94,15 @@ import type {
   StopRunning,
   StopSummary,
   TourState,
+  BuildFeatures,
   StoredMessage,
   TurnStarted,
   LocalDataSummary,
+  GpuDevice,
+  LoadedChatModel,
+  PerformanceDisk,
+  PerformanceMachine,
+  PerformanceSample,
   ReportKind,
   McpServerInput,
   McpSandboxActivity,
@@ -97,6 +118,10 @@ import type {
   HubSort,
   HubPullProgress,
   AddModelLink,
+  StartPhase,
+  RecoveryStatus,
+  RecoveryMade,
+  DataProtection,
   UpdateCheck,
   UpdateProgress,
   AddonBudget,
@@ -112,6 +137,10 @@ import type {
   AddonPermission,
   MissedRunRule,
   ModelSwitched,
+  LocalModelUse,
+  HiddenLocalModel,
+  CacheRemovalPreview,
+  CacheDeleted,
 } from "./types";
 
 interface Commands {
@@ -148,18 +177,34 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  block_check: { args: { arguments: unknown }; ret: BlockCheck };
+  list_block_sends: { args: { conversationId: Id }; ret: SentBlock[] };
+  send_block_action: {
+    args: { conversationId: Id; messageId: Id; callId: string; action: BlockAction; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
+  disk_encryption: { args: Record<string, never>; ret: DiskEncryption };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  export_activity: { args: { filter: ActivityFilter }; ret: string | null };
   delete_activity: { args: Record<string, never>; ret: null };
   node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
   set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
+  performance_machine: { args: Record<string, never>; ret: PerformanceMachine };
+  performance_sample: { args: Record<string, never>; ret: PerformanceSample };
+  performance_disk: { args: Record<string, never>; ret: PerformanceDisk };
+  performance_stop: { args: Record<string, never>; ret: null };
+  performance_loaded_models: { args: Record<string, never>; ret: LoadedChatModel[] };
+  performance_gpus: { args: Record<string, never>; ret: GpuDevice[] };
+  performance_unload: { args: { id: string }; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
+  open_trusted_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
   sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
   sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
@@ -189,6 +234,17 @@ interface Commands {
   hub_pull: { args: { repo: string; sha: string; variant: string; onEvent: Channel<HubPullEvent> }; ret: string };
   hub_cancel: { args: { repo: string; sha: string; variant: string }; ret: boolean };
   hub_pull_status: { args: { repo: string; sha: string; variants: string[] }; ret: Record<string, HubPullProgress> };
+  watch_start: { args: { onEvent: Channel<StartPhase> }; ret: null };
+  restart_app: { args: Record<string, never>; ret: null };
+  recover_with_key: { args: { text: string }; ret: null };
+  start_empty: { args: Record<string, never>; ret: null };
+  data_protection: { args: Record<string, never>; ret: DataProtection };
+  recovery_key_status: { args: Record<string, never>; ret: RecoveryStatus };
+  recovery_key_make: { args: Record<string, never>; ret: RecoveryMade };
+  recovery_key_confirm: { args: { generation: number }; ret: RecoveryStatus };
+  recovery_key_discard: { args: { generation: number }; ret: null };
+  recovery_key_save: { args: { generation: number }; ret: boolean };
+  recovery_key_print: { args: Record<string, never>; ret: null };
   watch_add_links: { args: { onEvent: Channel<AddModelLink> }; ret: AddModelLink | null };
   add_link_done: { args: Record<string, never>; ret: null };
   hub_resolve_link: { args: { link: AddModelLink }; ret: HubRepoView };
@@ -196,7 +252,7 @@ interface Commands {
   set_hf_token: { args: { token: string }; ret: boolean };
   delete_hf_token: { args: Record<string, never>; ret: boolean };
   list_conversations: { args: Record<string, never>; ret: Conversation[] };
-  create_conversation: { args: { projectId: Id | null; model: string | null }; ret: Conversation };
+  create_conversation: { args: { projectId: Id | null; model: string | null; incognito: boolean }; ret: Conversation };
   list_projects: { args: Record<string, never>; ret: ProjectSummary[] };
   create_project: { args: { name: string }; ret: Project };
   update_project: { args: { projectId: Id; name: string; instructions: string }; ret: Project };
@@ -204,6 +260,7 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_unsearchable_files: { args: { projectId: Id }; ret: string[] };
   list_pins: { args: Record<string, never>; ret: Pins };
   set_pinned: { args: { kind: PinKind; id: Id; pinned: boolean }; ret: null };
   list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
@@ -212,13 +269,14 @@ interface Commands {
   delete_definition: { args: { projectId: Id; id: Id }; ret: { undo: Id } };
   restore_definition: { args: { projectId: Id; undo: Id }; ret: DefinitionView };
   get_memory: { args: Record<string, never>; ret: MemoryOverview };
-  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean }; ret: MemoryOverview };
+  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean; fromPaidModels: boolean }; ret: MemoryOverview };
   list_memories: { args: { filter: MemoryFilter }; ret: MemoryList };
   list_pending_memories: { args: Record<string, never>; ret: MemoryItem[] };
   memory_why: { args: { id: string }; ret: MemoryWhy };
   add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
   edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
   keep_memory: { args: { id: string }; ret: MemoryItem };
+  keep_memory_source: { args: { id: string }; ret: MemoryItem };
   dismiss_memory: { args: { id: string }; ret: MemoryUndo };
   dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
   undo_dismiss_memories: { args: { undo: Id }; ret: number };
@@ -260,16 +318,21 @@ interface Commands {
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
+  export_chat: { args: { conversationId: Id }; ret: ChatExportResult };
+  discard_incognito_chat: { args: { conversationId: Id }; ret: null };
   list_skills: { args: Record<string, never>; ret: SkillInfo[] };
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
   reload_skills: { args: Record<string, never>; ret: SkillsOverview };
   cancel_skill_import: { args: Record<string, never>; ret: null };
   pick_skill_folder: { args: Record<string, never>; ret: PickedSkill | null };
+  pick_skill_zip: { args: Record<string, never>; ret: PickedSkill | null };
   import_picked_skill: { args: { replace: boolean }; ret: ImportedSkill };
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
+  get_chat_thinking: { args: { conversationId: Id }; ret: ThinkingLevel | null };
+  set_chat_thinking: { args: { conversationId: Id; level: ThinkingLevel | null }; ret: null };
   set_chat_model: { args: { conversationId: Id; model: string }; ret: ModelSwitched };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
   get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
@@ -277,7 +340,17 @@ interface Commands {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
   };
-  regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  /** The app's repair of a page: like `send_message`, but this one turn has no tools. */
+  send_repair_message: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; error: string; last: string | null; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
+  /** Saves a repair as a new version, only while the latest version is still `baseVersion`. */
+  save_artifact_repair: {
+    args: { conversationId: Id; artifactId: Id; baseVersion: number; from: number; to: number; oldText: string; newText: string; messageId: Id | null };
+    ret: ArtifactDetail;
+  };
+  regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
   chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
@@ -285,13 +358,18 @@ interface Commands {
   stop_everything: { args: Record<string, never>; ret: StopSummary };
   stop_everything_running: { args: Record<string, never>; ret: StopRunning };
   stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
+  build_features: { args: Record<string, never>; ret: BuildFeatures };
   get_tour: { args: Record<string, never>; ret: TourState };
   set_tour: { args: { tour: TourState }; ret: TourState };
   model_context: { args: { modelRef: string }; ret: ModelContext };
   set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
   set_native_web_search: { args: { modelRef: string; on: boolean }; ret: null };
+  set_models_on: { args: { modelRefs: string[]; on: boolean }; ret: null };
+  model_uses: { args: Record<string, never>; ret: Record<string, number> };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -301,6 +379,17 @@ interface Commands {
   node_remove_device: { args: { id: string }; ret: NodeOverview };
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
+  plan_view: { args: Record<string, never>; ret: PlanView };
+  plan_send_code: { args: { email: string; restore: boolean }; ret: null };
+  plan_start_trial: { args: { email: string; code: string }; ret: PlanView };
+  plan_buy: { args: Record<string, never>; ret: string };
+  plan_check_payment: { args: Record<string, never>; ret: boolean };
+  plan_cancel_payment: { args: Record<string, never>; ret: boolean };
+  plan_enter_licence: { args: { licence: string }; ret: PlanView };
+  plan_restore: { args: { email: string; code: string }; ret: PlanView };
+  plan_refresh: { args: Record<string, never>; ret: PlanView };
+  plan_open_subscription_page: { args: Record<string, never>; ret: null };
+  plan_reminder_shown: { args: { key: string }; ret: null };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   node_pair_start: { args: Record<string, never>; ret: PairOffer };
   node_pair_progress: { args: Record<string, never>; ret: PairProgress };
@@ -316,8 +405,13 @@ interface Commands {
   add_free_plan_server: { args: { presetId: string; apiKey: string }; ret: ModelCatalog };
   set_gemini_region: { args: { region: Region }; ret: ModelCatalog };
   check_provider_key: { args: { providerId: string }; ret: number };
+  refresh_provider_models: { args: { providerId: string }; ret: ModelCatalog };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
+  update_remote_server: {
+    args: { serverId: string; name: string; apiKey: string | null; removeKey: boolean };
+    ret: ModelCatalog;
+  };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -328,8 +422,18 @@ interface Commands {
   respond_approval: { args: { requestId: Id; decision: ApprovalDecision }; ret: null };
   list_unknown_outcomes: { args: { conversationId: Id | null }; ret: UnknownOutcome[] };
   resolve_unknown_outcome: { args: { key: string; happened: boolean }; ret: null };
+  reopen_unknown_outcome: { args: { key: string }; ret: null };
   list_artifacts: { args: { conversationId: Id }; ret: ArtifactSummary[] };
   get_artifact: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactDetail };
+  list_all_artifacts: { args: { query: LibraryQuery | null }; ret: LibraryPage };
+  rename_artifact: { args: { conversationId: Id; artifactId: Id; title: string }; ret: ArtifactSummary };
+  delete_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  restore_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  download_file: {
+    args: { conversationId: Id; messageId: Id; callId: string; confirmed: boolean };
+    ret: DownloadResult;
+  };
+  export_artifact: { args: { conversationId: Id; artifactId: Id; version: number | null }; ret: ExportResult };
   rollback_artifact: {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
@@ -344,6 +448,14 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; seenVersion: number; keep: boolean };
     ret: ArtifactCapability[];
   };
+  artifact_sites: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactSite[] };
+  artifact_add_site: {
+    args: { conversationId: Id; artifactId: Id; site: string; understood: boolean };
+    ret: ArtifactSite;
+  };
+  artifact_remove_site: { args: { conversationId: Id; artifactId: Id; host: string }; ret: boolean };
+  /** Hosts the open renders asked for that weren't on the list, since they opened. */
+  artifact_blocked_sites: { args: { artifactId: Id }; ret: string[] };
   artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
   artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
@@ -353,11 +465,21 @@ interface Commands {
     ret: { Ok: unknown } | { Err: { code: string; message: string } };
   };
   denylist_status: { args: Record<string, never>; ret: DenylistStatus };
+  model_check_result: { args: { modelId: string }; ret: CheckResult | null };
+  model_check_start: { args: { modelId: string; onEvent: Channel<CheckEvent> }; ret: null };
+  model_check_stop: { args: Record<string, never>; ret: null };
+  model_check_delete: { args: { modelId: string }; ret: null };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
   remove_local_model: { args: { modelId: string }; ret: null };
   undo_remove_local_model: { args: { modelId: string }; ret: null };
+  local_model_use: { args: { modelId: string }; ret: LocalModelUse };
+  stop_using_local_model: { args: { modelId: string }; ret: string };
+  list_hidden_local_models: { args: Record<string, never>; ret: HiddenLocalModel[] };
+  use_local_model_again: { args: { key: string }; ret: null };
+  preview_cache_removal: { args: { modelId: string }; ret: CacheRemovalPreview };
+  delete_cache_local_model: { args: { modelId: string; token: string }; ret: CacheDeleted };
   cancel_download: { args: { modelId: string }; ret: null };
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
@@ -374,7 +496,10 @@ interface Commands {
   // Knowledge search (knowledge.rs, #116).
   message_sources: { args: { messageId: Id }; ret: MessageSources | null };
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
-  knowledge_offer: { args: { accept: boolean }; ret: null };
+  knowledge_download: { args: Record<string, never>; ret: null };
+  knowledge_skip_setup: { args: Record<string, never>; ret: null };
+  // Search over message text and project files (message_search.rs, #1718).
+  search_messages: { args: { query: string }; ret: MessageSearchResult };
 }
 
 /** Where the artifact webview goes, in this webview's CSS pixels. */
@@ -417,8 +542,19 @@ export const api = {
   /** The embedding-model offer and the progress of improving search (#171). */
   knowledgeStatus: () => call("knowledge_status", {}),
   /** "Download" (true) or "Not now" (false); remembered. */
-  knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
+  knowledgeDownload: () => call("knowledge_download", {}),
+  knowledgeSkipSetup: () => call("knowledge_skip_setup", {}),
+  /** Message text and project files that match what was typed in Search. */
+  searchMessages: (query: string) => call("search_messages", { query }),
   appInfo: () => call("app_info", {}),
+  /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
+  blockCheck: (args: unknown) => call("block_check", { arguments: args }),
+  /** A click on a block: the engine builds the message from the stored block (ADR-0034 §5). */
+  listBlockSends: (conversationId: Id) => call("list_block_sends", { conversationId }),
+  sendBlockAction: (conversationId: Id, messageId: Id, callId: string, action: BlockAction, onEvent: (ev: ChatEvent) => void) =>
+    call("send_block_action", { conversationId, messageId, callId, action, onEvent: channel(onEvent) }),
+  /** Whether the disk the data folder is on is encrypted, as the system says (read only). */
+  diskEncryption: () => call("disk_encryption", {}),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
   checkForUpdate: () => call("check_for_update", {}),
   /**
@@ -432,7 +568,20 @@ export const api = {
   /** Deletes chats, settings, tool history, models, keychain entries and window storage. */
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
+  /** Settings › Performance: what this computer is. */
+  performanceMachine: () => call("performance_machine", {}),
+  /** One reading of Almend's use of the computer; asked every two seconds while the tab is open. */
+  performanceSample: () => call("performance_sample", {}),
+  performanceDisk: () => call("performance_disk", {}),
+  /** The tab closed: stop measuring the disk. */
+  performanceStop: () => call("performance_stop", {}),
+  performanceLoadedModels: () => call("performance_loaded_models", {}),
+  performanceGpus: () => call("performance_gpus", {}),
+  /** Takes a chat model out of memory; the next message to it loads it again. */
+  performanceUnload: (id: string) => call("performance_unload", { id }),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
+  exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
   /** What is known about the paired Node's activity rows (no screen uses it yet). */
@@ -492,6 +641,17 @@ export const api = {
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
   /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
+  watchStart: (onEvent: (p: StartPhase) => void) => call("watch_start", { onEvent: channel(onEvent) }),
+  restartApp: () => call("restart_app", {}),
+  recoverWithKey: (text: string) => call("recover_with_key", { text }),
+  startEmpty: () => call("start_empty", {}),
+  dataProtection: () => call("data_protection", {}),
+  recoveryKeyStatus: () => call("recovery_key_status", {}),
+  recoveryKeyMake: () => call("recovery_key_make", {}),
+  recoveryKeyConfirm: (generation: number) => call("recovery_key_confirm", { generation }),
+  recoveryKeyDiscard: (generation: number) => call("recovery_key_discard", { generation }),
+  recoveryKeySave: (generation: number) => call("recovery_key_save", { generation }),
+  recoveryKeyPrint: () => call("recovery_key_print", {}),
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),
@@ -505,12 +665,17 @@ export const api = {
    * backend reads the model from the database. No chat content is sent.
    */
   reportProblem: (kind: ReportKind, messageId: Id | null = null) => call("report_problem", { kind, messageId }),
-  /** Asks to open a link from an answer; the backend confirms with the full URL first. */
+  /** Asks to open a link from an answer or other outside content; the backend confirms with the site first. */
   openLink: (url: string) => call("open_link", { url }),
+  /**
+   * Opens an address from one of the app's own buttons: at once when the backend trusts its host
+   * (almend.ai), otherwise after the same confirmation.
+   */
+  openTrustedLink: (url: string) => call("open_trusted_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
-  createConversation: (projectId: Id | null = null, model: string | null = null) =>
-    call("create_conversation", { projectId, model }),
+  createConversation: (projectId: Id | null = null, model: string | null = null, incognito = false) =>
+    call("create_conversation", { projectId, model, incognito }),
   listProjects: () => call("list_projects", {}),
   createProject: (name: string) => call("create_project", { name }),
   updateProject: (projectId: Id, name: string, instructions: string) =>
@@ -522,6 +687,8 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** Names of a project's files left out of search because they hold a key, token or password. */
+  listUnsearchableFiles: (projectId: Id) => call("list_unsearchable_files", { projectId }),
   listPins: () => call("list_pins", {}),
   /** Pins or unpins a project or a chat; a pin stays on this computer. */
   setPinned: (kind: PinKind, id: Id, pinned: boolean) => call("set_pinned", { kind, id, pinned }),
@@ -537,14 +704,15 @@ export const api = {
   restoreDefinition: (projectId: Id, undo: Id) => call("restore_definition", { projectId, undo }),
   /** Settings › Memory: the switches and the places memories apply. */
   getMemory: () => call("get_memory", {}),
-  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean) =>
-    call("set_memory_settings", { enabled, rememberAutomatically }),
+  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean, fromPaidModels: boolean) =>
+    call("set_memory_settings", { enabled, rememberAutomatically, fromPaidModels }),
   listMemories: (filter: MemoryFilter) => call("list_memories", { filter }),
   listPendingMemories: () => call("list_pending_memories", {}),
   memoryWhy: (id: string) => call("memory_why", { id }),
   addMemory: (input: MemoryInput) => call("add_memory", { input }),
   editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
   keepMemory: (id: string) => call("keep_memory", { id }),
+  keepMemorySource: (id: string) => call("keep_memory_source", { id }),
   dismissMemory: (id: string) => call("dismiss_memory", { id }),
   dismissAllMemories: () => call("dismiss_all_memories", {}),
   undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
@@ -604,6 +772,9 @@ export const api = {
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
+  exportChat: (conversationId: Id) => call("export_chat", { conversationId }),
+  /** Deletes an incognito chat for good, with what it kept: no Undo. Any other chat is refused. */
+  discardIncognitoChat: (conversationId: Id) => call("discard_incognito_chat", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
   /** The chat's running summary, if its earlier messages were summarised for the model. */
   getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
@@ -615,6 +786,7 @@ export const api = {
   reloadSkills: () => call("reload_skills", {}),
   /** The system folder picker for Import; the app keeps the pick. `null` when closed; refused with the reason when it isn't a skill folder. */
   pickSkillFolder: () => call("pick_skill_folder", {}),
+  pickSkillZip: () => call("pick_skill_zip", {}),
   /** Forgets the pick when the person cancels the replace question. */
   cancelSkillImport: () => call("cancel_skill_import", {}),
   /** Copies the picked folder into the skills folder and reloads. Without `replace`, a skill of the same name is refused with code "exists". */
@@ -625,13 +797,23 @@ export const api = {
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>
     call("set_chat_skill", { conversationId, skill }),
+  /** The thinking level chosen for this chat; `null` = none chosen (the default for new chats, or Auto). */
+  getChatThinking: (conversationId: Id) => call("get_chat_thinking", { conversationId }),
+  /** Applies from the chat's next answer on; `null` = none chosen. */
+  setChatThinking: (conversationId: Id, level: ThinkingLevel | null) =>
+    call("set_chat_thinking", { conversationId, level }),
   /** Gives this chat another model (#878); the Chat slot stays the default for new chats. */
   setChatModel: (conversationId: Id, model: string) =>
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
-  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
-    call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  sendRepairMessage: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, error: string, last: string | null, onEvent: (ev: ChatEvent) => void) =>
+    call("send_repair_message", { conversationId, artifactId, baseVersion, from, to, error, last, onEvent: channel(onEvent) }),
+  saveArtifactRepair: (conversationId: Id, artifactId: Id, baseVersion: number, from: number, to: number, oldText: string, newText: string, messageId: Id | null) =>
+    call("save_artifact_repair", { conversationId, artifactId, baseVersion, from, to, oldText, newText, messageId }),
+  // `model`: answer with it for this answer only; the chat keeps its own.
+  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
+    call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),
   /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
   editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
@@ -645,19 +827,43 @@ export const api = {
   /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
   stopEverythingWatch: (onRequest: () => void) =>
     call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** The Mac menu's Close Window (⌘W): `onRequest` runs when it is chosen, and the page answers. */
+  closeWindowWatch: (onRequest: () => void) =>
+    call("close_window_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** Closes this window: what ⌘W does when no artifact tab has the focus. */
+  closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
+  buildFeatures: () => call("build_features", {}),
   getTour: () => call("get_tour", {}),
   setTour: (tour: TourState) => call("set_tour", { tour }),
   modelContext: (modelRef: string) => call("model_context", { modelRef }),
   setModelContextSize: (modelRef: string, tokens: number | null) =>
     call("set_model_context_size", { modelRef, tokens }),
   setNativeWebSearch: (modelRef: string, on: boolean) => call("set_native_web_search", { modelRef, on }),
+  setModelsOn: (modelRefs: string[], on: boolean) => call("set_models_on", { modelRefs, on }),
+  modelUses: () => call("model_uses", {}),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
   /** The paired Node's status and devices, asked now. */
   nodeOverview: () => call("node_overview", {}),
+  /** Settings › Plan: the plan's state on this computer. */
+  planView: () => call("plan_view", {}),
+  /** Sends a 6-digit code to the email, for a trial or a restore. */
+  planSendCode: (email: string, restore: boolean) => call("plan_send_code", { email, restore }),
+  planStartTrial: (email: string, code: string) => call("plan_start_trial", { email, code }),
+  /** Starts a purchase; returns the checkout page to open in the browser. */
+  planBuy: () => call("plan_buy", {}),
+  /** Whether the waiting purchase's licence arrived (and was stored). */
+  planCheckPayment: () => call("plan_check_payment", {}),
+  planCancelPayment: () => call("plan_cancel_payment", {}),
+  planEnterLicence: (licence: string) => call("plan_enter_licence", { licence }),
+  planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
+  planRefresh: () => call("plan_refresh", {}),
+  /** Opens the subscription page in the browser; the backend gets its address and never returns it. */
+  planOpenSubscriptionPage: () => call("plan_open_subscription_page", {}),
+  planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
   /** Starts joining the Node in a `dn node pair` link; returns the check numbers. */
   nodeJoinBegin: (link: string) => call("node_join_begin", { link }),
   /** Resolves once the person answered on the Node (no time limit). */
@@ -688,9 +894,12 @@ export const api = {
   addFreePlanServer: (presetId: string, apiKey: string) => call("add_free_plan_server", { presetId, apiKey }),
   setGeminiRegion: (region: Region) => call("set_gemini_region", { region }),
   checkProviderKey: (providerId: string) => call("check_provider_key", { providerId }),
+  refreshProviderModels: (providerId: string) => call("refresh_provider_models", { providerId }),
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
+  updateRemoteServer: (serverId: string, name: string, apiKey: string | null, removeKey: boolean) =>
+    call("update_remote_server", { serverId, name, apiKey, removeKey }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
@@ -705,9 +914,23 @@ export const api = {
     call("list_unknown_outcomes", { conversationId }),
   resolveUnknownOutcome: (key: string, happened: boolean) =>
     call("resolve_unknown_outcome", { key, happened }),
+  reopenUnknownOutcome: (key: string) => call("reopen_unknown_outcome", { key }),
   listArtifacts: (conversationId: Id) => call("list_artifacts", { conversationId }),
   getArtifact: (conversationId: Id, artifactId: Id) =>
     call("get_artifact", { conversationId, artifactId }),
+  /** The Artifacts page: every artifact of every chat, one filtered and sorted page at a time. */
+  listAllArtifacts: (query: LibraryQuery | null = null) => call("list_all_artifacts", { query }),
+  renameArtifact: (conversationId: Id, artifactId: Id, title: string) =>
+    call("rename_artifact", { conversationId, artifactId, title }),
+  /** Hidden at once, gone for good at the next start; `restoreArtifact` is its Undo. */
+  deleteArtifact: (conversationId: Id, artifactId: Id) => call("delete_artifact", { conversationId, artifactId }),
+  restoreArtifact: (conversationId: Id, artifactId: Id) => call("restore_artifact", { conversationId, artifactId }),
+  /** Builds the file of a stored `file_create` call and asks where to save it (ADR-0047). */
+  downloadFile: (conversationId: Id, messageId: Id, callId: string, confirmed: boolean) =>
+    call("download_file", { conversationId, messageId, callId, confirmed }),
+  /** Asks where to save, then writes the artifact there (`version`: the latest when none). */
+  exportArtifact: (conversationId: Id, artifactId: Id, version: number | null = null) =>
+    call("export_artifact", { conversationId, artifactId, version }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
   artifactPermissions: (conversationId: Id, artifactId: Id) =>
@@ -717,6 +940,13 @@ export const api = {
   /** "Keep its permissions?": restore (`keep`) or turn off what a model's version paused. */
   artifactResolvePaused: (conversationId: Id, artifactId: Id, seenVersion: number, keep: boolean) =>
     call("artifact_resolve_paused", { conversationId, artifactId, seenVersion, keep }),
+  artifactSites: (conversationId: Id, artifactId: Id) => call("artifact_sites", { conversationId, artifactId }),
+  /** `understood`: the person saw what the site will receive (the pane's second step). */
+  artifactAddSite: (conversationId: Id, artifactId: Id, site: string, understood: boolean) =>
+    call("artifact_add_site", { conversationId, artifactId, site, understood }),
+  artifactRemoveSite: (conversationId: Id, artifactId: Id, host: string) =>
+    call("artifact_remove_site", { conversationId, artifactId, host }),
+  artifactBlockedSites: (artifactId: Id) => call("artifact_blocked_sites", { artifactId }),
   artifactClearStorage: (conversationId: Id, artifactId: Id) =>
     call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
@@ -727,6 +957,13 @@ export const api = {
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
     call("artifact_bridge_call", { render, token, method, params }),
   denylistStatus: () => call("denylist_status", {}),
+  /** The saved "Try this model" result for the model's current file (#1249). */
+  modelCheckResult: (modelId: string) => call("model_check_result", { modelId }),
+  /** Runs the check on this device; only when the person chose it. Ends with a finished, stopped or failed event. */
+  modelCheckStart: (modelId: string, onEvent: (ev: CheckEvent) => void) =>
+    call("model_check_start", { modelId, onEvent: channel(onEvent) }),
+  modelCheckStop: () => call("model_check_stop", {}),
+  modelCheckDelete: (modelId: string) => call("model_check_delete", { modelId }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),
@@ -739,6 +976,26 @@ export const api = {
   removeLocalModel: (modelId: string) => call("remove_local_model", { modelId }),
   /** Undo for `removeLocalModel` within its window: the model and its tasks come back. */
   undoRemoveLocalModel: (modelId: string) => call("undo_remove_local_model", { modelId }),
+  /** Where a cache model is used right now: loaded in memory, and the tasks that have it chosen. */
+  localModelUse: (modelId: string) => call("local_model_use", { modelId }),
+  /**
+   * "Stop using in Almend" for a Hugging Face cache model: it leaves every list and the tasks
+   * that used it (they ask for a choice), and stays hidden after a restart. The file is not
+   * touched. Returns the key `useLocalModelAgain` takes. Refused while a reply uses it.
+   */
+  stopUsingLocalModel: (modelId: string) => call("stop_using_local_model", { modelId }),
+  /** Cache models that were stopped and are still in the cache. */
+  listHiddenLocalModels: () => call("list_hidden_local_models", {}),
+  /** Undo for `stopUsingLocalModel`: the model is listed again. */
+  useLocalModelAgain: (key: string) => call("use_local_model_again", { key }),
+  /** What deleting a cache model's files would do: its folder and the space freed. */
+  previewCacheRemoval: (modelId: string) => call("preview_cache_removal", { modelId }),
+  /**
+   * "Delete the file too": deletes a cache model's own files, only on this explicit call and
+   * only the plan `previewCacheRemoval` returned (its `token`, used once).
+   * Refused with nothing deleted when anything about the files is unexpected.
+   */
+  deleteCacheLocalModel: (modelId: string, token: string) => call("delete_cache_local_model", { modelId, token }),
   /** Cancels a catalogue download and deletes its partial file (#176). */
   cancelDownload: (modelId: string) => call("cancel_download", { modelId }),
   /**

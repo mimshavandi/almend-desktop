@@ -63,7 +63,7 @@ function webviewLabel(): string | null {
   // nobody to render for, so it stays inert.
   if (window.top === window) {
     stripHostGlobals();
-    document.documentElement.textContent = "Artifacts open in the Demios artifact pane.";
+    document.documentElement.textContent = "Artifacts open in the Almend artifact pane.";
     return;
   }
   if (!stripHostGlobals() && !isolated) {

@@ -49,12 +49,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   label: string;
   shortcut?: string;
+  /** A second line in the tooltip, also the button's accessible description. */
+  note?: string | undefined;
   size?: "sm" | "md";
   children: ReactNode;
 };
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, shortcut, size = "md", children, className, ...rest },
+  { label, shortcut, note, size = "md", children, className, ...rest },
   ref,
 ) {
   return (
@@ -65,6 +67,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
           type="button"
           aria-label={label}
           aria-keyshortcuts={shortcut}
+          aria-description={note}
           {...rest}
           className={`dn-iconbtn dn-iconbtn-${size}${className ? ` ${className}` : ""}`}
         >
@@ -75,6 +78,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         <RTooltip.Content className="dn-tooltip" sideOffset={6}>
           {label}
           {shortcut !== undefined && <kbd>{shortcut}</kbd>}
+          {note !== undefined && <span className="dn-tooltip-note">{note}</span>}
         </RTooltip.Content>
       </RTooltip.Portal>
     </RTooltip.Root>
@@ -117,13 +121,16 @@ export function InlineMessage({
   tone,
   children,
   action,
+  dir,
 }: {
   tone: "info" | "warning" | "error" | "success";
   children: ReactNode;
   action?: ReactNode;
+  /** The direction of the whole message, icon and buttons included, when its text reads right to left. */
+  dir?: "ltr" | "rtl" | undefined;
 }) {
   return (
-    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"}>
+    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"} dir={dir}>
       {inlineIcons[tone]}
       <div className="dn-inline-body">{children}</div>
       {action}
@@ -171,6 +178,12 @@ type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id"> & {
   error?: string | null;
 };
 
+/**
+ * What every search field turns off: the system's autocomplete, autocorrect (its correction
+ * bubble covered the field, #1720), autocapitalise and spell check. A query is not prose.
+ */
+export const SEARCH_INPUT = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
+
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
   { label, help, error, className, ...rest },
   ref,
@@ -186,6 +199,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         id={id}
         aria-invalid={hasError || undefined}
         aria-describedby={hasError || help !== undefined ? describedBy : undefined}
+        {...(rest.type === "search" ? SEARCH_INPUT : {})}
         {...rest}
       />
       {hasError ? (
@@ -288,6 +302,7 @@ export function Select({
   emptyText,
   onValueChange,
   "aria-describedby": describedBy,
+  "aria-required": required,
 }: {
   id: string;
   value: string;
@@ -296,13 +311,14 @@ export function Select({
   emptyText: string;
   onValueChange: (v: string) => void;
   "aria-describedby"?: string;
+  "aria-required"?: boolean;
 }) {
   const nonEmpty = groups.filter((g) => g.options.length > 0);
   // One line: a long choice ends in "…" and its full text is the tooltip (#219).
   const shown = value === "" ? placeholder : (groups.flatMap((g) => g.options).find((o) => o.value === value)?.label ?? value);
   return (
     <RSelect.Root value={value === "" ? NONE : value} onValueChange={(v) => onValueChange(v === NONE ? "" : v)}>
-      <RSelect.Trigger id={id} className="dn-select" aria-describedby={describedBy} title={shown}>
+      <RSelect.Trigger id={id} className="dn-select" aria-describedby={describedBy} aria-required={required} title={shown}>
         <span className="dn-select-value">
           <RSelect.Value placeholder={placeholder} />
         </span>
@@ -319,7 +335,7 @@ export function Select({
             {nonEmpty.length === 0 && <div className="dn-select-empty">{emptyText}</div>}
             {nonEmpty.map((g) => (
               <RSelect.Group key={g.label}>
-                <RSelect.Label className="dn-select-label">{g.label}</RSelect.Label>
+                {g.label !== "" && <RSelect.Label className="dn-select-label">{g.label}</RSelect.Label>}
                 {g.options.map((o) => (
                   <RSelect.Item
                     key={o.value}

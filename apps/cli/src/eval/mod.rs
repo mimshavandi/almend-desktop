@@ -1,4 +1,4 @@
-//! `dn eval` (ADR-0020 §8, R0): measures what Demios does with a model, through the same
+//! `dn eval` (ADR-0020 §8, R0): measures what Almend does with a model, through the same
 //! agent loop the app runs, so every case comes with its typed run result.
 //!
 //! Suites:
@@ -10,6 +10,8 @@
 //! - `cache`: prompt-cache hits and relative input cost per turn, on Anthropic (#511); sends
 //!   the chat with the owner's key.
 //! - `compaction`: facts kept and recalled after a long chat is summarised (#510).
+//! - `memory-extract`: precision, recall and unsupported memories from the extraction pass,
+//!   over a synthetic, hand-labelled set of chats.
 //! - `speed`: time to first token, tokens per second, p50/p95, cold and warm, from a list of
 //!   cases (format `dn.speed.v1`).
 //!
@@ -23,6 +25,7 @@
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
 mod artifacts;
+mod blocks;
 mod cache;
 mod calibrate;
 mod compaction;
@@ -30,11 +33,13 @@ mod context;
 mod judge;
 mod judge_memory;
 mod longmemeval;
+mod memory_extract;
 mod parity;
 mod references;
 mod roles;
 mod roles_run;
 mod speed;
+mod stream_log;
 mod tools;
 
 use crate::LoadArgs;
@@ -83,9 +88,15 @@ enum Suite {
     /// Tool choice with every tool schema against tool search (#512), over a catalogue of
     /// tools from many services; tools answer "done", so nothing runs.
     Tools(tools::ToolsArgs),
+    /// Whether a model shows an inline block (ADR-0034) when one helps and leaves it out when
+    /// plain text is better; reports false positives and how often a call is refused.
+    Blocks(blocks::BlocksArgs),
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
+    /// How well memory extraction picks what to remember from a chat: precision, recall and
+    /// the rate of unsupported memories over a synthetic, hand-labelled set of chats.
+    MemoryExtract(memory_extract::MemoryExtractArgs),
     /// Whether a model makes a free-form artifact that works (ADR-0024 Amendment C.6): a
     /// one-sentence brief through the real artifact tools and guides, checked from the page's
     /// source.
@@ -109,7 +120,9 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Context(a) => context::run(a).await,
         Suite::Cache(a) => cache::run(a).await,
         Suite::Tools(a) => tools::run(a).await,
+        Suite::Blocks(a) => blocks::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
+        Suite::MemoryExtract(a) => memory_extract::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
         Suite::Roles(a) => roles::run(a).await,
         Suite::RolesRun(a) => roles_run::run(a).await,
@@ -125,15 +138,59 @@ pub struct ModelArgs {
     /// Use an OpenAI-compatible server at this base URL instead of loading in-process.
     #[arg(long)]
     endpoint: Option<String>,
-    /// Environment variable holding the endpoint's API key.
-    #[arg(long, requires = "endpoint")]
+    /// Use the app's own adapter for this provider (the model is then the provider's model id),
+    /// with the key read from `--api-key-env` (default `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or
+    /// `GEMINI_API_KEY`). The request is the one the app sends, unlike `--endpoint`.
+    #[arg(long, value_enum, conflicts_with = "endpoint")]
+    provider: Option<ProviderArg>,
+    /// Environment variable holding the API key (for `--endpoint` or `--provider`).
+    #[arg(long)]
     api_key_env: Option<String>,
+    /// Presence penalty for a model loaded in-process (-2 to 2), instead of the catalogue's
+    /// (#1956). Applies to every request, thinking or not.
+    #[arg(long, allow_negative_numbers = true)]
+    presence_penalty: Option<f32>,
     #[command(flatten)]
     load: LoadArgs,
 }
 
-/// The model, in-process or on a server.
+/// A provider the app has an adapter for.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum ProviderArg {
+    Anthropic,
+    Openai,
+    Gemini,
+}
+
+impl ProviderArg {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::Openai => "openai",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    fn kind(self) -> dn_providers::ProviderKind {
+        match self {
+            Self::Anthropic => dn_providers::ProviderKind::Anthropic,
+            Self::Openai => dn_providers::ProviderKind::OpenAi,
+            Self::Gemini => dn_providers::ProviderKind::Gemini,
+        }
+    }
+
+    fn default_key_env(self) -> &'static str {
+        match self {
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Openai => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+}
+
+/// The model, in-process, on a server, or through the app's adapter for a provider.
 pub enum Loaded {
+    Provider(Arc<dyn dn_providers::ProviderAdapter>),
     Local(LoadedModel<LlamaCppBackend>),
     Endpoint(LoadedModel<OpenAiCompatBackend>),
 }
@@ -141,6 +198,7 @@ pub enum Loaded {
 impl ChatModel for Loaded {
     fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
         match self {
+            Self::Provider(m) => m.chat(req),
             Self::Local(m) => m.chat(req),
             Self::Endpoint(m) => m.chat(req),
         }
@@ -151,6 +209,7 @@ impl ChatModel for Loaded {
         req: &dn_core::chat::ChatRequest,
     ) -> Option<Result<u32, dn_core::CoreError>> {
         match self {
+            Self::Provider(m) => m.count_tokens(req),
             Self::Local(m) => m.count_tokens(req),
             Self::Endpoint(m) => m.count_tokens(req),
         }
@@ -160,6 +219,7 @@ impl ChatModel for Loaded {
 impl Loaded {
     pub async fn unload(self) -> Result<(), String> {
         match self {
+            Self::Provider(_) => Ok(()),
             Self::Local(m) => m.unload().await,
             Self::Endpoint(m) => m.unload().await,
         }
@@ -196,11 +256,36 @@ impl ModelArgs {
 
     /// Whether the model runs on this computer (a GGUF, not a server).
     pub fn is_local(&self) -> bool {
-        self.endpoint.is_none()
+        self.endpoint.is_none() && self.provider.is_none()
     }
 
     /// Loads the model. `min_ctx`: context the suite needs at least (in-process only).
     pub async fn load(&self, min_ctx: Option<u32>) -> Result<Model, String> {
+        if self.api_key_env.is_some() && self.endpoint.is_none() && self.provider.is_none() {
+            return Err("--api-key-env needs --endpoint or --provider".into());
+        }
+        if self.presence_penalty.is_some() && !self.is_local() {
+            return Err("--presence-penalty needs a model loaded in-process".into());
+        }
+        if let Some(p) = self.provider {
+            let var = self
+                .api_key_env
+                .clone()
+                .unwrap_or_else(|| p.default_key_env().into());
+            let key = std::env::var(&var).map_err(|_| format!("${var} is not set"))?;
+            let mut cfg = dn_providers::ProviderConfig::new(p.id(), p.kind());
+            cfg.api_key = Some(dn_secrets::Secret::new(key));
+            return Ok(Model {
+                chat: Loaded::Provider(dn_providers::build(cfg).map_err(|e| e.to_string())?),
+                model_ref: ModelRef::Byok {
+                    provider_id: p.id().into(),
+                    model_id: self.model.clone(),
+                },
+                backend: "provider_adapter",
+                info: serde_json::json!({ "provider": p.id(), "model_id": self.model }),
+                load_ms: None,
+            });
+        }
         if let Some(ep) = &self.endpoint {
             let key = match &self.api_key_env {
                 Some(v) => Some(std::env::var(v).map_err(|_| format!("${v} is not set"))?),
@@ -231,6 +316,12 @@ impl ModelArgs {
             _ => self.load.clone(),
         };
         let (mut opts, _) = load.auto_options(&path)?;
+        // The catalogue's sampling for this file, as the app loads it (#1364): used by a
+        // request that sets no temperature.
+        opts.sampling = catalog_sampling(&path);
+        if let Some(p) = self.presence_penalty {
+            opts.sampling = Some(with_presence_penalty(opts.sampling, p)?);
+        }
         checked.confirm_load(&mut opts)?;
         let t0 = Instant::now();
         let chat = LoadedModel::load(
@@ -258,6 +349,54 @@ impl ModelArgs {
     }
 }
 
+/// `sampling` with the presence penalty `p` on its every set (the general settings when the
+/// model has none), for `--presence-penalty`.
+fn with_presence_penalty(
+    sampling: Option<dn_inference::ModelSampling>,
+    p: f32,
+) -> Result<dn_inference::ModelSampling, String> {
+    if !dn_inference::PRESENCE_PENALTY_RANGE.contains(&p) {
+        return Err(format!(
+            "--presence-penalty {p} is outside {} to {}",
+            dn_inference::PRESENCE_PENALTY_RANGE.start(),
+            dn_inference::PRESENCE_PENALTY_RANGE.end()
+        ));
+    }
+    let m = sampling.unwrap_or(dn_inference::ModelSampling {
+        default: dn_inference::Sampling::GENERAL,
+        thinking: None,
+    });
+    let with = |s: dn_inference::Sampling| dn_inference::Sampling {
+        presence_penalty: Some(p),
+        ..s
+    };
+    Ok(dn_inference::ModelSampling {
+        default: with(m.default),
+        thinking: m.thinking.map(with),
+    })
+}
+
+/// The catalogue's sampling for the file at `path`, matched by file name.
+fn catalog_sampling(path: &Path) -> Option<dn_inference::ModelSampling> {
+    let file = path.file_name()?.to_str()?;
+    let m = dn_models::Catalog::builtin()
+        .models
+        .into_iter()
+        .find(|e| e.file == file)?
+        .sampling?;
+    let one = |s: dn_models::Sampling| dn_inference::Sampling {
+        temperature: s.temperature,
+        top_p: s.top_p,
+        top_k: s.top_k,
+        min_p: s.min_p,
+        presence_penalty: s.presence_penalty,
+    };
+    Some(dn_inference::ModelSampling {
+        default: one(m.default),
+        thinking: m.thinking.map(one),
+    })
+}
+
 /// One answered case.
 #[derive(Clone, Debug, Serialize)]
 pub struct Turn {
@@ -265,6 +404,9 @@ pub struct Turn {
     pub result: RunResult,
     /// The run's error, when it failed (the suite goes on with the next case).
     pub error: Option<String>,
+    /// How many times the model was asked to write a tool call again (see
+    /// `StreamEvent::ToolCallRefused`), counted whether or not the run ended well.
+    pub call_retries: u32,
 }
 
 /// Loop settings for eval runs: deterministic, no thinking, one model call (no tools yet).
@@ -302,7 +444,11 @@ pub async fn turn_with_messages(
     history: Vec<ChatMessage>,
 ) -> (Turn, Vec<ChatMessage>) {
     let mut meter = RunMeter::start(dn_core::Id::new(), cfg.caller.clone(), cfg.model.clone());
+    let mut call_retries = 0u32;
     let r = run_loop(model, tools, cfg, history, &CancelToken::new(), &mut |e| {
+        if let dn_agent::AgentEvent::ToolCallRefused { retrying: true, .. } = &e {
+            call_retries += 1;
+        }
         dn_agent::observe_event(&mut meter, &e)
     })
     .await;
@@ -312,6 +458,7 @@ pub async fn turn_with_messages(
                 text: o.final_text,
                 result: o.result,
                 error: None,
+                call_retries,
             },
             o.messages,
         ),
@@ -320,6 +467,7 @@ pub async fn turn_with_messages(
                 text: String::new(),
                 result: meter.finish(StopReason::Failed),
                 error: Some(e.to_string()),
+                call_retries,
             },
             Vec::new(),
         ),
@@ -395,6 +543,26 @@ pub fn in_git_work_tree(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presence_penalty_flag_goes_on_every_set_and_is_range_checked() {
+        let m = dn_inference::ModelSampling {
+            default: dn_inference::Sampling::GENERAL,
+            thinking: Some(dn_inference::Sampling {
+                temperature: 0.6,
+                ..dn_inference::Sampling::GENERAL
+            }),
+        };
+        let out = with_presence_penalty(Some(m), 0.5).unwrap();
+        assert_eq!(out.default.presence_penalty, Some(0.5));
+        assert_eq!(out.thinking.unwrap().presence_penalty, Some(0.5));
+        assert_eq!(out.thinking.unwrap().temperature, 0.6, "the rest stays");
+        let none = with_presence_penalty(None, 1.0).unwrap();
+        assert_eq!(none.default.presence_penalty, Some(1.0));
+        assert_eq!(none.thinking, None);
+        assert!(with_presence_penalty(None, 2.5).is_err());
+        assert!(with_presence_penalty(None, f32::NAN).is_err());
+    }
 
     #[test]
     fn percentiles_by_nearest_rank() {

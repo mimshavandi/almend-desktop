@@ -982,7 +982,11 @@ impl AddonDb {
         // transaction, so it's set before), and back on after.
         self.host(|c| c.execute_batch("PRAGMA foreign_keys = OFF"))?;
         let out = self.host(|c| {
-            let tx = c.unchecked_transaction()?;
+            // It reads, then writes: it takes the write lock when it begins, so it waits for
+            // another connection's write instead of failing at once (SQLITE_BUSY) when that
+            // one committed in between.
+            let tx =
+                rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
             let rows: Vec<(String, i64, String)> = {
                 let mut st = tx.prepare("SELECT tbl, rid, origins FROM host_row_origins")?;
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

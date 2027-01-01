@@ -66,49 +66,102 @@ pub fn tool_spec() -> ToolSpec {
     }
 }
 
-/// The text indexed for a chat: its finished user and assistant messages, one per paragraph,
-/// with the lines of each tagged message and its origins (ADR-0022), so every chunk that
-/// holds a tool's content (an answer that quoted mail, say) carries its origin.
-fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOrigins>)> {
-    let mut out = String::new();
-    let mut tagged = Vec::new();
+/// One message of the indexed text: where it sits in the transcript, so a hit (a chat and
+/// lines) can be traced back to the message it came from (#1718).
+pub(crate) struct Entry {
+    pub message_id: Id,
+    pub from_person: bool,
+    /// The message's text, trimmed.
+    pub text: String,
+    pub created_at: i64,
+    /// The 1-based lines of the entry in the transcript: its `Person: ` / `Almend: ` label
+    /// is on `start_line`.
+    pub start_line: u32,
+    pub end_line: u32,
+    pub origins: Origins,
+}
+
+/// The finished user and assistant messages of a chat with text, in order, each placed in the
+/// transcript [`transcript`] makes of them (one per paragraph, a blank line between).
+pub(crate) fn entries(conn: &Connection, c: &Conversation) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    // Lines used so far: each entry is its own lines and a blank one.
+    let mut lines = 0usize;
     for m in chat_store::list_messages(conn, c.id)? {
         if m.status == MessageStatus::Streaming {
             continue;
         }
-        let who = match m.role {
-            Role::User => "Person",
-            Role::Assistant => "Almend",
+        let from_person = match m.role {
+            Role::User => true,
+            Role::Assistant => false,
             _ => continue,
         };
         let text = m.text();
-        if text.trim().is_empty() {
+        let text = text.trim();
+        if text.is_empty() {
             continue;
         }
-        let entry = format!("{who}: {}", text.trim());
-        if !m.origins.is_empty() {
-            // Lines are 1-based; a line starts after as many newlines as come before it.
-            let start = u32::try_from(out.matches('\n').count() + 1).unwrap_or(u32::MAX);
-            let end = start
-                .saturating_add(u32::try_from(entry.matches('\n').count()).unwrap_or(u32::MAX));
+        // Lines are 1-based; an entry starts after as many newlines as come before it.
+        let start = u32::try_from(lines + 1).unwrap_or(u32::MAX);
+        let own = text.matches('\n').count();
+        let end = start.saturating_add(u32::try_from(own).unwrap_or(u32::MAX));
+        lines += own + 2;
+        out.push(Entry {
+            message_id: m.id,
+            from_person,
+            text: text.to_owned(),
+            created_at: m.created_at,
+            start_line: start,
+            end_line: end,
+            origins: m.origins.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// The text indexed for a chat: its finished user and assistant messages, one per paragraph,
+/// with the lines of each tagged message and its origins (ADR-0022), so every chunk that
+/// holds a tool's content (an answer that quoted mail, say) carries its origin.
+fn transcript(
+    conn: &Connection,
+    c: &Conversation,
+    hold: &dyn Fn(&str) -> bool,
+) -> Result<(String, Vec<LineOrigins>)> {
+    let mut out = String::new();
+    let mut tagged = Vec::new();
+    for e in entries(conn, c)? {
+        let who = if e.from_person { "Person" } else { "Almend" };
+        if !e.origins.is_empty() {
             tagged.push(LineOrigins {
-                start_line: start,
-                end_line: end,
-                origins: m.origins.clone(),
+                start_line: e.start_line,
+                end_line: e.end_line,
+                origins: e.origins.clone(),
             });
         }
-        out.push_str(&entry);
+        if hold(&e.text) {
+            // A message that holds a key, token or password stays out of the index whole
+            // (#1244). Its lines stay as blanks, so the lines of the entries after it (and
+            // the trace from a hit back to its message) still match.
+            out.push_str(who);
+            out.push(':');
+            out.push_str(&"\n".repeat(e.text.matches('\n').count()));
+        } else {
+            out.push_str(&format!("{who}: {}", e.text));
+        }
         out.push_str("\n\n");
     }
     Ok((out, tagged))
 }
 
 /// Brings one chat's index entry in step: indexed while it's live and not incognito, removed
-/// otherwise (deleted, purged, incognito).
+/// otherwise (deleted, purged, incognito). Each message for which `hold` is true (one that
+/// holds a secret) is left out whole; a caller that holds nothing back says so with
+/// `&|_| false`.
 pub fn index_chat(
     conn: &Connection,
     conversation: Id,
     embedder: Option<&dyn Embedder>,
+    hold: &dyn Fn(&str) -> bool,
 ) -> Result<()> {
     let idx = Index::new(conn);
     let src = source_id(conversation);
@@ -120,7 +173,7 @@ pub fn index_chat(
         }
         Err(e) => return Err(e.into()),
     };
-    let (text, tagged) = transcript(conn, &c)?;
+    let (text, tagged) = transcript(conn, &c, hold)?;
     let files = if text.is_empty() {
         Vec::new()
     } else {
@@ -281,7 +334,7 @@ mod tests {
     ) -> Conversation {
         let conv = chat_store::create_conversation_with(c, title, project, incognito).unwrap();
         chat_store::add_message(c, conv.id, NewMessage::user_text(text)).unwrap();
-        index_chat(c, conv.id, None).unwrap();
+        index_chat(c, conv.id, None, &|_| false).unwrap();
         chat_store::get_conversation(c, conv.id).unwrap()
     }
 
@@ -388,7 +441,7 @@ mod tests {
             NewMessage::tool_result("call1", "Mail from Bob: Lisbon password hunter2"),
         )
         .unwrap();
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         assert!(search(&c, &b, "hunter2", None).unwrap().is_empty());
         assert_eq!(search(&c, &b, "dentist", None).unwrap().len(), 1);
         chat_store::delete_conversation(&c, a.id).unwrap();
@@ -396,7 +449,7 @@ mod tests {
             search(&c, &b, "dentist", None).unwrap().is_empty(),
             "a deleted chat isn't shown"
         );
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         let src = source_id(a.id);
         assert!(
             Index::new(&c)
@@ -454,7 +507,7 @@ mod tests {
             .with_origins(tag.clone()),
         )
         .unwrap();
-        index_chat(&c, a.id, Some(&Fake)).unwrap();
+        index_chat(&c, a.id, Some(&Fake), &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         let found = search(&c, &b, "zebracode", None).unwrap();
         assert_eq!(found.len(), 1);
@@ -559,7 +612,7 @@ mod tests {
             false,
             "My flight leaves at 07:40 from gate B12",
         );
-        index_chat(&c, a.id, Some(&Topic)).unwrap();
+        index_chat(&c, a.id, Some(&Topic), &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         assert!(
             search(&c, &b, "when does the plane depart", None)
@@ -584,7 +637,7 @@ mod tests {
         let tag = Origins::one(mail.clone(), dn_store::retention::stamp(&c, &mail).unwrap());
         let a = chat(&c, "", None, false, "Dentist on Friday");
         dn_store::retention::set_generated_title(&c, a.id, "Dentist from mail", &tag).unwrap();
-        index_chat(&c, a.id, None).unwrap();
+        index_chat(&c, a.id, None, &|_| false).unwrap();
         let b = chat(&c, "Other", None, false, "x");
         let found = search(&c, &b, "dentist", None).unwrap();
         assert_eq!(found.len(), 1);

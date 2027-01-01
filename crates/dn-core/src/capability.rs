@@ -1,5 +1,5 @@
 //! Tool capabilities, risk and preflight (ADR-0006).
-//! Ported concepts: Demios `AppCapability`, `capability_preflight.py`, `approval_policy.py`.
+//! Ported concepts: the earlier codebase's `AppCapability`, `capability_preflight.py`, `approval_policy.py`.
 
 use serde::{Deserialize, Serialize};
 
@@ -98,7 +98,7 @@ pub struct CapabilitySpec {
 }
 
 impl CapabilitySpec {
-    /// Auto-retry is allowed only for reads and idempotent writes (Demios rule).
+    /// Auto-retry is allowed only for reads and idempotent writes (rule of the earlier codebase).
     pub fn retry_safe(&self) -> bool {
         self.risk == RiskTier::Read || self.idempotency_key_field.is_some()
     }

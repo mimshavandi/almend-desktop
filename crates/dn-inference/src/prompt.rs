@@ -30,6 +30,36 @@ pub fn merge_system(turns: &[Turn]) -> Option<Vec<Turn>> {
     Some(out)
 }
 
+/// The turns with each run of turns of one role joined into one turn (their texts, a blank
+/// line apart), for a chat template that wants the roles to alternate (Mistral's does). `None`
+/// when no two turns in a row share a role: nothing to merge.
+pub fn merge_same_role(turns: &[Turn]) -> Option<Vec<Turn>> {
+    let mut out: Vec<Turn> = Vec::with_capacity(turns.len());
+    let mut merged = false;
+    for t in turns {
+        match out.last_mut() {
+            Some(last) if last.role == t.role => {
+                last.content = format!("{}\n\n{}", last.content, t.content);
+                merged = true;
+            }
+            _ => out.push(t.clone()),
+        }
+    }
+    merged.then_some(out)
+}
+
+/// The turns a template that refused `turns` may accept: the system turn put into the first
+/// user turn, then each run of one role joined (see [`merge_system`], [`merge_same_role`]).
+/// `None` when neither changes anything.
+pub fn retry_turns(turns: &[Turn]) -> Option<Vec<Turn>> {
+    let sys = merge_system(turns);
+    let base = sys.as_deref().unwrap_or(turns);
+    match merge_same_role(base) {
+        Some(m) => Some(m),
+        None => sys,
+    }
+}
+
 pub fn tool_system_prompt(tools: &[ToolSpec]) -> String {
     // Only the tags that are special tokens on some models are trusted. The text around them,
     // newlines included, stays plain, so the tokenizer merges it as it does anywhere else.
@@ -102,9 +132,13 @@ pub fn turns(req: &ChatRequest) -> Vec<Turn> {
                     // model's own output (`"}\n` is one token on Qwen3).
                     c.push_str(&trusted("<tool_call>"));
                     c.push('\n');
-                    c.push_str(&untrusted(
-                        &json!({"name": call.name, "arguments": call.arguments}).to_string(),
-                    ));
+                    // The tool's name first, as the grammar makes the model write it. `json!` would
+                    // sort the keys, `arguments` first, and a model copies what its history shows.
+                    c.push_str(&untrusted(&format!(
+                        "{{\"name\":{},\"arguments\":{}}}",
+                        json!(call.name),
+                        call.arguments
+                    )));
                     c.push('\n');
                     c.push_str(&trusted("</tool_call>"));
                 }
@@ -364,6 +398,30 @@ mod tests {
         assert!(super::merge_system(&[t("system", "S")]).is_none());
     }
 
+    #[test]
+    fn same_role_runs_are_joined_and_nothing_else_changes() {
+        let m = super::merge_same_role(&[
+            t("system", "S"),
+            t("user", "A"),
+            t("user", "B"),
+            t("assistant", "C"),
+            t("user", "D"),
+        ])
+        .unwrap();
+        let got: Vec<_> = m.iter().map(|x| (x.role, x.content.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("system", "S"),
+                ("user", "A\n\nB"),
+                ("assistant", "C"),
+                ("user", "D")
+            ]
+        );
+        assert!(super::merge_same_role(&[t("user", "U"), t("assistant", "A")]).is_none());
+        assert!(super::merge_same_role(&[]).is_none());
+    }
+
     use super::*;
     use dn_core::chat::ToolCall;
 
@@ -377,6 +435,7 @@ mod tests {
 
     fn req(messages: Vec<ChatMessage>, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages,
             tools,
@@ -424,6 +483,10 @@ mod tests {
         assert_eq!(t.len(), 3);
         let plain = |s: &str| s.replace([TRUST_OPEN, TRUST_CLOSE], "");
         assert!(plain(&t[1].content).starts_with("<tool_call>\n{"));
+        // The name comes first, as the grammar makes the model write it (not sorted keys).
+        assert!(plain(&t[1].content).starts_with(
+            "<tool_call>\n{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}\n"
+        ));
         assert_eq!(
             plain(&t[2].content),
             "<tool_response>\nrain\n</tool_response>\n<tool_response>\ncold\n</tool_response>"

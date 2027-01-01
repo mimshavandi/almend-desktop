@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-chat-thinking"
+description = "Enables the set_chat_thinking command without any pre-configured scope."
+commands.allow = ["set_chat_thinking"]
+
+[[permission]]
+identifier = "deny-set-chat-thinking"
+description = "Denies the set_chat_thinking command without any pre-configured scope."
+commands.deny = ["set_chat_thinking"]

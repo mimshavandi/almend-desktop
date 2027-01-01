@@ -1,6 +1,6 @@
 //! Judging a LongMemEval report (#355): `dn eval judge <longmemeval report>` with the same
 //! fixed judge as parity. Each answer is checked against the benchmark's expected answer,
-//! with a rule per question type (written for Demios, after the benchmark's published
+//! with a rule per question type (written for Almend, after the benchmark's published
 //! method: Wu et al., 2024, MIT). The report says `method: "dn-judge"`; a score from
 //! LongMemEval's own script (`--hypotheses`) is a separate method and isn't mixed in.
 //!
@@ -169,6 +169,7 @@ pub async fn judge_question(
             text,
             result,
             error,
+            ..
         } = turn(model, &cfg, history).await;
         j.judge_runs.push(result);
         if let Some(e) = error {

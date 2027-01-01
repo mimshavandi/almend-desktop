@@ -21,9 +21,9 @@ const conf = JSON.parse(readFileSync(join(here, "..", "..", "apps", "desktop", "
 const template = readFileSync(join(here, "AppxManifest.xml.in"), "utf8");
 const placeholders = JSON.parse(readFileSync(join(here, "identity.json"), "utf8"));
 const real = {
-  MSIX_IDENTITY_NAME: "12345DigiNoteInc.DemiosDesktop",
+  MSIX_IDENTITY_NAME: "12345MahdiShavandi.AlmendDesktop",
   MSIX_PUBLISHER: "CN=1A2B3C4D-1111-2222-3333-444455556666",
-  MSIX_PUBLISHER_DISPLAY_NAME: "DigiNote Inc.",
+  MSIX_PUBLISHER_DISPLAY_NAME: "Mahdi Shavandi",
 };
 
 test("versions become four numbers with a zero revision", () => {
@@ -46,7 +46,7 @@ test("the placeholder identity builds a test package but not a store one", () =>
 });
 
 test("bad identity values are refused", () => {
-  assert.throws(() => resolveIdentity(placeholders, { MSIX_PUBLISHER: "DigiNote Inc." }), /CN=/);
+  assert.throws(() => resolveIdentity(placeholders, { MSIX_PUBLISHER: "Mahdi Shavandi" }), /CN=/);
   assert.throws(() => resolveIdentity(placeholders, { MSIX_IDENTITY_NAME: "has space" }), /identity name/);
   assert.throws(() => resolveIdentity(placeholders, { MSIX_IDENTITY_NAME: "x".repeat(51) }), /identity name/);
 });
@@ -67,7 +67,7 @@ test("a store build refuses a self-updater", () => {
 test("the manifest is filled, escaped and declares only the agreed capabilities", () => {
   const values = manifestValues(conf, resolveIdentity(placeholders, real));
   const xml = renderManifest(template, { ...values, DISPLAY_NAME: "A & B <x>" });
-  assert.match(xml, /Name="12345DigiNoteInc\.DemiosDesktop"/);
+  assert.match(xml, /Name="12345MahdiShavandi\.AlmendDesktop"/);
   assert.match(xml, /Publisher="CN=1A2B3C4D-1111-2222-3333-444455556666"/);
   assert.match(xml, /Version="0\.1\.0\.0"/);
   assert.match(xml, /Executable="almend-desktop\.exe"/);

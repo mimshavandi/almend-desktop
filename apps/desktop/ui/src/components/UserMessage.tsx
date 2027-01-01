@@ -6,6 +6,7 @@ import * as RTooltip from "@radix-ui/react-tooltip";
 import { ChevronLeft, ChevronRight, Copy, Pencil } from "lucide-react";
 import { forwardRef, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { BehindDevice, ChatVersions, Id, StoredMessage } from "../ipc/types";
+import { useT, type T } from "../messages/useT";
 import { Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 
@@ -26,38 +27,31 @@ export function fullTime(ms: number): string {
   return `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")}`;
 }
 
-/** "A and B", "A, B and C". */
-export function andList(names: string[]): string {
-  if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 /** The line under the edit field while versions are off because devices are out of date. */
-export function behindText(behind: BehindDevice[]): string {
+export function behindText(behind: BehindDevice[], t: T): string {
   const [first, ...rest] = behind;
   if (first === undefined) return "";
-  if (rest.length === 0) return `Versions turn on once ${first.name} is updated.`;
-  const others = rest.length === 1 ? "1 other device" : `${rest.length} other devices`;
-  return `Versions turn on once ${first.name} and ${others} are updated.`;
+  if (rest.length === 0) return t("behind-one", { name: first.name });
+  const others = t("behind-others", { count: rest.length, shown: t.num(rest.length) });
+  return t("behind-many", { name: first.name, others });
 }
 
 /** The most device names the fork tooltip lists; the rest are counted. */
 const FORK_NAMES = 3;
 
 /** The tooltip of "Continued on two devices". */
-export function forkText(devices: string[]): string {
-  const shown = devices.length > FORK_NAMES ? [...devices.slice(0, FORK_NAMES), `${devices.length - FORK_NAMES} more`] : devices;
-  return `This chat was continued on ${andList(shown)} at the same time. ${devices.length > 2 ? "All" : "Both"} are kept.`;
+export function forkText(devices: string[], t: T): string {
+  const more = devices.length - FORK_NAMES;
+  const shown = more > 0 ? [...devices.slice(0, FORK_NAMES), t("fork-more", { shown: t.num(more) })] : devices;
+  const names = { devices: t.list(shown) };
+  return devices.length > 2 ? t("fork-note-all", names) : t("fork-note-both", names);
 }
-
-/** Why the arrows can't be used while an answer is written (wording waits for the owner). */
-const ARROWS_BUSY = "Available when the answer finishes";
 
 /**
  * An icon button that can be unavailable and stay focusable (aria-disabled), so focus isn't
  * dropped and its tooltip can say why.
  */
-const Action = forwardRef<
+export const Action = forwardRef<
   HTMLButtonElement,
   {
     label: string;
@@ -133,6 +127,7 @@ export function UserMessage({
   onRemoveDevice: (d: BehindDevice) => void;
   onManageDevices: () => void;
 }) {
+  const t = useT("chat");
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
@@ -172,11 +167,7 @@ export function UserMessage({
   const v = on ? m.versions : undefined;
   const max = versions?.max ?? 20;
   const full = v !== undefined && v.count >= max;
-  const editWhy = busy
-    ? "Wait for the answer to finish"
-    : full
-      ? `This message has ${max} versions, the most it can keep. Edit an earlier one, or start a new chat.`
-      : undefined;
+  const editWhy = busy ? t("edit-wait") : full ? t("edit-full", { max: t.num(max) }) : undefined;
 
   const cancel = () => {
     setEditing(false);
@@ -193,7 +184,7 @@ export function UserMessage({
     const why = await onEdit(draft);
     setSaving(false);
     if (why === null) setEditing(false);
-    else setError(`Couldn't save the edit. ${why}`);
+    else setError(t("edit-save-failed", { reason: why }));
   };
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
@@ -209,11 +200,11 @@ export function UserMessage({
     const behind = on ? [] : (versions?.behind ?? []);
     const first = behind[0];
     return (
-      <article className="msg msg-user msg-user-editing" aria-label="You" data-testid="message-user">
+      <article className="msg msg-user msg-user-editing" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={m.id}>
         <div className="msg-edit">
           <textarea
             ref={field}
-            aria-label="Edit message"
+            aria-label={t("user-edit")}
             aria-describedby={hintId}
             value={draft}
             rows={Math.min(8, Math.max(2, draft.split("\n").length))}
@@ -223,22 +214,20 @@ export function UserMessage({
           <div className="msg-edit-bar">
             <div className="msg-edit-hint" id={hintId}>
               <span>
-                {on
-                  ? `The answers after this message stay in version ${v?.index ?? 1}.`
-                  : "Everything after this message will be replaced."}
+                {on ? t("edit-hint-versions", { index: t.num(v?.index ?? 1) }) : t("edit-hint-replace")}
               </span>
               {first !== undefined && (
                 <span className="msg-edit-behind">
-                  {behindText(behind)}{" "}
+                  {behindText(behind, t)}{" "}
                   {behind.length === 1 ? (
                     first.removable && (
                       <Button variant="ghost" size="sm" onClick={() => onRemoveDevice(first)}>
-                        Remove {first.name}…
+                        {t("edit-remove-device", { name: first.name })}
                       </Button>
                     )
                   ) : (
                     <Button variant="ghost" size="sm" onClick={onManageDevices}>
-                      Manage devices…
+                      {t("edit-manage-devices")}
                     </Button>
                   )}
                 </span>
@@ -246,10 +235,10 @@ export function UserMessage({
             </div>
             <div className="msg-edit-actions">
               <Button size="sm" onClick={cancel}>
-                Cancel
+                {t("edit-cancel")}
               </Button>
               <Button variant="primary" size="sm" loading={saving} disabled={draft.trim() === ""} onClick={() => void send()}>
-                Send
+                {t("edit-send")}
               </Button>
             </div>
           </div>
@@ -260,28 +249,33 @@ export function UserMessage({
   }
 
   return (
-    <article className={`msg msg-user${pinned ? " is-pinned" : ""}`} aria-label="You" data-testid="message-user">
+    <article
+      className={`msg msg-user${pinned ? " is-pinned" : ""}`}
+      aria-label={t("message-you-label")}
+      data-testid="message-user"
+      data-message-id={m.id}
+    >
       <div className="bubble">{text}</div>
       <footer className="msg-user-actions">
         {v !== undefined && v.count > 1 && (
           <span className="msg-versions">
             <Action
               ref={previousRef}
-              label="Previous version"
+              label={t("user-version-previous")}
               unavailable={v.previous === null || busy}
-              why={busy ? ARROWS_BUSY : undefined}
+              why={busy ? t("arrows-busy") : undefined}
               onClick={() => v.previous !== null && onChoose(v.previous, "previous")}
             >
               <ChevronLeft {...ICON} aria-hidden="true" />
             </Action>
             <span className="msg-versions-count">
-              {v.index} of {v.count}
+              {t("version-place", { index: t.num(v.index), count: t.num(v.count) })}
             </span>
             <Action
               ref={nextRef}
-              label="Next version"
+              label={t("user-version-next")}
               unavailable={v.next === null || busy}
-              why={busy ? ARROWS_BUSY : undefined}
+              why={busy ? t("arrows-busy") : undefined}
               onClick={() => v.next !== null && onChoose(v.next, "next")}
             >
               <ChevronRight {...ICON} aria-hidden="true" />
@@ -289,13 +283,13 @@ export function UserMessage({
             {fork !== undefined && (
               <RTooltip.Root>
                 <RTooltip.Trigger asChild>
-                  <span className="msg-fork" tabIndex={0} aria-description={forkText(fork)}>
-                    Continued on two devices
+                  <span className="msg-fork" tabIndex={0} aria-description={forkText(fork, t)}>
+                    {t("fork-label")}
                   </span>
                 </RTooltip.Trigger>
                 <RTooltip.Portal>
                   <RTooltip.Content className="dn-tooltip" sideOffset={6}>
-                    {forkText(fork)}
+                    {forkText(fork, t)}
                   </RTooltip.Content>
                 </RTooltip.Portal>
               </RTooltip.Root>
@@ -316,12 +310,12 @@ export function UserMessage({
         </RTooltip.Root>
         <IconButton
           size="sm"
-          label="Copy message"
+          label={t("user-copy")}
           onClick={() => {
             const copied = navigator.clipboard?.writeText(text) ?? Promise.reject(new Error("no clipboard"));
             void copied.then(
-              () => toast({ tone: "success", title: "Message copied" }),
-              () => toast({ tone: "error", title: "Couldn't copy the message" }),
+              () => toast({ tone: "success", title: t("user-copied") }),
+              () => toast({ tone: "error", title: t("user-copy-failed") }),
             );
           }}
         >
@@ -329,7 +323,7 @@ export function UserMessage({
         </IconButton>
         <Action
           ref={editRef}
-          label="Edit message"
+          label={t("user-edit")}
           unavailable={editWhy !== undefined}
           why={editWhy}
           onClick={() => {

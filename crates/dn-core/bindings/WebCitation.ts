@@ -5,7 +5,7 @@
  * OpenAI's search models, Gemini's grounding.
  *
  * **Untrusted.** `title` and `cited_text` come from web pages, and the provider already
- * put the search results into the model's context without passing Demios' untrusted-text
+ * put the search results into the model's context without passing the earlier codebase's untrusted-text
  * format. When either is shown, or given to a model again, it goes through
  * [`crate::untrusted::block`]; `url` is shown as text and opened only through the app's
  * link confirmation.

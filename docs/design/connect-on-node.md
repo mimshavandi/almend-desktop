@@ -1,13 +1,13 @@
 # Design note: Connect on the Node
 
-Issue #479. ADR-0018 §5, action item 6. **Status: Accepted (lead, by the owner's delegation, 2026-12-10).** Nothing is built yet. The decisions below came with amendments; they are written into the sections they change.
+Issue #479. ADR-0018 §5, action item 6. **Status: Accepted (2026-12-10).** Nothing is built yet. The decisions below came with amendments; they are written into the sections they change.
 
 The goal: a Connect server the person adds for their Node works from a Node job while the desktop is closed. The Node uses the same executor (dn-tools), with the same risk levels, approvals, held calls and one-time tokens. Send tools always wait for a paired device's answer. Tokens and client secrets stay in the Node's server secret store.
 
 ## Where things stand
 
 The Node runs no tools today.
-- It has no add-on host. `NoAddOns` refuses every job (`crates/dn-node/src/lib.rs`); #349 and #680 are moving the host into `dn-addons`.
+- It has no add-on host. `NoAddOns` refuses every job (`commercial/crates/dn-node/src/lib.rs`); #349 and #680 are moving the host into `dn-addons`.
 - It has no executor and no MCP client.
 - Held calls can be listed from a device, but not answered: `Message::HeldRequest` is read-only, and the Node has no `AnswerVerifier`.
 - No settings sync: `mcp_servers`, `connect_tools`, `data_rules` and `cloud_consent` live only in each desktop's settings.
@@ -160,7 +160,7 @@ It goes to the Design System before it's built, alongside the "On ‹Node›" ca
 
 ## Decisions
 
-Accepted by the lead, by the owner's delegation, 2026-12-10, with these amendments:
+Accepted 2026-12-10, with these amendments:
 
 1. **Scope:** phase 1 is the services without data rules. Phase 2 (Gmail and Calendar) has the conditions under "Scope" above, and isn't tied to a tester round.
 2. **Signed held answers:** their own issue and PR before #479, specified in §3a.

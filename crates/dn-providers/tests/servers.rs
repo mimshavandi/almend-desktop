@@ -116,6 +116,23 @@ async fn llama_server_reports_its_template_caps() {
 }
 
 #[tokio::test]
+async fn strata_reports_its_template_caps_like_llama_server() {
+    let srv = serve(vec![
+        Reply::json(200, "strata/models.json"),
+        Reply::json(200, "strata/props.json"),
+    ])
+    .await;
+    let list = build(compat(&srv.base))
+        .unwrap()
+        .list_models()
+        .await
+        .unwrap();
+    assert_eq!(list[0].id, "qwen3-30b-a3b");
+    assert_eq!(list[0].tool_calls, Some(true));
+    assert_eq!(srv.requests()[1].path, "/props");
+}
+
+#[tokio::test]
 async fn a_server_that_says_nothing_leaves_tool_calls_unknown() {
     // Unknown family: LM Studio, Ollama and llama.cpp endpoints are each tried once.
     let srv = serve(vec![

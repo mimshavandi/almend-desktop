@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "The stable interface that Demios add-ons build against (ADR-0013)"
+description = "The stable interface that Almend add-ons build against (ADR-0013)"
 
 # ADR-0013 §7: dn-core, serde and small pure-Rust helpers, so add-ons don't pin other app crates.
 [dependencies]

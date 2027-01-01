@@ -2,9 +2,12 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
+import { ARTIFACT_BASE } from "../../design-tokens/artifact-base";
+import { ARTIFACT_STYLE, SCROLLBAR_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
+import { drawSlides } from "./slides-html";
 import { escapeHtml } from "./escape";
 
 /**
@@ -25,6 +28,25 @@ export interface DocumentOptions {
   libSources?: string;
   /** A multi-file React version's files (ADR-0024 §2), delivered with the document. */
   files?: ArtifactFile[];
+  /** The app's theme when it builds the document (ADR-0010 Amendment A): following the system, or forced. */
+  theme?: ArtifactTheme;
+  /**
+   * The CSS the host compiled from the artifact's DESIGN.md (ADR-0040), built by the host from
+   * validated values: html and react only, as `<style id="dn-design">` after the starter tokens.
+   * Refused when it is too long or holds a `<`.
+   */
+  designCss?: string;
+  /** A slides deck's theme fonts as `@font-face` rules with `data:` URLs (frame.ts loads them); required for slides. */
+  fonts?: string;
+}
+
+/** The most CSS the frame takes from the host for a design. The host's own cap is lower. */
+export const DESIGN_CSS_MAX = 16384;
+
+function designStyle(css: string | undefined): string {
+  if (css === undefined) return "";
+  if (css.length > DESIGN_CSS_MAX || css.includes("<")) throw new Error("the design's CSS was refused");
+  return `<style id="dn-design">${css}</style>`;
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -87,15 +109,7 @@ const RENDERED_CSS = `
 body { margin: 0; background: Canvas; color: CanvasText; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 `;
 
-const DOC_CSS = `
-body { padding: 16px 20px; max-width: 860px; }
-pre, code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre { overflow: auto; padding: 12px; border-radius: 6px; background: rgba(127,127,127,.12); }
-table { border-collapse: collapse; } th, td { border: 1px solid rgba(127,127,127,.4); padding: 4px 8px; }
-img { max-width: 100%; }
-`;
-
-// A typed document is always a light paper page, whatever the app's theme (A.3); its look comes
+// A typed document, and Markdown, is always a light paper page, whatever the app's theme (A.3); its look comes
 // from the design tokens (light values), never from the document.
 const PAPER_CSS = `
 body { margin: 0; padding: var(--dn-space-6) var(--dn-space-4); background: var(--dn-color-bg); color: var(--dn-color-text); font: var(--dn-text-md)/1.6 var(--dn-font-sans); }
@@ -112,6 +126,13 @@ hr { border: 0; border-top: 1px solid var(--dn-color-border); margin: 1.5em 0; }
 @media print { body { background: var(--dn-color-surface); padding: 0; } article { box-shadow: none; max-width: none; padding: 0; } }
 `;
 
+// Markdown is drawn on the same paper page as a typed document (the approved document design),
+// plus what only Markdown has: links, images, h5 and h6, and nested lists.
+const MARKDOWN_CSS = `
+a { color: var(--dn-color-accent-text); } img { max-width: 100%; height: auto; } h5, h6 { font-size: var(--dn-text-md); margin: 1em 0 .3em; }
+li > ul, li > ol { margin-bottom: 0; } li { margin-bottom: .25em; }
+`;
+
 const CODE_CSS = `
 body { padding: 0; }
 .dn-code { margin: 0; padding: 12px 0; counter-reset: line; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
@@ -119,7 +140,10 @@ body { padding: 0; }
 .dn-code span::before { counter-increment: line; content: counter(line); display: inline-block; width: 3.5em; padding-right: 1em; text-align: right; color: rgba(127,127,127,.8); user-select: none; }
 `;
 
-const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; } body > svg { max-width: 100%; height: auto; }`;
+// An svg document the viewer does not take (more than one drawing, or text around it) stays a centred page.
+const SVG_CSS = `#root { display: flex; flex-direction: column; align-items: center; padding: var(--dn-space-4); } #root > svg { max-width: 100%; height: auto; }`;
+
+const CENTER_CSS = `body { display: flex; justify-content: center; align-items: flex-start; padding: 16px; }`;
 
 /**
  * Declarative shadow DOM (`<template shadowrootmode>`) builds closed shadow roots that the
@@ -130,7 +154,7 @@ export function neutraliseDeclarativeShadow(html: string): string {
 }
 
 /** Which inline renderer (if any) a type needs. */
-export type RendererName = "markdown" | "mermaid" | "react";
+export type RendererName = "markdown" | "mermaid" | "drawing" | "react";
 
 export function rendererFor(t: ArtifactType): RendererName | null {
   switch (t.kind) {
@@ -138,6 +162,8 @@ export function rendererFor(t: ArtifactType): RendererName | null {
       return "markdown";
     case "mermaid":
       return "mermaid";
+    case "svg":
+      return "drawing";
     case "react":
       return "react";
     default:
@@ -155,6 +181,18 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
+    // The scroll bar colour (token color.scrollbar); the page's own CSS comes later. A typed
+    // document is always a light paper page, so it gets the light bar whatever the app's theme.
+    // A deck's page around its slides follows the app's theme too (Amendment G, G.3).
+    `<style id="dn-scrollbar">${SCROLLBAR_STYLE[type.kind === "html" || type.kind === "react" || type.kind === "slides" ? (opts.theme ?? "system") : "light"]}</style>`,
+    // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
+    type.kind === "html" || type.kind === "react"
+      ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
+        // The artifact's design (ADR-0040): the starter variables set again from its DESIGN.md.
+        designStyle(opts.designCss) +
+        // The base layer (ADR-0024 Amendment D): after the tokens it reads, before any page CSS.
+        `<style id="dn-base">${ARTIFACT_BASE}</style>`
+      : "",
     inlineScript(rt.bridge, ` data-nonce="${escapeHtml(opts.nonce)}"`),
   ].join("");
 
@@ -173,16 +211,19 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       // The artifact's own document follows our head; the parser folds its <html>/<head> into ours.
       return `${head}${neutraliseDeclarativeShadow(content)}`;
     case "svg":
-      return `${head}<style>${CENTER_CSS}</style></head><body>${neutraliseDeclarativeShadow(content)}</body></html>`;
+      // In the diagram viewer (a light paper page, like the other typed documents); without an
+      // <svg> element in the text it is shown as it is.
+      return `${head}<style>${paperTokens}</style><style>${SVG_CSS}</style></head><body><div id="root">${neutraliseDeclarativeShadow(content)}</div>${renderer()}</body></html>`;
     case "code": {
       const lines = content.replace(/\r\n?/g, "\n").split("\n");
       const body = lines.map((l) => `<span>${escapeHtml(l)}</span>`).join("");
       return `${head}<style>${RENDERED_CSS}${CODE_CSS}</style></head><body><pre class="dn-code" data-language="${escapeHtml(type.language)}">${body}</pre></body></html>`;
     }
     case "markdown":
-      return `${head}<style>${RENDERED_CSS}${DOC_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
+      return `${head}<style>${paperTokens}${PAPER_CSS}${MARKDOWN_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
     case "mermaid":
-      return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
+      // The app's tokens for its theme (mermaid reads them), then the diagram viewer.
+      return `${head}<style id="dn-vars">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
       return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
     case "doc": {
@@ -191,5 +232,15 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       const d = drawDoc(content);
       return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${paperTokens}${PAPER_CSS}</style></head><body><article>${d.html}</article></body></html>`;
     }
+    case "slides": {
+      // A deck is drawn like a typed document (Amendment G, G.3): our code, no artifact script.
+      // The slides wear the deck's theme; the page around them follows the app's.
+      if (opts.fonts === undefined || opts.fonts.includes("<")) throw new Error("missing fonts for slides");
+      const d = drawSlides(content);
+      return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${ARTIFACT_STYLE[opts.theme ?? "system"]}</style><style id="dn-fonts">${opts.fonts}</style><style>${d.css}</style></head><body><main>${d.html}</main></body></html>`;
+    }
+    case "sheet":
+      // A workbook is drawn by its own viewer (ADR-0024 Amendment A, A.4a), never as a page.
+      throw new Error("a sheet isn't drawn as a page");
   }
 }

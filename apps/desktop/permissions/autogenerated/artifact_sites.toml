@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-sites"
+description = "Enables the artifact_sites command without any pre-configured scope."
+commands.allow = ["artifact_sites"]
+
+[[permission]]
+identifier = "deny-artifact-sites"
+description = "Denies the artifact_sites command without any pre-configured scope."
+commands.deny = ["artifact_sites"]

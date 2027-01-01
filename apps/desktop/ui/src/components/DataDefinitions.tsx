@@ -30,6 +30,7 @@ import {
   ICON,
   IconButton,
   InlineMessage,
+  SEARCH_INPUT,
   Select,
   Skeleton,
   TextField,
@@ -37,7 +38,7 @@ import {
 import { useToast } from "./toast";
 
 /**
- * A project's data definitions (DataDefinitions in the Design System, approved 2026-12-01):
+ * A project's data definitions (DataDefinitions in the Design System):
  * terms, metrics (data.aggregate queries) and joins, draft or confirmed. Only the person adds,
  * edits or confirms here; the model can only suggest, in the chat.
  */
@@ -334,6 +335,7 @@ export function DataDefinitions({
             <input
               className="df-search"
               type="search"
+              {...SEARCH_INPUT}
               placeholder="Search definitions"
               aria-label="Search definitions"
               value={search}
