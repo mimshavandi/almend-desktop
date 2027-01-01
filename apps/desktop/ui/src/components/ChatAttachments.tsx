@@ -50,13 +50,13 @@ export function attachHelp(provider: string | null, files: ChatFile[], t: T): st
 /** The most "name: reason" lines a notice lists before "and N more". */
 const MAX_LINES = 5;
 
-/** The notice for one attach that turned files away: one sentence, or a lead-in and a line per file (#2053). */
 /** The reason a file wasn't attached: the window's own words for a refusal it knows (#2079), else the engine's
  * until its messages are localised (#2075). */
 function reasonOf(s: { reason: string; code?: string }, t: T): string {
   return s.code === "picture_too_large" ? t("attach-reason-picture-too-large") : s.reason;
 }
 
+/** The notice for one attach that turned files away: one sentence, or a lead-in and a line per file (#2053). */
 export function notAttached(
   skipped: { name: string; reason: string; code?: string }[],
   total: number,

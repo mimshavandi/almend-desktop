@@ -2590,6 +2590,27 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A skipped file carries a code only for a refusal the window words itself (#2079).
+    #[test]
+    fn a_skipped_file_without_a_code_sends_none() {
+        let skipped = |code| {
+            serde_json::to_value(SkippedFile {
+                name: "a.png".into(),
+                reason: "why".into(),
+                code,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            skipped(None),
+            serde_json::json!({ "name": "a.png", "reason": "why" })
+        );
+        assert_eq!(
+            skipped(Some("picture_too_large"))["code"],
+            "picture_too_large"
+        );
+    }
+
     #[test]
     fn a_kept_picture_must_fit_what_a_model_can_be_sent() {
         assert!(fits_a_request(dn_providers::MAX_PICTURE_BYTES).is_ok());
