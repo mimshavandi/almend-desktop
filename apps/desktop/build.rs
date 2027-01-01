@@ -309,6 +309,10 @@ const COMMANDS: &[&str] = &[
     "add_chat_files",
     "remove_chat_file",
     "restore_chat_file",
+    // Files dragged onto the window (file_drop.rs, #2053).
+    "watch_file_drags",
+    "add_dropped_files",
+    "release_dropped_files",
     // Dictation (voice.rs, ADR-0026 stage 1).
     "voice_status",
     "voice_set_settings",

@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  FileDrag,
   ActivityRow,
   PlanView,
   FreePlanPreset,
@@ -1587,6 +1588,14 @@ export function createMockApi(): Api {
       const notes = added.filter((f) => f.name.endsWith(".pdf")).map((f) => ({ name: f.name, note: "Images in the file are not read." }));
       return { cancelled: false, added, skipped, notes, conversation_id: conversationId };
     },
+    // Browser preview: `window.almendMockFileDrag({ kind: "drop", token: 1, count: 2, x: 400, y: 300 })`.
+    watchFileDrags: async (onEvent) => {
+      (window as unknown as { almendMockFileDrag: (d: FileDrag) => void }).almendMockFileDrag = onEvent;
+      return null;
+    },
+    // A drop "brings" what the picker does.
+    addDroppedFiles: async (_token, cid, projectId, model, onProgress) => api.addChatFiles(cid, projectId, model, onProgress),
+    releaseDroppedFiles: async () => null,
     removeChatFile: async (cid, fid) => {
       const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
       if (f !== undefined) f.deleted = true;

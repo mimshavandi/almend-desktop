@@ -200,6 +200,17 @@ export interface ChatFilesProgress {
   state: "copying" | "attached" | "skipped";
 }
 
+/**
+ * Files dragged onto the window (#2053), told by the app: where the pointer is, in CSS pixels
+ * from the window's top left, and how many files. Never their paths: a `drop` gives a token,
+ * which `addDroppedFiles` turns into the files.
+ */
+export type FileDrag =
+  | { kind: "enter"; count: number; x: number; y: number }
+  | { kind: "over"; x: number; y: number }
+  | { kind: "leave" }
+  | { kind: "drop"; token: number; count: number; x: number; y: number };
+
 export interface AddedChatFiles {
   /** The file picker was closed without a choice: nothing was created or added. */
   cancelled: boolean;

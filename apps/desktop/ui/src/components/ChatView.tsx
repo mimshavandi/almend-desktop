@@ -33,6 +33,7 @@ import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunA
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
+import { FileDropOverlay } from "./FileDrop";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
@@ -175,6 +176,8 @@ interface Props {
   onManageSkills?: () => void;
   /** Data files attached to this chat (#370). Absent where chats can't have files. */
   attachments?: Attachments;
+  /** The chat is incognito: nothing of it is stored, so files can't be dropped on it. */
+  incognito?: boolean;
 }
 
 /** What the composer shows for a chat's data files (design: ChatAttachments). */
@@ -193,6 +196,11 @@ export interface Attachments {
   /** Read out politely after attaching: "orders.csv attached", "2 files attached". */
   status: string;
   onAttach: () => void;
+  /** Follows files dragged onto the window, and attaches a drop that landed on the chat (#2053). */
+  watchDrags: Api["watchFileDrags"];
+  onDrop: (token: number) => void;
+  /** Lets a drop that won't be attached go (off the chat, or the chat can't take files). */
+  onRelease: (token: number) => void;
   onRemove: (f: ChatFile) => void;
   onDismissSkipped: () => void;
   onDismissNotes: () => void;
@@ -348,6 +356,7 @@ export function ChatView(p: Props) {
   const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
   // The "+" (design ComposerPlus): focus lands here after the last file or the skill chip goes.
   const plusRef = useRef<HTMLButtonElement>(null);
   const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -621,7 +630,24 @@ export function ChatView(p: Props) {
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
-    <section className="chat" aria-label={t("conversation-label")}>
+    <section className="chat" aria-label={t("conversation-label")} ref={paneRef}>
+      {p.attachments !== undefined && (
+        <FileDropOverlay
+          watch={p.attachments.watchDrags}
+          target={paneRef}
+          blocked={
+            p.incognito === true
+              ? t("drop-incognito")
+              : !p.ready
+                ? t("drop-no-model")
+                : p.attachments.busy
+                  ? t("attach-busy")
+                  : null
+          }
+          onDrop={p.attachments.onDrop}
+          onRelease={p.attachments.onRelease}
+        />
+      )}
       <div
         className="messages"
         ref={listRef}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type ChatFile, type Id } from "../ipc/types";
+import { errorMessage, type AddedChatFiles, type ChatFile, type ChatFilesProgress, type Id } from "../ipc/types";
 import type { Attachments } from "./ChatView";
 import type { useToast } from "./toast";
 
@@ -68,13 +68,15 @@ export function useChatFiles({
     if (conversationId !== null) void load(conversationId);
   }, [conversationId, load]);
 
-  const onAttach = useCallback(() => {
+  // The picker's and a drop's attach: `run` adds the files, telling each one's progress.
+  const attach = useCallback(
+    (run: (onProgress: (p: ChatFilesProgress) => void) => Promise<AddedChatFiles>) => {
     void (async () => {
       setBusy(true);
       setSkipped([]);
       setNotes([]);
       try {
-        const r = await api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, (p) => {
+        const r = await run((p) => {
           if (p.state === "copying") {
             setCopying((names) => [...names, p.name]);
           } else if (p.state === "skipped") {
@@ -106,7 +108,25 @@ export function useChatFiles({
         setBusy(false);
       }
     })();
-  }, [api, conversationId, projectId, model, onCreated, focusComposer, toast]);
+    },
+    [conversationId, onCreated, focusComposer, toast],
+  );
+
+  const onAttach = useCallback(
+    () =>
+      attach((p) =>
+        api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, p),
+      ),
+    [attach, api, conversationId, projectId, model],
+  );
+
+  const onDrop = useCallback(
+    (token: number) =>
+      attach((p) =>
+        api.addDroppedFiles(token, conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, p),
+      ),
+    [attach, api, conversationId, projectId, model],
+  );
 
   const onRemove = useCallback(
     (f: ChatFile) => {
@@ -155,6 +175,13 @@ export function useChatFiles({
     // While copying, the status names the file in progress: a refused one drops out of it.
     status: copying.length > 0 ? `Adding ${copying[copying.length - 1] ?? ""}` : status,
     onAttach,
+    watchDrags: api.watchFileDrags,
+    onDrop,
+    onRelease: (token: number) => {
+      void api.releaseDroppedFiles(token).catch(() => {
+        // Nothing to tell: the paths go anyway with the next drag or after 30 s.
+      });
+    },
     onRemove,
     onDismissSkipped: () => setSkipped([]),
     onDismissNotes: () => setNotes([]),

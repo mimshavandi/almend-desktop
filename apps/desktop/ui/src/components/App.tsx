@@ -2304,6 +2304,7 @@ function Shell({
             onSkill={(n) => void chooseSkill(n)}
             onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
+            incognito={activeConversation?.incognito === true}
           />
         ) : view.kind === "artifacts" ? (
           <ArtifactsPage

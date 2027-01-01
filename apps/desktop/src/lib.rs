@@ -40,6 +40,7 @@ pub use dn_ipc as error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
+pub mod file_drop;
 pub mod file_out;
 #[cfg(not(feature = "commercial"))]
 mod free_build;
@@ -585,7 +586,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
         .manage(menu::CloseRequests::default())
-        .on_window_event(window_state::on_event)
+        .manage(file_drop::FileDrops::default())
+        .on_window_event(|window, event| {
+            window_state::on_event(window, event);
+            file_drop::on_window_event(window, event);
+        })
         .manage(start::Start::default())
         .setup(move |app| {
             use tauri::Manager;
@@ -878,6 +883,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             chat_files::add_chat_files,
             chat_files::remove_chat_file,
             chat_files::restore_chat_file,
+            chat_files::watch_file_drags,
+            chat_files::add_dropped_files,
+            chat_files::release_dropped_files,
             voice::voice_status,
             voice::voice_set_settings,
             voice::voice_download,
