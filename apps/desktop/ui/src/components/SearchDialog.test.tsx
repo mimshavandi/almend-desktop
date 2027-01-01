@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Conversation, MessageSearchResult, ProjectSummary } from "../ipc/types";
 import { SearchDialog } from "./SearchDialog";
 import { TooltipProvider } from "./primitives";
@@ -222,6 +222,15 @@ describe("SearchDialog", () => {
   });
 
   describe("message text and files", () => {
+    // A date from another year shows its year, so the fixture's day (3 Dec 2026) must be in the
+    // clock's year whenever the test runs. Only `Date` is faked: timers stay real.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 20, 12)));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
     const hit = (id: string, snippet: string, fromPerson = true) => ({
       conversation_id: "c1",
       message_id: id,
