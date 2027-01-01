@@ -6,7 +6,9 @@ mod common;
 use common::{Reply, serve};
 use dn_core::CoreError;
 use dn_core::chat::{ChatMessage, ChatRequest, ContentPart, Reasoning, Role, StreamEvent};
-use dn_providers::{ImageSource, Picture, ProviderConfig, ProviderKind, build, next_event};
+use dn_providers::{
+    ImageSource, Picture, ProviderConfig, ProviderKind, build, next_event, reads_pictures,
+};
 use dn_secrets::Secret;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -321,4 +323,28 @@ async fn a_picture_alone_sends_no_empty_text() {
         srv.requests()[0].body["messages"][0]["content"],
         json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}])
     );
+}
+
+/// OpenAI's reasoning models read pictures, except the text-only o1-mini, o1-preview and
+/// o3-mini (#2079); those are refused before a send instead of by OpenAI.
+#[test]
+fn openai_text_only_reasoning_models_do_not_read_pictures() {
+    for m in ["o1", "o1-pro", "o3", "o3-pro", "o4-mini", "gpt-4o", "gpt-5"] {
+        assert!(
+            reads_pictures(ProviderKind::OpenAi, m),
+            "{m} reads pictures"
+        );
+    }
+    for m in [
+        "o1-mini",
+        "o1-mini-2024-09-12",
+        "o1-preview",
+        "o3-mini",
+        "O3-Mini-2025-01-31",
+    ] {
+        assert!(
+            !reads_pictures(ProviderKind::OpenAi, m),
+            "{m} doesn't read pictures"
+        );
+    }
 }
