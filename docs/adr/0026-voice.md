@@ -1,6 +1,6 @@
 # ADR-0026: Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget
 
-**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens in §11 go to the owner before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
+**Status:** Accepted (2026-12-11). Nothing here is built yet; the screens in §11 go to review before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-almend-node.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
 
 ## Context
 
@@ -52,7 +52,7 @@ Sizes are from the published ggml files; memory figures are whisper.cpp's own es
 
 - **The operating system's own voices** for stage 2: AVSpeechSynthesizer on macOS and iOS, Windows' speech synthesis (WinRT), and speech-dispatcher on Linux where it is installed. They cost nothing to download, cover many languages, run locally, and are what screen-reader users already know. The UI names which voice speaks. On Linux without speech-dispatcher, read aloud says so ("No system voice is installed") and offers the Kokoro download; it does not fail silently.
 - **Kokoro-82M** (weights Apache-2.0) as the optional, more natural local voice, downloaded from the catalogue. It first turns text into sounds (phonemes) with misaki (Apache-2.0). For unknown words misaki falls back to **espeak-ng, which is GPL-3.0**. Almend is PolyForm Shield (ADR-0017) and cannot link GPL code. So we use Kokoro only without espeak-ng: misaki's dictionary path, and only for the languages where it covers words without espeak-ng. Other languages use the system voice.
-- **How it runs:** Kokoro needs an ONNX runtime (ort, MIT/Apache-2.0) or a ggml port. We prefer a ggml port if one exists and is maintained when we build; otherwise ort, as one new dependency for the lead and owner to approve (§12).
+- **How it runs:** Kokoro needs an ONNX runtime (ort, MIT/Apache-2.0) or a ggml port. We prefer a ggml port if one exists and is maintained when we build; otherwise ort, as one new dependency for the maintainers to approve (§12).
 - **Not reused: Piper.** The maintained Piper (piper1-gpl) is GPL-3.0 and needs espeak-ng (GPL-3.0); the MIT original is archived. Several Piper voices also carry non-commercial dataset terms. Running it as a separate GPL program is possible but is not done (§13, Q6).
 
 **Latency target:** the first audio of an answer starts within 400 ms of its first sentence being generated (sentences are spoken as they finish; Almend does not wait for the whole answer).

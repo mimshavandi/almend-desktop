@@ -1,8 +1,8 @@
 # ADR-0024: Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps
 
-**Status:** Accepted (owner, 2026-11-30: "All as you recommended"); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
+**Status:** Accepted (2026-11-30); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
 
-The owner decided the five points below in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed the owner's OK here; the answers are at the end.
+The five points below were decided in chat (2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed approval here; the answers are at the end.
 
 ## Context
 
@@ -35,7 +35,7 @@ People ask for what Claude-style artifacts do: interactive tools with charts and
   - So **the artifact origin serves no new path and no new document**. Today's frame CSP (C3) stays unchanged, there are no cross-version URLs, and one version can never ask for another's files. (A per-version route was considered and dropped: every frame requests with `Origin: null`, so the server couldn't tell which artifact asked, and an asset an artifact could navigate itself to would be a new document without the bridge's guards.)
 - **Imports between the artifact's own files** use relative paths (`./chart`, `../data/sales.csv?raw`), resolved in the frame against the file table.
 
-**Compiler: A, sucrase in the frame** (owner, 2026-11-30). The options, as they were weighed:
+**Compiler: A, sucrase in the frame** (2026-11-30). The options, as they were weighed:
 
 | Option | How | For | Against |
 |---|---|---|---|
@@ -241,7 +241,7 @@ Before opening, an independent review of the design (2026-11-30) found two High 
   - artifact content parsed by the editor and the diff in the main webview (§6).
 - **Low:** the import map isn't a control, and CORS on the custom scheme needs a spike; locked model requests; a spec for the fetch client; ADR-0022 gaps (refused URLs, storage keys, edits, an installed app's copy); C5's wording.
 
-The lead runs an independent review of the PR as well.
+The maintainers run an independent review of the PR as well.
 
 ## Rollout order
 
@@ -260,7 +260,7 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 
 | Option | Verdict |
 |---|---|
-| **A. This ADR:** fixed offline libraries, a declared-and-granted bridge, installed apps in the same sandbox | Chosen by the owner. |
+| **A. This ADR:** fixed offline libraries, a declared-and-granted bridge, installed apps in the same sandbox | Chosen. |
 | B. Allow any npm import, fetched from a CDN at render time | No: the network for every artifact, no pinning, and a CDN outage or compromise reaches every artifact. |
 | C. Give artifacts the app's IPC behind a filter | No: one filter bug is a full local compromise (threat model, assets). |
 | D. Installed apps as real desktop apps (own process, file access) | No: that's a different trust level from a model-written page, and it would look like Almend's own windows. |
@@ -271,7 +271,7 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 - **Harder:** the library set is ours to update and vet; every capability adds host code, UI and tests; the per-artifact grants need careful design so they stay readable.
 - **Revisit:** the compiler choice, if very large artifacts are slow; the library list each half year (a library nobody uses goes).
 
-## The owner's answers (2026-11-30, "All as you recommended")
+## The answers (2026-11-30)
 
 1. **Libraries:** an OK to every row of §3's table (react and react-dom, Tailwind, recharts, lucide-react, d3, three, papaparse, SheetJS Community Edition, mathjs, date-fns, `@almend/ui`), and the 5–10 MB budget. They're listed in `docs/dependencies.md` as approved, and pinned when rollout step 1 adds them.
 2. **Compiler:** **A**, sucrase in the frame, for single and multi-file artifacts. oxc isn't added.
@@ -286,7 +286,7 @@ Also decided: the `.deb` depends on `pkexec` (ADR-0021 Amendment B's consent flo
 
 ## Amendment A (accepted, 2026-12-11): typed documents (Docs, Sheets, Slides, Board) with exports to PDF and Office formats
 
-**Status:** Accepted (owner, 2026-12-11: "all as recommended", on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions only the owner can answer, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
+**Status:** Accepted (2026-12-11, on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions that need a decision, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
 
 ### A.1 Why, and what this is not
 
@@ -638,7 +638,7 @@ Before opening, two independent reviews were run on the first draft: one on secu
 
 ## Amendment B (accepted, 2026-12-14): tagged PDF for Docs, written by our own layout with `krilla`
 
-**Status:** Accepted by the project owner on 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until the owner allows adding it to CI (a workflow change). **Issue:** #826.
+**Status:** Accepted 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until adding it to CI is approved (a workflow change). **Issue:** #826.
 
 ### B.1 Why
 
@@ -702,11 +702,11 @@ PDF/UA-1 includes rules that a program can't check (reading order that makes sen
 
 ### B.10 Decision
 
-Accepted for Docs. Adding `krilla` happens with the crate, with the lead's approval of that PR and a row in `docs/dependencies.md`.
+Accepted for Docs. Adding `krilla` happens with the crate, with the maintainers' approval of that PR and a row in `docs/dependencies.md`.
 
 ## Amendment C (proposed, 2026-12-15): free-form artifacts that work: skills hold the know-how, the app holds the guarantees
 
-**Status:** Proposed. This amendment changes no code. Each step in C.9 is built in its own PR, and screens go to the Design System before they are built. It covers the artifacts that are **not** typed documents (A.2): React and HTML pages a model writes freely, such as a to-do list, a tracker, a table, a dashboard, a form or a trip plan. It ends with the questions only the owner can answer, each with a recommended answer.
+**Status:** Proposed. This amendment changes no code. Each step in C.9 is built in its own PR, and screens go to the Design System before they are built. It covers the artifacts that are **not** typed documents (A.2): React and HTML pages a model writes freely, such as a to-do list, a tracker, a table, a dashboard, a form or a trip plan. It ends with the questions that need a decision, each with a recommended answer.
 
 ### C.1 Why, and what this is not
 
@@ -928,7 +928,7 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 
 ## Amendment D (accepted, 2026-12-19): a base stylesheet in the app's look for every HTML artifact
 
-**Status:** Accepted (owner, 2026-12-19: all seven questions in D.11 as recommended). This amendment changes no code. The owner decided on 2026-12-19 that every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
+**Status:** Accepted (2026-12-19: all seven questions in D.11 as recommended). This amendment changes no code. Decided 2026-12-19: every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
 
 ### D.1 Why
 
@@ -970,7 +970,8 @@ Cascade layers need Safari 15.4+ (WKWebView uses the system WebKit), Chromium 99
 |---|---|---|
 | `html` | **Yes** | The case this is for. |
 | `react` | **Yes, at the same lowest priority** | A React page that renders bare `<h1>` and `<button>` is the same problem. Tailwind's preflight lives in Tailwind's own `base` layer, which comes after `dn-base`, so Tailwind's reset and utilities override it. **On a Tailwind page the layer therefore helps little:** preflight zeroes the body's padding and flattens bare buttons and headings, and utilities do the rest. It does no harm, and it covers the elements the page left bare. We do not fight preflight, we sit under it. |
-| `svg`, `mermaid`, `markdown`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `DOC_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `svg`, `mermaid`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `markdown` | No | It is drawn on the same light paper page as `doc` (`PAPER_CSS` and the light tokens), the approved document design, in light and dark alike (accepted 2026-12-25). |
 
 Injection is the same as for the tokens: one `<style id="dn-base">` in the document head, built by the host from a committed source file at build time, constant text, after `<style id="dn-starter">`. The CSP already allows inline styles for the artifact's own CSS (`style-src 'unsafe-inline'`); there is no nonce or hash path for styles, so none is added, and no script is involved. Nothing from the page or the app's settings reaches the text (the same golden-hash test as the tokens).
 
@@ -1024,11 +1025,11 @@ Budget: the minified sheet at most **5 KB** (now about 4.8 KB, minified as in D.
 5. **The size budget of 5 KB: fine?** Recommended: yes.
 6. **May the look go to the Design System first as the card `artifact-base.html`, and the code PR start only after you approve it?** Recommended: yes, as you asked.
 7. **Browser floor:** plain HTML artifacts now need cascade layers (Safari 15.4+; an un-updated macOS 11 loses the base look and shows browser defaults, with the notice in D.3; Windows 10 and 11 are fine; Debian 11 does not run the app). Accept that, or block until a layer check passes? Recommended: accept, with the one-line notice and the recorded check. A hard block would stop every HTML artifact on an old Mac for a styling feature.
-8. **(After the card review) Two button looks, by `type`?** *Accepted by the owner, 2026-12-19, as recommended.* The owner saw buttons that were too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
+8. **(After the card review) Two button looks, by `type`?** *Accepted 2026-12-19, as recommended.* Buttons were seen to be too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
 
 ## Amendment E (accepted, 2026-12-20): an artifact reaches only the sites on its own list
 
-**Status:** Accepted by the owner (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
+**Status:** Accepted (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
 
 ### E.1 The rule
 
@@ -1061,7 +1062,7 @@ One PR with the egress proxy's per-artifact list and the removal of the all-`htt
 
 ## Amendment F (accepted, 2026-12-25): changing an artifact that exists: read, patch, check
 
-**Status:** Accepted by the owner (2026-12-25, all seven points). Build: one PR. It amends the tool protocol of [ADR-0004](0004-artifacts-runtime.md) and the replay of history; it adds no dependency and changes no `dn-core` type.
+**Status:** Accepted (2026-12-25, all seven points). Build: one PR. It amends the tool protocol of [ADR-0004](0004-artifacts-runtime.md) and the replay of history; it adds no dependency and changes no `dn-core` type.
 
 ### F.1 The problem
 

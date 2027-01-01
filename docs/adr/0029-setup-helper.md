@@ -1,8 +1,8 @@
 # ADR-0029: Setup helper: a small built-in model and a hardware check on first run
 
-**Status:** Accepted · **Date:** 2026-12-16 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md) · **Relates to:** [ADR-0009](0009-security-baseline.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0026](0026-voice.md)
+**Status:** Accepted · **Date:** 2026-12-16 · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md) · **Relates to:** [ADR-0009](0009-security-baseline.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0026](0026-voice.md)
 
-This is a design. No product code changes with it. The owner accepted it on 2026-12-16 and answered its open questions the same day (see Owner decisions). The screens and the copy in §9 still go to the owner before anything is built, and the model in §6 is chosen by measurement, not by this document.
+This is a design. No product code changes with it. It was accepted on 2026-12-16 and its open questions answered the same day (see Decisions). The screens and the copy in §9 still go to review before anything is built, and the model in §6 is chosen by measurement, not by this document.
 
 ## Context
 
@@ -27,7 +27,7 @@ Three facts about small models shape the design:
 1. **Plain code does the check and the recommending.** A `SetupReport` (memory, chip, graphics, free disk, operating system, and whether the computer is too small for local models) is computed by the existing `dn-models` code plus a free-disk reading. The recommendation is `Catalog::recommended_for` plus the fit result, shown as a short list. The helper model never decides, never produces a hardware fact, and never names a model that is not in the report.
 2. **The helper model explains.** It answers setup questions ("why this model?", "what does it need?", "how do I use my own key, or a Node?") from two inputs only: the `SetupReport` and a small set of reviewed **answer cards** (§4). It has no tools, no memory and no search. It cannot download, change a setting or choose. The person clicks.
 3. **The person chooses, the app downloads, and normal chat uses the chosen model.** The helper is not the default chat model once any other model exists. It stays available as "Setup helper" and can be removed.
-4. **The choice is offered where the platform allows, with the same words and default.** The owner asked for an installer step, so on Windows the installer asks with a Yes/No question in the NSIS post-install hook, Yes preselected, with a short explanation of what the helper is and why (§5; decided by the owner on 2026-12-16). On every other platform, and wherever the installer step is skipped (a passive update, a silent install, a damaged choice file), the first-launch screen offers it. The installer only records an answer; the download is always made by the app's own verified downloader, from Hugging Face, with visible progress. **The tick in the installer is the person's click** for the rule that nothing downloads without one: the first launch then starts the download, shows its progress and a Cancel, and does not ask again.
+4. **The choice is offered where the platform allows, with the same words and default.** An installer step was asked for, so on Windows the installer asks with a Yes/No question in the NSIS post-install hook, Yes preselected, with a short explanation of what the helper is and why (§5; decided on 2026-12-16). On every other platform, and wherever the installer step is skipped (a passive update, a silent install, a damaged choice file), the first-launch screen offers it. The installer only records an answer; the download is always made by the app's own verified downloader, from Hugging Face, with visible progress. **The tick in the installer is the person's click** for the rule that nothing downloads without one: the first launch then starts the download, shows its progress and a Cancel, and does not ask again.
 5. **Download, don't bundle.** The installer stays about the size it is. The helper is fetched from Hugging Face, pinned and checksum-verified, after the person says yes. Until it is there, and if it never is, the hardware check and the recommendations still work, because they are plain code (§5, §10).
 6. **The model is chosen by measured gates** on a new `dn eval` set (§6), in each of the seven languages of the Almend landing site: English, German, French, Spanish, Italian, Arabic and Persian. Candidates are all Apache-2.0 and from Hugging Face. We do not pick by reputation.
 7. **Nothing leaves the computer.** The helper runs locally, its conversation is not saved, and Delete all local data removes the model and its state (§8).
@@ -77,11 +77,11 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | **Windows (MSIX)** | Built unsigned for now (`msix.yml`). A Store package has no custom install pages. | First launch only. |
 | **macOS (DMG)** | A drag-to-Applications window. No steps, no scripts. | First launch only, same wording and default. |
 | **Linux (deb, rpm, AppImage, Flatpak)** | AppImage and Flatpak have no install step. rpm documents pre/post-install scripts, deb was not confirmed, and either way a root script is the wrong place to ask a person anything or to download. | First launch only. |
-| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. **Decided (owner, 2026-12-16):** an administrator setting forces the helper on or off, and the default stays off. **To settle with the owner at the screen review (not decided):** that the setting wins over the installer's answer and the person's choice, what it hides when it forces the helper off (the helper row, the Get button, the installer question), what "forced on" does at the first launch, and the mechanism (a file or an environment variable). Forced on is not an exception to the click rule unless the owner decides so. |
+| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. **Decided (2026-12-16):** an administrator setting forces the helper on or off, and the default stays off. **To settle at the screen review (not decided):** that the setting wins over the installer's answer and the person's choice, what it hides when it forces the helper off (the helper row, the Get button, the installer question), what "forced on" does at the first launch, and the mechanism (a file or an environment variable). Forced on is not an exception to the click rule unless that is decided. |
 
 #### The Windows installer step: decided, option (b)
 
-**Decision (owner, 2026-12-16):** the installer asks with a Yes/No question in the NSIS post-install hook (`NSIS_HOOK_POSTINSTALL`), Yes preselected, with a short explanation of what the helper is and why. Options (a) and (c) are kept in Options considered.
+**Decision (2026-12-16):** the installer asks with a Yes/No question in the NSIS post-install hook (`NSIS_HOOK_POSTINSTALL`), Yes preselected, with a short explanation of what the helper is and why. Options (a) and (c) are kept in Options considered.
 
 | | (a) Custom NSIS template with a ticked checkbox page | (b) A message box from `NSIS_HOOK_POSTINSTALL` (or `PREFINISHPAGE`) | (c) First launch only |
 |---|---|---|---|
@@ -109,7 +109,7 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | Store size limits and Flatpak size | Larger | Unchanged |
 | Opt-out | The bytes are already on disk | Nothing was fetched |
 
-**Recommendation: download.** The part of the idea that must work offline, the hardware check and the recommendations, is plain code and ships in the app already. Bundling would make the explanation work offline too, and would add the model's size to every update for everyone. An **offline installer** (installer plus the helper file, as an extra release asset for managed or air-gapped computers) is **not now** (owner, 2026-12-16): it is filed as an issue for later and is not the default.
+**Recommendation: download.** The part of the idea that must work offline, the hardware check and the recommendations, is plain code and ships in the app already. Bundling would make the explanation work offline too, and would add the model's size to every update for everyone. An **offline installer** (installer plus the helper file, as an extra release asset for managed or air-gapped computers) is **not now** (2026-12-16): it is filed as an issue for later and is not the default.
 
 Sizes (from Hugging Face, 2026-12-16): Granite 4.0 350M Q4_K_M 237 MB, SmolLM2-360M Q8_0 386 MB, Qwen2.5-0.5B Q4_K_M 491 MB. The earlier estimate of 300–400 MB holds only for some candidates.
 
@@ -125,7 +125,7 @@ Licences, sizes and language claims were read from Hugging Face on 2026-12-16 (m
 | Qwen2.5-0.5B-Instruct | Apache-2.0 | Q4_K_M, 491 MB | The Hub metadata lists `en` only; the card says "over 29 languages" and names, of ours, English, French, Spanish, German, Italian and Arabic. **Persian is not named** | **Already in `catalog.json`**; tool-capable template; measured in #119. The eval decides Persian |
 | Qwen3-0.6B | Apache-2.0 | Q8_0, 639 MB | Card says "100+ languages and dialects" with no list, so all seven are a claim the eval must confirm | Thinking mode must be off for this job |
 | Granite 4.0 **350M** (`granite-4.0-350m`, not the `-h` Mamba hybrid) | Apache-2.0 | Q4_K_M, 237 MB | 12 listed on the card (en, de, es, fr, ja, pt, ar, cs, it, ko, nl, zh): six of our seven, **Persian is not listed** | Config: `GraniteMoeHybridForCausalLM` with 28 attention layers and no Mamba layers. Our pinned llama.cpp (llama-cpp-sys-2 0.1.161) has the `granitehybrid` architecture; a load and a chat on it are still to be tested. A Persian pass is unlikely; the eval measures it rather than assuming |
-| LFM2-350M | "other" (LFM Open License) | Q4_K_M, 229 MB | 8 | Licence not OSI; **stays excluded** (owner, 2026-12-16) |
+| LFM2-350M | "other" (LFM Open License) | Q4_K_M, 229 MB | 8 | Licence not OSI; **stays excluded** (2026-12-16) |
 | Gemma 3 270M, Llama 3.2 1B | Gemma terms; Llama community licence | gated | – | Not OSS licences, and gated downloads need an account; excluded |
 
 Qwen2.5-0.5B is the one we already have numbers for: on the 14-prompt quality set it scored 9 of 14 on the Mac and on the CPU-only GitHub runners alike; it ran at about 33 to 50 tokens per second on the CPU-only 16 GB runners, and peaked at about 0.6 GiB on the Mac, the smallest of the five tier-8 models (#119; the report is in review). Those are not setup-helper results, and they are not 8 GB results.
@@ -156,7 +156,7 @@ Judged by the fixed rules in the case file where possible (named must and must-n
 
 ### Gates
 
-Fixed in the PR that adds the set, before any candidate is run, so results can't move them (owner, 2026-12-16: the numbers are right as proposed). Each gate is met **in every one of the seven languages**, on that language's own count:
+Fixed in the PR that adds the set, before any candidate is run, so results can't move them (2026-12-16: the numbers are right as proposed). Each gate is met **in every one of the seven languages**, on that language's own count:
 
 | Gate | Pass, in each language |
 |---|---|
@@ -197,7 +197,7 @@ The helper is one entry in `catalog.json`, like every other model: repo, pinned 
 
 ## 9. Screens and copy (for review)
 
-The copy below is the English source. The installer box and the first-launch screen are translated into all seven languages (owner, 2026-12-16), each translation reviewed by a fluent speaker, and the translations go to the owner with the screens. The helper panel's own labels are translated too; the helper's answers are in the person's language by the model (§6).
+The copy below is the English source. The installer box and the first-launch screen are translated into all seven languages (2026-12-16), each translation reviewed by a fluent speaker, and the translations go to review with the screens. The helper panel's own labels are translated too; the helper's answers are in the person's language by the model (§6).
 
 ### Installer step (Windows, a Yes/No question from the post-install hook)
 
@@ -306,9 +306,9 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 - Phone and Node setup screens; the helper may explain them, but their setup flows have their own designs.
 - Changing the catalogue's recommendation rules (#219, #222).
 
-## Owner decisions
+## Decisions
 
-The owner accepted the design and answered its open questions in chat on 2026-12-16.
+The design was accepted and its open questions answered in chat on 2026-12-16.
 
 1. **Windows installer step:** option (b), a Yes/No question from the post-install hook (§5). Still to do: the one-day passive-update spike.
 2. **Offline installer** (installer plus the helper file): not now. Filed as an issue for later.
@@ -320,7 +320,7 @@ The owner accepted the design and answered its open questions in chat on 2026-12
 
 ## Action items
 
-Issues to file once the lead has reviewed this list (none is filed yet):
+Issues to file once the maintainers have reviewed this list (none is filed yet):
 
 1. `SetupReport` and the free-disk reading in `dn-models`.
 2. Answer cards, with their keywords in the seven languages, and the test that fails when a card names a model that is not in `catalog.json`; the card-selection test table per language.

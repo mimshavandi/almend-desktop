@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LangContext, dirOf } from "../i18n";
 import type { Api } from "../ipc/commands";
 import { tourText } from "../tour/text";
@@ -6698,5 +6698,284 @@ describe("the rest of the app's toasts", () => {
       emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "gone", title: "Gone", version: 1 });
     });
     expect(await screen.findByText("“An artifact” couldn't be loaded. It can't be read.")).toBeTruthy();
+  });
+});
+
+describe("the chat follows what is written (#2050)", () => {
+  const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
+  const VIEW = 400;
+
+  /**
+   * jsdom has no layout: the list is as high as its text asks for (a tool card counts as 600), the view is 400 high, and
+   * a position (set by the app or by the test) is kept as it is.
+   */
+  function layout(list: HTMLElement) {
+    let top = 0;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 300 + (list.textContent ?? "").length * 3 + list.querySelectorAll('[data-testid="tool-call-card"]').length * 600 });
+    Object.defineProperty(list, "clientHeight", { configurable: true, get: () => VIEW });
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      // A browser keeps the position inside the list.
+      set: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+      },
+    });
+    return {
+      /** The scroll position that shows the last line. */
+      bottom: () => list.scrollHeight - VIEW,
+      at: () => top,
+      /** The view is moved to `v` and the browser has not reported the scroll yet. */
+      nudge: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+      },
+      /** The person scrolls to `v`. */
+      scrollTo: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+        fireEvent.scroll(list);
+      },
+    };
+  }
+
+  /** A ResizeObserver the test can fire: the list grew without the app rendering. */
+  const watchers: (() => void)[] = [];
+  beforeEach(() => {
+    watchers.length = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly cb: () => void) {}
+        observe() {
+          watchers.push(this.cb);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function started() {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    let written = 0;
+    /** The model writes `n` more characters. */
+    const write = (n: number) => {
+      act(() => emit({ type: "text_delta", message_id: "id-3", offset: written, text: "x".repeat(n) }));
+      written += n;
+    };
+    const finish = async () => {
+      const answer = [...msgs.values()][0]!.at(-1)!;
+      answer.content = [{ type: "text", text: "x".repeat(written) }];
+      answer.status = "complete";
+      act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage }));
+      await act(async () => {});
+    };
+    return { view, write, finish, box };
+  }
+
+  it("keeps showing the last line while a long piece arrives at once", async () => {
+    const { view, write } = await started();
+    view.scrollTo(Math.max(0, view.bottom()));
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(900);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("stops following when the person scrolls up to read, and follows again at the bottom", async () => {
+    const { view, write } = await started();
+    write(600);
+    view.scrollTo(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    view.scrollTo(view.bottom() - 20);
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("jumps to the last line when a message is sent, even from far up", async () => {
+    const { view, write, finish, box } = await started();
+    write(900);
+    await finish();
+    view.scrollTo(0);
+    fireEvent.change(box, { target: { value: "and then?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getAllByTestId("message-user")).toHaveLength(2));
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a slow scroll up, even a few pixels, is not pulled back by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    write(600);
+    expect(view.at()).toBe(y);
+    // The bottom again: following resumes.
+    view.scrollTo(view.bottom());
+    write(40);
+    expect(view.at()).toBe(view.bottom());
+  });
+
+  it("a move up that the scroll event has not reported yet is not undone by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.nudge(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+  });
+
+  it("a wheel turned up stops following before the view has moved", async () => {
+    const { view, write } = await started();
+    write(600);
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("a wheel turned up with nothing above to scroll to (early in a stream) does not stop following", async () => {
+    const { view, write } = await started();
+    write(10);
+    // The list has no overflow yet: as high as its view, nothing above to scroll to.
+    const list = screen.getByTestId("messages");
+    const tall = Object.getOwnPropertyDescriptor(list, "scrollHeight")!.get!;
+    let short = true;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => (short ? VIEW : tall()) });
+    view.scrollTo(0);
+    fireEvent.wheel(list, { deltaY: -3 });
+    short = false;
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a wheel turned up over a code block that scrolls by itself does not stop following", async () => {
+    const { view, write } = await started();
+    write(900);
+    expect(view.at()).toBeGreaterThan(0);
+    const code = document.createElement("pre");
+    code.style.overflowY = "auto";
+    Object.defineProperty(code, "scrollHeight", { configurable: true, get: () => 500 });
+    Object.defineProperty(code, "clientHeight", { configurable: true, get: () => 100 });
+    screen.getByTestId("messages").firstElementChild!.appendChild(code);
+    fireEvent.wheel(code, { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    // Over the text around it, the same wheel does stop it.
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("a chat opened at a message found by search stays there while the person types", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+      id,
+      conversation_id: "c1",
+      role,
+      content: [{ type: "text", text }],
+      tool_calls: [],
+      tool_call_id: null,
+      model: null,
+      status: "complete",
+      finish_reason: null,
+      error: null,
+      created_at: 0,
+      updated_at: 0,
+    });
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "x".repeat(3000))]);
+    api.searchMessages = async () => ({
+      messages: [{ conversation_id: "c1", message_id: "m2", chat_title: "Garden plan", project: null, from_person: true, snippet: "Which tomato varieties?", at: 0 }],
+      files: [],
+      meanings: false,
+    });
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    await screen.findByTestId("open-search");
+    fireEvent.keyDown(window, { key: "k", metaKey: true, ctrlKey: true });
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+    await screen.findByTestId("found-pill");
+    const there = view.at();
+    expect(there).toBeLessThan(view.bottom());
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "and another thing" } });
+    expect(view.at()).toBe(there);
+  });
+
+  it("follows content that grows without a render, such as an image that loads", async () => {
+    const { view, write } = await started();
+    write(600);
+    const list = screen.getByTestId("messages");
+    const extra = document.createElement("div");
+    extra.textContent = "x".repeat(900);
+    list.firstElementChild!.appendChild(extra);
+    expect(view.at()).toBeLessThan(view.bottom());
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(view.bottom());
+    view.scrollTo(0);
+    extra.textContent = "x".repeat(1800);
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(0);
+  });
+
+  it("opens a chat, and switches to another, at its last line", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const base = { tool_call_id: null, model: "local:dev-fake", status: "complete" as const, error: null, tool_calls: [], created_at: 1, updated_at: 1, finish_reason: null };
+    const talk = (id: string, answer: string) => [
+      { ...base, id: `${id}-u`, conversation_id: id, role: "user" as const, content: [{ type: "text" as const, text: "question" }] },
+      { ...base, id: `${id}-a`, conversation_id: id, role: "assistant" as const, content: [{ type: "text" as const, text: answer }], finish_reason: "stop" as const },
+    ];
+    convs.push(conv("c1", "Long chat", null, 30), conv("c2", "Short chat", null, 20));
+    msgs.set("c1", talk("c1", "x".repeat(2000)));
+    msgs.set("c2", talk("c2", "short"));
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    // A chat is listed in the sidebar (and maybe elsewhere): the first entry opens it.
+    const open = async (title: string) => fireEvent.click((await screen.findAllByText(title))[0]!);
+    await open("Long chat");
+    await screen.findAllByTestId("message-assistant");
+    expect(view.bottom()).toBeGreaterThan(1000);
+    expect(view.at()).toBe(view.bottom());
+    // The reader goes up, leaves for another chat, and comes back: the chat opens at its end.
+    view.scrollTo(0);
+    await open("Short chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("short"));
+    await open("Long chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("xxxx"));
+    expect(view.at()).toBe(view.bottom());
+  });
+
+  it("follows a tool card that is added during the turn, unless the person has scrolled up", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    view.scrollTo(Math.max(0, view.bottom()));
+    const before = view.bottom();
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: { title: "x".repeat(400) } }));
+    expect(view.bottom()).toBeGreaterThan(before);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    view.scrollTo(0);
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c2", name: "artifact_create", arguments: { title: "y".repeat(400) } }));
+    expect(view.at()).toBe(0);
   });
 });

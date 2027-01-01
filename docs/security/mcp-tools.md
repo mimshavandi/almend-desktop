@@ -38,8 +38,8 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
   when the tool's risk, approval or on/off state changes, when the chat's model or provider
   changes, when a remote model server is removed, and on restart (grants are in memory). A
   grant set aside for an Undo is void if its chat was reset meanwhile, or its reset count
-  can't be read. The 8 hours and the wording were approved by the lead under the owner's
-  delegation, 2026-12-15.
+  can't be read. The 8 hours and the wording were approved on
+  2026-12-15.
 - Ledger replay never bypasses a decision: a replay returns the output of a run that was
   already approved and executed; it performs no new side effect.
 - **Residual:** reads auto-run, and a read can exfiltrate through its *arguments* to an

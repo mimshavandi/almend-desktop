@@ -1,6 +1,6 @@
 # ADR-0037: More connectors: a larger signed catalogue
 
-**Status:** Accepted (2026-12-20). Nothing here is built yet; the work is tracked as issues. The owner's answers are in §5. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md) (the Connect catalogue) · **Relates to:** ADR-0006 (tools and approvals), ADR-0009 (security baseline), ADR-0021 (running skill scripts, the sandbox), ADR-0022 (data origin and retention), ADR-0023 (the skill and tool-server scanner)
+**Status:** Accepted (2026-12-20). Nothing here is built yet; the work is tracked as issues. The answers are in §5. · **Date:** 2026-12-20 · **Extends:** [ADR-0018](0018-connect-catalogue.md) (the Connect catalogue) · **Relates to:** ADR-0006 (tools and approvals), ADR-0009 (security baseline), ADR-0021 (running skill scripts, the sandbox), ADR-0022 (data origin and retention), ADR-0023 (the skill and tool-server scanner)
 
 ## Context
 
