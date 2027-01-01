@@ -122,8 +122,7 @@ SHA-256 of the description and of the schema that were measured are in the repor
 (`tool_description_sha256`, `tool_schema_sha256`) and in `dn_blocks::MEASURED_TOOL_SHA256`; a test
 fails if the text a model is shown stops matching them.
 
-Cost: the reports carry no token counts, so this is an estimate: about $2 to $3 for the two
-3-repeat runs and under $1 for the two pilot passes.
+The reports carry no token counts, so the cost of these runs was not measured.
 
 Read it with care: 0 of 54 and 63 of 63 are from one author's prompts, one model family and a
 small set, and the new requests say plainly "tap" or "options". A request that only implies a
