@@ -2,10 +2,19 @@
 // C.3): this renders the TSX block of each skill file in the demo host and drives it, so a
 // change to the renderer or the bridge that breaks a template fails here, not in a person's chat.
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { frame, openDemo, show } from "./helpers";
 
 const SKILLS = "../../skills/library/artifact-checklist";
+
+// The template seeds its items when nothing is stored (`null`); a saved empty list stays empty.
+// Tests that start from an empty list store one first.
+async function startEmpty(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seeded = new Map<string, string>([["checklist.v1", "[]"]]);
+    window.dnDemo.bridge.state.stores.get = () => seeded;
+  });
+}
 
 function template(file: string): string {
   const text = readFileSync(`${SKILLS}/${file}`, "utf8");
@@ -27,6 +36,7 @@ for (const file of ["SKILL.md", "SKILL.local.md"]) {
       await page.evaluate(() => {
         window.dnDemo.bridge.state.allow = true;
       });
+      await startEmpty(page);
       await show(page, { kind: "react" }, code);
       const f = frame(page);
       await expect(f.getByText("No items yet")).toBeVisible();
@@ -57,6 +67,21 @@ for (const file of ["SKILL.md", "SKILL.local.md"]) {
       await show(page, { kind: "react" }, code);
       await expect(f.getByTestId("progress")).toHaveText("1 of 2 done");
       await expect(f.getByRole("checkbox", { name: "Passport" })).toBeChecked();
+    });
+
+    test("with nothing stored the page opens with the seed items", async ({ page }) => {
+      await openDemo(page);
+      await page.evaluate(() => {
+        window.dnDemo.bridge.state.allow = true;
+      });
+      await show(page, { kind: "react" }, code);
+      const f = frame(page);
+      // The seed items, read from the template's own SEED array.
+      const seed = /const SEED[^=]*=\s*\[([\s\S]*?)\n\];/.exec(code)?.[1] ?? "";
+      const texts = [...seed.matchAll(/text:\s*"([^"]+)"/g)].map((m) => m[1] ?? "");
+      expect(texts).toHaveLength(3);
+      await expect(f.getByTestId("progress")).toHaveText("0 of 3 done");
+      for (const t of texts) await expect(f.getByRole("checkbox", { name: t })).toBeVisible();
     });
 
     test("stored text is text, and wrong stored data starts an empty list", async ({ page }) => {
@@ -97,6 +122,7 @@ for (const file of ["SKILL.md", "SKILL.local.md"]) {
       await page.evaluate(() => {
         window.dnDemo.bridge.state.allow = true;
       });
+      await startEmpty(page);
       await show(page, { kind: "react" }, code);
       const f = frame(page);
       await expect(f.getByText("No items yet")).toBeVisible();
@@ -123,6 +149,7 @@ test("the full checklist can edit, reorder, delete and clear done items from the
   await page.evaluate(() => {
     window.dnDemo.bridge.state.allow = true;
   });
+  await startEmpty(page);
   await show(page, { kind: "react" }, template("SKILL.md"));
   const f = frame(page);
   for (const t of ["One", "Two", "Three"]) {

@@ -14,6 +14,18 @@ Today a person can run any GGUF: search Hugging Face, open an `almend://` link, 
 | Llama 3.1 8B | 100/200 (50%) |
 | Llama 3.2 3B (today's 8 GB recommendation) | 2/100 (2%) |
 
+Gate runs of the same ten tasks, 20 rounds each, graded by the grader as fixed in #1691 (the `rewrite` case judges the page's background by luminance, a visible count and the seed's tasks, instead of a colour list and two words). The 8B and 30B-A3B totals come from the gate runs of 2026-12-24 (8B) and 2026-12-25 (30B-A3B), the 4B total from a 2026-12-26 run on the prompts before #1675; all three were re-scored from their saved pages, with the real grader for `rewrite`, and only the `rewrite` case changed:
+
+| Model | Tasks solved | 95% interval |
+|---|---|---|
+| Qwen3 4B Q4_K_M ¹ | 167/200 (83.5%) | 77.7-88.0% |
+| Qwen3 8B | 180/200 (90.0%) | 85.1-93.4% |
+| Qwen3 30B-A3B Q4_K_M | 176/200 (88.0%) | 82.8-91.8% |
+
+¹ Run on the prompts from before #1675, not the current ones.
+
+The 2026-12-18 numbers above can't be re-scored with the new grader: that run's pages weren't saved (#1692). Its `rewrite` row passed for Qwen3 8B (20/20) under the old check and still does in the gate run, so the 8B figure is probably unchanged. The two Qwen3 8B totals, 178/200 in the table above (2026-12-18, the old check) and 180/200 here (the 2026-12-24 gate run, the fixed grader), are separate runs, not one corrected by the other. The gate run is the one used from here on; the first table stays for the comparison with Llama, which has no re-scored equivalent; the Llama 3.1 8B `rewrite` row (13/20) may differ.
+
 A person who adds a model the app can't drive sees a broken app, not a weak model. So the app lists only models it has tested, and anything else comes by connection.
 
 ## Decision
