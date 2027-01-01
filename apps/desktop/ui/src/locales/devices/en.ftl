@@ -696,17 +696,32 @@ ready-computer = { $name } (this computer)
 # Name of the line that shows the Node's computer.
 fact-computer = Computer
 
+# Name of the line that says whether the Node listens for other devices.
+fact-network = Network
+
+# Says the Node is not listening yet.
+network-off = Off. Nothing is listening yet.
+
+# Says when the Node turns on.
+network-off-help = It listens only while Almend is open, and only once devices are paired with it.
+
+# Says the Node is listening for the person's devices.
+network-on = On. This computer is listening for your devices.
+
+# Says how long the Node runs.
+network-on-help = It runs only while Almend is open. The first time, macOS may ask whether Almend may accept incoming connections.
+
 # Name of the line that says where the Node's data is kept.
 fact-data = Your data
 
-# Says the chats and memory kept for syncing are sealed, on a Mac.
-data-mac = Synced chats and memory are sealed on this Mac
+# Says the chats kept for other devices are sealed, on a Mac.
+data-mac = Chats kept for your other devices are sealed on this Mac
 
 # Says where the keys are, on a Mac.
 data-mac-help = Their key is in the macOS Keychain.
 
-# Says the chats and memory kept for syncing are sealed, on another kind of computer.
-data-other = Synced chats and memory are sealed on this computer
+# Says the chats kept for other devices are sealed, on another kind of computer.
+data-other = Chats kept for your other devices are sealed on this computer
 
 # Says where the keys are, on another kind of computer.
 data-other-help = Their key is in the system keychain.

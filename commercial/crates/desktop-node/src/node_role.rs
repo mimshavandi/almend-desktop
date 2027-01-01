@@ -32,7 +32,12 @@ pub enum RoleView {
     NotActive,
     /// This computer is the Node. `licence.state` is `ended` once the licence lapses: the
     /// role, keys and data stay, and a new licence resumes it.
-    Active { licence: Status },
+    Active {
+        licence: Status,
+        /// The Node is listening now. It is off until a device is paired from this computer
+        /// or was paired before, and while the app is closed (ADR-0025 A1).
+        network: bool,
+    },
     /// A licence was received (a trial, a purchase or a restore) but the Node couldn't be set
     /// up. The licence is kept, so nothing is lost and the person can try again.
     Failed {
@@ -55,13 +60,17 @@ struct Pending {
     reason: String,
 }
 
+/// The code of the error for a kept record that can't be read: the page shows it as a failed
+/// set-up, so Discard is there.
+const DAMAGED: &str = "node_role_damaged";
+
 fn read_pending(state: &AppState) -> IpcResult<Option<Pending>> {
     match state.secret_store().get(&pending_id()) {
         Ok(None) => Ok(None),
         Ok(Some(text)) => serde_json::from_str(text.expose()).map(Some).map_err(|_| {
             IpcError::new(
-                "node_role",
-                "the kept licence's record is damaged. Discard it, then start again from Settings › Plan.",
+                DAMAGED,
+                "The kept licence's record is damaged. Discard it, then start again from Settings › Plan.",
             )
         }),
         Err(e) => Err(IpcError::new(
@@ -98,7 +107,10 @@ fn now() -> i64 {
 fn view(state: RoleState) -> RoleView {
     match state {
         RoleState::NotActive => RoleView::NotActive,
-        RoleState::Active { licence, .. } => RoleView::Active { licence },
+        RoleState::Active { licence, .. } => RoleView::Active {
+            licence,
+            network: false,
+        },
     }
 }
 
@@ -143,16 +155,18 @@ pub fn is_active(state: &AppState) -> bool {
 }
 
 /// "Delete all local data" for the role: the Node's keys, licence, database and folder. Blocking
-/// (the keychain). Nothing happens when this computer holds no role. The app doesn't run the
-/// Node yet; when it does, it must stop it before this.
+/// (the keychain). Nothing happens when this computer holds no role. The Node is stopped and
+/// kept from starting before this (`node_run::block_for_delete`); this lifts that when done.
 pub fn delete_all(state: &AppState) -> Result<(), String> {
-    match state.data_dir() {
+    let done = match state.data_dir() {
         Some(d) => {
             forget_pending(state);
             dn_node::role::delete_all(&d.join("node"), &|k| std::env::var_os(k))
         }
         None => Ok(()),
-    }
+    };
+    crate::node_run::deletion_over(state);
+    done
 }
 
 /// Where the role stands. Reads the keychain, so it runs off the async threads.
@@ -161,19 +175,34 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
     let view = tokio::task::spawn_blocking(move || read(&dir))
         .await
         .map_err(|e| IpcError::new("node_role", e.to_string()))??;
+    let mut view = with_kept(state, view)?;
+    if let RoleView::Active { network, .. } = &mut view {
+        *network = state.node().run.is_on().await;
+    }
+    Ok(view)
+}
+
+/// `view` as the page shows it: a Node on this computer clears a stale kept licence (its read
+/// failed after the set-up worked); no Node with a kept licence is a failed set-up, and a kept
+/// record that can't be read is one too, so Discard is there.
+fn with_kept(state: &AppState, view: RoleView) -> IpcResult<RoleView> {
     if view != RoleView::NotActive {
-        // A kept licence that outlived a successful set-up (its read failed after the take) is stale.
         if matches!(view, RoleView::Active { .. }) {
             forget_pending(state);
         }
         return Ok(view);
     }
-    Ok(match read_pending(state)? {
-        None => view,
-        Some(p) => RoleView::Failed {
+    Ok(match read_pending(state) {
+        Ok(None) => view,
+        Ok(Some(p)) => RoleView::Failed {
             ends_at: dn_node::licence::expires_at(&p.licence),
             reason: p.reason,
         },
+        Err(e) if e.code == DAMAGED => RoleView::Failed {
+            reason: e.message,
+            ends_at: None,
+        },
+        Err(e) => return Err(e),
     })
 }
 
@@ -469,6 +498,45 @@ mod tests {
             err.message
         );
         // Best effort: Windows refuses to delete a folder whose database is still open.
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A kept record that can't be read shows as a failed set-up with the fixed message (so
+    /// the banner and Discard are there), and Discard clears it; a Node clears a stale record.
+    #[tokio::test]
+    async fn a_damaged_kept_record_shows_as_failed_and_an_active_node_clears_a_stale_one() {
+        let base = folder("damaged");
+        std::fs::create_dir_all(&base).unwrap();
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        state
+            .secret_store()
+            .set(&pending_id(), &Secret::new("{not json"))
+            .unwrap();
+        let RoleView::Failed { reason, ends_at } = status(&state).await.unwrap() else {
+            panic!("not shown as a failed set-up");
+        };
+        assert!(reason.contains("Discard it"), "{reason}");
+        assert!(!reason.contains("expected"), "no parser text: {reason}");
+        assert_eq!(ends_at, None);
+        assert_eq!(discard(&state).await.unwrap(), RoleView::NotActive);
+
+        keep_pending(
+            &state,
+            &Pending {
+                licence: "kept text".into(),
+                refresh_token: None,
+                reason: "stale".into(),
+            },
+        )
+        .unwrap();
+        let active = RoleView::Active {
+            licence: Status::Missing,
+            network: false,
+        };
+        assert_eq!(with_kept(&state, active.clone()).unwrap(), active);
+        assert!(read_pending(&state).unwrap().is_none());
+        // Best effort, after the state lets go of its database: Windows won't delete an open file.
         drop(state);
         let _ = std::fs::remove_dir_all(&base);
     }

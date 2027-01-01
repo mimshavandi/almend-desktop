@@ -1239,7 +1239,7 @@ export type NodeLicence =
 /** This computer's Node role and its licence (`node_role::RoleView`). */
 export type RoleView =
   | { role: "not_active" }
-  | { role: "active"; licence: NodeLicence }
+  | { role: "active"; licence: NodeLicence; network: boolean }
   /** A licence arrived but the Node couldn't be set up: the licence is kept for another try. */
   | { role: "failed"; reason: string; ends_at: number | null };
 

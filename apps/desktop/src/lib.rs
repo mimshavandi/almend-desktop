@@ -60,7 +60,7 @@ pub mod models;
 #[cfg(feature = "commercial")]
 pub use almend_desktop_node::{
     node, node_activity, node_activity_run, node_addons, node_connect, node_pair, node_role,
-    node_sync,
+    node_run, node_sync,
 };
 #[cfg(feature = "commercial")]
 pub mod node_commands;
@@ -940,6 +940,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 // next start).
                 if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
                     state.discard_incognito_at_exit();
+                }
+                // This computer's own Node (if one runs) stops with the app.
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    node_host::stop_at_exit(&state);
                 }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app

@@ -665,7 +665,10 @@ pub enum MemoryCheck {
 
 /// Watches the memory of a program the caller started in its own process group (Unix) and
 /// of everything it started: its descendants and what stays in its group. A program that
-/// detaches into its own session is not counted. On Windows the program is put in a job object
+/// detaches into its own session is not counted, and neither is one that was reparented when
+/// its parent ended: with [`MemoryWatch::single_process`] (no group is listed) that is the only
+/// way a process outside the program's tree escapes, and only a sandbox that was escaped can
+/// start one. On Windows the program is put in a job object
 /// (limited to the same amount of committed memory), and what it starts from then on is
 /// in the job too; what it started before the first check is found by its parent ids, as on
 /// other systems.
@@ -699,7 +702,9 @@ impl MemoryWatch {
     /// (a sandboxed server: its launcher makes the group itself, a moment after it starts, and
     /// the sandbox refuses new processes). There is no group to list, so none is asked for: a
     /// listing that came before the launcher's `setsid` would find nobody and stop a healthy
-    /// program. What it starts itself is still found by its parent ids.
+    /// program. What it starts itself is still found by its parent ids; a process that was
+    /// reparented (its parent ended) is not, which the sandbox's ban on new processes makes
+    /// reachable only by escaping it. Revisit this if a profile ever allows child processes.
     pub fn single_process(pid: u32) -> Self {
         #[cfg(unix)]
         {
@@ -787,6 +792,12 @@ impl MemoryWatch {
     /// Measures; past `limit` bytes the whole tree is stopped. An id that now belongs to a
     /// program that started later is [`MemoryCheck::Gone`], never killed.
     pub fn check(&mut self, limit: u64) -> MemoryCheck {
+        self.check_reading(limit, |bytes| bytes)
+    }
+
+    /// [`MemoryWatch::check`], with `reading` applied to what the OS says the program itself
+    /// uses (the identity, except in the tests).
+    fn check_reading(&mut self, limit: u64, reading: fn(u64) -> u64) -> MemoryCheck {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
         let mut sys = System::new();
         sys.refresh_processes_specifics(
@@ -804,6 +815,20 @@ impl MemoryWatch {
             Some(first) if first != started => return self.gone(),
             Some(_) => {}
         }
+        // Ended, and not yet collected by its parent (Linux lists it, with nothing in use).
+        // But a thread-group leader that ended while its other threads still run is listed the
+        // same way, and the program is not gone: it is stopped (its memory reads as 0).
+        if root_proc.status() == sysinfo::ProcessStatus::Zombie {
+            if has_live_threads(self.pid) {
+                self.end_job();
+                stop_tree(&sys, root, &[]);
+                return MemoryCheck::Unmeasurable(
+                    "its main thread ended while other threads still run".to_owned(),
+                );
+            }
+            return self.gone();
+        }
+        let root_bytes = reading(root_proc.memory());
         #[cfg(unix)]
         let listed = (self.lister)(self.pid);
         #[cfg(windows)]
@@ -864,6 +889,11 @@ impl MemoryWatch {
                 return MemoryCheck::Unmeasurable(why);
             }
         }
+        if let Some(why) = unread(root_bytes) {
+            self.end_job();
+            stop_tree(&sys, root, &members);
+            return MemoryCheck::Unmeasurable(why);
+        }
         let tree = tree_of(&sys, root, &members);
         let used: u64 = tree
             .iter()
@@ -877,6 +907,39 @@ impl MemoryWatch {
         stop_tree(&sys, root, &members);
         MemoryCheck::Stopped(used)
     }
+}
+
+/// Whether a program whose main thread has ended (a zombie) still has other threads running:
+/// Linux lists its thread ids under `/proc/<pid>/task`, besides its own. Anywhere else, or when
+/// the folder is gone, there are none.
+fn has_live_threads(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        threads_besides(std::path::Path::new(&format!("/proc/{pid}/task")), pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Whether `task_dir` (a `/proc/<pid>/task` folder) lists a thread other than `pid`'s own.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn threads_besides(task_dir: &std::path::Path, pid: u32) -> bool {
+    let own = pid.to_string();
+    std::fs::read_dir(task_dir).is_ok_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy() != own.as_str()))
+    })
+}
+
+/// A running program always has some memory in use: 0 bytes means the read did not work (the
+/// OS did not let it be read, say), which is not the same as being within the limit. This
+/// fails closed on purpose: a program that is swapped out completely while it idles, or a
+/// Windows process whose working set was emptied, can read as 0 and is stopped too (its
+/// memory could not be measured, and it can be started again).
+fn unread(root_bytes: u64) -> Option<String> {
+    (root_bytes == 0).then(|| "the OS read its memory as 0 bytes".to_owned())
 }
 
 /// The process, everything it started, and the group's other members.
@@ -1436,12 +1499,12 @@ mod memory_watch_tests {
     fn a_program_that_makes_its_group_a_moment_after_it_starts_is_measured_not_stopped() {
         // What a sandboxed server's launcher does: it starts in the caller's group and calls
         // `setsid` first thing. The real `ps` listing, asked for its group before that, finds
-        // nobody (`MemoryWatch::new` would call that unmeasurable and stop it).
+        // nobody (`MemoryWatch::new` would call that unmeasurable and stop it). The child
+        // makes its group only when told to, so the window is there however slow the machine.
+        use std::io::Write;
         let mut child = std::process::Command::new("perl")
-            .args([
-                "-e",
-                "use POSIX; select(undef, undef, undef, 1.0); POSIX::setsid(); sleep 30",
-            ])
+            .args(["-e", "use POSIX; <STDIN>; POSIX::setsid(); sleep 30"])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         assert!(
@@ -1450,8 +1513,85 @@ mod memory_watch_tests {
         );
         let mut watch = MemoryWatch::single_process(child.id());
         assert_eq!(watch.check(u64::MAX), MemoryCheck::Within);
+        // Told to go on, it makes its group and is measured the same.
+        let mut told = child.stdin.take().unwrap();
+        told.write_all(b"\n").unwrap();
+        drop(told);
+        assert_eq!(watch.check(u64::MAX), MemoryCheck::Within);
         // Still watched: past the limit it is stopped.
         assert!(matches!(watch.check(1), MemoryCheck::Stopped(_)));
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_program_read_as_zero_bytes_is_unmeasurable_and_a_read_one_is_not() {
+        assert_eq!(
+            super::unread(0),
+            Some("the OS read its memory as 0 bytes".to_owned())
+        );
+        assert_eq!(super::unread(1), None);
+    }
+
+    #[test]
+    fn a_program_that_ended_and_was_not_collected_is_gone_not_unmeasurable() {
+        // `true` ends at once; its exit is not collected until `wait`, so it stays a zombie
+        // (listed on Linux, with nothing in use) until then. Wait for that state, not a time.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child.id().to_string()])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default();
+            if state.starts_with('Z') {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "never became a zombie: {state:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut watch = MemoryWatch::single_process(child.id());
+        assert_eq!(watch.check(u64::MAX), MemoryCheck::Gone);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_main_thread_that_ended_with_threads_running_is_not_gone() {
+        // What Linux lists for a program whose first thread ended while others run: the
+        // program's own id and the others' ids under its task folder.
+        let dir = std::env::temp_dir().join(format!(
+            "almend-task-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("100")).unwrap();
+        assert!(!super::threads_besides(&dir, 100), "only its own thread");
+        std::fs::create_dir_all(dir.join("101")).unwrap();
+        assert!(super::threads_besides(&dir, 100), "another thread runs");
+        assert!(!super::threads_besides(&dir.join("gone"), 100), "no folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_program_the_os_reads_as_zero_bytes_is_stopped_by_check() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut watch = MemoryWatch::single_process(child.id());
+        assert_eq!(watch.check_reading(u64::MAX, |b| b), MemoryCheck::Within);
+        let seen = watch.check_reading(u64::MAX, |_| 0);
+        assert_eq!(
+            seen,
+            MemoryCheck::Unmeasurable("the OS read its memory as 0 bytes".to_owned())
+        );
+        // Stopped, not left running unwatched.
         child.wait().unwrap();
     }
 
