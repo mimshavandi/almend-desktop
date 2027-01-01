@@ -197,6 +197,21 @@ attach-files = Attach files…
 # Reason the attach entry is switched off while files are being copied.
 attach-busy = Adding files…
 
+# Shown over the chat while files are dragged over it (#2053).
+drop-title = Drop files to attach
+
+# Under drop-title: what can be attached. 20 is the most files a chat holds.
+drop-kinds = Documents and data files. Up to 20 in a chat.
+
+# Shown over the chat while files are dragged over another part of the window, where a drop does nothing.
+drop-elsewhere = Drop on the chat to attach
+
+# Shown over an incognito chat while files are dragged over the window.
+drop-incognito = Files can't be attached in an incognito chat.
+
+# Shown over the chat while files are dragged and no model is connected.
+drop-no-model = Connect a model to attach files.
+
 # Error toast when attaching files failed.
 attach-failed = Couldn't attach the files
 

@@ -302,6 +302,8 @@
     "allow-voice-transcribe",
     "allow-remove-chat-file",
     "allow-restore-chat-file",
+    "allow-watch-file-drags",
+    "allow-add-dropped-files",
     "allow-knowledge-status",
     "allow-knowledge-download",
     "allow-knowledge-skip-setup",

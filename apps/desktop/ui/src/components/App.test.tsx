@@ -15,6 +15,7 @@ import type {
   ModelCatalog,
   Project,
   ChatFile,
+  FileDrag,
   ProjectFile,
   Settings,
   StartNotice,
@@ -192,6 +193,9 @@ function fakeApi() {
     addCalls: [] as [string | null, string | null][],
     /** When set, the copy waits for it after the picked names are reported. */
     gate: null as Promise<void> | null,
+    /** The chat pane's subscription to files dragged onto the window (#2053). */
+    drag: null as ((d: FileDrag) => void) | null,
+    dropTokens: [] as number[],
   };
   const project = {
     failList: false,
@@ -616,6 +620,14 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
+    watchFileDrags: async (on) => {
+      chat.drag = on;
+      return null;
+    },
+    addDroppedFiles: async (token, cid, projectId, model, onProgress) => {
+      chat.dropTokens.push(token);
+      return api.addChatFiles(cid, projectId, model, onProgress);
+    },
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
@@ -3779,6 +3791,52 @@ describe("App", () => {
     act(() => f.local({ type: "changed", row: { ...base, state: { state: "ready" } } }));
     expect(await screen.findByText("On this device", { selector: ".dn-badge" })).toBeTruthy();
     expect(await screen.findByText("Tiny Model downloaded")).toBeTruthy();
+  });
+});
+
+describe("Files dragged onto the window (#2053)", () => {
+  /** jsdom has no layout: the point is "over" whatever element the test names. */
+  function pointAt(el: () => Element | null) {
+    document.elementFromPoint = () => el();
+  }
+  const drag = (f: ReturnType<typeof fakeApi>, d: FileDrag) => act(() => f.chat.drag?.(d));
+  const had = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = had;
+  });
+
+  it("over the chat the overlay invites the drop, and a drop there attaches through the app", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toContain("Drop files to attach");
+    expect(overlay.getAttribute("aria-hidden")).toBe("true");
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "drop", token: 7, count: 1, x: 10, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(await screen.findByText("orders.csv")).toBeTruthy();
+    expect(f.chat.dropTokens).toEqual([7]);
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
+  it("anywhere else the overlay goes quiet and a drop attaches nothing", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => document.body);
+    drag(f, { kind: "enter", count: 2, x: 900, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Drop on the chat to attach");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 3, count: 2, x: 900, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(f.chat.dropTokens).toEqual([]);
+    drag(f, { kind: "enter", count: 1, x: 900, y: 10 });
+    drag(f, { kind: "leave" });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
   });
 });
 

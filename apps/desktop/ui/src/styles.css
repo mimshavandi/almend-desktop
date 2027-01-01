@@ -344,7 +344,17 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--dn-color-bg); }
 .approval-elsewhere { padding: var(--dn-space-2) var(--dn-space-6) 0; }
 .incognito-banner { padding: var(--dn-space-2) var(--dn-space-6) 0; }
-.chat { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.chat { position: relative; flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+/* Files dragged onto the window (#2053; design: ChatFileDrop). Over the chat, or quiet when the
+   pointer is elsewhere or the chat can't take files. Opacity only, the shared fade (none with Reduce Motion). */
+.file-drop { position: absolute; inset: var(--dn-space-2); z-index: var(--dn-z-sticky); display: grid; place-content: center; justify-items: center; gap: var(--dn-space-1); text-align: center; border: 2px dashed var(--dn-color-accent); border-radius: var(--dn-radius-lg); background: var(--dn-color-accent-soft); color: var(--dn-color-text); pointer-events: none; animation: dn-fade-in var(--dn-motion-fast) var(--dn-motion-ease); }
+.file-drop.is-quiet { border-color: var(--dn-color-border-strong); background: var(--dn-color-bg); }
+.file-drop-icon { color: var(--dn-color-accent-text); }
+.file-drop.is-quiet .file-drop-icon { color: var(--dn-color-text-muted); }
+.file-drop-title { font-size: var(--dn-text-md); line-height: var(--dn-leading-md); font-weight: var(--dn-weight-semibold); }
+.file-drop-sub { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-muted); }
+.file-drop.is-quiet .file-drop-sub:only-of-type { color: var(--dn-color-text); }
+
 .messages { overflow-y: auto; padding: var(--dn-space-6) var(--dn-space-6) var(--dn-space-4); }
 .column { max-width: var(--dn-chat-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: var(--dn-space-5); }
 .msg-skeleton { display: grid; gap: var(--dn-space-3); }
@@ -958,7 +968,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip { animation: none !important; }
+  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip, .file-drop { animation: none !important; }
 }
 
 .update-offer-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; }

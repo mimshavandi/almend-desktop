@@ -349,6 +349,13 @@ pub fn add_with(
             name: name.clone(),
             reason: reason.into(),
         };
+        // A dropped folder (the picker offers none): its files are dropped one by one.
+        if p.is_dir() {
+            out.skipped.push(skip(
+                "a folder can't be attached. Drop the files inside it.",
+            ));
+            continue;
+        }
         let document = dn_docs::kind_of(&name).is_some();
         if !document && !dn_data::tool::reads(&name) {
             let why = if dn_docs::is_old_word(&name) {
@@ -731,6 +738,51 @@ pub async fn add_chat_files(
     .await
 }
 
+/// The chat pane follows drags of files onto the window (#2053): where the pointer is and how
+/// many files, never their paths ([`crate::file_drop`]).
+#[tauri::command]
+pub async fn watch_file_drags(
+    drops: tauri::State<'_, crate::file_drop::FileDrops>,
+    on_event: tauri::ipc::Channel<crate::file_drop::FileDrag>,
+) -> IpcResult<()> {
+    drops.watch(std::sync::Arc::new(move |ev| on_event.send(ev).is_ok()));
+    Ok(())
+}
+
+/// Attaches the files of the drop `token` (they landed on the chat pane), as `add_chat_files`
+/// does with picked files. The paths come from the window's drop, never from the page; a token
+/// that was already used, or replaced by a newer drag, is refused.
+#[tauri::command]
+pub async fn add_dropped_files(
+    state: AppStateRef<'_>,
+    drops: tauri::State<'_, crate::file_drop::FileDrops>,
+    token: u64,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<String>,
+    on_progress: tauri::ipc::Channel<Progress>,
+) -> IpcResult<AddedFiles> {
+    let paths = drops.take(token).ok_or_else(|| {
+        IpcError::new(
+            "drop_gone",
+            "Those files can't be attached any more. Drop them again.",
+        )
+    })?;
+    crate::commands::blocking(&state, move |s| {
+        pick_and_add(
+            s,
+            conversation_id,
+            project_id,
+            model.as_deref(),
+            move || Some(paths),
+            &|a| {
+                let _ = on_progress.send(a);
+            },
+        )
+    })
+    .await
+}
+
 /// [`add_to`] with the files `pick` returns (`None` or none picked: cancelled). What can be
 /// refused is checked before `pick` runs, so no one picks files only to get an error: a
 /// given chat must exist, and the model picked for a new one must be able to answer (#944).
@@ -819,6 +871,24 @@ pub(crate) mod tests {
         let p = s.join(name);
         std::fs::write(&p, content).unwrap();
         p
+    }
+
+    #[test]
+    fn a_dropped_folder_is_refused_with_a_reason_and_the_files_beside_it_attach() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let folder = dir.join("Invoices.csv");
+        std::fs::create_dir_all(&folder).unwrap();
+        let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
+        let r = add(&st, conv.id, &[folder, csv]).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].name, "Invoices.csv");
+        assert_eq!(
+            r.skipped[0].reason,
+            "a folder can't be attached. Drop the files inside it."
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

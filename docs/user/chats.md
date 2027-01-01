@@ -64,6 +64,8 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 
 Select **+** in the message box, then **Attach files…**, to attach files to the chat. They belong to the chat, not to one message, and stay on this computer.
 
+You can also drag files from Finder or Explorer onto the chat: anywhere on the messages or the message box. Dropping them elsewhere in the window, such as on an artifact, attaches nothing. A folder can't be attached; drop the files inside it. Files can't be attached to an incognito chat.
+
 - **Documents:** PDF and Word (DOCX) files. Almend reads their text and, for each question, gives the model the passages that match it (or the whole text of a short document). An answer shows which passages it was given under **Sources**.
 - **Data files:** CSV, TSV, TXT and Excel files. The model reads their numbers with the data tools.
 
