@@ -1870,6 +1870,7 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
         T::Code { .. } => "code",
         T::Doc => "doc",
         T::Slides => "slides",
+        T::Sheet => "sheet",
     }
 }
 
