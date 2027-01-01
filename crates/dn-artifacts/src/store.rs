@@ -255,6 +255,25 @@ CREATE TABLE artifact_design_overrides (
         r#"
 ALTER TABLE artifact_artifacts ADD COLUMN deleted_at TEXT;
 "#,
+        // ADR-0024 §5 (Install as app): the apps a person installed. An app is a pinned
+        // version of an artifact; it has no foreign key, because deleting the artifact can
+        // leave the app in place (`purge_removed` skips an artifact that has a live app).
+        // `removed_at` is set by Remove; the row stays until the Undo window has passed.
+        r#"
+CREATE TABLE artifact_app_installed (
+    id           TEXT PRIMARY KEY NOT NULL,
+    artifact_id  TEXT NOT NULL,
+    version_n    INTEGER NOT NULL CHECK (version_n >= 1),
+    name         TEXT NOT NULL,
+    tile         TEXT NOT NULL,
+    installed_at INTEGER NOT NULL,
+    -- Where the shortcut was written, or NULL when it has none.
+    shortcut     TEXT,
+    removed_at   INTEGER
+);
+-- One live app per artifact, enforced here and not only by the caller.
+CREATE UNIQUE INDEX artifact_app_installed_artifact ON artifact_app_installed (artifact_id) WHERE removed_at IS NULL;
+"#,
     ]
 }
 
@@ -1498,11 +1517,17 @@ impl<'c> ArtifactStore<'c> {
     fn purge(&self, conversation_id: Option<Id>) -> Result<usize> {
         let tx = WriteTx::begin(self.conn)?;
         let n = match conversation_id {
+            // An app the person installed outlives its chat (ADR-0024 §5).
             Some(c) => self.conn.execute(
-                "DELETE FROM artifact_artifacts WHERE conversation_id = ?1",
+                "DELETE FROM artifact_artifacts WHERE conversation_id = ?1
+                   AND id NOT IN (SELECT artifact_id FROM artifact_app_installed WHERE removed_at IS NULL)",
                 [c.to_string()],
             )?,
-            None => self.conn.execute("DELETE FROM artifact_artifacts", [])?,
+            // "Delete all local data" takes the apps with everything else.
+            None => {
+                self.conn.execute("DELETE FROM artifact_app_installed", [])?;
+                self.conn.execute("DELETE FROM artifact_artifacts", [])?
+            }
         };
         self.drop_orphans()?;
         tx.commit()?;
@@ -1700,7 +1725,8 @@ impl<'c> ArtifactStore<'c> {
     pub fn purge_removed(&self) -> Result<usize> {
         let tx = WriteTx::begin(self.conn)?;
         let n = self.conn.execute(
-            "DELETE FROM artifact_artifacts WHERE deleted_at IS NOT NULL",
+            "DELETE FROM artifact_artifacts WHERE deleted_at IS NOT NULL
+               AND id NOT IN (SELECT artifact_id FROM artifact_app_installed WHERE removed_at IS NULL)",
             [],
         )?;
         self.drop_orphans()?;
@@ -4991,6 +5017,52 @@ mod library_tests {
         assert!(s.latest(kept).is_ok());
         assert!(s.latest(gone).is_err());
         assert_eq!(s.purge_removed().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_artifact_with_a_live_app_is_not_purged_but_is_once_the_app_is_removed() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let app = new(&s, conv, &ArtifactType::Markdown, "Snake", "text");
+        c.execute(
+            "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+             VALUES ('a', ?1, 1, 'Snake', 'accent', 0)",
+            [app.to_string()],
+        )
+        .unwrap();
+        s.remove(conv, app).unwrap();
+        assert_eq!(s.purge_removed().unwrap(), 0, "the app keeps its artifact");
+        assert!(s.latest(app).is_ok());
+        c.execute("UPDATE artifact_app_installed SET removed_at = 1", [])
+            .unwrap();
+        assert_eq!(s.purge_removed().unwrap(), 1);
+        assert!(s.latest(app).is_err());
+    }
+
+    #[test]
+    fn deleting_a_chat_keeps_an_app_from_it_and_delete_all_takes_the_apps() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let app = new(&s, conv, &ArtifactType::Markdown, "Snake", "text");
+        let plain = new(&s, conv, &ArtifactType::Markdown, "Plain", "text");
+        c.execute(
+            "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+             VALUES ('a', ?1, 1, 'Snake', 'accent', 0)",
+            [app.to_string()],
+        )
+        .unwrap();
+        assert_eq!(s.delete_conversation(conv).unwrap(), 1);
+        assert!(s.latest(app).is_ok());
+        assert!(s.latest(plain).is_err());
+        assert_eq!(s.delete_all().unwrap(), 1);
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM artifact_app_installed", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }
 

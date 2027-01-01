@@ -2,6 +2,7 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
+use crate::pictures::{self, Format, Pictures, has_picture, user_parts};
 use crate::policy::{Effort, is_reasoning_model};
 use crate::thinking::{self, gemini_major, level_name};
 use crate::util::{BoxFuture, Emit, event_stream};
@@ -45,7 +46,12 @@ fn split_id(id: &str) -> (&str, Option<&str>) {
     }
 }
 
-pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
+pub(crate) fn body(
+    inner: &Inner,
+    model: &str,
+    req: &ChatRequest,
+    pics: &Pictures,
+) -> Result<Value, CoreError> {
     let mut system = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
     let mut names: HashMap<&str, &str> = HashMap::new();
@@ -62,6 +68,9 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         let text = text_of(&m.content);
         match m.role {
             Role::System => system.push(text),
+            Role::User if has_picture(&m.content) => {
+                push("user", user_parts(&m.content, pics, Format::Gemini)?)
+            }
             Role::User => push("user", vec![json!({"text": text})]),
             Role::Assistant => {
                 let mut parts = Vec::new();
@@ -135,7 +144,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     if !gc.is_empty() {
         o.insert("generationConfig".into(), Value::Object(gc));
     }
-    b
+    Ok(b)
 }
 
 /// The pages a grounded answer cited, each with the first passage that cites it.
@@ -168,7 +177,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
-        let sent = body(&inner, &model, &req);
+        let pics = pictures::load(&inner, &req).await?;
+        let sent = body(&inner, &model, &req, &pics)?;
         let level = thinking::gemini_sent(&model, &sent);
         let resp = http::send(Call {
             client: &inner.client,
