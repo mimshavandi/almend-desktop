@@ -15,6 +15,7 @@ import type {
   ModelCatalog,
   Project,
   ChatFile,
+  SentPicture,
   FileDrag,
   ProjectFile,
   Settings,
@@ -197,6 +198,10 @@ function fakeApi() {
     drag: null as ((d: FileDrag) => void) | null,
     dropTokens: [] as number[],
     released: [] as number[],
+    /** The names of each paste (⌘V) sent to the engine. */
+    pasted: [] as string[][],
+    /** Sent pictures' thumbnails, by file id. */
+    pictures: new Map<string, SentPicture>(),
   };
   const project = {
     failList: false,
@@ -630,6 +635,11 @@ function fakeApi() {
       chat.released.push(token);
       return null;
     },
+    addPastedFiles: async (files, cid, projectId, model) => {
+      chat.pasted.push(files.map((f) => f.name));
+      return api.addChatFiles(cid, projectId, model, () => {});
+    },
+    chatPicture: async (_cid, fid) => chat.pictures.get(fid) ?? null,
     addDroppedFiles: async (token, cid, projectId, model, onProgress) => {
       chat.dropTokens.push(token);
       return api.addChatFiles(cid, projectId, model, onProgress);
@@ -663,6 +673,7 @@ function fakeApi() {
         sha256: "0".repeat(64),
         created_at: n,
         missing: false,
+        thumbnail: null,
       }));
       chat.files.push(...added.map((f) => ({ ...f, removed: false })));
       return { cancelled: false, added, skipped: chat.skipped, notes: [], conversation_id: conversationId };
@@ -733,6 +744,11 @@ function fakeApi() {
     sendMessage: async (cid, text, onEvent) => {
       listener = onEvent;
       const u = m(cid, "user", text, "complete");
+      // The pictures waiting in the composer go with the message and leave the row (#2053).
+      for (const p of chat.files.filter((x) => x.conversation_id === cid && !x.removed && x.media_type.startsWith("image/"))) {
+        u.content.push({ type: "image", attachment_id: p.id, mime_type: p.media_type });
+        p.removed = true;
+      }
       const a = m(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
       const c = convs.find((x) => x.id === cid);
@@ -3871,6 +3887,58 @@ describe("App", () => {
     act(() => f.local({ type: "changed", row: { ...base, state: { state: "ready" } } }));
     expect(await screen.findByText("On this device", { selector: ".dn-badge" })).toBeTruthy();
     expect(await screen.findByText("Tiny Model downloaded")).toBeTruthy();
+  });
+});
+
+describe("Pictures and pasted files (#2053)", () => {
+  const picture = (cid: string, name: string): ChatFile & { removed: boolean } => ({
+    id: `pic-${name}`,
+    conversation_id: cid,
+    name,
+    media_type: "image/png",
+    size: 1_200,
+    sha256: "0".repeat(64),
+    created_at: 0,
+    missing: false,
+    thumbnail: "data:image/png;base64,AAAA",
+    removed: false,
+  });
+
+  it("files pasted into the message box attach through the app; text pastes as usual", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    const text = fireEvent.paste(box, { clipboardData: { files: [], getData: () => "hello" } });
+    expect(text).toBe(true);
+    expect(f.chat.pasted).toEqual([]);
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    const files = fireEvent.paste(box, { clipboardData: { files: [new File(["a,b"], "orders.csv")] } });
+    expect(files).toBe(false);
+    expect(await screen.findByText("orders.csv")).toBeTruthy();
+    expect(f.chat.pasted).toEqual([["orders.csv"]]);
+  });
+
+  it("a waiting picture is marked for the next message, then shows in the message it went with", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation(null);
+    f.chat.files.push(picture(c.id, "kitchen.png"));
+    f.chat.pictures.set("pic-kitchen.png", { name: "kitchen.png", thumbnail: "data:image/png;base64,BBBB" });
+    render(<App api={f.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: c.title }));
+    const chip = await screen.findByText("kitchen.png, goes with your next message");
+    expect(chip.className).toBe("sr-only");
+    const thumb = document.querySelector(".chat-file-thumb img") as HTMLImageElement;
+    expect(thumb.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    expect(thumb.getAttribute("alt")).toBe("");
+    expect(document.querySelector(".chat-file-next")).not.toBeNull();
+    const box2 = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(box2, { target: { value: "What's in it?" } });
+    fireEvent.keyDown(box2, { key: "Enter" });
+    // It leaves the row and shows under the message, drawn from the app's thumbnail.
+    await waitFor(() => expect(screen.queryByText("kitchen.png, goes with your next message")).toBeNull());
+    const shown = await screen.findByRole("img", { name: "kitchen.png" });
+    expect(shown.getAttribute("src")).toBe("data:image/png;base64,BBBB");
+    expect(screen.getByRole("list", { name: "1 picture" })).toBeTruthy();
   });
 });
 

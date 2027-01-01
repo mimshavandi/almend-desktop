@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddedChatFiles, type ChatFile, type ChatFilesProgress, type Id } from "../ipc/types";
-import { useAttachNotices } from "./ChatAttachments";
+import { isPicture, useAttachNotices } from "./ChatAttachments";
 import type { Attachments } from "./ChatView";
 import type { useToast } from "./toast";
 
@@ -140,6 +140,14 @@ export function useChatFiles({
     [attach, api, conversationId, projectId, model],
   );
 
+  const onPaste = useCallback(
+    (pasted: File[]) =>
+      attach(() =>
+        api.addPastedFiles(pasted, conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null),
+      ),
+    [attach, api, conversationId, projectId, model],
+  );
+
   const onRemove = useCallback(
     (f: ChatFile) => {
       const id = f.conversation_id;
@@ -192,6 +200,11 @@ export function useChatFiles({
       void api.releaseDroppedFiles(token).catch(() => {
         // Nothing to tell: the paths go anyway with the next drag or after 30 s.
       });
+    },
+    onPaste,
+    onSent: () => {
+      // Only pictures leave with a message; documents and data files stay.
+      if (conversationId !== null && files.some(isPicture)) void load(conversationId);
     },
     onRemove,
     onDismissNotes: () => setNotes([]),

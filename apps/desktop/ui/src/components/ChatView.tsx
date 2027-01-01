@@ -50,6 +50,7 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
+import { MessagePictures } from "./MessagePictures";
 import { UserMessage, type MessageFocus } from "./UserMessage";
 import { AnswerVersions } from "./AnswerVersions";
 import type { PickerGroup } from "./ChatModelPicker";
@@ -199,6 +200,10 @@ export interface Attachments {
   onDrop: (token: number) => void;
   /** Lets a drop that won't be attached go (off the chat, or the chat can't take files). */
   onRelease: (token: number) => void;
+  /** Attaches files pasted into the message box (⌘V), as Attach files… does (#2053). */
+  onPaste: (files: File[]) => void;
+  /** A message was sent: the pictures that went with it leave the row. */
+  onSent: () => void;
   onRemove: (f: ChatFile) => void;
   onDismissNotes: () => void;
 }
@@ -590,6 +595,7 @@ export function ChatView(p: Props) {
     const ok = await p.onSend(text);
     // Keep the prompt when sending failed.
     if (!ok) setDraft(text);
+    else p.attachments?.onSent();
     setSending(false);
   };
 
@@ -940,6 +946,13 @@ export function ChatView(p: Props) {
           aria-describedby="composer-hint composer-disclosure"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={(e) => {
+            // Copied files or a screenshot attach (#2053); text pastes as usual.
+            const files = Array.from(e.clipboardData.files);
+            if (files.length === 0 || p.attachments === undefined) return;
+            e.preventDefault();
+            if (!p.attachments.busy) p.attachments.onPaste(files);
+          }}
         />
         <div className="composer-bar">
           <ComposerPlus
@@ -1355,6 +1368,7 @@ export function Message({
     return (
       <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={m.id}>
         <div className="bubble">{text}</div>
+        <MessagePictures m={m} />
       </article>
     );
   }

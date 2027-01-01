@@ -37,6 +37,7 @@ const CONVERTED: Record<string, Names> = {
   "components/InlineBlock.tsx": { t: "chat" },
   "components/ChatAttachments.tsx": { t: "chat" },
   "components/FileDrop.tsx": { t: "chat" },
+  "components/MessagePictures.tsx": { t: "chat" },
   "components/RetryButton.tsx": { t: "chat" },
   "components/Dialog.tsx": { t: "common" },
   "components/ConfirmDialog.tsx": { t: "common" },

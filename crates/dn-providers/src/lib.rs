@@ -34,7 +34,7 @@ mod web_search;
 
 pub use adapter::{
     ModelCaps, ModelInfo, ProviderAdapter, ProviderConfig, ProviderKind, ServerFamily, build,
-    detect_server_family,
+    detect_server_family, reads_pictures,
 };
 pub use dn_core::CoreError;
 pub use endpoint::{UrlRejected, check_server_url, is_local_host, same_origin_redirects};

@@ -314,6 +314,8 @@ const COMMANDS: &[&str] = &[
     // Files dragged onto the window (file_drop.rs, #2053).
     "watch_file_drags",
     "add_dropped_files",
+    "add_pasted_files",
+    "chat_picture",
     "release_dropped_files",
     // Dictation (voice.rs, ADR-0026 stage 1).
     "voice_status",

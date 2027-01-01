@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FileText, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, FileSpreadsheet, FileText, Image as ImageIcon, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, type FocusEvent, type KeyboardEvent } from "react";
 import type { ChatFile } from "../ipc/types";
 import { useT, type T } from "../messages/useT";
@@ -183,14 +183,29 @@ export function FileChips({
           <li key={f.id} className="chat-file">
             {f.missing ? (
               <TriangleAlert {...ICON} className="chat-file-missing" role="img" aria-label={t("attach-missing")} />
+            ) : isPicture(f) ? (
+              // A picture goes with the next message (#2053): its thumbnail, marked on the corner.
+              <span className="chat-file-thumb" aria-hidden="true">
+                {f.thumbnail !== null ? <img src={f.thumbnail} alt="" /> : <ImageIcon {...ICON} />}
+                <ArrowUp className="chat-file-next" size={12} strokeWidth={2.5} />
+              </span>
             ) : isDocument(f.name) ? (
               <FileText {...ICON} aria-hidden="true" />
             ) : (
               <FileSpreadsheet {...ICON} aria-hidden="true" />
             )}
-            <span className="chat-file-name" title={f.missing ? t("attach-missing") : f.name}>
-              {middleCut(f.name)}
-            </span>
+            {isPicture(f) && !f.missing ? (
+              <>
+                <span className="chat-file-name" title={t("attach-next-message", { name: f.name })} aria-hidden="true">
+                  {middleCut(f.name)}
+                </span>
+                <span className="sr-only">{t("attach-next-message", { name: f.name })}</span>
+              </>
+            ) : (
+              <span className="chat-file-name" title={f.missing ? t("attach-missing") : f.name}>
+                {middleCut(f.name)}
+              </span>
+            )}
             <span className="chat-file-size">{fileSize(f.size, t)}</span>
             <IconButton
               ref={(el) => removeRef(i, el)}
@@ -220,6 +235,11 @@ export function FileChips({
       />
     </div>
   );
+}
+
+/** A picture the chat keeps for the next message (#2053), by the type of its stored copy. */
+export function isPicture(f: ChatFile): boolean {
+  return f.media_type.startsWith("image/");
 }
 
 /** What was left out of an attached document's text, in the engine's words. */

@@ -379,6 +379,10 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 
 .msg { font-size: var(--dn-text-md); line-height: var(--dn-leading-md); }
 .msg-user { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: var(--dn-space-1); }
+/* The pictures a message went with (#2053): thumbnails under the bubble, with the chip's 1 px ring. */
+.msg-pictures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); margin: 0; padding: 0; list-style: none; }
+.msg-picture { display: grid; place-items: center; width: var(--dn-space-16); height: var(--dn-space-16); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); color: var(--dn-color-text-muted); border: 1px solid var(--dn-color-border); overflow: hidden; }
+.msg-picture img { width: 100%; height: 100%; object-fit: cover; }
 /* UserMessageActions: time, Copy and Edit under the bubble, right-aligned; shown on hover or
    focus, and always on the last message sent. */
 .msg-user-actions { display: flex; align-items: center; gap: var(--dn-space-1); color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
@@ -528,6 +532,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .chat-file { flex: none; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .chat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-missing { color: var(--dn-color-warning); flex: none; }
+/* A picture's chip (#2053): a 32 px thumbnail with a 1 px ring, so a white picture keeps an edge, and the
+   next-message badge on its corner. */
+.chat-file-thumb { position: relative; flex: none; display: inline-grid; place-items: center; width: var(--dn-space-8); height: var(--dn-space-8); }
+.chat-file-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--dn-radius-sm); outline: 1px solid var(--dn-color-border); outline-offset: -1px; }
+.chat-file-next { position: absolute; right: calc(var(--dn-space-1) * -1); bottom: calc(var(--dn-space-1) * -1); padding: 1px; border-radius: var(--dn-radius-full); background: var(--dn-color-surface); color: var(--dn-color-text); border: 1px solid var(--dn-color-border); }
 /* The chip is already on surface-sunken: the bar uses the hairline colour so it shows. */
 .chat-file .dn-skeleton { width: var(--dn-space-8); background: var(--dn-color-border-strong); }
 .chat-file-size { color: var(--dn-color-text-muted); white-space: nowrap; }
