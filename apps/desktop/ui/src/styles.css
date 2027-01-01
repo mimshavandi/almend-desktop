@@ -708,7 +708,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 .artifact-card-text { flex: 1; min-width: 0; display: grid; }
 .artifact-card-title { font-weight: var(--dn-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifact-card-meta { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
+.artifact-card-meta, .artifact-card-result { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
 
 /* ---------- file cards (ADR-0047) ---------- */
 .file-list { display: grid; gap: var(--dn-space-2); list-style: none; margin: var(--dn-space-2) 0 0; padding: 0; max-width: 28rem; }

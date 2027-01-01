@@ -19,6 +19,7 @@ type Names = Partial<Record<"t" | "tc", Area>>;
 /** The converted files (under `ui/src`) and the area each of their text functions reads. */
 const CONVERTED: Record<string, Names> = {
   "components/Sidebar.tsx": { t: "sidebar", tc: "chat" },
+  "components/ArtifactResultLine.tsx": { t: "chat" },
   "components/ChatView.tsx": { t: "chat" },
   "components/ChatTitle.tsx": { t: "chat" },
   "components/chatMenu.tsx": { t: "chat" },
