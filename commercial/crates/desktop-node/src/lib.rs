@@ -18,8 +18,9 @@ pub mod node_connect;
 #[cfg(unix)]
 pub mod node_own_pair;
 #[cfg(not(unix))]
-#[path = "node_own_pair_unsupported.rs"]
-pub mod node_own_pair;
+pub mod node_own_pair_unsupported;
+#[cfg(not(unix))]
+pub use node_own_pair_unsupported as node_own_pair;
 pub mod node_pair;
 pub mod node_role;
 pub mod node_run;
