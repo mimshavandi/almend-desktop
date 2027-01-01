@@ -94,6 +94,7 @@ fn blocks() -> Vec<Value> {
         json!({"id":"root","component":"Form","fields":[{"name":"a","label":"A","kind":"choice","options":["x"]}],"submitLabel":"Ok","action":{"event":{"name":"submit_form"}}}),
         json!({"id":"root","component":"List","kind":"bullet","items":["a","b"]}),
         json!({"id":"root","component":"ProgressBar","label":"Steps","value":7,"max":10}),
+        json!({"id":"root","component":"Choices","title":"Which one?","options":["A","B"]}),
     ]
     .into_iter()
     .map(|c| {

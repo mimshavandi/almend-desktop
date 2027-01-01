@@ -633,6 +633,33 @@ describe("Plan keeps itself current (#2034)", () => {
     expect(await screen.findByText(/Couldn't reach almend.ai/)).toBeTruthy();
   });
 
+  it("an automatic check that gets through clears an earlier couldn't-reach line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reach = false;
+      const { api, calls } = fakeApi(pro(), {
+        planRefresh: async () => {
+          calls.push(["refresh"]);
+          if (!reach) return Promise.reject({ code: "plan_unreachable", message: "Can't reach almend.ai." });
+          return pro();
+        },
+      } as Partial<Api>);
+      show(api);
+      expect(await screen.findByText(/Couldn't reach almend.ai/)).toBeTruthy();
+      reach = true;
+      fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
+      await waitFor(() => expect(calls).toContainEqual(["portal"]));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(refreshes(calls)).toBe(2));
+      await waitFor(() => expect(screen.queryByText(/Couldn't reach almend.ai/)).toBeNull());
+      expect(screen.getByText(/^Checked (today|\d+ \w+) at /)).toBeTruthy();
+      expect(screen.queryByText("Up to date.")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("on a paired device with its Node away, Check now says nothing was checked", async () => {
     const away: NodeOverview = { ...noNode, paired: { name: "Studio" } as NodeOverview["paired"], online: false };
     const { api } = fakeApi(free, { nodeOverview: async () => away } as Partial<Api>);

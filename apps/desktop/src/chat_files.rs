@@ -349,6 +349,13 @@ pub fn add_with(
             name: name.clone(),
             reason: reason.into(),
         };
+        // A dropped folder (the picker offers none): its files are dropped one by one.
+        if p.is_dir() {
+            out.skipped.push(skip(
+                "a folder can't be attached. Drop the files inside it.",
+            ));
+            continue;
+        }
         let document = dn_docs::kind_of(&name).is_some();
         if !document && !dn_data::tool::reads(&name) {
             let why = if dn_docs::is_old_word(&name) {
@@ -731,6 +738,79 @@ pub async fn add_chat_files(
     .await
 }
 
+/// The chat pane follows drags of files onto the window (#2053): where the pointer is and how
+/// many files, never their paths ([`crate::file_drop`]).
+#[tauri::command]
+pub async fn watch_file_drags(
+    drops: tauri::State<'_, crate::file_drop::FileDrops>,
+    on_event: tauri::ipc::Channel<crate::file_drop::FileDrag>,
+) -> IpcResult<()> {
+    drops.watch(std::sync::Arc::new(move |ev| on_event.send(ev).is_ok()));
+    Ok(())
+}
+
+/// Attaches the files of the drop `token` (they landed on the chat pane), as `add_chat_files`
+/// does with picked files. The paths come from the window's drop, never from the page; a token
+/// that was already used, or replaced by a newer drag, is refused.
+#[tauri::command]
+pub async fn add_dropped_files(
+    state: AppStateRef<'_>,
+    drops: tauri::State<'_, crate::file_drop::FileDrops>,
+    token: u64,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<String>,
+    on_progress: tauri::ipc::Channel<Progress>,
+) -> IpcResult<AddedFiles> {
+    let drops = drops.inner().clone();
+    crate::commands::blocking(&state, move |s| {
+        add_drop(
+            s,
+            &drops,
+            token,
+            conversation_id,
+            project_id,
+            model.as_deref(),
+            &|a| {
+                let _ = on_progress.send(a);
+            },
+        )
+    })
+    .await
+}
+
+/// Lets a drop go without attaching it: it landed off the chat, or the chat can't take files.
+#[tauri::command]
+pub fn release_dropped_files(drops: tauri::State<'_, crate::file_drop::FileDrops>, token: u64) {
+    drops.release(token);
+}
+
+/// [`add_dropped_files`] without the window: the drop `token`'s paths, through [`pick_and_add`].
+fn add_drop(
+    state: &std::sync::Arc<AppState>,
+    drops: &crate::file_drop::FileDrops,
+    token: u64,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<&str>,
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
+    let paths = drops.take(token).ok_or_else(|| {
+        IpcError::new(
+            "drop_gone",
+            "Those files can't be attached any more. Drop them again.",
+        )
+    })?;
+    pick_and_add(
+        state,
+        conversation_id,
+        project_id,
+        model,
+        move || Some(paths),
+        on_progress,
+    )
+}
+
 /// [`add_to`] with the files `pick` returns (`None` or none picked: cancelled). What can be
 /// refused is checked before `pick` runs, so no one picks files only to get an error: a
 /// given chat must exist, and the model picked for a new one must be able to answer (#944).
@@ -801,6 +881,86 @@ pub async fn restore_chat_file(
     .await
 }
 
+/// Reads a picture's copy for a provider model, by the file id its message's `Image` part
+/// carries (#2053). Both ids are checked to be ids, so the path stays inside the chat's
+/// folder. The size is checked before the copy is read ([`dn_providers::MAX_PICTURE_BYTES`]);
+/// the type comes from the copy's bytes and must match the type it was saved as. A picture
+/// whose copy is gone, too large, or not a picture type the providers read is a clear error,
+/// never sent without it.
+pub fn picture(
+    conn: &Connection,
+    root: &Path,
+    attachment_id: &str,
+) -> Result<dn_providers::Picture, dn_core::CoreError> {
+    use base64::Engine as _;
+    let refused = |user: String, detail: String| dn_core::CoreError::ModelUnavailable {
+        user_message: user,
+        developer_message: detail,
+        recovery: vec![],
+    };
+    let gone = |detail: String| {
+        refused(
+            "A picture in this chat can't be read any more. Edit the message without it, or \
+             start a new chat."
+                .into(),
+            detail,
+        )
+    };
+    let id = parse_id(attachment_id.to_owned()).map_err(|e| gone(format!("picture id: {e}")))?;
+    let (conv, name, saved_as): (String, String, String) = conn
+        .query_row(
+            "SELECT conversation_id, name, media_type FROM app_chat_files WHERE id = ?1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| gone(format!("picture {id}: {e}")))?;
+    let conv = parse_id(conv).map_err(|e| gone(format!("picture {id} chat: {e}")))?;
+    let path = chat_dir(root, conv).join(id.to_string());
+    let len = std::fs::metadata(&path)
+        .map_err(|e| gone(format!("picture {id} copy: {e}")))?
+        .len();
+    if len > dn_providers::MAX_PICTURE_BYTES {
+        return Err(dn_providers::too_large(&name, &id.to_string()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| gone(format!("picture {id} copy: {e}")))?;
+    let Some(mime_type) = dn_providers::picture_type(&bytes).filter(|t| *t == saved_as) else {
+        return Err(refused(
+            format!("“{name}” isn't a JPEG, PNG, GIF or WebP picture, so it can't be sent."),
+            format!("picture {id}: saved as {saved_as}, bytes don't match a supported type"),
+        ));
+    };
+    Ok(dn_providers::Picture {
+        name,
+        mime_type: mime_type.into(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+/// The pictures provider models read ([`picture`]), through the app's state. Weak, so
+/// the model registry inside the state doesn't keep it alive.
+#[derive(Debug)]
+pub struct Pictures(pub std::sync::Weak<AppState>);
+
+impl dn_providers::ImageSource for Pictures {
+    fn read(&self, attachment_id: &str) -> Result<dn_providers::Picture, dn_core::CoreError> {
+        let closed = || dn_core::CoreError::ModelUnavailable {
+            user_message: "Pictures can't be read while Almend is closing.".into(),
+            developer_message: "app state gone or without a chat-files folder".into(),
+            recovery: vec![],
+        };
+        let state = self.0.upgrade().ok_or_else(closed)?;
+        let root = state.chat_files_root().ok_or_else(closed)?;
+        let db = state
+            .db()
+            .map_err(|e| dn_core::CoreError::ModelUnavailable {
+                user_message: e.message.clone(),
+                developer_message: format!("pictures: {}", e.message),
+                recovery: vec![],
+            })?;
+        picture(&db, root, attachment_id)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -819,6 +979,84 @@ pub(crate) mod tests {
         let p = s.join(name);
         std::fs::write(&p, content).unwrap();
         p
+    }
+
+    #[test]
+    fn a_drop_attaches_through_its_token_once_then_says_it_is_gone() {
+        use tauri::DragDropEvent;
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
+        let drops = crate::file_drop::FileDrops::default();
+        let token = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let t = token.clone();
+        drops.watch(std::sync::Arc::new(move |d| {
+            if let crate::file_drop::FileDrag::Drop { token, .. } = d {
+                *t.lock().unwrap() = token;
+            }
+            true
+        }));
+        drops.on_event(
+            &DragDropEvent::Drop {
+                paths: vec![csv],
+                position: tauri::PhysicalPosition { x: 0.0, y: 0.0 },
+            },
+            1.0,
+        );
+        let token = *token.lock().unwrap();
+        let r = add_drop(&st, &drops, token, Some(conv.id), None, None, &|_| {}).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.added[0].name, "sales.csv");
+        let e = add_drop(&st, &drops, token, Some(conv.id), None, None, &|_| {}).unwrap_err();
+        assert_eq!(e.code, "drop_gone");
+        assert_eq!(
+            e.message,
+            "Those files can't be attached any more. Drop them again."
+        );
+        assert_eq!(
+            list(&st.db().unwrap(), conv.id).unwrap().len(),
+            1,
+            "nothing attached twice"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_a_file_attaches_a_copy_of_the_file_under_the_links_name() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let target = src(&dir, "real.csv", b"a,b\n1,2\n");
+        let link = dir.join("src").join("linked.csv");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let r = add(&st, conv.id, std::slice::from_ref(&link)).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.added[0].name, "linked.csv");
+        assert_eq!(r.added[0].size, 8);
+        // A copy, not the link: the chat keeps it when the original goes.
+        std::fs::remove_file(&target).unwrap();
+        let copies = chat_dir(st.chat_files_root().unwrap(), conv.id);
+        let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().flatten().collect();
+        assert!(kept.iter().all(|e| !e.file_type().unwrap().is_symlink()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dropped_folder_is_refused_with_a_reason_and_the_files_beside_it_attach() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let folder = dir.join("Invoices.csv");
+        std::fs::create_dir_all(&folder).unwrap();
+        let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
+        let r = add(&st, conv.id, &[folder, csv]).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].name, "Invoices.csv");
+        assert_eq!(
+            r.skipped[0].reason,
+            "a folder can't be attached. Drop the files inside it."
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1372,6 +1610,78 @@ pub(crate) mod tests {
         assert_eq!(
             files.iter().map(|f| f.missing).collect::<Vec<_>>(),
             [true, false]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sent_picture_is_read_by_its_id_and_nothing_outside_the_chat_folder_is() {
+        use dn_providers::ImageSource as _;
+        let (st, dir) = state();
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let conv = st.create_conversation().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n";
+        let save = |name: &str, saved_as: &str, bytes: &[u8]| {
+            let id = Id::new();
+            std::fs::create_dir_all(chat_dir(&root, conv.id)).unwrap();
+            std::fs::write(chat_dir(&root, conv.id).join(id.to_string()), bytes).unwrap();
+            st.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 8, 'x', 0)",
+                    params![id.to_string(), conv.id.to_string(), name, saved_as],
+                )
+                .unwrap();
+            id.to_string()
+        };
+        let pictures = Pictures(std::sync::Arc::downgrade(&st));
+        let said = |r: Result<dn_providers::Picture, dn_core::CoreError>| match r {
+            Err(dn_core::CoreError::ModelUnavailable { user_message, .. }) => user_message,
+            other => panic!("not refused: {other:?}"),
+        };
+        let kitchen = save("kitchen.png", "image/png", png);
+        assert_eq!(
+            pictures.read(&kitchen).unwrap(),
+            dn_providers::Picture {
+                name: "kitchen.png".into(),
+                mime_type: "image/png".into(),
+                base64: "iVBORw0KGgo=".into(),
+            }
+        );
+        // Not an id, an id with no row, a row whose copy is gone: each a clear error.
+        for bad in ["../../db.sqlite3".to_string(), Id::new().to_string()] {
+            assert!(
+                said(pictures.read(&bad))
+                    .starts_with("A picture in this chat can't be read any more."),
+                "{bad}"
+            );
+        }
+        // The type comes from the bytes and must match the type it was saved as.
+        let svg = save(
+            "logo.png",
+            "image/png",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        );
+        let jpeg_as_png = save("photo.png", "image/png", &[0xFF, 0xD8, 0xFF, 0xE0]);
+        for wrong in [svg, jpeg_as_png] {
+            assert!(
+                said(pictures.read(&wrong))
+                    .ends_with("isn't a JPEG, PNG, GIF or WebP picture, so it can't be sent.")
+            );
+        }
+        // Too large is refused by its size, before the copy is read, and names the picture.
+        let mut huge = png.to_vec();
+        huge.resize(dn_providers::MAX_PICTURE_BYTES as usize + 1, 0);
+        let huge = save("huge.png", "image/png", &huge);
+        assert_eq!(
+            said(pictures.read(&huge)),
+            "“huge.png” is too large to send (the most is 3.75 MB a picture)."
+        );
+        std::fs::remove_file(chat_dir(&root, conv.id).join(&kitchen)).unwrap();
+        assert!(
+            said(pictures.read(&kitchen))
+                .starts_with("A picture in this chat can't be read any more.")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

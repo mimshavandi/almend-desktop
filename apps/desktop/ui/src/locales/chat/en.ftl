@@ -200,6 +200,21 @@ attach-files = Attach files…
 # Reason the attach entry is switched off while files are being copied.
 attach-busy = Adding files…
 
+# Shown over the chat while files are dragged over it (#2053).
+drop-title = Drop files to attach
+
+# Under drop-title: what can be attached. 20 is the most files a chat holds.
+drop-kinds = Documents and data files. Up to 20 in a chat.
+
+# Shown over the chat while files are dragged over another part of the window, where a drop does nothing.
+drop-elsewhere = Drop on the chat to attach
+
+# Shown over an incognito chat while files are dragged over the window.
+drop-incognito = Files can't be attached in an incognito chat.
+
+# Shown over the chat while files are dragged and no model is connected.
+drop-no-model = Connect a model to attach files.
+
 # Error toast when attaching files failed.
 attach-failed = Couldn't attach the files
 
@@ -746,8 +761,23 @@ attach-file-line = { $name }: { $text }
 # Notice when one file was not attached. { $name } is the file name, { $reason } the app's reason, in English for now.
 attach-skipped-one = { $name } wasn't attached: { $reason }
 
-# Lead-in of a notice when several files were not attached; a list of "name: reason" lines follows.
-attach-skipped-many = These files weren't attached:
+# Lead-in of a notice when none of several files were attached; a list of "name: reason" lines follows. { $count } is the number of files, { $shown } the same number as text.
+attach-skipped-all = { $count ->
+    [one] { $shown } file wasn't attached:
+   *[other] { $shown } files weren't attached:
+  }
+
+# Lead-in of a notice when some files were attached and others weren't; a list of "name: reason" lines follows. { $count } is the number not attached, { $shown } the same number as text, { $total } the number of files in the attempt as text.
+attach-skipped-some = { $count ->
+    [one] { $shown } of { $total } files wasn't attached:
+   *[other] { $shown } of { $total } files weren't attached:
+  }
+
+# Last line of that list when it is cut short. { $count } is how many more files weren't attached, { $shown } the same number as text.
+attach-skipped-more = and { $shown } more
+
+# Name of the ⓘ button at the end of the attached files, and the title of the text it shows: what Almend keeps and what a provider gets.
+attach-about = About attached files
 
 ### Blocks the model draws in a chat (charts, tables, buttons, forms)
 
@@ -795,6 +825,21 @@ block-form-default = Form
 
 # Note under a form's fields: sending the form sends the answers to the chat's model.
 block-form-note = This goes to the chat’s model.
+
+# Line under a block of options after one was chosen: its words were sent as the person's message.
+block-choices-sent = Sent as your message
+
+# Read out by a screen reader before "Sent as your message". { $option } is the words of the option that was chosen.
+block-choices-chose = You chose: { $option }.
+
+# Name of the option that was chosen, in a block of options that was answered, read out by a screen reader (the other options are named by their words alone). { $option } is the words of the option.
+block-choices-yours = { $option } (your choice)
+
+# Line under a block of options that was answered when which option was chosen is no longer known (the message that was sent was removed).
+block-choices-answered = Already answered.
+
+# Shown under a block of options when sending the chosen option did not work. The options can be used again.
+block-choices-failed = Couldn’t send your choice. Try again.
 
 ### Retrying an answer
 

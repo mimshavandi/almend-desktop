@@ -32,7 +32,8 @@ import { stopView } from "../stopNoteText";
 import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips } from "./ChatAttachments";
+import { FileDropOverlay } from "./FileDrop";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
@@ -175,13 +176,13 @@ interface Props {
   onManageSkills?: () => void;
   /** Data files attached to this chat (#370). Absent where chats can't have files. */
   attachments?: Attachments;
+  /** The chat is incognito: nothing of it is stored, so files can't be dropped on it. */
+  incognito?: boolean;
 }
 
 /** What the composer shows for a chat's data files (design: ChatAttachments). */
 export interface Attachments {
   files: ChatFile[];
-  /** Files the last attach turned away, with the engine's reasons. */
-  skipped: { name: string; reason: string }[];
   /** What was left out of an attached document's text. */
   notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
@@ -193,8 +194,12 @@ export interface Attachments {
   /** Read out politely after attaching: "orders.csv attached", "2 files attached". */
   status: string;
   onAttach: () => void;
+  /** Follows files dragged onto the window, and attaches a drop that landed on the chat (#2053). */
+  watchDrags: Api["watchFileDrags"];
+  onDrop: (token: number) => void;
+  /** Lets a drop that won't be attached go (off the chat, or the chat can't take files). */
+  onRelease: (token: number) => void;
   onRemove: (f: ChatFile) => void;
-  onDismissSkipped: () => void;
   onDismissNotes: () => void;
 }
 
@@ -348,6 +353,9 @@ export function ChatView(p: Props) {
   const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useComposerClearance(formRef);
   // The "+" (design ComposerPlus): focus lands here after the last file or the skill chip goes.
   const plusRef = useRef<HTMLButtonElement>(null);
   const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -621,7 +629,24 @@ export function ChatView(p: Props) {
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
-    <section className="chat" aria-label={t("conversation-label")}>
+    <section className="chat" aria-label={t("conversation-label")} ref={paneRef}>
+      {p.attachments !== undefined && (
+        <FileDropOverlay
+          watch={p.attachments.watchDrags}
+          target={paneRef}
+          blocked={
+            p.incognito === true
+              ? t("drop-incognito")
+              : !p.ready
+                ? t("drop-no-model")
+                : p.attachments.busy
+                  ? t("attach-busy")
+                  : null
+          }
+          onDrop={p.attachments.onDrop}
+          onRelease={p.attachments.onRelease}
+        />
+      )}
       <div
         className="messages"
         ref={listRef}
@@ -878,6 +903,7 @@ export function ChatView(p: Props) {
 
       <div ref={setVoicePanel} className="dictation-panel" />
       <form
+        ref={formRef}
         className={`composer${p.ready ? "" : " is-disabled"}`}
         onSubmit={(e) => {
           e.preventDefault();
@@ -978,9 +1004,6 @@ export function ChatView(p: Props) {
         )}
       </form>
       {p.attachments !== undefined && (
-        <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
-      )}
-      {p.attachments !== undefined && (
         <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
       )}
       <p id="composer-disclosure" className="composer-disclosure">
@@ -988,6 +1011,49 @@ export function ChatView(p: Props) {
       </p>
     </section>
   );
+}
+
+/**
+ * Keeps toasts clear of the composer (#2053): `--dn-composer-clearance` on the page is how far the composer's top
+ * edge is from the window's bottom edge, and the toast stack sits above it (styles.css `.dn-toast-viewport`).
+ * The composer moves without resizing when something appears under it (a notice about a document, a banner) or
+ * the pane changes, so the pane and everything in it beside the form are watched too, not only the form.
+ */
+export function useComposerClearance(form: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = form.current;
+    const pane = el?.parentElement;
+    if (el === null || el === undefined || pane === null || pane === undefined) return;
+    const root = document.documentElement;
+    let last = "";
+    const measure = () => {
+      const value = `${Math.max(0, Math.round(window.innerHeight - el.getBoundingClientRect().top))}px`;
+      if (value === last) return;
+      last = value;
+      root.style.setProperty("--dn-composer-clearance", value);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const watchAll = () => {
+      sizes?.disconnect();
+      sizes?.observe(pane);
+      for (const child of Array.from(pane.children)) sizes?.observe(child);
+    };
+    // A sibling that comes or goes moves the form: measure, and watch the new set's sizes.
+    const children = new MutationObserver(() => {
+      watchAll();
+      measure();
+    });
+    watchAll();
+    children.observe(pane, { childList: true });
+    measure();
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      sizes?.disconnect();
+      children.disconnect();
+      root.style.removeProperty("--dn-composer-clearance");
+    };
+  }, [form]);
 }
 
 /** The skill choices: No skill, then each skill with what it does. */
@@ -1337,6 +1403,7 @@ export function Message({
           key={c.call_id}
           args={c.arguments}
           used={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.values}
+          picked={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.picked}
           onAction={onBlockAction === undefined ? undefined : (a) => onBlockAction(m.id, c.call_id, a)}
         />
       ))}

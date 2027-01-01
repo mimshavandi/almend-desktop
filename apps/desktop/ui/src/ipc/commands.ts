@@ -64,6 +64,7 @@ import type {
   AddedChatFiles,
   ChatFile,
   ChatFilesProgress,
+  FileDrag,
   Project,
   ProjectFile,
   PinKind,
@@ -310,6 +311,12 @@ interface Commands {
     args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
   };
+  watch_file_drags: { args: { onEvent: Channel<FileDrag> }; ret: null };
+  add_dropped_files: {
+    args: { token: number; conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
+    ret: AddedChatFiles;
+  };
+  release_dropped_files: { args: { token: number }; ret: null };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   voice_status: { args: Record<string, never>; ret: VoiceStatus };
@@ -760,6 +767,18 @@ export const api = {
     model: string | null,
     onProgress: (p: ChatFilesProgress) => void,
   ) => call("add_chat_files", { conversationId, projectId, model, onProgress: channel(onProgress) }),
+  /** Files dragged onto the window (#2053): positions and counts, never paths. */
+  watchFileDrags: (onEvent: (d: FileDrag) => void) => call("watch_file_drags", { onEvent: channel(onEvent) }),
+  /** Attaches the files of a drop that landed on the chat, as `addChatFiles` does with picked ones. */
+  addDroppedFiles: (
+    token: number,
+    conversationId: Id | null,
+    projectId: Id | null,
+    model: string | null,
+    onProgress: (p: ChatFilesProgress) => void,
+  ) => call("add_dropped_files", { token, conversationId, projectId, model, onProgress: channel(onProgress) }),
+  /** Lets a drop go without attaching it: it landed off the chat, or the chat can't take files. */
+  releaseDroppedFiles: (token: number) => call("release_dropped_files", { token }),
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),

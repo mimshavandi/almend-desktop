@@ -15,6 +15,7 @@ import type {
   ModelCatalog,
   Project,
   ChatFile,
+  FileDrag,
   ProjectFile,
   Settings,
   StartNotice,
@@ -192,6 +193,10 @@ function fakeApi() {
     addCalls: [] as [string | null, string | null][],
     /** When set, the copy waits for it after the picked names are reported. */
     gate: null as Promise<void> | null,
+    /** The chat pane's subscription to files dragged onto the window (#2053). */
+    drag: null as ((d: FileDrag) => void) | null,
+    dropTokens: [] as number[],
+    released: [] as number[],
   };
   const project = {
     failList: false,
@@ -617,6 +622,18 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
+    watchFileDrags: async (on) => {
+      chat.drag = on;
+      return null;
+    },
+    releaseDroppedFiles: async (token) => {
+      chat.released.push(token);
+      return null;
+    },
+    addDroppedFiles: async (token, cid, projectId, model, onProgress) => {
+      chat.dropTokens.push(token);
+      return api.addChatFiles(cid, projectId, model, onProgress);
+    },
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
@@ -2113,7 +2130,18 @@ describe("App", () => {
       await attachFiles();
       expect(await screen.findByText("orders.csv")).toBeTruthy();
       await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
-      expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
+      // Said once as a notice the first time, and always behind the ⓘ at the end of the row.
+      await waitFor(() =>
+        expect(document.querySelector(".dn-toast-info")?.textContent).toMatch(/OpenAI gets what the data tools compute/),
+      );
+      expect(document.getElementById("chat-files-help")?.textContent).toMatch(/OpenAI gets what the data tools compute/);
+      // Once per chat: the next attach doesn't say it again.
+      fireEvent.click(within(document.querySelector(".dn-toast-info") as HTMLElement).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(document.querySelector(".dn-toast-info")).toBeNull());
+      chat.pick = [{ name: "budget.xlsx", size: 2_458 }];
+      await attachFiles();
+      expect(await screen.findByText("budget.xlsx")).toBeTruthy();
+      expect(document.querySelector(".dn-toast-info")).toBeNull();
     });
 
     it("consent finishes the switch in the chat it was asked for", async () => {
@@ -3846,6 +3874,121 @@ describe("App", () => {
   });
 });
 
+describe("Files dragged onto the window (#2053)", () => {
+  /** jsdom has no layout: the point is "over" whatever element the test names. */
+  function pointAt(el: () => Element | null) {
+    document.elementFromPoint = () => el();
+  }
+  const drag = (f: ReturnType<typeof fakeApi>, d: FileDrag) => act(() => f.chat.drag?.(d));
+  const had = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = had;
+  });
+
+  it("over the chat the overlay invites the drop, and a drop there attaches through the app", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toContain("Drop files to attach");
+    expect(overlay.getAttribute("aria-hidden")).toBe("true");
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "drop", token: 7, count: 1, x: 10, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(await screen.findByText("orders.csv")).toBeTruthy();
+    expect(f.chat.dropTokens).toEqual([7]);
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
+  it("a dropped file that can't be attached is named in the notice at the bottom right, like one picked with +", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    f.chat.skipped = [{ name: "Invoices", reason: "a folder can't be attached. Drop the files inside it." }];
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    drag(f, { kind: "drop", token: 2, count: 1, x: 10, y: 10 });
+    const notice = await screen.findByText("Invoices wasn't attached: a folder can't be attached. Drop the files inside it.");
+    expect(notice.closest(".dn-toast-warning")).not.toBeNull();
+  });
+
+  it("the toast stack is kept above the composer, and follows it when something under it moves it", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    const clearance = () => document.documentElement.style.getPropertyValue("--dn-composer-clearance");
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    // jsdom has no layout: the composer's top is at 0, so the clearance is the whole window height.
+    await waitFor(() => expect(clearance()).toBe(`${window.innerHeight}px`));
+    const form = box.closest("form") as HTMLFormElement;
+    let top = window.innerHeight - 160;
+    form.getBoundingClientRect = () => ({ top }) as DOMRect;
+    // A notice appears under the composer and pushes it up, without the composer changing size.
+    const below = document.createElement("div");
+    act(() => {
+      top = window.innerHeight - 220;
+      form.parentElement?.appendChild(below);
+    });
+    await waitFor(() => expect(clearance()).toBe("220px"));
+    // It goes; and the window is resized.
+    act(() => {
+      top = window.innerHeight - 160;
+      below.remove();
+    });
+    await waitFor(() => expect(clearance()).toBe("160px"));
+    act(() => {
+      top = window.innerHeight - 180;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(clearance()).toBe("180px");
+  });
+
+  it("while the chat can't take files the overlay says why, and a drop there attaches nothing and is let go", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    let release = () => {};
+    f.chat.gate = new Promise<void>((r) => {
+      release = r;
+    });
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    drag(f, { kind: "drop", token: 5, count: 1, x: 10, y: 10 });
+    await screen.findByText("orders.csv");
+    // Files are still being added: the next drag is told why it can't drop.
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Adding files…");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 6, count: 1, x: 10, y: 10 });
+    await waitFor(() => expect(f.chat.released).toEqual([6]));
+    expect(f.chat.dropTokens).toEqual([5]);
+    release();
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
+  it("anywhere else the overlay goes quiet and a drop attaches nothing", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => document.body);
+    drag(f, { kind: "enter", count: 2, x: 900, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Drop on the chat to attach");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 3, count: 2, x: 900, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(f.chat.dropTokens).toEqual([]);
+    // Its paths are let go at once.
+    await waitFor(() => expect(f.chat.released).toEqual([3]));
+    drag(f, { kind: "enter", count: 1, x: 900, y: 10 });
+    drag(f, { kind: "leave" });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+  });
+});
+
 describe("Data files attached to a chat (#370)", () => {
   it("a new chat is created only after a real pick, and cancelling creates nothing", async () => {
     const { api, chat, convs } = fakeApi();
@@ -3899,23 +4042,29 @@ describe("Data files attached to a chat (#370)", () => {
     expect(screen.getByTestId("attach-status").textContent).toBe("2 files attached");
   });
 
-  it("says why files weren't attached: one sentence, or a list for several", async () => {
+  it("says why files weren't attached in a notice at the bottom right: one sentence, or a list for several (#2053)", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
     chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
-    expect(
-      await screen.findByText("notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."),
-    ).toBeTruthy();
+    const one = await screen.findByText(
+      "notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached.",
+    );
+    const toast = one.closest(".dn-toast");
+    expect(toast?.classList.contains("dn-toast-warning")).toBe(true);
+    // Nothing under the composer any more.
+    expect(screen.queryByTestId("not-attached")).toBeNull();
+    fireEvent.click(within(toast as HTMLElement).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(/notes\.pdf wasn't attached/)).toBeNull());
+
+    chat.pick = [{ name: "orders.csv", size: 676 }];
     chat.skipped = [
       { name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
     await attachFiles();
-    expect(await screen.findByText("These files weren't attached:")).toBeTruthy();
+    expect(await screen.findByText("2 of 3 files weren't attached:")).toBeTruthy();
     expect(screen.getByText("big.xlsx: it's larger than 50 MB.")).toBeTruthy();
-    fireEvent.click(within(screen.getByTestId("not-attached")).getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByTestId("not-attached")).toBeNull();
   });
 
   it("removing takes the chip away at once, with Undo and no confirmation", async () => {
