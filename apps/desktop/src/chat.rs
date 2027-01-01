@@ -614,6 +614,8 @@ fn send_turn(
             ),
             Some(of) => {
                 store::truncate_from(&db, conversation_id, of)?;
+                // The pictures that went with a dropped message go with it.
+                crate::chat_files::forget_orphan_pictures(&db, state.chat_files_root())?;
                 (
                     store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
                     Some(EditOutcome::Replaced),
@@ -766,6 +768,8 @@ pub fn regenerate(
         // With versions off the old answer is dropped, as it always was.
         if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
+            // The pictures that went with a dropped message go with it.
+            crate::chat_files::forget_orphan_pictures(&db, state.chat_files_root())?;
         }
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
         let assistant = match after {

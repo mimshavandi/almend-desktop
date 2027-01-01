@@ -64,6 +64,8 @@ pub fn migrations() -> &'static [&'static str] {
         // A picture goes with the next message (#2053): NULL while it waits in the composer,
         // then the user message it went with. Only waiting files are listed as the chat's.
         "ALTER TABLE app_chat_files ADD COLUMN message_id TEXT;",
+        // The composer's row is the chat's files with no message: looked up by both.
+        "CREATE INDEX app_chat_files_message ON app_chat_files (conversation_id, message_id);",
     ]
 }
 
@@ -217,6 +219,44 @@ pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Res
                 tracing::warn!("could not delete a removed chat file's copy: {e}");
             }
         }
+    }
+    forget_orphan_pictures(conn, Some(root))
+}
+
+/// Forgets the pictures sent with a message that is gone (an edit that replaced it, a deleted
+/// answer, a synced removal): the row and the kept copy and thumbnail. Run with
+/// [`expire_removed`] and after the app drops messages; a chat's deletion takes its pictures
+/// with it ([`forget_chat`]).
+pub fn forget_orphan_pictures(conn: &Connection, root: Option<&Path>) -> dn_store::Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id, conversation_id, message_id FROM app_chat_files WHERE message_id IS NOT NULL",
+    )?;
+    let sent: Vec<(String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, conv, message) in sent {
+        let gone = match parse_id(message) {
+            Ok(m) => match dn_store::chat::get_message(conn, m) {
+                Ok(_) => false,
+                Err(dn_store::StoreError::NotFound(_)) => true,
+                Err(e) => return Err(e),
+            },
+            Err(_) => true,
+        };
+        if !gone {
+            continue;
+        }
+        if let Some(root) = root {
+            let p = root.join(&conv).join(&id);
+            for path in [p.with_file_name(format!("{id}.thumb.png")), p] {
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("could not delete a sent picture's copy: {e}");
+                }
+            }
+        }
+        conn.execute("DELETE FROM app_chat_files WHERE id = ?1", [id])?;
     }
     Ok(())
 }
@@ -1106,6 +1146,13 @@ fn add_paste(state: &std::sync::Arc<AppState>, paste: Paste, body: &[u8]) -> Ipc
             crate::chat::create_chat(state, paste.project_id, false, paste.model.as_deref())?.id
         }
     };
+    // Nothing of an incognito chat touches the disk, not even for a moment (#346).
+    if dn_store::chat::get_conversation(&*state.db()?, c)?.incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Files can't be attached in an incognito chat.",
+        ));
+    }
     let dir = chat_dir(&root, c);
     crate::projects::private_dir(&dir)
         .map_err(|_| IpcError::new("chat_files", "The pasted files couldn't be saved."))?;
@@ -1344,6 +1391,99 @@ pub(crate) mod tests {
         // Never through another chat.
         let other = st.create_conversation().unwrap();
         assert_eq!(picture_thumbnail(&st, other.id, f.id).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_message_column_comes_in_forward_and_files_already_attached_stay_in_the_chat() {
+        let conn = Connection::open_in_memory().unwrap();
+        let all = migrations();
+        // The two steps this change adds: the column, then its index.
+        let (old, new) = all.split_at(all.len() - 2);
+        for m in old {
+            conn.execute_batch(m).unwrap();
+        }
+        let conv = Id::new();
+        conn.execute(
+            "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+             VALUES (?1, ?2, 'orders.csv', 'text/csv', 8, 'x', 0)",
+            params![Id::new().to_string(), conv.to_string()],
+        )
+        .unwrap();
+        for m in new {
+            conn.execute_batch(m).unwrap();
+        }
+        let message: Option<String> = conn
+            .query_row("SELECT message_id FROM app_chat_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(message, None, "an old row belongs to no message");
+        assert_eq!(list(&conn, conv).unwrap().len(), 1, "and stays the chat's");
+    }
+
+    #[test]
+    fn a_sent_picture_belongs_to_its_message_and_goes_with_the_message_or_the_chat() {
+        use dn_store::chat::{self as store, NewMessage};
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let p = src(&dir, "plan.png", &tiny_png());
+        let pic = pictures_in(&st, conv.id, &[p.clone()], false)
+            .added
+            .remove(0);
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let message =
+            store::add_message(&st.db().unwrap(), conv.id, NewMessage::user_text("hi")).unwrap();
+        picture_sent(&st.db().unwrap(), std::slice::from_ref(&pic), message.id).unwrap();
+        let recorded: Option<String> = st
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT message_id FROM app_chat_files WHERE id = ?1",
+                [pic.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, Some(message.id.to_string()), "sending sets it");
+        // While its message is there, the sweep keeps it.
+        forget_orphan_pictures(&st.db().unwrap(), Some(&root)).unwrap();
+        assert!(file_path(&root, &pic).is_file());
+        // The message goes (an edit that replaced it): the picture, its copy and thumbnail go too.
+        store::truncate_from(&st.db().unwrap(), conv.id, message.id).unwrap();
+        forget_orphan_pictures(&st.db().unwrap(), Some(&root)).unwrap();
+        assert!(!file_path(&root, &pic).exists());
+        assert!(!thumb_path(&root, &pic).exists());
+        let rows: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_chat_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        // A chat that is deleted takes its sent pictures with it.
+        let pic = pictures_in(&st, conv.id, &[p], false).added.remove(0);
+        let message =
+            store::add_message(&st.db().unwrap(), conv.id, NewMessage::user_text("again")).unwrap();
+        picture_sent(&st.db().unwrap(), std::slice::from_ref(&pic), message.id).unwrap();
+        forget_chat(&st.db().unwrap(), Some(&root), conv.id).unwrap();
+        assert!(!file_path(&root, &pic).exists());
+        let rows: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_chat_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_paste_into_an_incognito_chat_writes_nothing() {
+        use base64::Engine as _;
+        let (st, dir) = state();
+        let conv = st.create_conversation_with(None, true).unwrap().id;
+        let h = base64::engine::general_purpose::STANDARD.encode(
+            serde_json::json!({ "files": [{ "name": "a.csv", "size": 4 }], "conversation_id": conv }).to_string(),
+        );
+        let e = add_paste(&st, read_paste(&h, 4).unwrap(), b"a,b\n").unwrap_err();
+        assert_eq!(e.code, "incognito");
+        assert!(!chat_dir(st.chat_files_root().unwrap(), conv).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
