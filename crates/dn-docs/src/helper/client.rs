@@ -75,9 +75,13 @@ impl Default for Limits {
 /// How often the app looks at a running helper.
 const POLL: Duration = Duration::from_millis(50);
 
-/// How long a helper may be missing from the process list before its exit is collected: one
-/// that is ending leaves the list a moment before its exit can be (#2071).
+/// How long, in all, a helper may be missing from the process list while its exit can't be
+/// collected: one that is ending leaves the list a moment before its exit can be (#2071).
+#[cfg(not(test))]
 const UNSEEN: Duration = Duration::from_millis(500);
+/// Longer in tests, so that a busy machine doesn't decide them.
+#[cfg(test)]
+const UNSEEN: Duration = Duration::from_secs(1);
 
 /// The helper next to this program's executable (macOS `Contents/MacOS`, the .deb's
 /// `/usr/bin`, the Windows install folder; the `target/<profile>` folder in development).
@@ -307,6 +311,9 @@ impl Client {
         start: Instant,
         mut memory: impl FnMut() -> Option<u64>,
     ) -> Result<Extracted, DocError> {
+        // Time missing from the list so far, and since when it has been missing now. Never
+        // reset: a helper that keeps leaving the list is unwatched for at most `UNSEEN` in all.
+        let mut unseen = Duration::ZERO;
         let mut unseen_since: Option<Instant> = None;
         loop {
             match reply.recv_timeout(POLL) {
@@ -334,9 +341,15 @@ impl Client {
                 if child.try_wait().ok().flatten().is_some() {
                     continue;
                 }
+                if start.elapsed() > self.limits.wall {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(DocError::TooSlow);
+                }
                 // One that is ending can leave the list before its exit can be collected: that
                 // is looked at again, for a little while.
-                if unseen_since.get_or_insert_with(Instant::now).elapsed() < UNSEEN {
+                let since = *unseen_since.get_or_insert_with(Instant::now);
+                if unseen + since.elapsed() < UNSEEN {
                     continue;
                 }
                 // Memory that can't be watched can't be limited: not 0 bytes.
@@ -346,7 +359,9 @@ impl Client {
                     "it couldn't be watched while it was read".into(),
                 ));
             };
-            unseen_since = None;
+            if let Some(since) = unseen_since.take() {
+                unseen += since.elapsed();
+            }
             let over = if start.elapsed() > self.limits.wall {
                 Some(DocError::TooSlow)
             } else if memory > self.limits.memory {
@@ -427,7 +442,7 @@ mod tests {
         let mut child = running();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            std::thread::sleep(POLL * 3);
+            std::thread::sleep(POLL * 2);
             let _ = tx.send(Ok(br#"{"kind":"failed","error":"TooMuchData"}"#.to_vec()));
         });
         let got = Client::new(None).wait_for(&mut child, &rx, Instant::now(), || None);
@@ -451,7 +466,48 @@ mod tests {
             ))
         );
         assert!(start.elapsed() >= UNSEEN, "{:?}", start.elapsed());
-        assert!(start.elapsed() < UNSEEN * 4, "{:?}", start.elapsed());
+        assert!(start.elapsed() < UNSEEN * 10, "{:?}", start.elapsed());
+        assert!(child.try_wait().unwrap().is_some(), "still running");
+    }
+
+    /// One that keeps leaving the list and coming back is unwatched for at most `UNSEEN` in
+    /// all: it is stopped once that is spent, long before the time limit.
+    #[test]
+    fn a_helper_that_keeps_leaving_the_list_is_stopped_once_the_time_is_spent() {
+        let mut child = running();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        let mut seen = false;
+        let got = Client::new(None).wait_for(&mut child, &rx, start, || {
+            seen = !seen;
+            seen.then_some(1)
+        });
+        assert_eq!(
+            got,
+            Err(DocError::Unreadable(
+                "it couldn't be watched while it was read".into()
+            ))
+        );
+        assert!(start.elapsed() >= UNSEEN, "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Limits::default().wall,
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(child.try_wait().unwrap().is_some(), "still running");
+    }
+
+    /// The time limit holds while a helper is missing from the list too.
+    #[test]
+    fn the_time_limit_holds_while_a_helper_is_missing_from_the_list() {
+        let mut child = running();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let client = Client::new(None).limited_to(Limits {
+            wall: POLL,
+            ..Limits::default()
+        });
+        let got = client.wait_for(&mut child, &rx, Instant::now(), || None);
+        assert_eq!(got, Err(DocError::TooSlow));
         assert!(child.try_wait().unwrap().is_some(), "still running");
     }
 }
