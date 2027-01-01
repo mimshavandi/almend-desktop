@@ -52,6 +52,7 @@ import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo, type Found } from "./ChatView";
+import { PictureLoader } from "./MessagePictures";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
 import { SearchDialog } from "./SearchDialog";
@@ -2229,83 +2230,85 @@ function Shell({
           <p>{t("shell-incognito-note-model")}</p>
         </ConfirmDialog>
         {view.kind === "chat" ? (
-          <ChatView
-            state={chat}
-            found={foundMessage}
-            onFoundClear={() => setFoundMessage(null)}
-            onFoundGone={() => {
-              setFoundMessage(null);
-              toast({ tone: "info", title: t("shell-message-gone") });
-            }}
-            loading={loadingMessages}
-            ready={chatReady}
-            catalog={catalog}
-            title={activeConversation?.title ?? t("shell-new-chat")}
-            model={chatModelRef}
-            error={error}
-            consent={consent}
-            modelGone={modelGone}
-            thinkingStuck={thinkingStuck}
-            onResetThinking={() => void resetThinking()}
-            onAllowConsent={() => setConsentOpen(true)}
-            onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
-            composerRef={composerRef}
-            voiceApi={api}
-            onSend={(text) => {
-              autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
-              return send(text);
-            }}
-            onBlockAction={sendBlock}
-            sentBlocks={sentBlocks}
-            onStop={() => void stop()}
-            onRegenerate={() => void regenerate()}
-            retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
-            onRetryWith={(ref) => void regenerate(ref)}
-            versions={chatVersions}
-            onEditMessage={editMessage}
-            onChooseVersion={chooseVersion}
-            onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
-            onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
-            onEditStart={refreshVersions}
-            contextNeeded={contextNeeded}
-            rateLimited={rateLimited}
-            newChatFor={newChatFor}
-            onNewChat={() => newChat()}
-            contextSaved={contextSaved}
-            onSetContextSize={(ref) =>
-              goSettings({
-                section: "models",
-                tab: ref.startsWith("remote:") ? "servers" : "providers",
-                focus: ref,
-              })
-            }
-            onConnect={() => goSettings({ section: "models", tab: "device" })}
-            onChooseModel={() => setPickerOpen(true)}
-            onKeychain={() => goSettings({ section: "models", tab: "providers" })}
-            approvals={approvals.filter((a) => a.scope === `conv:${chat.conversationId ?? ""}`)}
-            onDecide={decide}
-            unknowns={unknowns}
-            onResolveUnknown={resolveUnknown}
-            artifactCards={artifactCards}
-            chatArtifacts={chatArtifactCards}
-            artifactProblems={artifactProblems}
-            onOpenArtifact={openArtifactById}
-            onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
-            onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
-            onReportAnswer={(m) => void report("answer", m)}
-            draft={draft}
-            onDraft={setDraft}
-            onOpenLink={openLink}
-            aiNotice={showAiNotice}
-            onDismissAiNotice={() => void dismissAiNotice()}
-            skills={skills}
-            skill={skill}
-            answerSkills={answerSkills}
-            onSkill={(n) => void chooseSkill(n)}
-            onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
-            attachments={attachments}
-            incognito={activeConversation?.incognito === true}
-          />
+          <PictureLoader.Provider value={api.chatPicture}>
+            <ChatView
+              state={chat}
+              found={foundMessage}
+              onFoundClear={() => setFoundMessage(null)}
+              onFoundGone={() => {
+                setFoundMessage(null);
+                toast({ tone: "info", title: t("shell-message-gone") });
+              }}
+              loading={loadingMessages}
+              ready={chatReady}
+              catalog={catalog}
+              title={activeConversation?.title ?? t("shell-new-chat")}
+              model={chatModelRef}
+              error={error}
+              consent={consent}
+              modelGone={modelGone}
+              thinkingStuck={thinkingStuck}
+              onResetThinking={() => void resetThinking()}
+              onAllowConsent={() => setConsentOpen(true)}
+              onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
+              composerRef={composerRef}
+              voiceApi={api}
+              onSend={(text) => {
+                autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
+                return send(text);
+              }}
+              onBlockAction={sendBlock}
+              sentBlocks={sentBlocks}
+              onStop={() => void stop()}
+              onRegenerate={() => void regenerate()}
+              retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
+              onRetryWith={(ref) => void regenerate(ref)}
+              versions={chatVersions}
+              onEditMessage={editMessage}
+              onChooseVersion={chooseVersion}
+              onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
+              onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
+              onEditStart={refreshVersions}
+              contextNeeded={contextNeeded}
+              rateLimited={rateLimited}
+              newChatFor={newChatFor}
+              onNewChat={() => newChat()}
+              contextSaved={contextSaved}
+              onSetContextSize={(ref) =>
+                goSettings({
+                  section: "models",
+                  tab: ref.startsWith("remote:") ? "servers" : "providers",
+                  focus: ref,
+                })
+              }
+              onConnect={() => goSettings({ section: "models", tab: "device" })}
+              onChooseModel={() => setPickerOpen(true)}
+              onKeychain={() => goSettings({ section: "models", tab: "providers" })}
+              approvals={approvals.filter((a) => a.scope === `conv:${chat.conversationId ?? ""}`)}
+              onDecide={decide}
+              unknowns={unknowns}
+              onResolveUnknown={resolveUnknown}
+              artifactCards={artifactCards}
+              chatArtifacts={chatArtifactCards}
+              artifactProblems={artifactProblems}
+              onOpenArtifact={openArtifactById}
+              onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
+              onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
+              onReportAnswer={(m) => void report("answer", m)}
+              draft={draft}
+              onDraft={setDraft}
+              onOpenLink={openLink}
+              aiNotice={showAiNotice}
+              onDismissAiNotice={() => void dismissAiNotice()}
+              skills={skills}
+              skill={skill}
+              answerSkills={answerSkills}
+              onSkill={(n) => void chooseSkill(n)}
+              onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
+              attachments={attachments}
+              incognito={activeConversation?.incognito === true}
+            />
+          </PictureLoader.Provider>
         ) : view.kind === "artifacts" ? (
           <ArtifactsPage
             api={api}

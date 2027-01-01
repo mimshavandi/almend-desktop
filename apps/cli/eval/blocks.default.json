@@ -73,6 +73,41 @@
    "expect": "Form"
   },
   {
+   "id": "choices-time",
+   "ask": "Let me pick my train to Berlin tomorrow by tapping one: 08:40 direct, 09:15 with one change, or 10:05 direct.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-format",
+   "ask": "I need the report exported. Give me PDF, CSV or Excel as options I can tap.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-spice",
+   "ask": "Quick replies please: how hot do I want my curry? Mild, medium, hot or extra hot.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-name",
+   "ask": "I can't decide what to call my cat. Let me choose between Miso, Tofu and Pepper with a tap.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-plan",
+   "ask": "Which subscription do I take? Show Basic, Plus and Team as choices I can select.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-keep",
+   "ask": "Ask me whether to keep the old file or the new file, with the two as options I tap.",
+   "expect": "Choices"
+  },
+  {
+   "id": "choices-lang",
+   "ask": "I want the summary in one language. Offer English, German, French or Persian as tap options.",
+   "expect": "Choices"
+  },
+  {
    "id": "text-explain",
    "ask": "Explain in two or three sentences why the sky is blue.",
    "expect": null
@@ -130,6 +165,36 @@
   {
    "id": "text-compare",
    "ask": "What is the difference between weather and climate?",
+   "expect": null
+  },
+  {
+   "id": "text-yesno-1",
+   "ask": "Should I bring an umbrella to London in April? Yes or no, and one sentence why.",
+   "expect": null
+  },
+  {
+   "id": "text-yesno-2",
+   "ask": "Is it still okay to eat eggs a day after the date on the box? Just tell me.",
+   "expect": null
+  },
+  {
+   "id": "text-freetext-1",
+   "ask": "I need to write a toast for my sister's wedding. Ask me what you need to know to start; I will answer in my own words.",
+   "expect": null
+  },
+  {
+   "id": "text-freetext-2",
+   "ask": "Ask me what I would like to cook tonight, and I'll tell you what is in my fridge.",
+   "expect": null
+  },
+  {
+   "id": "text-many-options",
+   "ask": "I am choosing a holiday country and cannot decide between these eight: Spain, Italy, Greece, Portugal, Croatia, Turkey, Malta and Cyprus. Which would you pick, and why?",
+   "expect": null
+  },
+  {
+   "id": "text-recommend",
+   "ask": "Should I learn Python or JavaScript first? Tell me what you think.",
    "expect": null
   }
  ]

@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, Copy, Pencil } from "lucide-react";
 import { forwardRef, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { BehindDevice, ChatVersions, Id, StoredMessage } from "../ipc/types";
 import { useT, type T } from "../messages/useT";
+import { MessagePictures } from "./MessagePictures";
 import { Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 
@@ -256,6 +257,7 @@ export function UserMessage({
       data-message-id={m.id}
     >
       <div className="bubble">{text}</div>
+      <MessagePictures m={m} />
       <footer className="msg-user-actions">
         {v !== undefined && v.count > 1 && (
           <span className="msg-versions">

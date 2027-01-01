@@ -27,6 +27,8 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that read pictures (tests of what a send does with them).
+    fixed_pictures: std::collections::HashSet<String>,
     /// Fixed models that wait this long to "load" (the dev fake and tests, standing in for a
     /// local model's weights), so the chat's loading state can be seen and tested.
     load_wait: HashMap<String, LoadWait>,
@@ -125,6 +127,13 @@ impl ModelRegistry {
     pub fn register_without_tools(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
         self.no_tools.insert(model.to_string());
         self.fixed.insert(model.to_string(), backend);
+    }
+
+    /// Registers a fixed backend that supports tool calls and reads pictures (tests).
+    #[cfg(test)]
+    pub fn register_reading_pictures(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
+        self.fixed_pictures.insert(model.to_string());
+        self.register(model, backend);
     }
 
     /// Whether `model` can make tool calls (and so gets the `artifact_*` tools). Exactly
@@ -806,6 +815,38 @@ pub fn key_ids(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
+/// Whether `model` reads pictures (#2053), so a picture may go to it: a provider's model by
+/// its vision capability ([`dn_providers::reads_pictures`]), an OpenAI-compatible server's the
+/// same way. An on-device model doesn't yet (#2063): its engine takes no pictures.
+pub fn reads_pictures(registry: &ModelRegistry, model: &ModelRef) -> bool {
+    let key = model.to_string();
+    if registry.fixed.contains_key(&key) {
+        return registry.fixed_pictures.contains(&key);
+    }
+    match model {
+        ModelRef::Local { .. } => false,
+        ModelRef::Byok {
+            provider_id,
+            model_id,
+        } => provider(provider_id).is_some_and(|d| dn_providers::reads_pictures(d.kind, model_id)),
+        ModelRef::Remote { model_id, .. } => {
+            dn_providers::reads_pictures(ProviderKind::OpenAiCompatible, model_id)
+        }
+    }
+}
+
+/// Whether the chat's model, or the Chat task's while the chat has none, reads pictures.
+pub fn chat_reads_pictures(
+    state: &crate::state::AppState,
+    conversation_id: dn_core::Id,
+) -> crate::error::IpcResult<bool> {
+    let model = match crate::chat::chat_model(state, conversation_id)? {
+        Some(m) => Some(m),
+        None => state.settings()?.slot("chat"),
+    };
+    Ok(model.is_some_and(|m| reads_pictures(&state.models, &m)))
+}
+
 pub fn catalog(
     registry: &ModelRegistry,
     key_store: &str,
@@ -1234,6 +1275,25 @@ mod tests {
         assert!(!reg.cached("anthropic"));
         reg.get(&m, &keys).unwrap();
         assert!(reg.cached("anthropic"));
+    }
+
+    /// Provider and server models read pictures by their vision capability; on-device ones
+    /// don't yet (#2053).
+    #[test]
+    fn models_read_pictures_by_their_vision_capability() {
+        let reg = ModelRegistry::default();
+        let reads = |m: &str| reads_pictures(&reg, &m.parse().unwrap());
+        assert!(reads("byok:anthropic:claude-sonnet-5-5"));
+        assert!(reads("byok:openai:gpt-4o-mini"));
+        assert!(reads("byok:gemini:gemini-2.5-flash"));
+        assert!(
+            !reads("byok:moonshot:kimi-k2"),
+            "pictures aren't sent to Kimi"
+        );
+        assert!(!reads("byok:openai:text-embedding-3-small"));
+        assert!(reads("remote:home:llava:13b"));
+        assert!(!reads("remote:home:llama3:8b"));
+        assert!(!reads("local:qwen3-8b"));
     }
 
     /// Provider adapters are built with the picture source once it's set (#2053).

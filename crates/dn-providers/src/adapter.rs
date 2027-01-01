@@ -365,6 +365,13 @@ pub trait ProviderAdapter: ChatModel {
     }
 }
 
+/// Whether a provider's model reads pictures, from its name: the same rule as
+/// [`ModelCaps::vision`] from [`ProviderAdapter::probe_capabilities`], for callers without a
+/// model list (#2053).
+pub fn reads_pictures(kind: ProviderKind, model_id: &str) -> bool {
+    guess_caps(kind, model_id, None).vision
+}
+
 pub(crate) fn guess_caps(
     kind: ProviderKind,
     model_id: &str,

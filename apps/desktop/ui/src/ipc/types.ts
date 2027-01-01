@@ -175,6 +175,13 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
+/** A picture sent with a message (#2053): its name, and its thumbnail as a `data:` URL
+ *  (`null` when it can't be read any more). */
+export interface SentPicture {
+  name: string;
+  thumbnail: string | null;
+}
+
 /** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
@@ -187,6 +194,8 @@ export interface ChatFile {
   created_at: number;
   /** The stored copy is gone: the chip warns, and the file can only be removed. */
   missing: boolean;
+  /** A picture's small PNG as a `data:` URL (#2053); `null` for other files or when it can't be read. */
+  thumbnail: string | null;
 }
 
 /**
