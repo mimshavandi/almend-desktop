@@ -958,7 +958,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip { animation: none !important; }
+  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip, .jump-latest { animation: none !important; }
 }
 
 .update-offer-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; }
@@ -1495,6 +1495,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .found-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: 80%; padding: var(--dn-space-1) var(--dn-space-1) var(--dn-space-1) var(--dn-space-3); border-radius: var(--dn-radius-full); background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border-strong); box-shadow: var(--dn-shadow-2); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .found-pill > svg { color: var(--dn-color-text-muted); flex: none; }
 .found-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* "Jump to latest" (Design System, JumpToLatest): a pill over the bottom of the messages, centred. The wrapper has no
+   height, so it never changes how tall the list is; with the found pill showing it sits above it. */
+.jump-latest-wrap { position: sticky; bottom: var(--dn-space-4); height: 0; display: flex; justify-content: center; pointer-events: none; }
+.jump-latest-wrap.over-pill { bottom: calc(var(--dn-space-4) + var(--dn-hit-target) + var(--dn-space-3)); }
+.jump-latest { position: absolute; bottom: 0; pointer-events: auto; border-radius: var(--dn-radius-full); background: var(--dn-color-surface); box-shadow: var(--dn-shadow-1); animation: dn-fade-in var(--dn-motion-fast) var(--dn-motion-ease); }
 
 /* ---- the Artifacts library (ArtifactsPage) */
 .library { max-width: calc(var(--dn-space-16) * 14); }
