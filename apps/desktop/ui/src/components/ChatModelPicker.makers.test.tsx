@@ -58,6 +58,9 @@ describe("who made a model", () => {
     expect(modelMaker("byok:anthropic:claude-opus-5-5", c)).toBe("Anthropic");
     expect(modelMaker("byok:openai:gpt-5.2", c)).toBe("OpenAI");
     expect(modelMaker("byok:gemini:gemini-3-pro", c)).toBe("Google");
+    expect(modelMaker("byok:moonshot:kimi-k3", c)).toBe("Moonshot");
+    expect(modelMaker("remote:x:moonshotai/some-model", c)).toBe("Moonshot");
+    expect(modelMaker("remote:x:kimi-k2.6", c)).toBe("Moonshot");
     expect(modelMaker("local:qwen3-8b", c)).toBe("Qwen");
     expect(modelMaker("local:hf/bart", c)).toBe("Qwen");
     expect(modelMaker("local:hf/gemma", c)).toBe("Google");

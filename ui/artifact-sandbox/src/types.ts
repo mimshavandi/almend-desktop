@@ -9,7 +9,8 @@ export type ArtifactType =
   | { kind: "markdown" }
   | { kind: "code"; language: string }
   | { kind: "doc" }
-  | { kind: "slides" };
+  | { kind: "slides" }
+  | { kind: "sheet" };
 
 export type ArtifactKind = ArtifactType["kind"];
 
