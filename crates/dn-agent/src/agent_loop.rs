@@ -452,6 +452,9 @@ async fn run(
     let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
     let mut streak_own = true;
+    // The tool and reason of the streak's last call, while every failed call of the streak was
+    // the same one of the app's own tools refusing its input (a stop note may say so).
+    let mut streak_refusal: Option<(String, String)> = None;
     // Tool calls the model was asked to write again: in a row now (the allowance), and in the
     // whole run (the result).
     let mut refused_in_a_row = 0u32;
@@ -867,7 +870,7 @@ async fn run(
         let runnable = stop.as_ref().map_or(calls.len(), |s| s.0);
         // The first call whose failure made the streak reach its cap: (its name, the streak,
         // whether every failure so far was the app's own tool).
-        let mut streak_hit: Option<(String, u32, bool, String)> = None;
+        let mut streak_hit: Option<(String, u32, bool, Option<(String, String)>)> = None;
         let mut i = 0;
         while i < runnable {
             if time_up() {
@@ -1057,21 +1060,29 @@ async fn run(
                         streak_own = true;
                     }
                     streak_own &= tools.is_own_tool(&call.name);
+                    let refusal = if tools.is_own_tool(&call.name) {
+                        output.invalid_input.clone()
+                    } else {
+                        None
+                    };
+                    streak_refusal = match (error_streak, streak_refusal.take(), refusal) {
+                        (0, _, Some(why)) => Some((call.name.clone(), why)),
+                        (n, Some((tool, _)), Some(why)) if n > 0 && tool == call.name => {
+                            Some((tool, why))
+                        }
+                        _ => None,
+                    };
                     error_streak += 1;
                 } else {
                     error_streak = 0;
                 }
                 if error_streak >= cfg.max_tool_error_streak && streak_hit.is_none() {
-                    let said = output
-                        .content
-                        .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    streak_hit = Some((call.name.clone(), error_streak, streak_own, said));
+                    streak_hit = Some((
+                        call.name.clone(),
+                        error_streak,
+                        streak_own,
+                        streak_refusal.clone(),
+                    ));
                 }
             }
             if timed_out {
@@ -1084,14 +1095,16 @@ async fn run(
                 o.stop_note = Some(time_note());
                 return Ok(o);
             }
-            if let Some((name, streak, own, said)) = streak_hit {
+            if let Some((name, streak, own, refusal)) = streak_hit {
                 not_run(&mut messages, &calls[k..], "Not run: the request stopped.");
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
-                o.stop_note = Some(if own && !said.trim().is_empty() {
-                    StopNote::tool_refused(streak, &name, &said)
+                let refused =
+                    refusal.and_then(|(tool, why)| StopNote::tool_refused(streak, &tool, &why));
+                o.stop_note = Some(refused.unwrap_or(if own {
+                    StopNote::ModelFailed { tries: streak }
                 } else {
                     StopNote::tool_errors(streak, &name)
-                });
+                }));
                 return Ok(o);
             }
             i = k;

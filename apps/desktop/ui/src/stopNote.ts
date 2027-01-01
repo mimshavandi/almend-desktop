@@ -77,7 +77,10 @@ function why(v: string | undefined): string | null {
       .split("\n")
       .map((l) => l.replace(UNSEEN, "").trim())
       .find((l) => l !== "");
-    return line === undefined ? null : [...line].slice(0, WHY_CHARS).join("");
+    if (line === undefined) return null;
+    // Without its final full stop: the sentence adds its own, in every language.
+    const reason = [...line].slice(0, WHY_CHARS).join("").trim().replace(/\.+$/, "").trimEnd();
+    return reason === "" ? null : reason;
   } catch {
     return null;
   }

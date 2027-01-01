@@ -171,6 +171,48 @@ pub enum ArtifactError {
     Db(#[from] rusqlite::Error),
 }
 
+impl ArtifactError {
+    /// Whether the tool refused what the model asked for (a deck that doesn't fit, an id that
+    /// isn't there, text that wasn't found): the host's own words about the call, which a stop
+    /// note may repeat. Not a failure of storage, a conflict with a newer version, a check run
+    /// inside the write, a full list or a damaged record. Every variant is placed here.
+    pub fn is_invalid_input(&self) -> bool {
+        match self {
+            Self::NotFound { .. }
+            | Self::BrowserStorage { .. }
+            | Self::ShapeRefused(_)
+            | Self::NotInChat { .. }
+            | Self::VersionNotFound { .. }
+            | Self::EmptyOldStr
+            | Self::NoMatch { .. }
+            | Self::NoChange
+            | Self::RewriteTooLarge { .. }
+            | Self::AmbiguousMatch { .. }
+            | Self::RepeatsPage { .. }
+            | Self::TooLarge { .. }
+            | Self::WriteTooLarge { .. }
+            | Self::TooMany { .. }
+            | Self::TitleTooLong { .. }
+            | Self::EmptyTitle
+            | Self::InvalidDoc(_)
+            | Self::CapabilitiesNeedCode
+            | Self::InvalidDesign(_)
+            | Self::InvalidFiles(_)
+            | Self::InvalidStorage(_)
+            | Self::InvalidToolInput { .. }
+            | Self::UnknownTool(_) => true,
+            Self::SiteListed
+            | Self::SiteLimit
+            | Self::Blocked(_)
+            | Self::RegionChanged { .. }
+            | Self::VersionMoved { .. }
+            | Self::StorageFull { .. }
+            | Self::Corrupt(_)
+            | Self::Db(_) => false,
+        }
+    }
+}
+
 pub type Result<T, E = ArtifactError> = std::result::Result<T, E>;
 
 /// The nearest-lines hint of a failed match, as a sentence of its own (empty when none).
@@ -195,4 +237,33 @@ fn known_ids(known: &[(Id, String)]) -> String {
         "The artifacts in this chat are {}. Use one of these ids.",
         list.join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_of_the_input_counts_as_one() {
+        assert!(ArtifactError::InvalidDoc("x".into()).is_invalid_input());
+        assert!(ArtifactError::EmptyOldStr.is_invalid_input());
+        assert!(
+            ArtifactError::NotInChat {
+                id: Id::new(),
+                known: Vec::new()
+            }
+            .is_invalid_input()
+        );
+        assert!(!ArtifactError::Corrupt("x".into()).is_invalid_input());
+        assert!(!ArtifactError::Blocked("x".into()).is_invalid_input());
+        assert!(
+            !ArtifactError::VersionMoved {
+                id: Id::new(),
+                base: 1,
+                latest: 2
+            }
+            .is_invalid_input()
+        );
+        assert!(!ArtifactError::SiteLimit.is_invalid_input());
+    }
 }

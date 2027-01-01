@@ -392,6 +392,7 @@ pub fn to_tool_output(out: &McpCallOutput) -> ToolOutput {
         failure: out.is_error.then_some(dn_agent::ToolFailure::Failed),
         origins: dn_core::origin::Origins::new(),
         after_read: false,
+        invalid_input: None,
     }
 }
 

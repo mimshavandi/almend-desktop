@@ -114,19 +114,25 @@ impl StopNote {
     }
 
     /// `why` is the tool's own words: its first line, without control or direction characters,
-    /// cut short.
-    pub fn tool_refused(tries: u32, tool: &str, why: &str) -> Self {
-        let line = why.lines().map(str::trim).find(|l| !l.is_empty());
-        Self::ToolRefused {
+    /// cut short, and without its final full stop (the sentence adds its own, in every
+    /// language). `None` when nothing is left of it.
+    pub fn tool_refused(tries: u32, tool: &str, why: &str) -> Option<Self> {
+        let line = why
+            .lines()
+            .map(|l| {
+                l.chars()
+                    .filter(|c| !c.is_control() && !is_bidi_control(*c))
+                    .collect::<String>()
+            })
+            .map(|l| l.trim().to_owned())
+            .find(|l| !l.is_empty())?;
+        let cut: String = line.chars().take(WHY_CHARS).collect();
+        let why = cut.trim().trim_end_matches('.').trim_end().to_owned();
+        (!why.is_empty()).then(|| Self::ToolRefused {
             tries,
             tool: clean(tool),
-            why: line
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| !c.is_control() && !is_bidi_control(*c))
-                .take(WHY_CHARS)
-                .collect(),
-        }
+            why,
+        })
     }
 
     /// The code the UI looks sentences up by.
@@ -201,9 +207,8 @@ impl StopNote {
                  Check the tool, then try again."
             ),
             Self::ToolRefused { tries, tool, why } => format!(
-                "Stopped: “{tool}” refused {tries} calls in a row. Its reason: {}. The request \
-                 didn't fit what the tool expects. Try asking in another way.",
-                why.trim_end_matches('.')
+                "Stopped: “{tool}” refused {tries} calls in a row. Its reason: {why}. The request \
+                 didn't fit what the tool expects. Try asking in another way."
             ),
         }
     }
@@ -310,7 +315,7 @@ mod tests {
             StopNote::repeated_create("t", 4),
             StopNote::ModelFailed { tries: 3 },
             StopNote::tool_errors(3, "t"),
-            StopNote::tool_refused(3, "t", "why"),
+            StopNote::tool_refused(3, "t", "why").unwrap(),
         ];
         let codes: Vec<&str> = notes.iter().map(StopNote::code).collect();
         assert_eq!(codes, CODES);
@@ -334,21 +339,45 @@ mod tests {
             3,
             "artifact_create",
             "\n  missing field `layout`.\nsecond line\u{202e}",
-        );
+        )
+        .unwrap();
         let StopNote::ToolRefused { why, .. } = &n else {
             unreachable!()
         };
-        assert_eq!(why, "missing field `layout`.");
+        assert_eq!(why, "missing field `layout`");
         assert_eq!(
             n.stored(),
-            "stop:tool_refused?tries=3&tool=artifact_create&why=missing%20field%20%60layout%60.|Stopped: “artifact_create” refused 3 calls in a row. Its reason: missing field `layout`. The request didn't fit what the tool expects. Try asking in another way."
+            "stop:tool_refused?tries=3&tool=artifact_create&why=missing%20field%20%60layout%60|Stopped: “artifact_create” refused 3 calls in a row. Its reason: missing field `layout`. The request didn't fit what the tool expects. Try asking in another way."
         );
         assert!(!n.english().contains("larger model"));
-        let long = StopNote::tool_refused(3, "t", &"x".repeat(500));
+        let long = StopNote::tool_refused(3, "t", &"x".repeat(500)).unwrap();
         let StopNote::ToolRefused { why, .. } = long else {
             unreachable!()
         };
         assert_eq!(why.chars().count(), 200);
+    }
+
+    #[test]
+    fn a_reason_with_nothing_left_after_cleaning_makes_no_note() {
+        for why in [
+            "",
+            "   ",
+            "\n\n",
+            "\u{202e}\u{7}\u{2066}",
+            " . ",
+            "...",
+            "\u{202e}.\u{202c}",
+        ] {
+            assert_eq!(StopNote::tool_refused(3, "t", why), None, "{why:?}");
+        }
+        // Several full stops at the end go; one inside stays.
+        let n = StopNote::tool_refused(3, "t", "Use v1.2 of it...").unwrap();
+        assert!(
+            n.english()
+                .contains("Its reason: Use v1.2 of it. The request"),
+            "{}",
+            n.english()
+        );
     }
 
     #[test]
@@ -386,7 +415,7 @@ mod tests {
             StopNote::repeated_create("t", 4),
             StopNote::ModelFailed { tries: 3 },
             StopNote::tool_errors(3, "t"),
-            StopNote::tool_refused(3, "t", "why"),
+            StopNote::tool_refused(3, "t", "why").unwrap(),
         ] {
             let s = n.stored();
             assert!(s.starts_with(&format!("{STOP_PREFIX}{}", n.code())), "{s}");
