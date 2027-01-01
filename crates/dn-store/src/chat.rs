@@ -74,6 +74,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::block_send::MIGRATION,
     // Message versions (ADR-0007 Amendment A).
     VERSIONS_MIGRATION,
+    // The app's own repair requests for a page: marked, so they are known by more than their text.
+    crate::repair_ask::MIGRATION,
 ];
 
 /// A message names the one before it (`parent_id`: `''` for a chat's first message, NULL
@@ -234,6 +236,8 @@ impl StoredMessage {
             // Citations and suggestions are for showing the answer, not model input.
             web_citations: vec![],
             search_suggestions: None,
+            // Stored messages carry no provider state (it is in memory only).
+            provider_state: None,
         }
     }
 }
@@ -468,13 +472,57 @@ pub fn get_conversation(conn: &Connection, id: Id) -> Result<Conversation> {
     }
 }
 
+/// Whether the chat is an incognito one, found even when it was deleted and is waiting for its
+/// purge (unlike [`get_conversation`]). `NotFound` when there is no such row at all.
+pub fn is_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    conn.query_row(
+        "SELECT incognito FROM store_conversations WHERE id = ?1",
+        [id.to_string()],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|v| v == 1)
+    .ok_or_else(|| StoreError::NotFound(format!("conversation {id}")))
+}
+
+/// Whether a conversation row exists, deleted or not.
+pub fn conversation_exists(conn: &Connection, id: Id) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM store_conversations WHERE id = ?1",
+            [id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The person's own title: it is theirs, so removal never resets it (ADR-0022).
 pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()> {
     touch(conn, id, "title = ?2, title_origins = NULL", title)
 }
 
+/// How many live (not deleted) chats name each model (model ref → chats).
+pub fn model_uses(conn: &Connection) -> Result<std::collections::BTreeMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT model, COUNT(*) FROM store_conversations WHERE model IS NOT NULL AND deleted_at IS NULL \
+         GROUP BY model",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
 pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<()> {
     touch(conn, id, "model = ?2", model)
+}
+
+/// Every chat that holds the model `old` holds `new` instead, for a model whose id changed. The chats' times
+/// don't change: nothing happened in them. Returns how many chats were changed.
+pub fn rename_conversation_model(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE store_conversations SET model = ?2 WHERE model = ?1",
+        rusqlite::params![old, new],
+    )?)
 }
 
 fn touch(conn: &Connection, id: Id, set: &str, value: &str) -> Result<()> {
@@ -593,6 +641,52 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
     Ok(ids)
 }
 
+/// The ids of every incognito chat, including one that was deleted and is waiting for its
+/// purge: for the sweep at quit.
+pub fn incognito_chat_ids(conn: &Connection) -> Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT id FROM store_conversations WHERE incognito = 1")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(parse_id(&row?)?);
+    }
+    Ok(ids)
+}
+
+/// Deletes one incognito chat for good, with its messages and summaries, as [`purge_incognito`]
+/// does for all of them, and leaves no tombstone. Returns false, and deletes nothing, when
+/// `id` is not an incognito chat: no other chat is ever deleted this way. The caller runs
+/// [`crate::checkpoint`] afterwards, when it can afford the wait (it may wait for readers), so
+/// the deleted text doesn't linger in old WAL frames.
+pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let id = id.to_string();
+    let incognito: Option<i64> = tx
+        .query_row(
+            "SELECT incognito FROM store_conversations WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if incognito != Some(1) {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM store_messages WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_conversations WHERE id = ?1 AND incognito = 1",
+        [&id],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Ids and deletion times of purged conversations, oldest first.
 pub fn list_tombstones(conn: &Connection) -> Result<Vec<(Id, i64)>> {
     let mut stmt = conn.prepare(
@@ -700,6 +794,52 @@ pub fn is_shown(conn: &Connection, conversation_id: Id, id: Id) -> Result<bool> 
     let view = View::load(conn, conversation_id)?;
     let id = id.to_string();
     Ok(view.path().contains(&id.as_str()))
+}
+
+/// A message on the shown path, read without its content: for checks that only need to know
+/// what the chat shows (the memory source check, ADR-0046 §4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: Id,
+    pub redacted: bool,
+    pub updated_at: i64,
+}
+
+/// The messages on the path shown now (every message, with versions off), in order, without
+/// parsing their content.
+pub fn shown(conn: &Connection, conversation_id: Id) -> Result<Vec<Shown>> {
+    let view = View::load(conn, conversation_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, redacted_at IS NOT NULL, updated_at FROM store_messages
+         WHERE conversation_id = ?1",
+    )?;
+    let mut by_id: HashMap<String, (bool, i64)> = stmt
+        .query_map([conversation_id.to_string()], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for id in view.path() {
+        if let Some((redacted, updated_at)) = by_id.remove(id) {
+            out.push(Shown {
+                id: parse_id(id)?,
+                redacted,
+                updated_at,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Whether message `id` was redacted; `None` when there's no such message.
+pub fn is_redacted(conn: &Connection, id: Id) -> Result<Option<bool>> {
+    Ok(conn
+        .query_row(
+            "SELECT redacted_at IS NOT NULL FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
@@ -1504,6 +1644,24 @@ pub fn recover_interrupted(conn: &Connection) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn model_uses_counts_live_chats_per_model() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "a").unwrap();
+        let b = create_conversation(&c, "b").unwrap();
+        let gone = create_conversation(&c, "c").unwrap();
+        for id in [a.id, b.id, gone.id] {
+            set_conversation_model(&c, id, "byok:openai:gpt-4.1").unwrap();
+        }
+        delete_conversation(&c, gone.id).unwrap();
+        create_conversation(&c, "no model").unwrap();
+        assert_eq!(
+            model_uses(&c).unwrap(),
+            std::collections::BTreeMap::from([("byok:openai:gpt-4.1".to_string(), 2)])
+        );
+    }
+
     use super::*;
     use crate::open_in_memory;
 
@@ -1551,6 +1709,42 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shown_lists_the_shown_path_like_list_messages_without_content() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let a = add_message(&c, conv, NewMessage::user_text("a1")).unwrap();
+        let q2 = edit_message(&c, conv, q.id, NewMessage::user_text("q2")).unwrap();
+        let ids = |c: &Connection| -> Vec<Id> {
+            super::shown(c, conv)
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect()
+        };
+        let listed: Vec<Id> = list_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids(&c), listed);
+        assert_eq!(ids(&c), vec![q2.id]);
+        choose_version(&c, conv, q.id).unwrap();
+        assert_eq!(ids(&c), vec![q.id, a.id]);
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [a.id.to_string()],
+        )
+        .unwrap();
+        assert!(super::shown(&c, conv).unwrap()[1].redacted);
+        assert_eq!(is_redacted(&c, a.id).unwrap(), Some(true));
+        assert_eq!(is_redacted(&c, q.id).unwrap(), Some(false));
+        assert_eq!(is_redacted(&c, Id::new()).unwrap(), None);
+        // Versions off: every message.
+        set_versions_on(&c, false).unwrap();
+        assert_eq!(ids(&c).len(), 3);
     }
 
     #[test]
@@ -1912,6 +2106,38 @@ mod tests {
             Err(StoreError::NotFound(_))
         ));
         assert_eq!(list_conversations(&c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_models_chats_follow_it_to_its_new_id_without_changing_their_times() {
+        let c = open_in_memory(&[]).unwrap();
+        let a = create_conversation(&c, "A").unwrap();
+        let b = create_conversation(&c, "B").unwrap();
+        let other = create_conversation(&c, "Other").unwrap();
+        set_conversation_model(&c, a.id, "local:old").unwrap();
+        set_conversation_model(&c, b.id, "local:old").unwrap();
+        set_conversation_model(&c, other.id, "local:keep").unwrap();
+        let before = get_conversation(&c, a.id).unwrap().updated_at;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            2
+        );
+        let a2 = get_conversation(&c, a.id).unwrap();
+        assert_eq!(a2.model.as_deref(), Some("local:new"));
+        assert_eq!(a2.updated_at, before);
+        assert_eq!(
+            get_conversation(&c, b.id).unwrap().model.as_deref(),
+            Some("local:new")
+        );
+        assert_eq!(
+            get_conversation(&c, other.id).unwrap().model.as_deref(),
+            Some("local:keep")
+        );
+        assert_eq!(
+            rename_conversation_model(&c, "local:old", "local:new").unwrap(),
+            0
+        );
     }
 
     /// #707: Google's Search Suggestions are kept with the answer, given to the UI only as a
@@ -2281,5 +2507,52 @@ mod tests {
             crate::migrate::applied_version(&c, "store").unwrap(),
             MIGRATIONS.len() as i64
         );
+    }
+
+    #[test]
+    fn one_incognito_chat_is_deleted_for_good_and_no_other_chat_is() {
+        let c = open_in_memory(&[]).unwrap();
+        let incognito = create_conversation_with(&c, "i", None, true).unwrap();
+        let other_incognito = create_conversation_with(&c, "j", None, true).unwrap();
+        let normal = create_conversation(&c, "n").unwrap();
+        for id in [incognito.id, other_incognito.id, normal.id] {
+            add_message(&c, id, NewMessage::user_text("hello")).unwrap();
+        }
+        // A chat that is not incognito is refused and left whole.
+        assert!(!purge_incognito_chat(&c, normal.id).unwrap());
+        assert_eq!(list_messages(&c, normal.id).unwrap().len(), 1);
+        // The incognito one goes with its messages, even after a soft delete; the rest stay.
+        delete_conversation(&c, incognito.id).unwrap();
+        // The quit sweep lists it still, and never the normal chat.
+        let mut ids = incognito_chat_ids(&c).unwrap();
+        ids.sort();
+        let mut want = vec![incognito.id, other_incognito.id];
+        want.sort();
+        assert_eq!(ids, want);
+        assert!(purge_incognito_chat(&c, incognito.id).unwrap());
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM store_messages WHERE conversation_id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(get_conversation(&c, incognito.id).is_err());
+        assert!(
+            c.query_row(
+                "SELECT 1 FROM store_conversations WHERE id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get::<_, i64>(0)
+            )
+            .optional()
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(list_messages(&c, other_incognito.id).unwrap().len(), 1);
+        // Nothing is left to tell another device.
+        assert!(list_tombstones(&c).unwrap().is_empty());
+        // A chat that isn't there is no incognito chat either.
+        assert!(!purge_incognito_chat(&c, Id::new()).unwrap());
     }
 }

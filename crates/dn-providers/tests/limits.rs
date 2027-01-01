@@ -48,6 +48,17 @@ async fn llama_server_reports_the_context_it_loaded_and_its_cached() {
 }
 
 #[tokio::test]
+async fn strata_reports_the_context_it_loaded() {
+    let srv = serve(vec![Reply::json(200, "strata/props.json")]).await;
+    let a = build(server(&srv.base, ServerFamily::Strata)).unwrap();
+    assert_eq!(
+        a.limits(&remote("srv", "qwen3-30b-a3b")).await,
+        ModelLimits::known(32768, LimitSource::Provider)
+    );
+    assert_eq!(srv.requests()[0].path, "/props");
+}
+
+#[tokio::test]
 async fn lm_studio_uses_the_loaded_context_not_the_maximum() {
     let srv = serve(vec![
         json(serde_json::json!({"id": "qwen", "max_context_length": 131072, "loaded_context_length": 8192})),
@@ -201,7 +212,28 @@ async fn gemini_adds_input_and_output_limits() {
 }
 
 #[tokio::test]
-async fn anthropic_and_openai_use_the_published_table_without_a_request() {
+async fn anthropic_reads_max_input_tokens_from_its_api() {
+    let srv = serve(vec![json(serde_json::json!({
+        "type": "model", "id": "claude-new-6", "max_input_tokens": 500000, "max_tokens": 64000
+    }))])
+    .await;
+    let cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic)
+        .with_base_url(&srv.base)
+        .with_key(Secret::new("test-key-redacted"));
+    let a = build(cfg).unwrap();
+    let m = ModelRef::Byok {
+        provider_id: "anthropic".into(),
+        model_id: "claude-new-6".into(),
+    };
+    assert_eq!(
+        a.limits(&m).await,
+        ModelLimits::known(500_000, LimitSource::Provider)
+    );
+    assert_eq!(srv.requests()[0].path, "/models/claude-new-6");
+}
+
+#[tokio::test]
+async fn anthropic_and_openai_use_the_published_table_when_no_api_answers() {
     let cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic)
         .with_base_url("http://127.0.0.1:9")
         .with_key(Secret::new("test-key-redacted"));

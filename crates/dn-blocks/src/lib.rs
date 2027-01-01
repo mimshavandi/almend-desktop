@@ -58,7 +58,7 @@ pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the 
     checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
     (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
     plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
-    fix. \"version\" is the text \"1.0\" in quotes, never the number 1.0. Always send {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
+    fix. Always send {\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
     \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
     {\"component\":\"Chart\",\"kind\":\"bar\",\"title\":\"Tickets\",\"points\":[{\"label\":\"Mon\",\"value\":41}]} (kind bar, line or pie); \
     {\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\",\"delta\":\"+4%\",\"trend\":\"up\"}; \
@@ -108,7 +108,10 @@ pub fn reply(arguments: &Value) -> Result<String, String> {
 /// The schema for the `show_block` tool's argument: [`schema`] with every reference resolved in
 /// place and the bookkeeping keywords removed, so a grammar converter or a provider's
 /// structured-output mode that does not follow `#/components/…` pointers still gets the whole
-/// shape. It accepts exactly what [`schema`] accepts (a test checks this).
+/// shape, without `version`: that field is the constant `"1.0"`, so the model is not shown it
+/// (a model shown a constant sometimes writes it as a number) and [`check_value`] adds it before
+/// validating the strict message. A `version` that is sent anyway must still be exactly `"1.0"`
+/// when [`check_value`] sees it.
 pub fn tool_schema() -> &'static Value {
     static S: OnceLock<Value> = OnceLock::new();
     S.get_or_init(|| {
@@ -117,6 +120,12 @@ pub fn tool_schema() -> &'static Value {
         if let Some(o) = v.as_object_mut() {
             for k in ["$schema", "$id", "$defs", "components"] {
                 o.remove(k);
+            }
+            if let Some(Value::Array(req)) = o.get_mut("required") {
+                req.retain(|r| r != "version");
+            }
+            if let Some(Value::Object(props)) = o.get_mut("properties") {
+                props.remove("version");
             }
         }
         v
@@ -307,6 +316,18 @@ pub fn check_value(v: &Value) -> Result<Block, Vec<String>> {
             "the block is {size} bytes; the most is {MAX_BYTES}"
         )]);
     }
+    // `version` is a constant, so a message without it gets it here, before the strict check.
+    // One that is present and not exactly "1.0" (a number, say) is refused as before.
+    let filled;
+    let v = match v.as_object() {
+        Some(o) if !o.contains_key("version") => {
+            let mut m = o.clone();
+            m.insert("version".into(), Value::String("1.0".into()));
+            filled = Value::Object(m);
+            &filled
+        }
+        _ => v,
+    };
     let mut problems: Vec<String> = validator()
         .iter_errors(v)
         .map(|e| format!("{}: {e}", e.instance_path()))
@@ -404,15 +425,45 @@ mod tests {
         assert!(!text.contains("$ref"), "{text:.200}");
         assert!(s.get("$defs").is_none() && s.get("components").is_none());
         let v = jsonschema::validator_for(s).expect("compiles");
-        let good = json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
+        let good = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
         assert!(v.is_valid(&good));
+        assert!(
+            s["properties"].get("version").is_none(),
+            "the model is not shown the constant"
+        );
         for bad in [
-            json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Video"}]}}),
-            json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"x","action":{"event":{"name":"submit_form"}}}]}}),
+            json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Video"}]}}),
+            json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"x","action":{"event":{"name":"submit_form"}}}]}}),
         ] {
             assert!(!v.is_valid(&bad));
         }
-        assert_eq!(s["required"], schema()["required"]);
+        // The model is not asked for the constant `version`; everything else stays required.
+        assert_eq!(s["required"], json!(["createSurface"]));
+        assert_eq!(schema()["required"], json!(["version", "createSurface"]));
+    }
+
+    #[test]
+    fn a_missing_version_is_filled_in_and_a_wrong_one_is_still_refused() {
+        let msg = |version: Option<Value>| {
+            let mut m = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
+            if let Some(v) = version {
+                m["version"] = v;
+            }
+            m
+        };
+        let with = check_value(&msg(Some(json!("1.0")))).unwrap();
+        let without = check_value(&msg(None)).unwrap();
+        assert_eq!(with.component, without.component);
+        for bad in [json!(1.0), json!(1), json!("2.0"), json!("1"), json!(null)] {
+            let e = check_value(&msg(Some(bad.clone()))).unwrap_err();
+            assert!(e[0].contains("version"), "{bad}: {e:?}");
+        }
+        // The check still rejects what is wrong with the rest of the message.
+        let mut broken = msg(None);
+        broken["createSurface"]["components"][0]["component"] = json!("Video");
+        assert!(check_value(&broken).is_err());
+        // A message that is not an object is refused, not patched.
+        assert!(check_value(&json!([1])).is_err());
     }
 
     #[test]

@@ -64,6 +64,8 @@ export class ArtifactWebviewFrame implements FrameLike {
   private last = "";
   private readonly stop: () => void;
   private readonly opened: Promise<unknown>;
+  /** The last bounds call; the next one starts when it has finished. */
+  private moving: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly m: Sandbox,
@@ -91,14 +93,18 @@ export class ArtifactWebviewFrame implements FrameLike {
       this.opts.onIssue?.({ kind: "render", message: "The artifact viewer couldn't open." });
       console.error("artifact webview", e);
     });
-    this.stop = watchLayout(() => this.sync());
+    this.stop = watchLayout(() => this.sync(), this.element);
+  }
+
+  focus(): void {
+    this.element.focus();
   }
 
   async render(type: ArtifactType, content: string, opts: RenderOptions = {}): Promise<void> {
     const seq = ++this.seq;
     this.bridge?.close();
     this.bridge = opts.bridge;
-    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files, theme: opts.theme });
+    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files, theme: opts.theme, designCss: opts.designCss });
     await this.opened;
     if (seq !== this.seq || this.dead) return; // superseded while loading
     this.nonce = nonce;
@@ -131,7 +137,16 @@ export class ArtifactWebviewFrame implements FrameLike {
     const key = JSON.stringify(bounds && Object.fromEntries(Object.entries(bounds).map(([k, v]) => [k, Math.round(v * 2) / 2])));
     if (key === this.last) return;
     this.last = key;
-    void this.opened.then(() => api.artifactChildBounds(bounds)).catch(() => {});
+    // One call at a time, in the order the layout changed: the command is async in Rust, so two
+    // calls in flight can finish in either order and leave the child at the older position.
+    this.moving = this.moving
+      .then(() => this.opened)
+      .then(() => (this.dead ? undefined : api.artifactChildBounds(bounds))) // closed meanwhile: don't move or show a child that is going away
+      .catch((e: unknown) => {
+        // Not moved: forget this position so the next layout change sends it again.
+        if (this.last === key) this.last = "";
+        console.error("artifact webview bounds", e);
+      });
   }
 
   private handle(ev: ChildEvent): void {
@@ -142,9 +157,9 @@ export class ArtifactWebviewFrame implements FrameLike {
         const msg = this.m.parseFrameMessage(ev.data, this.nonce);
         if (!msg) return;
         if (msg.type === "ready") this.opts.onReady?.();
-        else if (msg.type === "size") this.opts.onSize?.({ width: msg.width, height: msg.height });
         else if (msg.type === "issue") this.opts.onIssue?.(msg.issue);
         else if (msg.type === "key") this.opts.onKey?.(msg.key);
+        else if (msg.type === "keys") this.opts.onKeys?.();
         return;
       }
       case "refused":

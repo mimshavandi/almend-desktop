@@ -13,7 +13,7 @@
   },
   "notes": {
     "demo_account": "No accounts exist. The reviewer path is a local model download or an owner-provided spend-capped key (docs/store/review-notes.md section 3). It works only once local models are wired into the shell (audit S-07, S-08).",
-    "live_backend": "There is no Demios backend. Network services are the user's own provider, Hugging Face and MCP servers the user adds.",
+    "live_backend": "There is no Almend backend. Network services are the user's own provider, Hugging Face and MCP servers the user adds.",
     "review_notes": "Draft in docs/store/review-notes.md. Placeholders and features not yet in the shell must be resolved before submission.",
     "screenshots_match_build": "Existing screenshots in apps/desktop/docs/screenshots are dev captures with the fake model. Recapture from the release build (audit S-24).",
     "account_deletion_device_test": "No accounts. Local data deletion is tracked separately (audit S-27).",

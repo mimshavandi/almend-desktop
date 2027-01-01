@@ -92,7 +92,7 @@ scripts/eval/fetch-longmemeval.sh --with-m   # also m (2.7 GB)
 Then:
 
 ```bash
-dn eval longmemeval ~/.cache/demios-eval/longmemeval/longmemeval_s_cleaned.json <model> \
+dn eval longmemeval ~/.cache/almend-eval/longmemeval/longmemeval_s_cleaned.json <model> \
   --mode retrieval --top-k 8 --hypotheses hyp.jsonl
 ```
 
@@ -152,6 +152,8 @@ For a holdout's answers, pass the same `--holdout`, and `--out` outside any git 
 When `judge.yaml` names a key variable, the endpoint must be `https` (or plain `http` on this
 machine), so the key and the cases never go out unencrypted.
 
+The judge prompts are at version 2: they name the assistant Almend where version 1 used its earlier name. Scores from before and after that change aren't strictly comparable, so a report records the SHA-256 of the prompt it used and a comparison across the change should be read with that in mind.
+
 ### Pairwise against reference answers
 
 ```bash
@@ -163,7 +165,7 @@ Each folder in `--references` is a source (`claude/`, `chatgpt/`), holding `<cas
 and the `meta.json` that `dn eval references` writes (copied into the report). A reference
 whose case has changed since it was made is refused, with the cases to make again.
 `judge.yaml` then needs a `pairwise_prompt`
-([pairwise-v1.md](../../evals/judge/pairwise-v1.md)).
+([pairwise-v2.md](../../evals/judge/pairwise-v2.md)).
 
 The references come from Claude and ChatGPT through their APIs (ADR-0020 Q5), under the
 owner's keys:
@@ -311,7 +313,7 @@ is the share it had to process again.
 dn eval memory-extract <model> [--endpoint URL --api-key-env VAR] [--cases file.json] [--out report.json]
 ```
 
-Runs the memory extraction pass (dn-memory `extract`) over 40 synthetic, hand-written chats
+Runs the memory extraction pass (dn-memory `extract`) over 42 synthetic, hand-written chats
 (`apps/cli/eval/memory-extract.json`; no real person's data), each against a fresh memory
 database. Each case lists gold facts, the things worth remembering, and traps: facts the chat
 doesn't support for the person. Examples of traps are something only Almend said, a
@@ -325,7 +327,9 @@ Each stored suggestion is scored by plain rules, with no judge:
 - **other:** anything else. These are listed in the report for a hand check.
 
 The report gives precision (matched / stored), recall (gold facts found / gold facts read)
-and the unsupported rate (unsupported / stored). Someone else's content is only read by a
+and the unsupported rate (unsupported / stored). It also gives the quote rate: stored
+suggestions whose quote is kept on exactly one source and found again at its offsets in that
+message (ADR-0046). Someone else's content is only read by a
 local model. With `--endpoint`, the third-party gold facts are left out of recall, and the
 summary says how many. Nothing is sent anywhere except to the model you name.
 
@@ -478,6 +482,8 @@ Each check is yes or no, read from the page's source:
 | `has_checkboxes` | the page has `type="checkbox"` inputs |
 | `no_raw_html` | no `dangerouslySetInnerHTML` or `innerHTML` |
 | `no_form_submit` | no `onSubmit` (the sandbox blocks form submission) |
+
+`--route-guide` (a model that runs on this computer only) puts the guide the request needs in the turn, chosen by the same rules the app uses (`dn_artifacts::guidance`), after the brief. The report then counts that guide as read, so `read_design_guide` and `read_kind_guide` measure whether the guide reached the model, not whether the model asked for it.
 
 A case passes when every check is yes. This suite does **not** render the page: whether a tick
 survives a reload, keyboard use, the empty state and the layout need the sandbox's renderer and

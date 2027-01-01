@@ -1,8 +1,19 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, MonitorSmartphone, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Activity, BadgeCheck, Gauge, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, ListChecks, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
-import { FreePlansCard, GeminiRegionRow, RegionFieldset, dataUseFor, usePresets } from "./FreePlans";
+import {
+  DataUseBadge,
+  FreePlansChooser,
+  GeminiRegionRow,
+  RegionFieldset,
+  checkedOn,
+  dataUseFor,
+  presetFor,
+  usePresets,
+} from "./FreePlans";
+import { Dialog } from "./Dialog";
+import { ProviderModels } from "./ProviderModels";
 import {
   errorMessage,
   type AddonViewSummary,
@@ -13,28 +24,33 @@ import {
   type LocalDataSummary,
   type McpServerStatus,
   type ModelCatalog,
+  type FreePlanPreset,
   type ProviderInfo,
   type Settings,
-  type SlotInfo,
+  type ThinkingLevel,
   type UpdateCheck,
 } from "../ipc/types";
+import { effectiveLevel, levelsFor, wordFor } from "../thinking";
 import {
   Badge,
   Button,
+  EmptyState,
   ICON,
+  IconButton,
   InlineMessage,
   Select,
   Skeleton,
   Tabs,
   TextField,
   tabPanelProps,
-  type SelectGroup,
   type TabItem,
 } from "./primitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AppearanceSetting } from "./AppearanceSetting";
+import { PerformancePage } from "./PerformancePage";
 import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
@@ -42,20 +58,21 @@ import { SandboxPermissionCard } from "./SandboxPermission";
 import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
+import { PlanSettings } from "./PlanSettings";
+import { useHasPaidFeatures } from "../buildFeatures";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
-import { ContextSize, ContextSizeTarget } from "./ContextSize";
-import { NativeSearch, searchNote } from "./NativeSearch";
-import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
+import { ContextSizeTarget } from "./ContextSize";
+import { searchNote } from "./NativeSearch";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
-export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons" | "about";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "activity" | "performance" | "skills" | "memory" | "node" | "plan" | "addons" | "about";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -79,9 +96,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "models", label: "Models", icon: Boxes },
   { id: "voice", label: "Voice", icon: Mic },
   { id: "tools", label: "Tools", icon: Wrench },
+  { id: "activity", label: "Activity", icon: ListChecks },
+  { id: "performance", label: "Performance", icon: Gauge },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
   { id: "node", label: "Devices", icon: MonitorSmartphone },
+  { id: "plan", label: "Plan", icon: BadgeCheck },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
   { id: "about", label: "About", icon: Info },
@@ -140,6 +160,8 @@ interface Props {
   renderAddonView?: (v: AddonViewSummary) => ReactNode;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
+  /** Memory › Why › Open in chat: the chat, the message and the quote to mark. */
+  onOpenMemorySource?: (chat: string, message: string, quote: string) => void;
 }
 
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; catalog: ModelCatalog };
@@ -163,6 +185,7 @@ export function SettingsView({
   onContextSizeSaved,
   settingsViews,
   renderAddonView,
+  onOpenMemorySource,
 }: Props) {
   const contextTarget = useMemo(
     () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
@@ -190,7 +213,11 @@ export function SettingsView({
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
       });
   }, [api, toast]);
-  const sections = SECTIONS.filter((x) => x.id !== "addons" || hasAddons);
+  // Devices and Plan: only in a build with the paid features.
+  const paid = useHasPaidFeatures(api);
+  const sections = SECTIONS.filter(
+    (x) => (x.id !== "addons" || hasAddons) && ((x.id !== "node" && x.id !== "plan") || paid),
+  );
   const section = sections.some((x) => x.id === route.section) ? route.section : "general";
   const tab: ModelsTab = route.tab ?? "device";
   const title = SECTIONS.find((x) => x.id === section)?.label ?? "Settings";
@@ -313,7 +340,7 @@ export function SettingsView({
             ))}
           </ul>
         </nav>
-        <div className="settings-column">
+        <div className={`settings-column${section === "activity" ? " wide" : ""}`}>
           {/* Narrow windows: the section list becomes this select (CSS shows one of the two). */}
           <div className="settings-select">
             <label htmlFor="settings-section" className="dn-visually-hidden">
@@ -371,12 +398,17 @@ export function SettingsView({
             </>
           )}
 
+          {section === "performance" && <PerformancePage api={api} />}
+
           {section === "skills" && <SkillsCard api={api} />}
 
           {section === "voice" && <VoicePage api={api} />}
-          {section === "memory" && <MemoryPage api={api} />}
+          {section === "activity" && <ActivityLog api={api} />}
+
+          {section === "memory" && <MemoryPage api={api} onOpenSource={onOpenMemorySource} />}
 
           {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
+          {section === "plan" && <PlanSettings api={api} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}
               api={api}
@@ -426,38 +458,17 @@ function ModelsPage({
   }, [api, onCatalog, toast]);
   // An almend:// add-model link opens On this device, where the add panel is.
   const shown: ModelsTab = addLink !== null ? "device" : tab;
-  const defaults: Defaults = {
-    catalog,
-    setDefault: (slot, modelRef) =>
-      onSave({ ...s, slots: { ...s.slots, [slot.slot_id]: modelRef } }, `${slot.label} model`, `Now used for ${slot.label}`),
-  };
   return (
-    <DefaultsContext.Provider value={defaults}>
-      <section className="card" aria-labelledby="slots-h">
-        <h2 id="slots-h">Model for each task</h2>
-        <p className="dn-help">A task without a model shows a message instead of quietly using another one.</p>
-        {catalog.slots.map((slot) => (
-          <SlotRow
-            key={slot.slot_id}
-            slot={slot}
-            catalog={catalog}
-            {...(slot.slot_id === "embed" && (s.slots["embed"] ?? "") === ""
-              ? { note: <p className="dn-help row-note">No model chosen: project files are searched by keywords.</p> }
-              : {})}
-            {...(slot.slot_id === "fast" ? { note: backgroundNote(catalog, s.slots["fast"] ?? "") } : {})}
-            onChange={(model) => {
-              const slots = { ...s.slots };
-              if (model === "") delete slots[slot.slot_id];
-              else slots[slot.slot_id] = model;
-              onSave(
-                { ...s, slots },
-                `${slot.label} model`,
-                slot.slot_id === "fast" && model !== "" ? `Now used for ${slot.label}` : undefined,
-              );
-            }}
-          />
-        ))}
-      </section>
+    <>
+      <ThinkingDefaultRow
+        catalog={catalog}
+        onChange={(level) => {
+          const next = { ...s };
+          if (level === null) delete next.default_thinking;
+          else next.default_thinking = level;
+          onSave(next, "Thinking level for new chats");
+        }}
+      />
 
       <Tabs label="Where models come from" idBase="models" items={MODEL_TABS} value={shown} onChange={onTab} />
       <div {...tabPanelProps("models", shown)}>
@@ -494,28 +505,9 @@ function ModelsPage({
         )}
         {shown !== "device" && <KeychainNotice api={api} status={catalog.keychain} onCatalog={onCatalog} />}
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
-        {shown === "providers" && <FreePlansCard api={api} catalog={catalog} onCatalog={onCatalog} />}
-        {shown === "providers" && (
-          <section className="card" aria-labelledby="keys-h">
-            <h2 id="keys-h">Provider keys</h2>
-            <p className="dn-help">
-              Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages
-              in chats that use a provider's models are sent to that provider under your account with them.{" "}
-              {WEB_SEARCH_SENT}
-            </p>
-            {catalog.providers.map((p) => (
-              <Fragment key={p.id}>
-                <ProviderRow api={api} catalog={catalog} provider={p} onCatalog={onCatalog} />
-                {p.key === "saved" && p.id === "gemini" && (
-                  <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />
-                )}
-                {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
-              </Fragment>
-            ))}
-          </section>
-        )}
+        {shown === "providers" && <ProvidersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
       </div>
-    </DefaultsContext.Provider>
+    </>
   );
 }
 
@@ -610,128 +602,392 @@ export function KeychainNotice({
   );
 }
 
-/** Under the Background row: nothing chosen (jobs wait), or the chosen model is gone. */
-function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
-  if (current === "") {
-    return <p className="dn-help row-note">No model chosen: background jobs that need one wait and say why.</p>;
-  }
-  const model = catalog.models.find((m) => m.model_ref === current);
-  if (model?.available) return null;
-  const name = model?.label ?? current.split(":").pop() ?? current;
-  return (
-    <InlineMessage tone="warning">
-      {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
-    </InlineMessage>
-  );
-}
-
-function SlotRow({
-  slot,
+/**
+ * The thinking level a new chat starts with (#1548). It lists the levels the New chats model has;
+ * a model without any has no row. A chat on another model keeps Auto if that model lacks the level.
+ */
+function ThinkingDefaultRow({
   catalog,
-  note,
   onChange,
 }: {
-  slot: SlotInfo;
   catalog: ModelCatalog;
-  /** Shown under the selector (the Project search model's offer and download). */
-  note?: ReactNode;
-  onChange: (model: string) => void;
+  onChange: (level: ThinkingLevel | null) => void;
 }) {
-  const current = catalog.settings.slots[slot.slot_id] ?? "";
-  const usable = catalog.models.filter((m) => m.capabilities.includes(slot.capability));
-  const groups: SelectGroup[] = [
-    {
-      label: "On this device",
-      options: usable
-        .filter((m) => m.source === "local" || m.source === "dev")
-        .map((m) => ({ value: m.model_ref, label: m.label })),
-    },
-    ...catalog.remote_servers.map((r) => ({
-      label: r.name,
-      options: usable
-        .filter((m) => m.model_ref.startsWith(`remote:${r.id}:`))
-        .map((m) => ({ value: m.model_ref, label: m.label.replace(`${r.name} · `, "") })),
-    })),
-    ...catalog.providers.map((p) => ({
-      label: p.name,
-      options: usable
-        .filter((m) => m.model_ref.startsWith(`byok:${p.id}:`))
-        .map((m) => ({
-          value: m.model_ref,
-          label: m.label.replace(`${p.name} · `, ""),
-          disabled: !m.available,
-          ...(m.available ? {} : { hint: "Not in this build yet" }),
-        })),
-    })),
-  ];
-  const id = `slot-${slot.slot_id}`;
+  const levels = levelsFor(catalog, catalog.settings.slots["chat"] ?? null);
+  if (levels.length === 0) return null;
+  const current = effectiveLevel(catalog.settings.default_thinking ?? null, null, levels);
   return (
-    <div className="row">
+    <section className="card" aria-labelledby="slots-h">
+      <h2 id="slots-h">New chats</h2>
+      <div className="row">
       <div className="row-main">
-        <label htmlFor={id} className="row-title">
-          {slot.label}
+        <label htmlFor="thinking-default" className="row-title">
+          Thinking level for new chats
         </label>
-        <span id={`${id}-d`} className="dn-help">
-          {slot.description}
+        <span id="thinking-default-d" className="dn-help">
+          How much the model thinks before it answers. Each chat can change it. A chat on a model without the level uses Auto.
         </span>
       </div>
       <Select
-        id={id}
-        value={current}
-        groups={groups}
-        placeholder="Not set"
-        emptyText="No models yet. Download one under On this device, or add a key under Providers."
-        aria-describedby={`${id}-d`}
-        onValueChange={onChange}
+        id="thinking-default"
+        value={current ?? ""}
+        groups={[{ label: "", options: levels.map((l) => ({ value: l, label: wordFor(l, levels) })) }]}
+        placeholder="Auto"
+        emptyText=""
+        aria-describedby="thinking-default-d"
+        onValueChange={(v) => onChange(v === "" ? null : (v as ThinkingLevel))}
       />
-      {note}
-    </div>
+      </div>
+    </section>
+  );
+}
+
+/** The key badge in a provider's row. */
+function KeyBadge({ state }: { state: ProviderInfo["key"] }) {
+  if (state === "saved") return <Badge tone="success">Key saved</Badge>;
+  if (state === "none") return <Badge tone="neutral">No key</Badge>;
+  return (
+    <span title="Can't tell whether a key is saved: see the keychain message above this list.">
+      <Badge tone="warning">Can't tell</Badge>
+    </span>
   );
 }
 
 /**
- * A provider's models, once its key is saved (#219, #1138). One row each: the name and its context
- * size on the left, the "Default for…" menu on the right, and under them a line for the model's own
- * web search. The search warning is said once, above the models.
+ * Settings › Models › Providers (design "ProvidersList"): one compact list of providers and
+ * keys. Each row has icons to set or replace the key, test it, see its models, read what the
+ * provider does with your data and its terms, and remove the key (with Undo). Adding from a
+ * free plan, the key, the models and the terms each open in a dialog. A key lives only in the
+ * key dialog's form while it is typed; it goes to the keychain and the form is gone on close.
  */
-function ProviderModels({
+export function ProvidersCard({
   api,
   catalog,
-  provider,
+  onCatalog,
+}: {
+  api: Api;
+  catalog: ModelCatalog;
+  onCatalog: (c: ModelCatalog) => void;
+}) {
+  const toast = useToast();
+  const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
+  const [presetsFailed, setPresetsFailed] = useState<string | null>(null);
+  useEffect(() => {
+    api.freePlanPresets().then(setPresets, (e: unknown) => setPresetsFailed(errorMessage(e)));
+  }, [api]);
+  const [adding, setAdding] = useState(false);
+  // While a key is being saved its dialog stays open, so a failure is never lost.
+  const [saving, setSaving] = useState(false);
+  const [dialog, setDialog] = useState<{ kind: "key" | "models" | "terms"; id: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const open = (kind: "key" | "models" | "terms", id: string, el: HTMLElement) => {
+    returnTo.current = el;
+    setDialog({ kind, id });
+  };
+  const shown = dialog === null ? null : (catalog.providers.find((p) => p.id === dialog.id) ?? null);
+  useEffect(() => {
+    if (dialog !== null && shown === null) setDialog(null);
+  }, [dialog, shown]);
+
+  const test = async (p: ProviderInfo) => {
+    setBusy(`test:${p.id}`);
+    try {
+      const n = await api.checkProviderKey(p.id);
+      toast({ tone: "success", title: `Works: ${p.name} lists ${n} model${n === 1 ? "" : "s"}.` });
+    } catch (e) {
+      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const refresh = async (p: ProviderInfo) => {
+    setBusy(`refresh:${p.id}`);
+    try {
+      const c = await api.refreshProviderModels(p.id);
+      onCatalog(c);
+      const failed = c.providers.find((x) => x.id === p.id)?.models_error ?? null;
+      if (failed === null) toast({ tone: "success", title: `${p.name}'s models are up to date.` });
+    } catch (e) {
+      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeKey = async (p: ProviderInfo) => {
+    setBusy(`remove:${p.id}`);
+    try {
+      onCatalog(await api.deleteProviderKey(p.id));
+      toast({
+        tone: "info",
+        title: `${p.name} key removed`,
+        duration: 10_000,
+        action: {
+          label: "Undo",
+          onAction: () => {
+            void api
+              .restoreProviderKey(p.id)
+              .then((c) => {
+                onCatalog(c);
+                toast({ tone: "success", title: `${p.name} key restored` });
+              })
+              .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+          },
+        },
+      });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't remove the key. ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addButton = (
+    <Button
+      ref={addRef}
+      variant="primary"
+      icon={<Plus {...ICON} aria-hidden="true" />}
+      data-testid="add-provider"
+      onClick={() => setAdding(true)}
+    >
+      Add provider
+    </Button>
+  );
+
+  return (
+    <section className="card" aria-labelledby="keys-h" data-testid="providers">
+      <div className="card-head">
+        <h2 id="keys-h">Providers</h2>
+        {catalog.providers.length > 0 && addButton}
+      </div>
+      <p className="dn-help">
+        Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages in chats
+        that use a provider's models are sent to that provider under your account with them. {WEB_SEARCH_SENT}
+      </p>
+      {presetsFailed !== null && (
+        <InlineMessage tone="error">
+          Couldn't load the free plans, so what each provider does with your data isn't shown. {presetsFailed}
+        </InlineMessage>
+      )}
+      {catalog.providers.length === 0 ? (
+        <EmptyState title="No providers yet" action={addButton}>
+          Start from a free plan, or add a key for a provider you use.
+        </EmptyState>
+      ) : (
+        <ul className="compact-list">
+          {catalog.providers.map((p) => {
+            const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${p.id}:`)).length;
+            const preset = presetFor(presets, p.id);
+            const use = preset === null ? null : dataUseFor(preset, catalog.settings.gemini_region);
+            return (
+              <li key={p.id} className="compact-item" data-testid="provider">
+                <div className="row-main">
+                  <span className="row-title">
+                    {p.name} <KeyBadge state={p.key} />
+                  </span>
+                  <span className="dn-help">
+                    {preset !== null ? "Free plan · " : ""}
+                    {models === 1 ? "1 model" : `${models} models`}
+                  </span>
+                  {use !== null && (
+                    <span className="free-plan-data">
+                      <DataUseBadge use={use} />
+                      <span className="dn-help">{use.detail}</span>
+                    </span>
+                  )}
+                  {p.key === "saved" && p.models_error !== null && (
+                    <InlineMessage
+                      tone="error"
+                      action={
+                        <Button
+                          size="sm"
+                          aria-busy={busy === `refresh:${p.id}`}
+                          onClick={() => {
+                            if (busy === null) void refresh(p);
+                          }}
+                        >
+                          Retry
+                        </Button>
+                      }
+                    >
+                      {p.models_error}
+                    </InlineMessage>
+                  )}
+                  {p.models_listing && (
+                    <span className="dn-help" role="status">
+                      Listing {p.name}'s models…
+                    </span>
+                  )}
+                </div>
+                <div className="compact-icons">
+                  <IconButton
+                    size="sm"
+                    label={`${p.key === "saved" ? "Replace" : "Set"} key for ${p.name}`}
+                    onClick={(e) => open("key", p.id, e.currentTarget)}
+                  >
+                    <KeyRound {...ICON} aria-hidden="true" />
+                  </IconButton>
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Test ${p.name}`}
+                      aria-busy={busy === `test:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void test(p);
+                      }}
+                    >
+                      <Activity {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Refresh ${p.name}'s models`}
+                      aria-busy={busy === `refresh:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void refresh(p);
+                      }}
+                    >
+                      <RefreshCw {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {models > 0 && (
+                    <IconButton size="sm" label={`Models of ${p.name}`} onClick={(e) => open("models", p.id, e.currentTarget)}>
+                      <List {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {(preset !== null || p.terms_url !== undefined) && (
+                    <IconButton
+                      size="sm"
+                      label={`Data use and terms of ${p.name}`}
+                      onClick={(e) => open("terms", p.id, e.currentTarget)}
+                    >
+                      <Info {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Remove key for ${p.name}`}
+                      aria-busy={busy === `remove:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void removeKey(p);
+                      }}
+                    >
+                      <Trash2 {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Dialog
+        open={adding}
+        onOpenChange={(o) => {
+          if (o || !saving) setAdding(o);
+        }}
+        title="Add provider"
+        description="Providers with a free plan. You paste your own key; it's saved in your system keychain. Each says what the provider does with what you send, from its own terms."
+        returnFocusTo={addRef}
+        testId="add-provider-dialog"
+      >
+        <FreePlansChooser api={api} catalog={catalog} onCatalog={onCatalog} onBusy={setSaving} />
+      </Dialog>
+      {shown !== null && dialog !== null && (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            if (!o && !saving) setDialog(null);
+          }}
+          title={
+            dialog.kind === "key"
+              ? `${shown.key === "saved" ? "Replace" : "Set"} key for ${shown.name}`
+              : dialog.kind === "models"
+                ? `Models of ${shown.name}`
+                : `${shown.name}: data use and terms`
+          }
+          size={dialog.kind === "models" ? "large" : "medium"}
+          returnFocusTo={returnTo}
+          testId={`provider-${dialog.kind}-dialog`}
+        >
+          {dialog.kind === "key" && (
+            <ProviderRow
+              api={api}
+              catalog={catalog}
+              provider={shown}
+              onCatalog={onCatalog}
+              onBusy={setSaving}
+              onSaved={() => setDialog(null)}
+            />
+          )}
+          {dialog.kind === "models" && (
+            <ProviderModels api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} searchNote={searchNote(shown)} />
+          )}
+          {dialog.kind === "terms" && <ProviderTerms api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} />}
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+/** What a provider does with what you send (its free plan's terms, as checked), and its terms. */
+function ProviderTerms({
+  api,
+  catalog,
+  provider: p,
+  onCatalog,
 }: {
   api: Api;
   catalog: ModelCatalog;
   provider: ProviderInfo;
+  onCatalog: (c: ModelCatalog) => void;
 }) {
-  const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${provider.id}:`));
-  if (models.length === 0) return null;
+  const presets = usePresets(api);
+  const preset = presetFor(presets, p.id);
+  const use = preset === null ? null : dataUseFor(preset, catalog.settings.gemini_region);
   return (
     <>
-      {models.some((m) => m.available) && (
-        <InlineMessage tone="info">
-          <strong>Models that search the web.</strong> {searchNote(provider)}
-        </InlineMessage>
-      )}
-      <ul className="provider-models" aria-label={`${provider.name} models`}>
-        {models.map((m) => {
-          const name = m.label.replace(`${provider.name} · `, "");
-          return (
-            <li key={m.model_ref} className="model-row" data-testid="provider-model">
-              <div className="model-row-head">
-                <div className="model-row-name">
-                  <span className="row-title">{name}</span>
-                  {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
-                  {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
-                </div>
-                <span className="row-actions">
-                  <SetDefault modelRef={m.model_ref} name={name} menuLabel="Default for…" />
+      {preset !== null && (
+        <>
+          <span className="free-plan-data">
+            {use !== null ? (
+              <>
+                <DataUseBadge use={use} />
+                <span className="dn-help">{use.detail}</span>
+              </>
+            ) : (
+              <>
+                <Badge tone="neutral">Depends on your region</Badge>
+                <span className="dn-help">
+                  Used for training and read by people, unless you're in the EEA, Switzerland or the UK.
                 </span>
-              </div>
-              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} />}
-            </li>
-          );
-        })}
-      </ul>
+              </>
+            )}
+          </span>
+          <p className="dn-help">
+            {preset.summary} {preset.limits}
+          </p>
+          <span className="dn-help free-plan-checked">Checked {checkedOn(preset.checked)}</span>
+        </>
+      )}
+      {p.id === "gemini" && <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />}
+      <div className="mcp-form-actions">
+        {(preset?.data_use_source ?? p.terms_url) !== undefined && (
+          <Button
+            variant="ghost"
+            aria-label={`${p.name}'s terms (opens in your browser)`}
+            icon={<ExternalLink {...ICON} aria-hidden="true" />}
+            onClick={() => void api.openLink((preset?.data_use_source ?? p.terms_url) as string).catch(() => undefined)}
+          >
+            Their terms
+          </Button>
+        )}
+      </div>
     </>
   );
 }
@@ -741,16 +997,22 @@ export function ProviderRow({
   catalog,
   provider,
   onCatalog,
+  onSaved,
+  onBusy,
 }: {
   api: Api;
   catalog: ModelCatalog;
   provider: ProviderInfo;
   onCatalog: (c: ModelCatalog) => void;
+  /** After the key is saved (the key dialog closes). */
+  onSaved?: () => void;
+  /** While the key is being saved (its dialog then stays open). */
+  onBusy?: (busy: boolean) => void;
 }) {
   const toast = useToast();
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const [busy, setBusy] = useState(false);
   // Gemini: the same region question and warning as its free-plan setup (#854), so the
   // warning can't be skipped by pasting the key here.
   const presets = usePresets(api);
@@ -772,7 +1034,8 @@ export function ProviderRow({
       setConfirming(true);
       return;
     }
-    setBusy("save");
+    setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       if (regionPreset !== null && region !== undefined) onCatalog(await api.setGeminiRegion(region));
@@ -780,45 +1043,21 @@ export function ProviderRow({
       setConfirming(false);
       setKey("");
       toast({ tone: "success", title: `${provider.name} key saved` });
+      onBusy?.(false);
+      onSaved?.();
     } catch (e) {
       setConfirming(false);
       setError(errorMessage(e));
     } finally {
-      setBusy(null);
-    }
-  };
-
-  const removeKey = async () => {
-    setBusy("remove");
-    try {
-      onCatalog(await api.deleteProviderKey(provider.id));
-      toast({
-        tone: "info",
-        title: `${provider.name} key removed`,
-        duration: 10_000,
-        action: {
-          label: "Undo",
-          onAction: () => {
-            void api
-              .restoreProviderKey(provider.id)
-              .then((c) => {
-                onCatalog(c);
-                toast({ tone: "success", title: `${provider.name} key restored` });
-              })
-              .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
-          },
-        },
-      });
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't remove the key. ${errorMessage(e)}` });
-    } finally {
-      setBusy(null);
+      setBusy(false);
+      onBusy?.(false);
     }
   };
 
   return (
     <form
       className="row row-form"
+      aria-label={`${provider.name} API key`}
       onSubmit={(e) => {
         e.preventDefault();
         void saveKey();
@@ -838,7 +1077,7 @@ export function ProviderRow({
             ? "Key saved."
             : provider.key === "none"
               ? "No key yet."
-              : "Can't tell whether a key is saved: see the keychain message above."
+              : "Can't tell whether a key is saved: see the keychain message on the Providers page."
         }
         onChange={(e) => {
           setKey(e.target.value);
@@ -850,7 +1089,7 @@ export function ProviderRow({
         <Button
           type="submit"
           variant="secondary"
-          loading={busy === "save"}
+          loading={busy}
           icon={<KeyRound {...ICON} aria-hidden="true" />}
         >
           {confirming ? "Use it anyway" : "Save key"}
@@ -858,11 +1097,6 @@ export function ProviderRow({
         {confirming && (
           <Button variant="ghost" onClick={() => setConfirming(false)}>
             Back
-          </Button>
-        )}
-        {provider.key === "saved" && (
-          <Button variant="ghost" loading={busy === "remove"} onClick={() => void removeKey()}>
-            Remove key
           </Button>
         )}
       </div>
@@ -894,7 +1128,28 @@ function AboutPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
+  const toast = useToast();
+  const tour = useTour();
+  const tourText = useTourText();
   const [waiting, setWaiting] = useState(0);
+  const reportProblem = async () => {
+    try {
+      await api.reportProblem("problem");
+      toast({ tone: "info", title: "Opened the report form in your browser" });
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  // Through the same native "Open link?" confirm as links in answers (`open_link`).
+  const openPage = async (url: string) => {
+    try {
+      await api.openLink(url);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+
   // Calls waiting for the person's answer (the Activity list says which).
   useEffect(() => {
     let live = true;
@@ -995,76 +1250,6 @@ function AboutPage({
           )}
         </ul>
       </section>
-    </>
-  );
-}
-
-function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
-  const toast = useToast();
-  const tour = useTour();
-  const tourText = useTourText();
-  const [confirming, setConfirming] = useState(false);
-  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  const openConfirm = async () => {
-    setDeleteError(null);
-    setSummary(null);
-    setConfirming(true);
-    try {
-      setSummary(await api.localDataSummary());
-    } catch (e) {
-      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
-    }
-  };
-
-  const reportProblem = async () => {
-    try {
-      await api.reportProblem("problem");
-      toast({ tone: "info", title: "Opened the report form in your browser" });
-    } catch (e) {
-      toast({ tone: "error", title: errorMessage(e) });
-    }
-  };
-
-  // Through the same native "Open link?" confirm as links in answers (`open_link`).
-  const openPage = async (url: string) => {
-    try {
-      await api.openLink(url);
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
-    }
-  };
-
-  const deleteAll = async () => {
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await api.deleteAllLocalData();
-      if (summary?.encrypted === true) {
-        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
-        return;
-      }
-      setConfirming(false);
-      setDeleting(false);
-      toast({ tone: "success", title: "All local data deleted" });
-      // Start over with an empty app (also drops anything the window kept in memory).
-      window.setTimeout(() => window.location.reload(), 600);
-    } catch (e) {
-      setDeleteError(errorMessage(e));
-      setDeleting(false);
-    }
-  };
-
-  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
-  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
-
-  return (
-    <>
-      <AnswerLimit api={api} />
-      <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>
@@ -1104,7 +1289,56 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         <p className="dn-help">Almend asks before it opens a page in your browser.</p>
         <Licences />
       </section>
+    </>
+  );
+}
 
+function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const openConfirm = async () => {
+    setDeleteError(null);
+    setSummary(null);
+    setConfirming(true);
+    try {
+      setSummary(await api.localDataSummary());
+    } catch (e) {
+      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
+    }
+  };
+
+  const deleteAll = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
+      setConfirming(false);
+      setDeleting(false);
+      toast({ tone: "success", title: "All local data deleted" });
+      // Start over with an empty app (also drops anything the window kept in memory).
+      window.setTimeout(() => window.location.reload(), 600);
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+      setDeleting(false);
+    }
+  };
+
+  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
+  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
+
+  return (
+    <>
+      <AppearanceSetting />
+      <AnswerLimit api={api} />
       <StoredOnThisComputer api={api} />
 
       <section className="card card-danger" aria-labelledby="delete-h">

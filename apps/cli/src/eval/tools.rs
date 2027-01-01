@@ -36,6 +36,11 @@ pub struct ToolsArgs {
     /// Searchable tools sent per step in search mode.
     #[arg(long, default_value_t = LOCAL_CAP)]
     cap: usize,
+    /// In search mode, offer from the first step the tools that best match the request, as chat
+    /// does for a model that runs on this computer; without it the model must call
+    /// `search_tools` itself.
+    #[arg(long)]
+    preselect: bool,
     /// Report path (default: eval-tools-<time>.json).
     #[arg(long, short)]
     out: Option<PathBuf>,
@@ -184,6 +189,7 @@ async fn run_case(
     file: &CaseFile,
     case: &Case,
     cap: Option<usize>,
+    preselect: bool,
 ) -> ModeResult {
     let rec = Recorder {
         tools: file.tools.clone(),
@@ -199,7 +205,10 @@ async fn run_case(
         Some(cap) => {
             let always_on: dn_agent::tool_search::AlwaysOn =
                 Box::new(|s: &ToolSpec| !s.name.starts_with("mcp__"));
-            let tools = SearchingTools::new(&rec, always_on, cap);
+            let mut tools = SearchingTools::new(&rec, always_on, cap);
+            if preselect {
+                tools = tools.with_request(&case.ask);
+            }
             let (turn, msgs) = super::turn_with_messages(model, &tools, cfg, history).await;
             (turn, searched(&msgs))
         }
@@ -236,8 +245,8 @@ pub async fn run(a: ToolsArgs) -> Result<(), String> {
     cfg.max_steps = 3;
     let mut items = Vec::new();
     for c in &file.cases {
-        let all = run_case(&m.chat, &cfg, &file, c, None).await;
-        let search = run_case(&m.chat, &cfg, &file, c, Some(a.cap)).await;
+        let all = run_case(&m.chat, &cfg, &file, c, None, false).await;
+        let search = run_case(&m.chat, &cfg, &file, c, Some(a.cap), a.preselect).await;
         println!(
             "{} all {:<34} search {:<34} expect {}",
             c.id,
@@ -281,6 +290,7 @@ pub async fn run(a: ToolsArgs) -> Result<(), String> {
     let summary = serde_json::json!({
         "tools": file.tools.len(),
         "cap": a.cap,
+        "preselect": a.preselect,
         "all": t_all,
         "search": t_search,
     });

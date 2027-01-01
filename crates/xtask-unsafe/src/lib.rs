@@ -59,6 +59,8 @@ use std::str::FromStr;
 pub const MOBILE: &str = "crates/dn-mobile";
 pub const SANDBOX: &str = "crates/dn-sandbox";
 pub const MODELS: &str = "crates/dn-models";
+/// The address list dn-sandbox depends on; kept free of dependencies.
+pub const NETGUARD: &str = "crates/dn-netguard";
 pub const GUARDED: [&str; 3] = [MOBILE, SANDBOX, MODELS];
 pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
@@ -71,6 +73,7 @@ const WINDOWS_SYS_FEATURES: [(&str, &[&str]); 2] = [
         SANDBOX,
         &[
             "Win32_Foundation",
+            "Win32_System_IO",
             "Win32_System_JobObjects",
             "Win32_System_Threading",
         ],
@@ -108,6 +111,9 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
     (
         SANDBOX,
         &[
+            // dn-netguard: the address list, internal, no unsafe code and no dependencies
+            // (checked below); reviewed when it was added.
+            "dn-netguard",
             "landlock",
             "rustix",
             "seccompiler",
@@ -125,6 +131,10 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
+            // The free space of one folder's volume, `statvfs` (#1620): the crate dn-sandbox
+            // and dn-skillscan use; approved 2026-12-26. Its features are not checked
+            // here: they are reviewed in dn-models' manifest and docs/dependencies.md.
+            "rustix",
             // The adapter catalogue (#589): only as a normal dependency (NORMAL_ONLY).
             "rusqlite",
             "serde",
@@ -140,7 +150,7 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
 
 /// Allowed dependencies of a guarded crate that may only be a plain normal dependency:
 /// `[dependencies] name = { workspace = true }`, nothing else (no features, no dev, build or
-/// target tables). rusqlite in dn-models: the owner's approval, 2026-11-30.
+/// target tables). rusqlite in dn-models: approved 2026-11-30.
 const NORMAL_ONLY: [(&str, &str); 1] = [(MODELS, "rusqlite")];
 
 /// The `path` attributes and `include!` calls outside the guarded crates, per file, exactly
@@ -156,11 +166,11 @@ const PINNED_PULLS: [(&str, &[&str]); 2] = [
     ),
 ];
 
-/// The approved `src/winfile.rs` (#471, the owner's decision, 2026-11-30). Doc comments
+/// The approved `src/winfile.rs` (#471, decided 2026-11-30). Doc comments
 /// don't count; any other change must be approved and copied here.
 const WINFILE_APPROVED: &str = include_str!("approved/winfile.rs.txt");
 
-/// The approved `crates/dn-sandbox/src/winjob.rs` (the owner's decision, 2026-12-20, #1243):
+/// The approved `crates/dn-sandbox/src/winjob.rs` (decided 2026-12-20, #1243):
 /// the Windows job object that limits a local server's memory. Doc comments don't count; any
 /// other change must be approved and copied here.
 const WINJOB_APPROVED: &str = include_str!("approved/winjob.rs.txt");
@@ -930,8 +940,8 @@ fn target_path_ok(p: &str) -> bool {
         && !p.split('/').any(|c| c == "..")
 }
 
-/// Where a path dependency may point: a folder under `crates/` or `apps/` (both read in
-/// full), never into a build folder or an npm project's `node_modules`.
+/// Where a path dependency may point: a folder under `crates/`, `commercial/crates/` or `apps/`
+/// (all read in full), never into a build folder or an npm project's `node_modules`.
 fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
     let mut found = vec![];
     for (where_, table) in dependency_tables(doc) {
@@ -951,14 +961,16 @@ fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
                 base
             };
             let ok = resolve(base, path).is_some_and(|t| {
-                (t.starts_with("crates/") || t.starts_with("apps/"))
+                (t.starts_with("crates/")
+                    || t.starts_with("commercial/crates/")
+                    || t.starts_with("apps/"))
                     && !t
                         .split('/')
                         .any(|c| c == "node_modules" || c == "target" || c.starts_with("target-"))
             });
             if !ok {
                 found.push(format!(
-                    "{file}: [{where_}] {name}: path {path:?} must be a crate under crates/ or apps/"
+                    "{file}: [{where_}] {name}: path {path:?} must be a crate under crates/, commercial/crates/ or apps/"
                 ));
             }
         }
@@ -1035,6 +1047,26 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
     {
         found.push(format!("{file}: build = {b} must be \"build.rs\" or false"));
     }
+    if rel == NETGUARD {
+        // Reviewed into dn-sandbox's dependencies on these terms: nothing else may come in
+        // through it unreviewed.
+        for (where_, table) in dependency_tables(&doc) {
+            for name in table.keys() {
+                found.push(format!(
+                    "{file}: [{where_}] {name}: dn-netguard stays dependency-free (dn-sandbox depends on it)"
+                ));
+            }
+        }
+        let inherits = lints
+            .and_then(|l| l.get("workspace"))
+            .and_then(|w| w.as_bool())
+            == Some(true);
+        if !inherits {
+            found.push(format!(
+                "{file}: must take `[lints] workspace = true` (the workspace forbids unsafe code)"
+            ));
+        }
+    }
     if GUARDED.contains(&rel) {
         // `[lints.rust]` exactly `unsafe_code = "deny"`: no second spelling (`unsafe-code`)
         // with another level or priority.
@@ -1054,7 +1086,7 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
             for (name, spec) in table {
                 if !allowed.contains(&crate_name(name).as_str()) {
                     found.push(format!(
-                        "{file}: [{where_}] {name}: a new dependency of this crate needs the lead's OK and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
+                        "{file}: [{where_}] {name}: a new dependency of this crate needs a review and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
                     ));
                     continue;
                 }

@@ -1,9 +1,12 @@
 # ADR-0017: Licence: PolyForm Shield 1.0.0 for the app, `dn`, the Node and the shared crates
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-26 · **Deciders:** project owner, lead · **Supersedes:** the licence named in [ADR-0001](0001-repo-and-crate-layout.md) (Apache-2.0) · **Affects:** [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md)
+**Status:** Accepted (2026-11-26) · **Date:** 2026-11-26 · **Supersedes:** the licence named in [ADR-0001](0001-repo-and-crate-layout.md) (Apache-2.0) · **Affects:** [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md)
+
+
+> **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
 
 ## Context
-This repository was published under Apache-2.0. Apache-2.0 lets anyone fork the app, rebrand it and sell it, or build a competing product or hosted service on it. The owner decided that nobody may sell Almend or compete with it using its code, and that the restriction must not lapse over time.
+This repository was published under Apache-2.0. Apache-2.0 lets anyone fork the app, rebrand it and sell it, or build a competing product or hosted service on it. It was decided that nobody may sell Almend or compete with it using its code, and that the restriction must not lapse over time.
 
 ## Decision
 - **Licence:** everything in this repository that is ours (the desktop app, `dn`, the Node, the shared crates and the share viewer) is licensed under the **PolyForm Shield License 1.0.0**, written in package metadata as `LicenseRef-PolyForm-Shield-1.0.0` (it isn't on the SPDX licence list; the Flatpak metainfo uses AppStream's `LicenseRef-proprietary=` form with the licence URL), from the commit that adds this ADR.
@@ -15,7 +18,7 @@ This repository was published under Apache-2.0. Apache-2.0 lets anyone fork the 
 - **Third-party dependencies keep their licences.** All are permissive (deny.toml), which is compatible with distributing under PolyForm Shield. Our own crates are marked `publish = false`; cargo-deny and cargo-about skip them as our own code (`[licenses.private]`, `private.ignore`), so the third-party licence list in the app shows only other packages, and no dependency can come in under this licence unnoticed.
 - **Wording:** the app and its docs say "source-available", not "open source".
 - **The Relay, client and server, is part of this repository** and under this licence (ADR-0016 §7).
-- **Other licences, unchanged by this ADR:** the Twin and the organisation layer stay proprietary.
+- **Other licences, unchanged by this ADR:** the paid add-ons and the organisation layer stay proprietary.
 
 ## Options considered
 | Option | Licence | Effect |

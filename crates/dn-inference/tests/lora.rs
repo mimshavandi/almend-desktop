@@ -60,6 +60,7 @@ fn ask(adapter: Option<f32>) -> ChatRequest {
         .collect::<Vec<_>>()
         .join("\n");
     ChatRequest {
+        thinking: None,
         model: "local:test".parse().unwrap(),
         messages: vec![
             ChatMessage::text(Role::System, schema),
@@ -98,9 +99,11 @@ async fn run(
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::ToolCallRefused { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
     Ok((text, usage.expect("done")))

@@ -24,7 +24,7 @@ const tauriDriver =
 
 // One data dir for the whole run, so the relaunched app sees the same history. The app
 // inherits this environment through tauri-driver and the native driver.
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "demios-e2e-"));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "almend-e2e-"));
 process.env.ALMEND_DATA_DIR = dataDir;
 // Models too (#448): the default is the person's real models folder, which a spec that
 // deletes models or all local data would empty.
@@ -82,15 +82,36 @@ async function sizeWindow() {
  */
 async function settleStart() {
   const { browser } = await import("@wdio/globals");
-  await browser.waitUntil(
-    async () =>
-      browser.execute(
-        () =>
-          document.querySelector('[data-testid="new-chat"]') !== null ||
-          document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
-      ),
-    { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog" },
-  );
+  const shown = () =>
+    browser.execute(
+      () =>
+        document.querySelector('[data-testid="new-chat"]') !== null ||
+        document.querySelector('[data-testid="recovery-key-dialog"]') !== null ||
+        document.querySelector('[data-testid="getting-ready"]') !== null,
+    );
+  await browser.waitUntil(shown, {
+    timeout: 60_000,
+    timeoutMsg: "the app showed neither its sidebar, the recovery key dialog nor Getting ready",
+  });
+  // A new data dir has no search model yet, so the app opens on Getting ready. The specs run
+  // without it (they never download a model), so this presses Skip for now, as a person would.
+  const skipped = await browser.execute(() => {
+    const skip = document.querySelector('[data-testid="getting-ready-skip"]');
+    skip?.click();
+    return skip !== null;
+  });
+  if (skipped) {
+    console.log("getting ready: chose Skip for now");
+    await browser.waitUntil(
+      async () =>
+        browser.execute(
+          () =>
+            document.querySelector('[data-testid="new-chat"]') !== null ||
+            document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
+        ),
+      { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog after Skip for now" },
+    );
+  }
   const dismissed = await browser.execute(() => {
     const dialog = document.querySelector('[data-testid="recovery-key-dialog"]');
     const notNow = dialog && [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not now");
@@ -117,7 +138,7 @@ async function settleStart() {
 export const config = {
   runner: "local",
   // Explicit order: the chat scenario counts conversations from an empty data dir.
-  specs: ["./specs/chat.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
+  specs: ["./specs/chat.e2e.mjs", "./specs/working.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs", "./specs/layout.e2e.mjs"],
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: 4444,
@@ -138,7 +159,7 @@ export const config = {
   onPrepare() {
     if (!fs.existsSync(application)) {
       throw new Error(
-        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p demios-desktop --features dev-fake-model,custom-protocol`,
+        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p almend-desktop --features dev-fake-model,custom-protocol`,
       );
     }
     console.log(`e2e data dir: ${dataDir}`);
@@ -146,7 +167,10 @@ export const config = {
 
   // tauri-driver stays up for the whole worker, so reloadSession() relaunches the app
   // against the same data dir.
-  async beforeSession() {
+  async beforeSession(_config, _caps, specs) {
+    // Only the spec about the chat's working state wants the fake to "load" before each answer,
+    // as a local model's weights do; the others run without that wait.
+    process.env.ALMEND_FAKE_LOAD_MS = specs.some((f) => f.includes("working.e2e")) ? "1200" : "0";
     const args = [];
     if (win && process.env.MSEDGEDRIVER) args.push("--native-driver", process.env.MSEDGEDRIVER);
     driver = spawn(tauriDriver, args, { stdio: [null, process.stdout, process.stderr] });

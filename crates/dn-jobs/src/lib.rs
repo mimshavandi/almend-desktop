@@ -1,4 +1,4 @@
-//! dn-jobs: background jobs for every Demios runtime, the desktop app and the Node
+//! dn-jobs: background jobs for every Almend runtime, the desktop app and the Node
 //! (ADR-0013 §2, ADR-0014 §6).
 //!
 //! - [`decide`]: when a job runs. On time, or what to do about missed runs, using

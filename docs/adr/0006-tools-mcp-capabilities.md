@@ -1,6 +1,6 @@
 # ADR-0006: Tools — MCP + capability/approval layer
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
 Almend has a strong capability contract (AppCapability, preflight, CapabilityError, `run_side_effects` ledger, risk/approval) but in practice only Gmail executes, and there is no MCP client. MCP is now the standard way for desktop AI apps to get tools.

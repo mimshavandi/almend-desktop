@@ -4,7 +4,7 @@
 #
 #   apps/ios/build-xcframework.sh [debug|release]
 #
-# Output (not committed): apps/ios/build/DemiosCore.xcframework and
+# Output (not committed): apps/ios/build/AlmendCore.xcframework and
 # apps/ios/build/Swift/dn_mobile.swift. Needs Xcode and the Rust targets
 # aarch64-apple-ios and aarch64-apple-ios-sim (`rustup target add ...`).
 set -euo pipefail
@@ -50,6 +50,6 @@ rm "$out/Swift/"*.modulemap
 xcodebuild -create-xcframework \
   -library "$device_lib" -headers "$out/headers" \
   -library "$sim_lib" -headers "$out/headers" \
-  -output "$out/DemiosCore.xcframework"
+  -output "$out/AlmendCore.xcframework"
 
-echo "Built $out/DemiosCore.xcframework and $out/Swift/"
+echo "Built $out/AlmendCore.xcframework and $out/Swift/"

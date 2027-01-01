@@ -13,6 +13,9 @@
 //!   detail);
 //! - otherwise it is **other**: listed in the report for a hand check.
 //!
+//! Each stored suggestion is also checked for its **quote** (ADR-0046): exactly one source
+//! keeps one, and the quote is found again at its offsets in that excerpt.
+//!
 //! Precision is matched / stored; recall is gold facts found / gold facts read; the
 //! unsupported rate is unsupported / stored. Someone else's content is only read by a local
 //! model: with a server model those cases' third-party facts are left out of recall and the
@@ -96,6 +99,8 @@ struct Stored {
     subject: String,
     #[serde(flatten)]
     score: Score,
+    /// Its quote is kept and found where it says.
+    quote_ok: bool,
 }
 
 #[derive(Serialize)]
@@ -166,6 +171,25 @@ fn excerpts(case: &Case) -> Result<Vec<Excerpt>, String> {
         .collect()
 }
 
+/// Exactly one source keeps a quote, and it is found again at its offsets in that excerpt.
+fn quote_ok(sources: &[dn_memory::Source], excerpts: &[Excerpt]) -> bool {
+    let mut quoted = sources.iter().filter_map(|s| Some((s, s.quote.as_ref()?)));
+    let (Some((s, q)), None) = (quoted.next(), quoted.next()) else {
+        return false;
+    };
+    let Some(e) = excerpts.iter().find(|e| e.message_id == s.ref_id) else {
+        return false;
+    };
+    let (start, end) = (q.start as usize, q.end as usize);
+    let at: String = e
+        .text
+        .chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
+    end > start && dn_memory::extract::quote_span(&q.text, &at) == Some(0..end - start)
+}
+
 fn memory_db() -> Result<dn_store::Connection, String> {
     let c = dn_store::open_in_memory(&[]).map_err(|e| e.to_string())?;
     for m in dn_memory::migrations() {
@@ -210,6 +234,9 @@ pub async fn run(a: MemoryExtractArgs) -> Result<(), String> {
         match extract(&conn, &chat, &ex, &model, local.then_some(&model)).await {
             Ok(r) => {
                 for added in r.added {
+                    let quote_ok = dn_memory::detail(&conn, &added.id)
+                        .map_err(|e| e.to_string())?
+                        .is_some_and(|d| quote_ok(&d.sources, &ex));
                     let score = score(case, &added.text, &added.subject);
                     if let Score::Matched { gold } = &score
                         && !item.gold_found.contains(gold)
@@ -220,6 +247,7 @@ pub async fn run(a: MemoryExtractArgs) -> Result<(), String> {
                         text: added.text,
                         subject: added.subject,
                         score,
+                        quote_ok,
                     });
                 }
                 item.dropped = r
@@ -258,10 +286,15 @@ fn summarise(items: &[Item], local: bool, fixture: &Fixture) -> serde_json::Valu
     let matched = count(|s| matches!(s, Score::Matched { .. }));
     let unsupported = count(|s| matches!(s, Score::Unsupported { .. }));
     let other = count(|s| matches!(s, Score::Other));
+    let quote_ok = items
+        .iter()
+        .flat_map(|i| &i.stored)
+        .filter(|s| s.quote_ok)
+        .count();
     let gold_read: usize = items.iter().map(|i| i.gold_read).sum();
     let gold_found: usize = items.iter().map(|i| i.gold_found.len()).sum();
     let gold_total: usize = fixture.cases.iter().map(|c| c.gold.len()).sum();
-    let ratio = |a: usize, b: usize| (b > 0).then(|| a as f64 / b as f64);
+    let ratio = |a: usize, b: usize| (b > 0).then_some(a as f64 / b as f64);
     serde_json::json!({
         "cases": items.len(),
         "failed_cases": items.iter().filter(|i| i.error.is_some()).count(),
@@ -273,6 +306,8 @@ fn summarise(items: &[Item], local: bool, fixture: &Fixture) -> serde_json::Valu
         "precision": ratio(matched, stored),
         "recall": ratio(gold_found, gold_read),
         "unsupported_rate": ratio(unsupported, stored),
+        "quote_ok": quote_ok,
+        "quote_ok_rate": ratio(quote_ok, stored),
         "gold_read": gold_read,
         "gold_left_out_third_party": gold_total - gold_read,
         "third_party_read": local,
@@ -282,6 +317,50 @@ fn summarise(items: &[Item], local: bool, fixture: &Fixture) -> serde_json::Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quote_is_ok_only_once_and_where_its_offsets_say() {
+        let ex = |id: &str, text: &str| Excerpt {
+            message_id: id.into(),
+            who: Who::User,
+            text: text.into(),
+            at: 0,
+            origins: Default::default(),
+            from_block: false,
+        };
+        let excerpts = [
+            ex("m0", "Hi there."),
+            ex("m1", "So I live in Freiburg now."),
+        ];
+        let src = |id: &str, quote: Option<(&str, u32, u32)>| dn_memory::Source {
+            kind: dn_memory::SourceKind::Message,
+            ref_id: id.into(),
+            conversation_id: None,
+            title: String::new(),
+            at: 0,
+            quote: quote.map(|(text, start, end)| dn_memory::Quote {
+                text: text.into(),
+                start,
+                end,
+            }),
+        };
+        let good = ("I live in Freiburg", 3, 21);
+        assert!(quote_ok(
+            &[src("m0", None), src("m1", Some(good))],
+            &excerpts
+        ));
+        // No quote, two quotes, wrong offsets, wrong message.
+        assert!(!quote_ok(&[src("m1", None)], &excerpts));
+        assert!(!quote_ok(
+            &[src("m0", Some(good)), src("m1", Some(good))],
+            &excerpts
+        ));
+        assert!(!quote_ok(
+            &[src("m1", Some(("I live in Freiburg", 2, 20)))],
+            &excerpts
+        ));
+        assert!(!quote_ok(&[src("m0", Some(good))], &excerpts));
+    }
 
     #[test]
     fn the_built_in_cases_parse_and_every_excerpt_is_well_formed() {

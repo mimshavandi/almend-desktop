@@ -55,6 +55,37 @@ pub struct CatalogEntry {
     /// this much of the loaded context instead of the 60% default; `None`: not measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_context: Option<EffectiveContext>,
+    /// The publisher's sampling settings, from its `generation_config.json` or model card
+    /// (#1364). Used when a request sets no temperature. `None`: the publisher gives none,
+    /// or the model doesn't sample (embedding); the general settings apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<ModelSampling>,
+}
+
+/// One set of sampling settings. A filter left out isn't applied.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sampling {
+    pub temperature: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+    /// Taken off the score of a token already written in this answer, once per token (#1956).
+    /// Only where an evaluation showed it helps; left out: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
+}
+
+/// A model's sampling, and another set while it thinks when its publisher gives one (Qwen3).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSampling {
+    pub default: Sampling,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Sampling>,
 }
 
 /// A measured effective context, with where it comes from.
@@ -490,5 +521,52 @@ mod tests {
             m.url(),
             "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"
         );
+    }
+
+    #[test]
+    fn every_chat_model_has_its_publishers_sampling_unless_the_publisher_gives_none() {
+        // Phi-4 mini: Microsoft's card and generation_config give no sampling settings (its
+        // code examples use temperature 0), so it keeps the general ones (#1364). Llama 3.2 3B:
+        // Meta's 0.6 / 0.9 made fewer artifacts than the general settings, so it keeps those.
+        const NONE_GIVEN: &[&str] = &["phi-4-mini-instruct-q4_k_m", "llama-3.2-3b-instruct-q4_k_m"];
+        for e in &Catalog::builtin().models {
+            let chat = !e.capabilities.contains(&Capability::Embedding);
+            assert_eq!(
+                e.sampling.is_some(),
+                chat && !NONE_GIVEN.contains(&e.id.as_str()),
+                "{}",
+                e.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_presence_penalty_is_in_range_and_left_out_means_off() {
+        let s: Sampling = serde_json::from_str(r#"{"temperature": 0.7}"#).unwrap();
+        assert_eq!(s.presence_penalty, None);
+        let s: Sampling =
+            serde_json::from_str(r#"{"temperature": 0.7, "presence_penalty": 0.5}"#).unwrap();
+        assert_eq!(s.presence_penalty, Some(0.5));
+        assert!(
+            !serde_json::to_string(&Sampling {
+                presence_penalty: None,
+                ..s
+            })
+            .unwrap()
+            .contains("presence"),
+            "none isn't written"
+        );
+        // What the engine accepts: -2 to 2.
+        for e in &Catalog::builtin().models {
+            for set in e
+                .sampling
+                .iter()
+                .flat_map(|m| [Some(m.default), m.thinking])
+            {
+                if let Some(p) = set.and_then(|s| s.presence_penalty) {
+                    assert!((-2.0..=2.0).contains(&p), "{}: {p}", e.id);
+                }
+            }
+        }
     }
 }

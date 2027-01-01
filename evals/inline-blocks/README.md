@@ -21,6 +21,8 @@ match the request.
 | Claude Sonnet 5.5, hosted, 3 repeats | 42 / 42 | 0 / 42 | 0 / 36 | 64 | yes |
 | Claude Haiku 5.5, through the app's Anthropic adapter, 1 pass | 13 / 14 | 0 / 14 | 0 / 12 | 20 | yes |
 | Claude Sonnet 5.5, through the app's Anthropic adapter, 1 pass | 14 / 14 | 0 / 14 | 0 / 12 | 23 | yes |
+| Claude Haiku 5.5, hosted, `version` filled in by the engine, 1 pass | 14 / 14 | 14 / 14 | 0 / 12 | 0 | yes |
+| Claude Sonnet 5.5, hosted, `version` filled in by the engine, 1 pass | 14 / 14 | 14 / 14 | 0 / 12 | 0 | yes |
 | gpt-oss 20B, before: one example call | 4 / 14 | 4 / 14 | 0 / 12 | 0 | |
 | gpt-oss 20B, before: no example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 | |
 
@@ -60,8 +62,11 @@ What the numbers say:
 
 ## Hosted models
 
-Anthropic: run (three repeats each). **The first call was refused for almost
-every request, for the same reason:** the model wrote `"version": 1.0` (a number) where the catalog
+After the fix the engine adds `version` itself (the model is no longer shown it), one pass of each model
+accepted every first call: Haiku 14 of 14, Sonnet 14 of 14, no refused calls, right component 14 of 14, false positives 0 of 12 (the two `version-filled` result files). The Claude rows above these two were run before the fix.
+
+Anthropic: run (three repeats each). **With `version` written by the model, the first call was refused for almost
+every request, for the same reason (fixed since, see below):** the model wrote `"version": 1.0` (a number) where the catalog
 wants the text `"1.0"` (Haiku 29 of 64 first refusals, Sonnet 42 of 42; Haiku's other refusals left
 `version` out). The refusal names the problem and the model fixed it on the second call, which is
 why the right-component counts are high and first-call acceptance near zero. Adding "never the

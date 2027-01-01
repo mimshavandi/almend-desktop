@@ -5,7 +5,7 @@
 <component type="desktop-application">
   <id>ai.almend.app</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary=https://polyformproject.org/licenses/shield/1.0.0</project_license>
+  <project_license>LicenseRef-proprietary=https://polyformproject.org/licenses/shield/1.0.0 AND Elastic-2.0</project_license>
 
   <name>Almend Desktop</name>
   <summary>Chat with local or cloud AI models</summary>
@@ -96,6 +96,36 @@
 
   <!-- One entry per release, newest first, from CHANGELOG.md (docs/releasing.md). -->
   <releases>
+    <release version="0.2.1" type="stable" date="2026-12-30">
+      <description>
+        <p>Changes in this version:</p>
+        <ul>
+          <li>Japanese</li>
+          <li>Japanese on Linux</li>
+          <li>Release builds</li>
+          <li>Mistral 4 models</li>
+          <li>Replies after an artifact</li>
+          <li>Checklists</li>
+          <li>Qwen3 235B</li>
+          <li>Windows: the artifact view stays in its place</li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
+    </release>
+    <release version="0.2.0" type="stable" date="2026-12-29">
+      <description>
+        <p>The first release under the name Almend. It adds:</p>
+        <ul>
+          <li>Search through the text of your chats and your projects' files, on your computer</li>
+          <li>Diagrams in a viewer with zoom and full screen, and slide decks as artifacts</li>
+          <li>Settings for Appearance (System, Light, Dark) and Performance</li>
+          <li>Model files described in plain words, with a search in the model menu</li>
+          <li>Your data encrypted on this computer, with a recovery key</li>
+          <li>An incognito chat, PDF and Word documents in any chat, and a first-run tour</li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
+    </release>
     <release version="0.1.0" type="development" date="2026-11-25">
       <description>
         <p>First version, not released yet. It includes:</p>

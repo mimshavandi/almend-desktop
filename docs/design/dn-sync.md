@@ -134,8 +134,8 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 Messages are append records, so two devices that add to one chat at the same time both keep their messages.
 
 **From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn.
-- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided by the owner on 2026-12-19). Until then, every device shows a chat in `(created_at, id)` order as today (`created_at` is the author's time, carried in the record), and Edit replaces a message and what came after it, as today.
-- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by `(created_at, id)` until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved by the owner, 2026-12-19). Nothing is merged or dropped.
+- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided 2026-12-19). Until then, every device shows a chat in `(created_at, id)` order as today (`created_at` is the author's time, carried in the record), and Edit replaces a message and what came after it, as today.
+- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by `(created_at, id)` until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved 2026-12-19). Nothing is merged or dropped.
 - **Which version a device shows** (`store_message_choice`) is local and never syncs.
 - **A parent always arrives first.** A record's deps name every change its author had seen, the parent included, so a device applies the parent before the child.
 - **The notice.** Once versions are on, the arrows replace the "two devices" notice. Until then the notice stays as it is.
@@ -159,7 +159,7 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 - **When the Node checks:** at every handshake, at pairing and at removal. Each check runs under the same lock or transaction as pairing and handshake admission, so no device below 10 can be admitted in between. Removing the last member below 10 runs the check in the same transaction as the removal. The insert is `INSERT OR IGNORE`, so doing it again changes nothing.
 - A device turns versions on when it first sees `versions_on: true`, and remembers that locally. Until then it treats Edit as today, even if it's at minor 10. A device that's offline at the switch-on catches up at its next sync. A device that sees the flag while an Edit is open finishes that Edit as today, and uses versions from the next Edit.
 - **A device reads before it sends.** At every sync it reads `versions_on` and `minors` from the Node's `SyncState` before it sends any change.
-- **A device that already holds versions doesn't join a group where they're off** (owner, 2026-12-19). A device holds versions when it has a message with siblings, or a `store_message_choice` row. It refuses to pair with, or create, a group whose `versions_on` is false and whose floor is below 10. It names the device that is out of date: "Update *Work laptop*, or remove it, first." This is shown before anything is sent, so no version ever reaches a device below 10.
+- **A device that already holds versions doesn't join a group where they're off** (2026-12-19). A device holds versions when it has a message with siblings, or a `store_message_choice` row. It refuses to pair with, or create, a group whose `versions_on` is false and whose floor is below 10. It names the device that is out of date: "Update *Work laptop*, or remove it, first." This is shown before anything is sent, so no version ever reaches a device below 10.
 - **A device that never updates** keeps versions off for the whole group. The Edit menu says why and names the device: "Versions turn on once *Work laptop* is updated." It offers **Remove** there; that is the existing Remove device, with its confirmation. Removing it deletes its row, and versions switch on at the next check if every remaining member is at 10.
 
 **After the switch-on, the group stays at 10 or later**
@@ -220,7 +220,7 @@ A message from a peer below minor 10, like any message written before this chang
   - *For it:* versions at once, where the person edits.
   - *Against it:* a much more complex sync path, and held edits are lost if their device is lost before release.
 - **Keep versions only on the device that made them, never synced.** Other devices see an edit as today, as a replacement, so there's no protocol change. A version can't be seen on any other device, and is lost with its device.
-- **The decision (owner, 2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
+- **The decision (2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
 
 Before minor 10, and until versions are on, messages are shown in order of `(created_at, id)`, as the store orders them today. All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
@@ -313,7 +313,7 @@ Change {
 - Any device can pass on another device's envelope without being able to forge it.
 
 ### 7.3 Crypto and dependencies
-- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the lead's approval and a `docs/dependencies.md` row, in the first PR that uses it.
+- **`aws-lc-rs` is already built into the app** for rustls. It provides Ed25519, X25519, AES-256-GCM, HKDF-SHA256, SHA-256 and a system random number generator. Using it directly adds no new code to the build, but it becomes a **direct dependency**. That needs the maintainers' approval and a `docs/dependencies.md` row, in the first PR that uses it.
 - **Key wrapping to one device** (§8.3) uses **HPKE** (RFC 9180, base mode: X25519, HKDF-SHA256, AES-256-GCM), the suite ADR-0016 already names. `aws-lc-rs` has no HPKE API, and sync won't hand-roll one. The candidate is the `hpke` crate, to be approved with the Relay client, which needs it anyway.
 - No other crypto. No new crypto designs: everything above is a standard building block.
 
@@ -487,7 +487,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 1. **A group with no Node** (a desktop and a phone only). This note requires a Node, because it orders removals. Is that fine for now?
 2. **The 90-day line** for a device that's been away (§9.2), and the **10-minute clock limit** (§4.3). Are these the right numbers?
 3. **The 64 MiB limit** for blobs through a Relay (§10.3), against the 256 MiB restricted mailbox cap.
-4. **Message order across devices** (§6.3): decided. Until versions are on, messages are shown by `(created_at, id)` with a notice; after, concurrent adds are two versions (owner, 2026-12-19).
+4. **Message order across devices** (§6.3): decided. Until versions are on, messages are shown by `(created_at, id)` with a notice; after, concurrent adds are two versions (2026-12-19).
 
 ## 14. Implementation order for `dn-sync`
 Each step is its own PR with tests, after pairing and the paired transport land:

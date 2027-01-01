@@ -14,6 +14,9 @@ use serde_json::Value;
 /// The deepest nesting of a schema that is compiled. Looser than the cleaned schema the model
 /// sees (`MAX_SCHEMA_DEPTH`), which drops what is below it; a check has to read all of it.
 pub(crate) const MAX_NESTING: usize = 32;
+/// The longest regular expression (`pattern`, or a `patternProperties` name) a schema may
+/// carry: it is compiled and run, and the server wrote it.
+const MAX_PATTERN_CHARS: usize = 512;
 /// The most problems named in one message.
 const MAX_PROBLEMS: usize = 5;
 /// The most characters of one problem.
@@ -28,6 +31,32 @@ pub(crate) enum Refused {
     Unusable { plain: &'static str, detail: String },
     /// The value doesn't match: what is wrong, at most [`MAX_PROBLEMS`] places.
     Mismatch(Vec<String>),
+}
+
+/// The length of the longest regular expression in a schema.
+fn longest_pattern(v: &Value) -> usize {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, x)| {
+                let own = match (k.as_str(), x) {
+                    ("pattern", Value::String(s)) => s.chars().count(),
+                    _ => 0,
+                };
+                let named = if k == "patternProperties" {
+                    x.as_object().map_or(0, |o| {
+                        o.keys().map(|n| n.chars().count()).max().unwrap_or(0)
+                    })
+                } else {
+                    0
+                };
+                own.max(named).max(longest_pattern(x))
+            })
+            .max()
+            .unwrap_or(0),
+        Value::Array(a) => a.iter().map(longest_pattern).max().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 fn nesting(v: &Value, depth: usize) -> usize {
@@ -59,6 +88,12 @@ pub(crate) fn check(schema: &Value, instance: &Value) -> Result<(), Refused> {
         return Err(Refused::Unusable {
             plain: "its schema is nested too deeply",
             detail: format!("its schema is nested deeper than {MAX_NESTING} levels"),
+        });
+    }
+    if longest_pattern(schema) > MAX_PATTERN_CHARS {
+        return Err(Refused::Unusable {
+            plain: "its schema has a pattern that is too long",
+            detail: format!("its schema has a pattern longer than {MAX_PATTERN_CHARS} characters"),
         });
     }
     let validator = jsonschema::validator_for(schema).map_err(|e| Refused::Unusable {
@@ -153,6 +188,26 @@ mod tests {
             check(&s, &json!([])),
             Err(Refused::Unusable { detail, .. }) if detail.contains("deeper")
         ));
+    }
+
+    #[test]
+    fn a_pattern_over_the_length_budget_is_not_compiled() {
+        let long = "a".repeat(MAX_PATTERN_CHARS + 1);
+        for schema in [
+            json!({"type": "string", "pattern": long}),
+            json!({"type": "object", "properties": {"x": {"type": "string", "pattern": long}}}),
+            json!({"type": "object", "patternProperties": {long.clone(): {"type": "string"}}}),
+        ] {
+            assert!(matches!(
+                check(&schema, &json!("a")),
+                Err(Refused::Unusable { detail, .. }) if detail.contains("pattern")
+            ));
+        }
+        let ok = "a".repeat(MAX_PATTERN_CHARS);
+        assert_eq!(
+            check(&json!({"type": "string", "pattern": ok}), &json!(ok)),
+            Ok(())
+        );
     }
 
     #[test]

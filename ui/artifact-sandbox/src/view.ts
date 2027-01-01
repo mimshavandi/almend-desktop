@@ -10,6 +10,7 @@
 import { buildFixPrompt, type FixMeta } from "./fix";
 import { ArtifactFrame, type ArtifactFrameOptions, type BridgeSession, type FrameLike } from "./frame";
 import type { KeyPress } from "./protocol";
+import { checkDesign, designIssue } from "./design-check";
 import { latest, type Artifact, type ArtifactVersion, type SandboxIssue } from "./types";
 
 export interface FixRequest {
@@ -40,9 +41,10 @@ export interface ArtifactViewOptions {
   allowNetwork?: (artifactId: string) => boolean;
   /** The app's theme for the starter tokens (ADR-0010 Amendment A): `system` unless the person forced one. Read when each render starts. */
   theme?: () => "system" | "light" | "dark";
+  /** The CSS compiled from a version's DESIGN.md (ADR-0040), or nothing for a version with no design. Read when each render starts. */
+  designCss?: (artifact: Artifact, version: ArtifactVersion) => string | undefined;
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
-  maxHeight?: number;
   /**
    * Who made a version (AI disclosure, T-STORE-09): the bar shows an "AI-generated" badge whose
    * tooltip says "AI-generated · Made by <name>"; `null` hides it (for example the user's own restore).
@@ -55,6 +57,8 @@ export interface ArtifactViewOptions {
   mark?: (artifact: Artifact, v: ArtifactVersion) => string;
   /** Escape or an app shortcut pressed inside the frame (untrusted: act only on an allowlist). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses; they reach it once the frame has focus. */
+  onKeys?: () => void;
   /** Makes the frame (default: an `ArtifactFrame` iframe in this document). */
   createFrame?: (container: HTMLElement, opts: ArtifactFrameOptions) => FrameLike;
   /**
@@ -62,6 +66,11 @@ export interface ArtifactViewOptions {
    * `window.almend` requests. Without it, artifacts get no `window.almend` at all.
    */
   bridge?: (artifact: Artifact, v: ArtifactVersion) => Promise<BridgeSession>;
+  /**
+   * Run the design check (ADR-0040 §5.2) on html and react source before it is shown; its findings
+   * join the issues the repair message carries. Off unless the host turns it on.
+   */
+  designCheck?: boolean;
   /** A version is about to be shown (the host's permissions follow the version on screen). */
   onShow?: (artifact: Artifact, v: ArtifactVersion) => void;
 }
@@ -97,6 +106,9 @@ const CSS = `
 .dn-av-error summary { cursor: pointer; color: var(--dn-color-text-muted); }
 .dn-av-error ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); max-height: 8em; overflow: auto; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .dn-av-body { position: relative; background: var(--dn-color-surface); }
+.dn-av { flex: 1 1 auto; min-height: 0; }
+.dn-av .dn-av-body { flex: 1 1 auto; min-height: 120px; }
+.dn-av .dn-artifact-frame { position: absolute; inset: 0; }
 .dn-av-skeleton { position: absolute; inset: 0; padding: var(--dn-space-4); display: grid; gap: var(--dn-space-3); align-content: start; background: var(--dn-color-surface); }
 .dn-av-skeleton span { display: block; height: var(--dn-space-3); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); }
 .dn-av-skeleton span:nth-child(2) { width: 80%; } .dn-av-skeleton span:nth-child(3) { width: 60%; }
@@ -242,13 +254,13 @@ export class ArtifactView {
 
     const frameOpts: ArtifactFrameOptions = {
       frameUrl: opts.frameUrl,
-      maxHeight: opts.maxHeight ?? 1200,
       onIssue: (i) => this.addIssue(i),
       onReady: () => {
         skeleton.hidden = true;
         body.removeAttribute("aria-busy");
       },
       onKey: (k) => this.opts.onKey?.(k),
+      onKeys: () => this.opts.onKeys?.(),
     };
     this.frame = opts.createFrame ? opts.createFrame(body, frameOpts) : new ArtifactFrame(body, frameOpts);
     body.appendChild(skeleton);
@@ -290,6 +302,11 @@ export class ArtifactView {
   }
 
   /** Show an artifact (or a newer copy of the same one); jumps to its latest version. */
+  /** Gives the artifact's content the keyboard focus, so keys reach a page that listens for them. */
+  focusContent(): void {
+    this.frame.focus?.();
+  }
+
   setArtifact(a: Artifact): Promise<void> {
     this.artifact = a;
     return this.show(latest(a).n);
@@ -346,6 +363,10 @@ export class ArtifactView {
     this.networkBlocked = false;
     this.confirming = false;
     this.renderIssues();
+    if (this.opts.designCheck && (t.kind === "html" || t.kind === "react")) {
+      const found = designIssue(checkDesign(v.files?.length ? v.files : [{ path: "index", content: v.content }]));
+      if (found) this.addIssue(found);
+    }
     this.ui.skeleton.hidden = false;
     this.ui.skeleton.parentElement?.setAttribute("aria-busy", "true");
     const bridge = await this.opts.bridge?.(a, v);
@@ -354,6 +375,7 @@ export class ArtifactView {
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
       files: v.files,
       theme: this.opts.theme?.() ?? "system",
+      designCss: this.opts.designCss?.(a, v),
       bridge,
     });
   }
@@ -364,12 +386,16 @@ export class ArtifactView {
     if (!a || !v || this.issues.length === 0) return null;
     const issues = [...this.issues];
     const kind = a.artifact_type.kind;
+    // The text the report's positions refer to: the page, or each text file of the artifact.
+    const sources = v.files?.length
+      ? v.files.flatMap((f) => (f.encoding === "text" ? [{ path: f.path, content: f.content }] : []))
+      : [{ path: "the page", content: v.content }];
     return {
       artifactId: a.id,
       version: this.shown,
       issues,
-      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind }),
-      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, ...meta }),
+      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources }),
+      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources, ...meta }),
       content: v.content,
     };
   }

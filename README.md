@@ -27,8 +27,8 @@ Website: [almend.ai](https://almend.ai/)
 - See where your data goes in **Settings → About**, and remove everything with **Settings → General → Delete all local data**: chats, settings, downloaded models and the keys Almend saved, after a confirmation that lists what will go.
 - A notice on first run, and a line under the message box, say that answers come from the model you chose and can be wrong.
 - Report a problem, or a single answer, through a prefilled form on GitHub. Nothing from your chats is sent.
-- Read the licence of every package shipped with the app, searchable, in **Settings → General → Help and legal → Open-source licences**.
-- Open the privacy policy and the accessibility statement from **Settings → General → Help and legal**.
+- Read the licence of every package shipped with the app, searchable, in **Settings → About → Help and legal → Open-source licences**.
+- Open the privacy policy and the accessibility statement from **Settings → About → Help and legal**.
 - An answer from a provider that stops responding ends with an error you can retry, instead of waiting forever.
 - Add tool servers (MCP) in **Settings → Tools**: a program on this computer, which starts only after you allow its exact command, or a remote HTTPS server, with sign-in in your browser. Tools that change something show their exact arguments and wait for you to allow or deny them. See each server's tools and their risk, choose per tool whether it asks, and review new or changed tools before they run without asking.
 - The `dn` command-line tool: run a model, check whether it fits, browse and download models from Hugging Face, and open `almend://` add-model links.
@@ -148,4 +148,4 @@ Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.
 
 ## Licence
 
-[PolyForm Shield 1.0.0](LICENSE). Versions up to and including v0.1.0-preview.8cd482c were published under Apache-2.0 and stay under it.
+Two licences, split by folder. Everything outside `commercial/` is under [PolyForm Shield 1.0.0](LICENSE). The paid features in `commercial/` are under the [Elastic License 2.0](commercial/LICENSE): you may read, use and change them, but not offer a substantial set of their features to others as a hosted service, or get around the licence key that switches them on. Packagers can build without the paid code. [docs/licensing.md](docs/licensing.md) explains what each licence allows, with examples, and [TRADEMARKS.md](TRADEMARKS.md) covers the name and logo. Versions up to and including v0.1.0-preview.8cd482c were published under Apache-2.0 and stay under it.

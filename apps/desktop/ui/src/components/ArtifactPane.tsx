@@ -4,17 +4,19 @@
 // the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Presentation, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
 import { autoRepairs, liveVersions } from "../autoRepair";
+import { ArtifactResultLine, type TestResult } from "./ArtifactResultLine";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
 import { ArtifactMenu, type PermissionSummary } from "./ArtifactMenu";
 import { ArtifactPermissions, type ModelLine } from "./ArtifactPermissions";
+import { DropdownMenu } from "./DropdownMenu";
 import { Button, ICON, InlineMessage } from "./primitives";
 
 /** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
@@ -26,15 +28,26 @@ export async function sha256Hex(text: string): Promise<string> {
 export interface ArtifactPaneProps {
   /** The app's IPC (the dev mock in a browser). */
   api: Api;
+  /** Every artifact of the chat, oldest first. */
   artifacts: ArtifactSummary[];
+  /** The ones that have a tab, in the order they were opened; the rest are in the "more" menu. */
+  openTabs: Id[];
+  /** The tab's × (also a middle click, ⌘/Ctrl+W on the tab): closes it; the last one closes the pane. */
+  onCloseTab: (id: Id) => void;
   /** The artifact shown, with every version; `null` while none is open (or loading). */
   detail: ArtifactDetail | null;
   /** Frame shell on the artifact origin (see `artifactFrameUrl`). */
   frameUrl: string;
   onOpen: (id: Id) => void;
+  /** Counts deliberate Opens (the card's Open, a tab) and names the artifact opened: each gives its page the keyboard. */
+  focusRequest?: { n: number; id: Id | null };
   onRestore: (id: Id, n: number) => void;
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
+  /** One model turn without tools, for the app's own repair of a page; the answer's text, or null. */
+  askRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, error: string, last: string | undefined) => Promise<string | null>;
+  /** Saves a repair as a new version made from `base`; throws when the page has moved on. */
+  saveRepair?: (id: Id, conversationId: Id, base: number, from: number, to: number, oldText: string, newText: string) => Promise<void>;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
   /** Names the Chat model for the permissions' model line. */
@@ -65,15 +78,33 @@ export function typeLabel(t: ArtifactType): string {
     case "react":
       return "React";
     case "svg":
-      return "SVG";
+      return "Drawing (SVG)";
     case "mermaid":
       return "Diagram";
     case "markdown":
+      return "Markdown";
     case "doc":
       return "Document";
+    case "slides":
+      return "Slides";
     case "code":
       return t.language;
   }
+}
+
+/** Tabs shown in the strip; the rest are behind a "N more" menu. */
+export const MAX_TABS = 4;
+
+/**
+ * The artifacts that get a tab: the open one and the newest others, up to {@link MAX_TABS}, in
+ * their own order; `more` is the rest.
+ */
+export function splitTabs<T extends { id: string }>(all: T[], openId: string | undefined): { tabs: T[]; more: T[] } {
+  if (all.length <= MAX_TABS) return { tabs: all, more: [] };
+  const keep = new Set<string>();
+  if (openId !== undefined) keep.add(openId);
+  for (let i = all.length - 1; i >= 0 && keep.size < MAX_TABS; i--) keep.add(all[i]!.id);
+  return { tabs: all.filter((a) => keep.has(a.id)), more: all.filter((a) => !keep.has(a.id)) };
 }
 
 export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
@@ -85,19 +116,27 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
         : type.kind === "mermaid"
           ? Network
           : type.kind === "code"
-            ? Code2
-            : LayoutTemplate;
+            ? FileCode
+            : type.kind === "slides"
+              ? Presentation
+              : LayoutTemplate;
   return <Icon {...ICON} aria-hidden="true" />;
 }
 
 /**
  * App shortcuts (App.tsx, design-system §7) that still work while the artifact has focus: new
- * chat, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
+ * chat, search, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
  * so only shortcuts that just move around the app are passed on. Stop (⌘/Ctrl+.) and copy last
  * answer (⌘/Ctrl+Shift+C) are not: a forged report could cancel every answer or overwrite the
  * clipboard.
  */
-export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
+export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", "k", ",", "\\"]);
+
+/**
+ * The key events made from a frame's report, not from a key the person pressed. A shortcut that
+ * toggles something only opens it for these: a frame can't close what the person is typing in.
+ */
+export const frameKeyEvents = new WeakSet<Event>();
 
 /** Forwarded shortcuts closer together than this are dropped (a forged report can't loop one). */
 export const FRAME_SHORTCUT_GAP_MS = 500;
@@ -156,6 +195,40 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/**
+ * One request from the artifact. While the person has not answered the permission prompt the
+ * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
+ * fail under an open prompt. A "no" comes back as the host's own refusal.
+ */
+/** Calls one artifact may hold at a time; more are refused at once. */
+export const MAX_HELD_CALLS = 16;
+
+export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string; message: string } }>(
+  once: () => Promise<R>,
+  nextAnswer: () => Promise<void>,
+  /** Counts the answers given so far: one that came while the call was in flight is not missed. */
+  answers: () => number,
+  /** Whether a prompt is open to answer; without one the call is refused instead of held. */
+  canWait: () => boolean,
+): Promise<R> {
+  for (;;) {
+    const seen = answers();
+    const r = await once();
+    if (!("Err" in r) || r.Err.code !== "awaiting_answer") return r;
+    if (!canWait()) return { Err: { code: "not_allowed", message: "This isn't allowed for this artifact" } } as R;
+    if (answers() === seen) await nextAnswer();
+  }
+}
+
+/**
+ * Runs `wake` for a saved answer once the render the answer started is open (or failed to
+ * open). Until then the old render is still the live one: its held call would ask again, run,
+ * and take the artifact's one model request, so the new page would be told "busy" (#2004).
+ */
+export function wakeOnceOpen(opening: Promise<unknown>, wake: () => void): void {
+  void opening.then(wake, wake);
+}
+
 /** The theme the app forces (`data-theme` on the root), or the system's (ADR-0010 Amendment A). */
 export function appTheme(root: HTMLElement = document.documentElement): "system" | "light" | "dark" {
   const t = root.dataset["theme"];
@@ -177,12 +250,54 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const [permSummary, setPermSummary] = useState<PermissionSummary | null>(null);
   const [permRequest, setPermRequest] = useState(0);
   const menuTrigger = useRef<HTMLButtonElement | null>(null);
+  // Calls held for the person's answer to a permission prompt, woken when one is given.
+  const answered = useRef(new Set<() => void>());
+  const answerCount = useRef(0);
+  // An answerable notice is on screen.
+  const canPrompt = useRef(false);
+  const wake = useCallback(() => {
+    answerCount.current += 1;
+    const held = [...answered.current];
+    answered.current.clear();
+    for (const resolve of held) resolve();
+  }, []);
+  // Stable, because the permissions component runs it from an effect and again on cleanup: a new
+  // function on each render would wake every held call each time the pane re-rendered.
+  // The newest render's open request, settled either way.
+  const opening = useRef<Promise<unknown>>(Promise.resolve());
+  const onAnswered = useCallback(() => wakeOnceOpen(opening.current, wake), [wake]);
+  const onAnswerable = useCallback(
+    (open: boolean) => {
+      // An answerable notice is on screen. When it goes (Not now, a newer version), held calls
+      // are let go: they ask again and are refused. After Keep or Allow the notice goes too,
+      // and then they wait for the new render like any answer.
+      canPrompt.current = open;
+      if (!open) wakeOnceOpen(opening.current, wake);
+    },
+    [wake],
+  );
   const [announce, setAnnounce] = useState("");
   const versionLabel = useRef<((v: ArtifactVersionView) => string) | null>(null);
   // The view keeps the callbacks it was built with; route them through a ref.
   const latest = useRef(p);
   latest.current = p;
   const hasDetail = p.detail !== null;
+  const openList = p.openTabs.flatMap((id) => p.artifacts.find((a) => a.id === id) ?? []);
+  const { tabs } = splitTabs(openList, p.detail?.id);
+  // Everything without a tab: closed ones and, past MAX_TABS, open ones.
+  const more = p.artifacts.filter((a) => !tabs.some((t) => t.id === a.id));
+  const nav = useRef<HTMLElement>(null);
+  // After a close, focus goes to the tab that is shown now, not to the page.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    nav.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  });
+  const closeTab = (id: Id) => {
+    refocus.current = true;
+    p.onCloseTab(id);
+  };
   // The app's own repairs of an error (autoRepair.ts): a bounded loop, with its state outside the
   // pane, only for what the model made in this session, and only in the chat that is open.
   const waiting = useRef<FixRequest | null>(null);
@@ -208,6 +323,27 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       return;
     }
     setStopped(null);
+    // A React page that does not build, with the line the error names: the app repairs only those
+    // lines, with one model turn that has no tools, and saves only a page that builds. When that
+    // fails there is no second way: the person has the error and "Ask to fix".
+    const issue = req.issues[0];
+    const where = issue?.detail ?? issue?.message ?? "";
+    if (d.artifact_type.kind === "react" && cur.askRepair !== undefined && cur.saveRepair !== undefined && issue?.kind === "error" && /\(\d+:\d+\)/.test(where)) {
+      const { askRepair, saveRepair } = cur;
+      void loadSandbox().then((m) =>
+        m
+          .repairReact(req.version, req.content, where, {
+            ask: (from, to, error, last) => askRepair(req.artifactId, d.conversation_id, req.version, from, to, error, last),
+            save: (base, from, to, oldText, newText) => saveRepair(req.artifactId, d.conversation_id, base, from, to, oldText, newText),
+            more: () => autoRepairs.spend(req.artifactId),
+          })
+          .then((o) => {
+            if (!o.fixed) setStopped(`The repair did not work (${o.why}). The error is still: ${where.split("\n")[0]?.slice(0, 160) ?? ""}`);
+          })
+          .catch((e: unknown) => setStopped(`The repair was dropped: ${e instanceof Error ? e.message : typeof e === "object" && e !== null && "message" in e ? String((e as { message: unknown }).message) : String(e)}`)),
+      );
+      return;
+    }
     cur.onFix(req.promptFor({ auto: { n: r.n, of: r.of } }));
   };
   const considerRef = useRef(consider);
@@ -241,6 +377,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           allowNetwork: (id) => network.current.has(id),
           theme: appTheme,
           onAllowNetwork: (id) => network.current.add(id),
+          onKeys: () => setKeysHint(true),
           onShow: (a, v) =>
             setShown({ id: a.id, n: v.n, asks: askedCapabilities(v.capabilities ?? [], usesArtifactWebview) }),
           madeBy: (v) => {
@@ -257,9 +394,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             if (action === "close") latest.current.onClose();
             else if (action === "prev" || action === "next") step.current(action, "frame");
             else if (action === "shortcut") {
-              window.dispatchEvent(
-                new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
-              );
+              const forwarded = new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true });
+              frameKeyEvents.add(forwarded);
+              window.dispatchEvent(forwarded);
             }
           },
           // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On
@@ -268,8 +405,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           // refused ("stale"), and the pane fetches the artifact again instead of running it.
           bridge: async (a, v) => {
             let ticket;
+            const open = sha256Hex(v.content).then((hash) => latest.current.api.artifactRenderOpen(a.id, v.n, hash, usesArtifactWebview));
+            opening.current = open;
             try {
-              ticket = await latest.current.api.artifactRenderOpen(a.id, v.n, await sha256Hex(v.content), usesArtifactWebview);
+              ticket = await open;
             } catch (e) {
               if ((e as { code?: unknown } | null)?.code === "stale") latest.current.onStale(a.id);
               throw e;
@@ -277,10 +416,22 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             return {
               ticket,
               call: async (method, params) => {
-                const r = await latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                const r = await callUntilAnswered(
+                  () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
+                  () => new Promise<void>((resolve) => answered.current.add(resolve)),
+                  () => answerCount.current,
+                  () => canPrompt.current && answered.current.size < MAX_HELD_CALLS,
+                );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
-              close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+              close: () => {
+                // Calls held for this render ask once more and end ("ended"): wake them only
+                // once the render is closed, or they would still find it live and run.
+                void latest.current.api
+                  .artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview)
+                  .catch(() => {})
+                  .finally(wake);
+              },
             };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
@@ -324,9 +475,40 @@ export function ArtifactPane(p: ArtifactPaneProps) {
 
   useEffect(() => {
     if (viewRef.current !== null && p.detail !== null) {
-      void viewRef.current.setArtifact(p.detail as SandboxArtifact);
+      void viewRef.current.setArtifact(p.detail as SandboxArtifact).then(() => {
+        // After a deliberate Open, once that artifact's page is there.
+        if (wantFocus.current !== null && wantFocus.current === latest.current.detail?.id) {
+          wantFocus.current = null;
+          viewRef.current?.focusContent();
+        }
+      });
     }
   }, [p.detail, viewReady]);
+
+  // Each deliberate Open gives the content the keyboard; the first value is the pane's own start.
+  const wantFocus = useRef<Id | null>(null);
+  const seenFocusRequest = useRef(p.focusRequest?.n ?? 0);
+  useEffect(() => {
+    const n = p.focusRequest?.n ?? 0;
+    if (n === seenFocusRequest.current) return;
+    seenFocusRequest.current = n;
+    const id = p.focusRequest?.id ?? null;
+    // The artifact asked for may not be the one shown yet: wait for its page.
+    if (id !== null && viewRef.current !== null && p.detail?.id === id) viewRef.current.focusContent();
+    else wantFocus.current = id;
+  }, [p.focusRequest, p.detail]);
+
+  // A page that listens for keys only hears them once the frame has focus, which a click gives
+  // it. Until focus leaves this page for the frame, say so; a new render asks again.
+  const [keysHint, setKeysHint] = useState(false);
+  // Another artifact is another page: its hint starts again from what its own frame says.
+  useEffect(() => setKeysHint(false), [p.detail?.id]);
+  useEffect(() => {
+    if (!keysHint) return;
+    const gone = () => setKeysHint(false);
+    window.addEventListener("blur", gone);
+    return () => window.removeEventListener("blur", gone);
+  }, [keysHint]);
 
   /**
    * Shows version `n` (menu, shortcuts) and says so: "Showing v2 of 3". A step the frame
@@ -405,32 +587,87 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         </div>
       ) : (
         <div className="artifact-pane-body">
-          {p.artifacts.length > 1 && (
-            <nav className="artifact-list" aria-label="Artifacts in this chat">
-              {p.artifacts.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={`artifact-tab${a.id === p.detail?.id ? " selected" : ""}`}
-                  aria-current={a.id === p.detail?.id ? "true" : undefined}
-                  onClick={() => p.onOpen(a.id)}
-                  data-testid="artifact-tab"
-                >
-                  <TypeIcon type={a.artifact_type} />
-                  <span>{a.title}</span>
-                </button>
-              ))}
+          {(tabs.length > 0 || more.length > 0) && (
+            <nav ref={nav} className="artifact-list" aria-label="Artifacts in this chat">
+              {tabs.map((a) => {
+                const selected = a.id === p.detail?.id;
+                return (
+                  <div
+                    key={a.id}
+                    className={`artifact-tab-wrap${selected ? " selected" : ""}`}
+                    onKeyDown={(e) => {
+                      // ⌘W / Ctrl+W on a focused tab (or its ×) closes it.
+                      // A held key doesn't close the next tab too.
+                      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
+                        e.preventDefault();
+                        if (!e.repeat) closeTab(a.id);
+                      }
+                    }}
+                    // A middle click closes it; its mouse-down would start scrolling on Windows.
+                    onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+                    onAuxClick={(e) => {
+                      if (e.button !== 1) return;
+                      e.preventDefault();
+                      closeTab(a.id);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="artifact-tab"
+                      aria-current={selected ? "true" : undefined}
+                      onClick={() => p.onOpen(a.id)}
+                      data-testid="artifact-tab"
+                    >
+                      <TypeIcon type={a.artifact_type} />
+                      <span>{a.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="dn-iconbtn dn-iconbtn-sm artifact-tab-close"
+                      aria-label={`Close ${a.title}`}
+                      onClick={() => closeTab(a.id)}
+                      data-testid="artifact-tab-close"
+                    >
+                      <X {...ICON} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+              {more.length > 0 && (
+                <DropdownMenu
+                  label={`${more.length} more artifacts in this chat`}
+                  trigger={<ChevronDown {...ICON} aria-hidden="true" />}
+                  text={tabs.length === 0 ? "Open an artifact" : `${more.length} more`}
+                  align="start"
+                  testId="artifact-more"
+                  entries={more
+                    .slice()
+                    .reverse()
+                    .map((a) => ({
+                      kind: "item" as const,
+                      label: a.title,
+                      icon: <TypeIcon type={a.artifact_type} />,
+                      failure: "Couldn't open the artifact",
+                      run: () => p.onOpen(a.id),
+                    }))}
+                />
+              )}
             </nav>
           )}
           {loadError !== null && <InlineMessage tone="error">{loadError}</InlineMessage>}
           <div
             ref={hostRef}
-            className={`artifact-host${usesArtifactWebview ? " artifact-host--webview" : ""}`}
+            className="artifact-host artifact-host--fill"
             hidden={!hasDetail}
             data-testid="artifact-host"
             // The version shown, as the menu's Versions list names it (end-to-end tests read it).
             data-version-label={shownLabel}
           />
+          {keysHint && hasDetail && (
+            <p className="artifact-keys-hint" role="status" data-testid="artifact-keys-hint">
+              Click the page to use the keyboard
+            </p>
+          )}
           {viewRef.current !== null &&
             p.detail !== null &&
             shown?.id === p.detail.id &&
@@ -472,6 +709,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 const id = p.detail?.id;
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
+              onAnswered={onAnswered}
+              onAnswerable={onAnswerable}
               onReload={() => void viewRef.current?.reload()}
             />
           )}
@@ -491,11 +730,14 @@ export function ArtifactCard({
   title,
   type,
   version,
+  test,
   onOpen,
 }: {
   title: string;
   type: ArtifactType;
   version: number;
+  /** The last test of this version; none means it was not tested. */
+  test?: TestResult | undefined;
   onOpen: () => void;
 }) {
   return (
@@ -508,6 +750,7 @@ export function ArtifactCard({
         <span className="artifact-card-meta">
           {typeLabel(type)} · v{version}
         </span>
+        <ArtifactResultLine type={type} test={test} />
       </span>
       <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" data-tour="open-artifact" aria-label={`Open ${title}`}>
         Open

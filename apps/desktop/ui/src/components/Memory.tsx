@@ -78,7 +78,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "project", label: "Projects" },
 ];
 
-export function MemoryPage({ api }: { api: Api }) {
+export function MemoryPage({ api, onOpenSource }: { api: Api; onOpenSource?: ((chat: string, message: string, quote: string) => void) | undefined }) {
   const toast = useToast();
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [pending, setPending] = useState<MemoryItem[]>([]);
@@ -144,9 +144,9 @@ export function MemoryPage({ api }: { api: Api }) {
     );
   }
 
-  const setSettings = (enabled: boolean, auto: boolean) =>
+  const setSettings = (enabled: boolean, auto: boolean, paid: boolean) =>
     api
-      .setMemorySettings(enabled, auto)
+      .setMemorySettings(enabled, auto, paid)
       .then(setOverview)
       .catch(failed("Couldn't change memory."));
 
@@ -268,7 +268,7 @@ export function MemoryPage({ api }: { api: Api }) {
         <InlineMessage
           tone="info"
           action={
-            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically)}>
+            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically, overview.from_paid_models)}>
               Turn on
             </Button>
           }
@@ -287,14 +287,21 @@ export function MemoryPage({ api }: { api: Api }) {
               label="Use memory"
               description="Chats can use what's below and suggest new things to remember. Turned off, chats neither read nor add memories. What's here stays until you delete it."
               checked={overview.enabled}
-              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically)}
+              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically, overview.from_paid_models)}
             />
             <Switch
               label="Remember without asking"
               description="Save what Almend learns from your own messages straight away, instead of waiting for you. Anything learned from mail, web pages or files other people wrote always waits."
               checked={overview.remember_automatically}
               disabled={!overview.enabled}
-              onCheckedChange={(v) => void setSettings(overview.enabled, v)}
+              onCheckedChange={(v) => void setSettings(overview.enabled, v, overview.from_paid_models)}
+            />
+            <Switch
+              label="Suggest memories with paid models"
+              description="After each answer, Almend checks it for things worth remembering. With a model you pay for per use, that's one more request each time. Models on your computer always do this."
+              checked={overview.from_paid_models}
+              disabled={!overview.enabled}
+              onCheckedChange={(v) => void setSettings(overview.enabled, overview.remember_automatically, v)}
             />
             <p className="dn-help">Almend never saves health details, money matters, ID numbers or passwords.</p>
           </>
@@ -477,6 +484,11 @@ export function MemoryPage({ api }: { api: Api }) {
             setForm({ kind: "edit", id: m.id });
           }}
           onDelete={(m) => void remove(m)}
+          onKept={(m) => {
+            setAnnounce(`Kept “${short(m.text)}”`);
+            void load();
+          }}
+          onOpenSource={onOpenSource}
         />
       )}
 
@@ -569,26 +581,25 @@ function Toolbar({
 }
 
 function MemoryRow({ m, onWhy, onEdit, onDelete }: { m: MemoryItem; onWhy: () => void; onEdit: () => void; onDelete: () => void }) {
+  // One line each; the whole memory and where it came from only when asked for. The full
+  // content of every memory is in "Export memories".
   const [more, setMore] = useState(false);
-  const long = m.text.length > 240 || m.text.split("\n").length > 3;
   const name = short(m.text);
   return (
     <div className="row" data-testid="memory-row">
       <div className="row-main">
-        <span className={`row-title memory-text${long && !more ? " memory-clamp" : ""}`}>{m.text}</span>
-        {long && (
-          <span>
-            <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
-              {more ? "Show less" : "Show more"}
-            </Button>
-          </span>
+        <span className={`row-title memory-text${more ? "" : " memory-oneline"}`}>{m.text}</span>
+        <MemoryTags m={m} />
+        {more && <span className="dn-help">{helpLine(m)}</span>}
+        {more && m.source?.kind === "message" && (
+          <span className="dn-help">{m.source.quote !== undefined ? `“${short(m.source.quote.text)}” in ${m.source.title}` : `From ${m.source.title}`}</span>
         )}
-        <span className="dn-help">{helpLine(m)}</span>
-        {m.third_party && (
-          <span className="dn-help">
-            <Badge tone="warning">From someone else</Badge>
-          </span>
-        )}
+        <span>
+          <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? "Hide details" : "Show details"}
+            <span className="dn-visually-hidden"> of “{name}”</span>
+          </Button>
+        </span>
       </div>
       <div className="row-actions">
         <IconButton label={`Why Almend remembers “${name}”`} onClick={onWhy}>
@@ -700,12 +711,17 @@ function WhyPanel({
   onClose,
   onEdit,
   onDelete,
+  onKept,
+  onOpenSource,
 }: {
   api: Api;
   id: string;
   onClose: () => void;
   onEdit: (m: MemoryItem) => void;
   onDelete: (m: MemoryItem) => void;
+  /** The person kept a memory whose source changed or went. */
+  onKept: (m: MemoryItem) => void;
+  onOpenSource?: ((chat: string, message: string, quote: string) => void) | undefined;
 }) {
   const [why, setWhy] = useState<MemoryWhy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -727,6 +743,16 @@ function WhyPanel({
     onClose();
     requestAnimationFrame(() => (opener.current as HTMLElement | null)?.focus?.());
   };
+
+  const keepSource = (m: MemoryItem) =>
+    api
+      .keepMemorySource(m.id)
+      .then(() => api.memoryWhy(id))
+      .then((w) => {
+        setWhy(w);
+        onKept(w.memory);
+      })
+      .catch((e: unknown) => setError(errorMessage(e)));
 
   const m = why?.memory;
   return (
@@ -754,12 +780,28 @@ function WhyPanel({
           <section aria-label="The memory">
             <p className="memory-text">{m.text}</p>
             <p className="dn-help">{[KIND_LABEL[m.kind], m.subject, m.scope_label].join(" · ")}</p>
-            {m.third_party && (
-              <p className="dn-help">
-                <Badge tone="warning">From someone else</Badge>
-              </p>
-            )}
+            <MemoryTags m={m} inWhy />
           </section>
+          {m.source_check !== "found" && (
+            <InlineMessage
+              tone="warning"
+              action={
+                <>
+                  <Button size="sm" variant="secondary" onClick={() => void keepSource(m)}>
+                    Keep
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => onDelete(m)}>
+                    Delete
+                  </Button>
+                </>
+              }
+            >
+              {m.source_check === "changed"
+                ? "Source changed: the message it came from no longer has these words, for example after an edit."
+                : "Source gone: the message it came from isn't in the chat any more, for example after Regenerate or an edit."}{" "}
+              Almend doesn't use this memory in chats until you keep or delete it.
+            </InlineMessage>
+          )}
           <section aria-labelledby="memory-why-src">
             <h3 id="memory-why-src">Where it came from</h3>
             {why.sources.length === 0 ? (
@@ -769,7 +811,7 @@ function WhyPanel({
                 {why.sources.map((s) => (
                   <li key={`${s.kind}:${s.title}:${s.at}`}>
                     {s.kind === "file" ? <FileText {...ICON} aria-hidden="true" /> : <MessageSquare {...ICON} aria-hidden="true" />}
-                    <span>{sourceLine(s)}</span>
+                    <WhySource s={s} edited={m.edited_at !== undefined} kept={m.kept_at !== undefined} onOpen={onOpenSource} />
                   </li>
                 ))}
               </ul>
@@ -810,6 +852,93 @@ function WhyPanel({
         </>
       )}
     </aside>
+  );
+}
+
+/** One source in Why: the quote as written, the chat and date, and Open in chat (ADR-0046). */
+function WhySource({
+  s,
+  edited,
+  kept,
+  onOpen,
+}: {
+  s: MemorySource;
+  edited: boolean;
+  /** Kept after its source changed or went: its quote was cleared on purpose. */
+  kept: boolean;
+  onOpen?: ((chat: string, message: string, quote: string) => void) | undefined;
+}) {
+  const message = s.kind === "message";
+  const chat = s.conversation_id;
+  const id = s.message_id;
+  return (
+    <div className="memory-source">
+      {s.quote !== undefined && (
+        <figure className="memory-quote">
+          <blockquote className="web-sources-quote">“{s.quote.text}”</blockquote>
+          {edited && <figcaption className="dn-help">The words the memory first came from, before your edit.</figcaption>}
+        </figure>
+      )}
+      {message && s.quote === undefined && !edited && !kept && (
+        <>
+          <span>
+            <Badge tone="neutral">No quote kept</Badge>
+          </span>
+          <p className="dn-help">This memory is older than quotes in Almend, so only the chat is known.</p>
+        </>
+      )}
+      <span>{sourceLine(s)}</span>
+      {s.gone ? (
+        <>
+          <span>
+            <Badge tone="warning">Source gone</Badge>
+          </span>
+          <p className="dn-help">
+            This message isn't in the chat any more, for example after Regenerate or an edit.
+            {s.quote !== undefined && " The quote above is the copy Almend kept."}
+          </p>
+        </>
+      ) : (
+        message &&
+        chat !== undefined &&
+        id !== undefined &&
+        onOpen !== undefined && (
+          <span>
+            <Button size="sm" variant="ghost" onClick={() => onOpen(chat, id, s.quote?.text ?? "")}>
+              Open in chat
+              <span className="dn-visually-hidden"> “{s.title}”</span>
+            </Button>
+          </span>
+        )
+      )}
+    </div>
+  );
+}
+
+/**
+ * The tags beside a memory on its row, shown even when the row is collapsed. In Why
+ * (`inWhy`) only From someone else, Edited and Kept sit beside the memory: Source changed and
+ * Source gone are said in a notice with Keep and Delete, and No quote kept with its source.
+ */
+function MemoryTags({ m, inWhy = false }: { m: MemoryItem; inWhy?: boolean }) {
+  const s = m.source;
+  const gone = !inWhy && m.source_check === "gone";
+  const changed = !inWhy && m.source_check === "changed";
+  const noQuote = !inWhy && s?.kind === "message" && s.quote === undefined && m.edited_at === undefined && m.kept_at === undefined;
+  if (!m.third_party && !gone && !changed && m.edited_at === undefined && m.kept_at === undefined && !noQuote) return null;
+  return (
+    <span className="dn-help memory-tags">
+      {m.third_party && <Badge tone="warning">From someone else</Badge>}
+      {gone && <Badge tone="warning">Source gone</Badge>}
+      {changed && <Badge tone="warning">Source changed</Badge>}
+      {m.edited_at !== undefined && (
+        <Badge tone="neutral" icon={<Pencil {...ICON} aria-hidden="true" />}>
+          Edited · {day(m.edited_at)}
+        </Badge>
+      )}
+      {m.kept_at !== undefined && <Badge tone="neutral">Kept · {day(m.kept_at)}</Badge>}
+      {noQuote && <Badge tone="neutral">No quote kept</Badge>}
+    </span>
   );
 }
 

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Api } from "../ipc/commands";
+import type { MemoryItem, MemorySource } from "../ipc/types";
 import { createMockApi } from "../ipc/mock";
 import { MemoryPage } from "./Memory";
 import { TooltipProvider } from "./primitives";
@@ -14,16 +15,93 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
-const ui = (api: Api) =>
+const ui = (api: Api, onOpenSource?: (chat: string, message: string, quote: string) => void) =>
   render(
     <ToastProvider>
       <TooltipProvider>
-        <MemoryPage api={api} />
+        <MemoryPage api={api} onOpenSource={onOpenSource} />
       </TooltipProvider>
     </ToastProvider>,
   );
 
+const DAY = 86_400_000;
+const base: MemoryItem = {
+  id: "x",
+  text: "x",
+  kind: "fact",
+  subject: "You",
+  scope: "account",
+  scope_label: "Everywhere",
+  status: "active",
+  third_party: false,
+  said_by_you: false,
+  kept_by_you: true,
+  created_by: "model:m@memory-extract-v3",
+  valid_from: 0,
+  updated_at: 0,
+  source_check: "found",
+};
+const msg = (extra: Partial<MemorySource> = {}): MemorySource => ({
+  kind: "message",
+  title: "Trip to Lisbon",
+  at: Date.UTC(2026, 11, 20),
+  conversation_id: "c1",
+  message_id: "m1",
+  gone: false,
+  ...extra,
+});
+const quote = { text: "I always fly from Hamburg", start: 0, end: 25 };
+/** The four tag states, each with one memory, and one without a tag. */
+const tagged: MemoryItem[] = [
+  { ...base, id: "quoted", text: "Flies from Hamburg.", updated_at: 5 * DAY, source: msg({ quote }) },
+  { ...base, id: "theirs", text: "Alice says the review moved.", third_party: true, updated_at: 4 * DAY, source: msg({ quote }) },
+  { ...base, id: "gone", text: "Prefers window seats.", updated_at: 3 * DAY, source_check: "gone", source: msg({ quote, gone: true }) },
+  { ...base, id: "changed", text: "Works in Porto.", updated_at: 2.5 * DAY, source_check: "changed", source: msg({ quote: { text: "I work in Porto", start: 0, end: 15 } }) },
+  { ...base, id: "edited", text: "Flies from Bremen.", said_by_you: true, updated_at: 2 * DAY, edited_at: Date.UTC(2026, 11, 26), source: msg({ quote }) },
+  { ...base, id: "old", text: "Sister lives in Graz.", updated_at: 1 * DAY, source: msg() },
+];
+function taggedApi(): Api {
+  const api = createMockApi();
+  api.listMemories = async () => ({ items: tagged, total: tagged.length });
+  api.memoryWhy = async (id) => {
+    const m = tagged.find((t) => t.id === id)!;
+    return { memory: m, sources: [m.source!], versions: [] };
+  };
+  return api;
+}
+const rowOf = async (text: string) => (await screen.findByText(text)).closest<HTMLElement>("[data-testid=memory-row]")!;
+/** The date as the page shows it in this locale. */
+const edited = `Edited · ${new Date(Date.UTC(2026, 11, 26)).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+const tags = (el: HTMLElement) => [...el.querySelectorAll(".memory-tags .dn-badge")].map((b) => b.textContent);
+
 describe("Memory page", () => {
+  it("lists each memory on one line, with the details only when asked for", async () => {
+    ui(createMockApi());
+    const row = (await screen.findAllByTestId("memory-row"))[0]!;
+    const line = row.querySelector(".memory-text")!;
+    expect(line.classList.contains("memory-oneline")).toBe(true);
+    const detailsLine = (r: Element) => r.querySelectorAll(".dn-help").length;
+    const before = detailsLine(row);
+    const toggle = within(row).getByRole("button", { name: /Show details/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(line.classList.contains("memory-oneline")).toBe(false);
+    // The help line, and the words it came from in which chat.
+    expect(detailsLine(row)).toBe(before + 2);
+    expect(within(row).getByRole("button", { name: /Hide details/ }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("has a switch for paid models, off to start with, that follows the page's other switches", async () => {
+    const api = createMockApi();
+    const set = vi.spyOn(api, "setMemorySettings");
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: /Suggest memories with paid models/ });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    await waitFor(() => expect(set).toHaveBeenCalledWith(true, false, true));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Suggest memories with paid models/ }).getAttribute("aria-checked")).toBe("true"));
+  });
+
   it("shows the switches, what waits, and the list with its count", async () => {
     ui(createMockApi());
     expect(await screen.findByText("Waiting for you")).toBeTruthy();
@@ -204,5 +282,76 @@ describe("Memory page", () => {
     ui(api);
     expect(await screen.findByText(/Couldn't load your memories/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("tags each row, even collapsed: someone else, source gone, edited with its date, no quote kept", async () => {
+    ui(taggedApi());
+    expect(tags(await rowOf("Flies from Hamburg."))).toEqual([]);
+    expect(tags(await rowOf("Alice says the review moved."))).toEqual(["From someone else"]);
+    expect(tags(await rowOf("Prefers window seats."))).toEqual(["Source gone"]);
+    expect(tags(await rowOf("Works in Porto."))).toEqual(["Source changed"]);
+    expect(tags(await rowOf("Flies from Bremen."))).toEqual([edited]);
+    expect(tags(await rowOf("Sister lives in Graz."))).toEqual(["No quote kept"]);
+  });
+
+  it("shows the quote in Why and opens the chat at the message with it", async () => {
+    const open = vi.fn();
+    ui(taggedApi(), open);
+    fireEvent.click(within(await rowOf("Flies from Hamburg.")).getByRole("button", { name: /Why Almend remembers/ }));
+    const why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(await within(why).findByText("“I always fly from Hamburg”")).toBeTruthy();
+    expect(within(why).getByText(/Trip to Lisbon, (20 Dec|Dec 20)/)).toBeTruthy();
+    fireEvent.click(within(why).getByRole("button", { name: /Open in chat/ }));
+    expect(open).toHaveBeenCalledWith("c1", "m1", "I always fly from Hamburg");
+  });
+
+  it("says so in Why when the message is gone, and offers no Open in chat", async () => {
+    ui(taggedApi(), vi.fn());
+    fireEvent.click(within(await rowOf("Prefers window seats.")).getByRole("button", { name: /Why Almend remembers/ }));
+    const why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(await within(why).findByText("Source gone")).toBeTruthy();
+    expect(within(why).getByText(/The quote above is the copy Almend kept/)).toBeTruthy();
+    expect(within(why).queryByRole("button", { name: /Open in chat/ })).toBeNull();
+  });
+
+  it("says a changed source keeps the memory out of chats, and Keep brings it back", async () => {
+    const before = [...tagged];
+    onTestFinished(() => void tagged.splice(0, tagged.length, ...before));
+    const api = taggedApi();
+    const keepSource = vi.fn(async (id: string) => {
+      const m = tagged.find((t) => t.id === id)!;
+      const { quote: _cleared, ...source } = m.source!;
+      const kept: MemoryItem = { ...m, source_check: "found", kept_at: Date.UTC(2026, 11, 28), source };
+      tagged.splice(tagged.indexOf(m), 1, kept);
+      return kept;
+    });
+    api.keepMemorySource = keepSource;
+    ui(api, vi.fn());
+    fireEvent.click(within(await rowOf("Works in Porto.")).getByRole("button", { name: /Why Almend remembers/ }));
+    const why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(await within(why).findByText(/Source changed: the message it came from no longer has these words/)).toBeTruthy();
+    expect(within(why).getByText(/doesn't use this memory in chats until you keep or delete it/)).toBeTruthy();
+    fireEvent.click(within(why).getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(keepSource).toHaveBeenCalledWith("changed"));
+    await waitFor(() => expect(within(why).queryByText(/until you keep or delete it/)).toBeNull());
+    expect(tags(why)).toEqual([expect.stringMatching(/^Kept · /)]);
+    expect(within(why).queryByText("No quote kept")).toBeNull();
+    fireEvent.click(within(why).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(tags(screen.getByText("Works in Porto.").closest<HTMLElement>("[data-testid=memory-row]")!)).toEqual([expect.stringMatching(/^Kept · /)]));
+  });
+
+  it("marks an edited memory and captions the quote it first came from; an old one has no quote", async () => {
+    ui(taggedApi(), vi.fn());
+    fireEvent.click(within(await rowOf("Flies from Bremen.")).getByRole("button", { name: /Why Almend remembers/ }));
+    let why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(tags(why)).toEqual([edited]);
+    expect(await within(why).findByText(/before your edit/)).toBeTruthy();
+    expect(within(why).queryByText("No quote kept")).toBeNull();
+    fireEvent.click(within(why).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(await rowOf("Sister lives in Graz.")).getByRole("button", { name: /Why Almend remembers/ }));
+    why = await screen.findByRole("dialog", { name: "Why Almend remembers this" });
+    expect(await within(why).findByText("No quote kept")).toBeTruthy();
+    expect(tags(why)).toEqual([]);
+    expect(within(why).getByText(/older than quotes in Almend/)).toBeTruthy();
   });
 });

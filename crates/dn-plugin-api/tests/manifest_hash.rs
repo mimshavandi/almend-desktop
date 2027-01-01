@@ -17,15 +17,15 @@ fn canon(v: serde_json::Value) -> String {
 
 #[test]
 fn a_manifest_with_no_permissions() {
-    let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.2.0");
+    let m = PluginManifest::new(PluginId::new("diary").unwrap(), "Diary", "1.2.0");
     let v = serde_json::to_value(&m).unwrap();
     assert_eq!(
         canon(v),
-        r#"{"api_major":1,"id":"twin","name":"Twin","permissions":[],"version":"1.2.0"}"#
+        r#"{"api_major":1,"id":"diary","name":"Diary","permissions":[],"version":"1.2.0"}"#
     );
     assert_eq!(
         hex(manifest_sha256(&m)),
-        "f2f29b5fbec07db4b2abc380ea7c4afce26c24e5b1eb6c31efb35d01e6161a2f"
+        "2379f67bed8fad29e52146b47495990f253e8a19259c4aa279deb4e5c2a7c841"
     );
 }
 

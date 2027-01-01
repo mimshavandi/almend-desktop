@@ -1,15 +1,26 @@
 ---
 name: artifact-design
 description: "How to design any interactive page you write as an artifact: layout, states, keyboard use, contrast, safe text."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
+  - contrast.check
 license: Apache-2.0
 ---
-Rules for every `react` or `html` artifact:
-- It works like it looks: a list has real checkboxes. Ask for `capabilities: ["storage"]`, load from `window.almend.storage` on start, save (JSON text) on every change. Never `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and the page is refused.
-- Show an empty state, a loading state and an error state. A failed save is shown, and the list stays on screen. Announce changes in a `role="status"` region.
-- Real `<button>`, `<input>` with a `<label>`, `<a>`. No click handlers on a `<div>`. Icon-only buttons get an `aria-label`. Targets at least 24 px.
-- Look like the app, in light and dark: use the app's variables, which switch by themselves: colour `var(--dn-color-bg)`, `-surface`, `-border`, `-text`, `-text-muted`, `-accent`, `-text-on-accent`, `-danger`; space `var(--dn-space-1)` to `-6`; corners `var(--dn-radius-md)`; font `var(--dn-font-sans)`; sizes `var(--dn-text-sm)` to `-2xl`. No other `--dn-` name exists. Colour is never the only signal.
-- `<form onSubmit>` never fires in the sandbox: use `<button type="button" onClick>` and Enter on the input. No `alert`, `confirm` or `prompt`.
-- Body text 16 px or more. It reflows at 320 px wide.
-- Show stored and model text as text (`{value}`). Never `dangerouslySetInnerHTML` or `innerHTML`. If stored JSON is missing or wrong, start empty.
-- No network. Say so on the page if a feature needs it.
+Make an artifact when asked to make something (even small: "can you make X?" counts), to write, draft or jot down a piece to keep, use or send (note, letter, report, list, plan), or for a substantial standalone piece. A question, explanation or ability question ("can you make images?") gets a chat answer and an offer. Never name a tool or link a card's artifact. You can't make images or photos: say so; offer a drawing (SVG) only where one fits.
+
+Rules for `react` and `html` artifacts:
+- A list has real checkboxes. Ask for `capabilities: ["storage"]`; load from `window.almend.storage`, save JSON on each change; `await` calls. Never `localStorage`, `sessionStorage`, `indexedDB` or cookies.
+- Full window: `html, body { margin: 0; height: 100% }` (not `100vh`).
+- Real `<button>`, `<input>` + `<label>`, `<a>`; no `<div>` click handlers.
+- Match the app: colour `var(--dn-color-bg)`, `-surface`, `-border`, `-text`, `-text-muted`, `-accent`, `-text-on-accent`, `-danger`; space `var(--dn-space-1)` to `-6`; `var(--dn-font-sans)`; `var(--dn-text-sm)` to `-2xl`. No other `--dn-` name exists. Painted page or card: set its text colour.
+- `<form onSubmit>` never fires: use `<button type="button" onClick>` and Enter on the input. No `alert`, `confirm`, `prompt`.
+- No network: say so if a feature needs it.
+- Stored/model text goes in as text (`{value}`), never `dangerouslySetInnerHTML`/`innerHTML`. Bad JSON: start empty.
+- `mermaid`/`svg` already zoom, fit and pan.
+
+Before you finish, check:
+- Text contrast 4.5:1 or more; tokens, never raw hex.
+- Icon-only buttons have an `aria-label`; the focus ring stays visible.
+- Body text 16 px, line height 1.5; no sideways scroll at 320 px.
+- Animation stops under `prefers-reduced-motion`; charts have labels or patterns, not colour alone.
+- Anything that loads has a loading, an empty and an error state.

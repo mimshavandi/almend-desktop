@@ -1,5 +1,5 @@
 //! Model references, capabilities and slots (ADR-0003, ADR-0005).
-//! Ported concept: Demios `model_source_refs.py` / `model_registry_models.py`.
+//! Ported concept: the earlier codebase's `model_source_refs.py` / `model_registry_models.py`.
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -86,7 +86,7 @@ impl<'de> Deserialize<'de> for ModelRef {
     }
 }
 
-/// What a model can be used for. Superset of Demios `ModelCapability`.
+/// What a model can be used for. Superset of the earlier codebase's `ModelCapability`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -116,7 +116,7 @@ fn yes() -> bool {
     true
 }
 
-/// Readiness of a model source (Demios `ReadinessStatus`).
+/// Readiness of a model source (the earlier codebase's `ReadinessStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -127,7 +127,7 @@ pub enum Readiness {
     Disabled,
 }
 
-/// Whether a model fits this machine (ported from Demios Edge `ModelFootprintEstimator`).
+/// Whether a model fits this machine (ported from the earlier codebase's `ModelFootprintEstimator`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

@@ -10,7 +10,7 @@ The preview isn't signed, so your system warns you the first time you open it. T
 
 - **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Almend Desktop was blocked" and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
-- **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`.
+- **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`. If your computer is set to Japanese, the app needs a Japanese font: the `.deb` and `.rpm` recommend Noto Sans CJK (about 55 MB to download), so a normal install fetches it. If you skip recommended packages or use the AppImage and see empty boxes, install `fonts-noto-cjk` (Debian, Ubuntu) or `google-noto-sans-cjk-ttc-fonts` (Fedora).
 
 **Settings → About** shows "Preview build (unsigned)" and the commit it was built from. A preview doesn't update itself. To get a newer one, install it over the old one; your chats and settings are kept.
 
@@ -48,9 +48,9 @@ The tour points at a real control and waits for you to use it. Almend never pick
 
 A step that needs a model waits until you have one. A download keeps running in the background, and the list shows its progress. Press Esc or select the × on a step to stop the tour; the checklist stays. Use the arrow in **Getting started** to collapse it and the × to hide it. Almend remembers how far you got, on this computer only.
 
-To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
+To play it again, or to bring the checklist back, go to **Settings → About → Help and legal → Replay the tour**.
 
-The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**.
+The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**. See [Language](language.md).
 
 ## Send your first message
 
@@ -68,11 +68,11 @@ The model in use is shown at the top right of the window and under each answer.
 ## Finding your way around
 
 - **Settings** at the bottom of the sidebar, or ⌘, (Ctrl+, on Windows and Linux), opens Settings on the page you had open last. Its sections are listed on the left:
-  - **General**: your activity, **Help and legal** (reporting a problem, the privacy policy, the accessibility statement and **Open-source licences**: every package shipped with the app, searchable, with its full licence text), and **Delete local data**.
+  - **General**: your activity and **Delete local data**.
   - **Models**: which model does each task, then **On this device** (download models; the folder they're stored in) and **Providers** (your API keys).
   - **Tools**: tool servers (MCP).
   - **Skills**: built-in skills and your own.
-  - **About**: the app version and **Privacy** (where your data goes, with the folder your chats are stored in). In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
+  - **About**: the app version, **Privacy** (where your data goes, with the folder your chats are stored in) and **Help and legal** (reporting a problem, replaying the tour, the privacy policy, the accessibility statement and **Open-source licences**: every package shipped with the app, searchable, with its full licence text). In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
 
 ## Next
 

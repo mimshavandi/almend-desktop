@@ -5,7 +5,7 @@
 
 use crate::activity;
 use crate::approval::{
-    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource,
+    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource, SecretIn,
 };
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
@@ -49,6 +49,8 @@ pub struct CallContext {
     pub origins: dn_core::origin::Origins,
     /// For a held call a device answered: that device's name when it answered (#940).
     pub via_device: Option<String>,
+    /// The chat is incognito: the call's result is never put in the activity list.
+    pub incognito: bool,
 }
 
 /// Who a call comes from.
@@ -148,6 +150,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -162,6 +165,7 @@ impl CallContext {
             approval: None,
             origins: Default::default(),
             via_device: None,
+            incognito: false,
         }
     }
 
@@ -253,6 +257,8 @@ pub struct Executor {
     /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
     /// failed; saved again on the next read and at the start of the next turn.
     unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// What each chat read, as hashes of runs of words (#514).
+    read_text: crate::outbound::ReadText,
     /// How long one call of an add-on's in-process tool may run before it is stopped.
     in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
@@ -383,6 +389,23 @@ enum Target {
     InProcess(Arc<dyn InProcessTool>),
 }
 
+/// The `server_id` of the app's own tools in the activity list.
+pub const BUILTIN_SERVER: &str = "built-in";
+
+/// A call of one of the app's own tools, to list ([`Executor::record_builtin_activity`]).
+pub struct BuiltinCall {
+    pub conversation_id: Option<String>,
+    /// The tool's name, as the model calls it.
+    pub tool: String,
+    /// What the list shows.
+    pub title: String,
+    pub sensitive: bool,
+    pub arguments: serde_json::Value,
+    pub failed: bool,
+    pub origins: dn_core::origin::Origins,
+    pub epoch: u64,
+}
+
 /// How many times a retryable ledger write is tried when SQLite says busy.
 const LEDGER_BUSY_TRIES: u32 = 4;
 
@@ -395,6 +418,9 @@ fn activity_write(
 ) -> crate::activity_writer::Write {
     // Once, not on each try.
     let redacted = crate::redact::redact(entry.arguments.clone());
+    // The same removal of anything shaped like a key or token, for a result.
+    let mut entry = entry;
+    entry.output = entry.output.take().and_then(crate::redact::redact);
     Box::new(move |c, keep| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
@@ -506,8 +532,30 @@ fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
     ToolError::new(cap_id, kind, e.to_string())
 }
 
+/// [`crate::redact::holds_secret`] (token shapes) off the async workers: a large value takes a
+/// while to scan. A scan that fails to run counts as a hit.
+async fn holds_secret_blocking(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret(&v, false))
+        .await
+        .unwrap_or(true)
+}
+
+/// The same for a call's arguments: a clearly secret key counts too.
+async fn arguments_hold_secret(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret_in_arguments(&v))
+        .await
+        .unwrap_or(true)
+}
+
 /// How long one call of an add-on's in-process tool may run (2 minutes, like a server's).
 pub const IN_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What makes a call ask, worked out once by the caller: what the chat read from outside, and
+/// whether the arguments hold a secret.
+struct WhyAsked {
+    read: Vec<ReadSource>,
+    secret: Option<SecretIn>,
+}
 
 impl Executor {
     /// Changes how long an in-process call may run (for tests).
@@ -615,6 +663,7 @@ impl Executor {
         Self {
             clients: RwLock::default(),
             unsaved_reads: Mutex::default(),
+            read_text: Default::default(),
             in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
@@ -912,7 +961,7 @@ impl Executor {
     /// tier, and for an add-on tool also the tier it declared, whichever is higher. Its
     /// handler's `Host` follows the declared tier, so a user who lowers the tool's tier
     /// doesn't let a lower-tier handler reach that access through it.
-    fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
+    pub(crate) fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
         let declared = cap
             .server_id
             .strip_prefix("plugin:")
@@ -1351,6 +1400,14 @@ impl Executor {
     fn check_result(cap: &McpCapability, out: &McpCallOutput) -> Result<(), ToolError> {
         use crate::schema_check::{Refused, check};
         let (Some(schema), Some(value)) = (&cap.spec.output_schema, &out.structured_content) else {
+            if cap.spec.output_schema.is_some() {
+                // The server promised a shape and sent none: nothing to check, and the person
+                // and the model get the text as before; the developer is told.
+                tracing::warn!(
+                    capability = ?cap.spec.id,
+                    "the tool declares an outputSchema but returned no structuredContent"
+                );
+            }
             return Ok(());
         };
         let why = match check(schema, value) {
@@ -1624,6 +1681,29 @@ impl Executor {
                 _ => serde_json::Value::Null,
             },
         };
+        // What the tool returned, with the server's own secrets taken out (the same rule as the
+        // arguments: unknown secrets keep nothing). Never for an incognito chat.
+        let output_origins = result
+            .as_ref()
+            .map(|done| done.output.origins.clone())
+            .unwrap_or_default();
+        let output = match result {
+            Ok(done) if !ctx.incognito => {
+                let value = activity::bound_output(serde_json::json!({
+                    "content": done.output.content,
+                    "structured_content": done.output.structured_content,
+                }));
+                match (&trace.cap, self.client(&server_id)) {
+                    (None, _) => None,
+                    (Some(_), Some(c)) => c.scrub_value(value),
+                    (Some(cap), None) => match self.resolve(&cap.id).map(|c| self.target(&c)) {
+                        Some(Ok(Target::InProcess(_))) => Some(value),
+                        _ => None,
+                    },
+                }
+            }
+            _ => None,
+        };
         let tag = self
             .rd(&self.tagged)
             .and_then(|t| t.get(&server_id).cloned());
@@ -1647,9 +1727,12 @@ impl Executor {
             outcome,
             reason,
             arguments,
-            origins: ctx.origins.clone(),
+            // What the result itself carries counts too: a tool can return a data-ruled
+            // service's content without being that service's server.
+            origins: ctx.origins.union(&output_origins),
             via_device: ctx.via_device.clone(),
             ledger_key: trace.ledger_key.clone(),
+            output,
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -1659,6 +1742,60 @@ impl Executor {
         let conversation = ctx.conversation_id.clone();
         self.activity
             .queue(&id, conversation, epoch, activity_write(entry, tag, key));
+    }
+
+    /// The epoch a call starts in, for [`Self::record_builtin_activity`]: a delete since then
+    /// drops the row.
+    pub fn activity_epoch(&self) -> u64 {
+        self.activity.epoch()
+    }
+
+    /// Adds a call of one of the app's own tools (an artifact, a chart, a contrast check,
+    /// a data file, a chat search) to the activity list, as a tool server's call is listed.
+    /// Like [`Self::record_activity`] it never fails the call. A tool that handles the
+    /// person's own content is `sensitive`: its row keeps only a fingerprint of the arguments
+    /// unless the person keeps full text.
+    pub fn record_builtin_activity(&self, call: BuiltinCall) {
+        let key = if call.sensitive {
+            self.activity_key(true)
+        } else {
+            None
+        };
+        let (outcome, reason) = if call.failed {
+            (
+                activity::Outcome::Failed,
+                Some("The tool reported an error".to_owned()),
+            )
+        } else {
+            (activity::Outcome::Done, None)
+        };
+        let entry = activity::NewEntry {
+            capability_id: call.tool.clone(),
+            title: call.title,
+            server_id: BUILTIN_SERVER.to_owned(),
+            risk: Some(if call.sensitive {
+                RiskTier::Sensitive
+            } else {
+                RiskTier::Read
+            }),
+            who: activity::Who::Chat {
+                id: call.conversation_id.clone(),
+            },
+            approval: None,
+            outcome,
+            reason,
+            arguments: call.arguments,
+            origins: call.origins,
+            via_device: None,
+            ledger_key: None,
+            output: None,
+        };
+        self.activity.queue(
+            &call.tool,
+            call.conversation_id,
+            call.epoch,
+            activity_write(entry, None, key),
+        );
     }
 
     /// Where activity rows are written: a connection of its own, which never waits inside
@@ -1797,6 +1934,18 @@ impl Executor {
         );
     }
 
+    /// A document was attached to the chat: its text is third-party text, so the chat's later
+    /// calls ask like after any outside content, for good (ADR-0033 §3.5).
+    pub fn note_document_read(&self, scope: &str, name: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::Document,
+                name: name.into(),
+            },
+        );
+    }
+
     /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
     /// record is an error: the caller must not run the chat's calls on standing choices.
     pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
@@ -1808,9 +1957,32 @@ impl Executor {
         Ok(())
     }
 
+    /// `to` has read what `from` read: text found in another chat carries its outside reads
+    /// with it (ADR-0033 §3.5). Returns whether `from` had read any.
+    pub fn carry_reads(&self, from: &str, to: &str) -> Result<bool, CoreError> {
+        self.load_reads(from)?;
+        let sources = self.gate.reads(from);
+        for s in &sources {
+            self.note_read(to, s.clone());
+        }
+        Ok(!sources.is_empty())
+    }
+
+    /// Remembers outside text the chat has, such as a document's (as hashes, in memory
+    /// only), so a call that copies a run of it asks, however short its arguments.
+    pub fn remember_read_text(&self, scope: &str, text: &str) {
+        self.read_text.remember(scope, text);
+    }
+
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
+    }
+
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
+        self.read_text.forget_all();
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1818,14 +1990,157 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
-    /// What the chat read from outside before this call, when that makes a call of `risk`
-    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
-    /// its own scope and its own rules (ADR-0013).
-    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
-        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+    /// Whether what the chat read from outside makes `call` ask again (see `read_before`).
+    pub(crate) fn would_ask_after_reads(
+        &self,
+        ctx: &CallContext,
+        risk: RiskTier,
+        call: &ToolCall,
+    ) -> bool {
+        !self.read_before(ctx, risk, call).is_empty()
+    }
+
+    /// What the chat read from outside before this call, when that makes the call ask again:
+    /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
+    /// could carry that content or a secret out (#514). An add-on's call has its own scope
+    /// and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier, call: &ToolCall) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat
+            && (risk > RiskTier::LowWrite
+                || (risk == RiskTier::Read
+                    && (crate::outbound::may_carry_data_out(&call.arguments)
+                        || self.read_text.is_saturated(&ctx.scope())
+                        || self.read_text.repeats_in(&ctx.scope(), &call.arguments))))
+        {
             self.gate.reads(&ctx.scope())
         } else {
             Vec::new()
+        }
+    }
+
+    /// For the app's own tools (the data tools): whether `text`, about to go to the model,
+    /// holds a key, token or password and the person didn't let it through. The card names
+    /// the tool and never shows the text (#1244).
+    pub async fn withhold_result(
+        &self,
+        scope: &str,
+        capability_id: &str,
+        title: &str,
+        text: &str,
+    ) -> bool {
+        if !holds_secret_blocking(serde_json::Value::String(text.to_owned())).await {
+            return false;
+        }
+        let outcome = self
+            .gate
+            .check(ApprovalPrompt {
+                request_id: Id::new(),
+                scope: scope.to_owned(),
+                capability_id: capability_id.to_owned(),
+                title: format!("Let the result of {title} through?"),
+                description: String::new(),
+                risk: RiskTier::Read,
+                policy: ApprovalPolicy::AlwaysAsk,
+                arguments: serde_json::json!({ "tool": title }),
+                requester: ApprovalRequester::Model,
+                approval_required: false,
+                secret: Some(SecretIn::Result),
+                read: Vec::new(),
+                paused: None,
+            })
+            .await;
+        outcome != GateOutcome::Approved
+    }
+
+    /// Asks before a result or an error text that holds a secret reaches the model (#1244).
+    async fn scan_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+        result: Result<McpCallOutput, ToolError>,
+    ) -> Result<McpCallOutput, ToolError> {
+        let holds = match &result {
+            // Only what the model would see: not the origins' addresses.
+            Ok(out) => {
+                holds_secret_blocking(serde_json::json!([out.content, out.structured_content]))
+                    .await
+            }
+            // A server's error text, and any message the model is shown.
+            Err(e) => {
+                let mut texts = serde_json::json!([e.model_message]);
+                if e.kind == ToolErrorKind::ToolFailed {
+                    texts = serde_json::json!([e.developer_message, e.model_message]);
+                }
+                holds_secret_blocking(texts).await
+            }
+        };
+        if !holds {
+            return result;
+        }
+        // The tool ran: a refusal of its result doesn't say a write didn't happen.
+        self.ask_result(ctx, cap, cancel).await.map_err(|e| {
+            if result.is_ok() && cap.spec.risk != RiskTier::Read {
+                e.maybe_executed()
+            } else {
+                e
+            }
+        })?;
+        result
+    }
+
+    /// The question "let this result through?" for a result that holds a secret (#1244). The
+    /// card shows the tool, never the result. Only a plain Allow once lets it through.
+    async fn ask_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+    ) -> Result<(), ToolError> {
+        let id = &cap.spec.id;
+        let title = cap.title.clone().unwrap_or_else(|| cap.tool_name.clone());
+        let withheld = |why: &str| {
+            ToolError::new(id, ToolErrorKind::Denied, why).with_model_message(
+                "The result held what looks like a secret, and the user didn't allow it to be \
+                 used. It was withheld.",
+            )
+        };
+        let approval = self.gate.check(ApprovalPrompt {
+            request_id: Id::new(),
+            scope: ctx.scope(),
+            capability_id: id.clone(),
+            title: format!("Let the result of {title} through?"),
+            // A write whose result is refused stays blocked until the person says whether it
+            // went through.
+            description: if cap.spec.risk == RiskTier::Read {
+                String::new()
+            } else {
+                "If you don't let it through, this tool stays blocked in this chat until you \
+                 say whether it went through."
+                    .into()
+            },
+            risk: cap.spec.risk,
+            policy: ApprovalPolicy::AlwaysAsk,
+            arguments: serde_json::json!({ "tool": title }),
+            requester: ctx.requester(),
+            approval_required: false,
+            secret: Some(SecretIn::Result),
+            read: Vec::new(),
+            paused: None,
+        });
+        let outcome = tokio::select! {
+            o = approval => o,
+            () = cancel => return Err(ToolError::new(
+                id,
+                ToolErrorKind::Cancelled,
+                "cancelled while waiting for approval",
+            )),
+        };
+        match outcome {
+            GateOutcome::Approved => Ok(()),
+            _ => Err(withheld(
+                "the user didn't allow a result that holds a secret",
+            )),
         }
     }
 
@@ -1837,11 +2152,11 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        approval_required: bool,
+        why: WhyAsked,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
+        let WhyAsked { read, secret } = why;
         let id = &cap.spec.id;
-        let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1851,9 +2166,15 @@ impl Executor {
             description: cap.spec.description.clone(),
             risk: cap.spec.risk,
             policy,
-            arguments: call.arguments.clone(),
+            // The card shows what the call holds with the secret itself masked.
+            arguments: if secret.is_some() {
+                crate::redact::mask_secrets(&call.arguments)
+            } else {
+                call.arguments.clone()
+            },
             requester: ctx.requester(),
-            approval_required,
+            approval_required: cap.spec.approval_required,
+            secret,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -1932,11 +2253,19 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // A key, token or password in what the model wants to send: the person is asked
+        // first, whatever the tool's policy, risk and grants say (#1244).
+        let secret_args = arguments_hold_secret(call.arguments.clone())
+            .await
+            .then_some(SecretIn::Arguments);
+        // What the chat read that makes this call ask again, worked out once: what it read
+        // while a card was open doesn't change why this call was asked.
+        let read_before = self.read_before(ctx, cap.spec.risk, call);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
             job_auto
-                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                || (read_before.is_empty()
                     && self
                         .gate
                         .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
@@ -2085,17 +2414,26 @@ impl Executor {
             cap.approval
         };
         let token = match (&ctx.approval, required) {
-            // A person already answered this exact call (a held call). Checked below.
-            (Some(t), true) => {
+            // A person already answered this exact call (a held call). Checked below. Not
+            // when its arguments hold a secret: that card didn't say so, so it asks again.
+            (Some(t), true) if secret_args.is_none() => {
                 trace.approval = Some(activity::Approval::Held);
                 Some(t.clone())
             }
             (_, required) => {
-                // Read before the card opens: what the chat read while it was open doesn't
-                // change why this call was asked.
-                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
+                let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(
+                        ctx,
+                        &cap,
+                        call,
+                        policy,
+                        WhyAsked {
+                            read: read_before,
+                            secret: secret_args,
+                        },
+                        cancel.as_mut(),
+                    )
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2334,6 +2672,11 @@ impl Executor {
             }
         });
 
+        // A key, token or password in what came back (a result, or the text of an error):
+        // the person is asked before it goes to the model or is kept, so a refusal is what
+        // the ledger records too and a retry can't replay it.
+        let result = self.scan_result(ctx, &cap, cancel.as_mut(), result).await;
+
         if let Some(key) = &key {
             // One task writes the result and, if that fails, marks the row unknown, so a call
             // dropped meanwhile still leaves the row finished. The guard stands down: the
@@ -2358,11 +2701,25 @@ impl Executor {
         if ctx.origin == CallOrigin::Chat
             && result.as_ref().map_or_else(
                 |e| e.kind == ToolErrorKind::ToolFailed,
-                |o| !o.text().is_empty() || o.structured_content.is_some(),
+                |o| !o.read_text().is_empty() || o.structured_content.is_some(),
             )
         {
             let source = self.read_source_of(&cap);
             self.note_read(&scope, source);
+            match &result {
+                Ok(o) => {
+                    self.read_text.remember(&scope, &o.read_text());
+                    if let Some(v) = &o.structured_content {
+                        self.read_text.remember_value(&scope, v);
+                    }
+                }
+                // A server's error text reaches the model too.
+                Err(e) => {
+                    if let Some(m) = &e.model_message {
+                        self.read_text.remember(&scope, m);
+                    }
+                }
+            }
         }
         result.map(|output| ToolOutcome {
             capability_id: id,
@@ -2400,6 +2757,7 @@ impl Executor {
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         self.gate.forget_reads(&scope);
+        self.read_text.forget(&scope);
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2653,6 +3011,34 @@ impl Executor {
             activity::list(c, filter, limit)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
+    }
+
+    /// Calls `each` on every row `filter` matches, newest first, a page at a time (the lock
+    /// is let go between pages). For a summary and an export; `filter.before_id` is ignored.
+    pub fn activity_for_each(
+        &self,
+        filter: &activity::Filter,
+        each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        self.activity_pages(filter, 500, each)
+    }
+
+    fn activity_pages(
+        &self,
+        filter: &activity::Filter,
+        page_size: usize,
+        mut each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        let mut f = filter.clone();
+        f.before_id = None;
+        loop {
+            let page = self.activity_list(&f, page_size)?;
+            page.iter().for_each(&mut each);
+            match page.last() {
+                Some(last) if page.len() == page_size => f.before_id = Some(last.id),
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Copies a page of a paired Node's activity rows (#940): see
@@ -3377,6 +3763,7 @@ mod busy_retry_tests {
             origins: dn_core::origin::Origins::new(),
             via_device: None,
             ledger_key: None,
+            output: None,
         }
     }
 
@@ -3430,6 +3817,66 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An export or a summary reads every matching row, a page at a time, newest first.
+    #[test]
+    fn every_row_is_visited_across_pages_newest_first() {
+        let (exec, _other, dir) = setup_with_writer();
+        for n in 0..5 {
+            exec.write_activity_for_test(activity_entry(&format!("row{n}")));
+        }
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let mut seen = Vec::new();
+        exec.activity_pages(&activity::Filter::default(), 2, |e| {
+            seen.push(e.capability_id.clone())
+        })
+        .unwrap();
+        assert_eq!(seen, ["row4", "row3", "row2", "row1", "row0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app's own tools are listed under "built-in"; one that handles the person's own
+    /// content keeps no text of what it was given (the fingerprint rule of a sensitive tool).
+    #[test]
+    fn a_built_in_tool_call_is_listed_and_a_sensitive_one_keeps_no_text() {
+        let (exec, _other, dir) = setup_with_writer();
+        let call = |tool: &str, sensitive, failed| BuiltinCall {
+            conversation_id: Some("chat-1".into()),
+            tool: tool.into(),
+            title: tool.into(),
+            sensitive,
+            arguments: serde_json::json!({"text": "private words"}),
+            failed,
+            origins: dn_core::origin::Origins::new(),
+            epoch: exec.activity_epoch(),
+        };
+        exec.record_builtin_activity(call("contrast_check", false, false));
+        exec.record_builtin_activity(call("artifact_create", true, true));
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        let rows: Vec<(String, String, String, String, Option<String>)> = reader
+            .prepare(
+                "SELECT capability_id, server_id, risk, result, arguments
+                 FROM tool_activity ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, BUILTIN_SERVER);
+        assert_eq!(rows[0].3, "done");
+        assert!(rows[0].4.as_deref().unwrap().contains("private words"));
+        assert_eq!(
+            (rows[1].2.as_str(), rows[1].3.as_str()),
+            ("Sensitive", "failed")
+        );
+        assert_eq!(rows[1].4, None, "no text of a sensitive call's arguments");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3519,8 +3966,14 @@ mod busy_retry_tests {
     fn rows_beyond_the_queue_are_counted_not_waited_for() {
         let (exec, _other, dir) = setup_with_writer();
         let go = stall_writer(&exec);
+        // Rows that write nothing: the test counts queued rows, not how fast a disk is.
         for n in 0..300 {
-            exec.write_activity_for_test(activity_entry(&format!("r{n}")));
+            exec.activity.queue(
+                &format!("r{n}"),
+                None,
+                exec.activity.epoch(),
+                Box::new(|_, _| Ok(false)),
+            );
         }
         // 256 fit behind the stalled one; the rest are counted at once.
         assert_eq!(exec.activity_unrecorded(), 300 - 256);

@@ -16,6 +16,19 @@ Suggestions appear here with where each came from. **Keep** adds it, **Edit** ch
 
 Search, filter by kind, subject or place (everywhere, or one project), add a memory, or edit and delete one. **Why** shows where a memory came from, who wrote it, its earlier versions and when it was last used.
 
+Where Almend kept them, **Why** shows the words a memory came from, as you or someone else wrote them, with the chat and the date. **Open in chat** opens that chat at the message, with those words marked. Tags beside a memory, in Why and in the list, say more about it:
+
+- **Edited** and a date: you changed it. The words it first came from are still shown.
+- **No quote kept**: the memory is older than quotes in Almend, so only the chat is known.
+- **Source changed**: the message is still there but no longer has those words, for example after you edited it.
+- **Source gone**: the message isn't in the chat any more, for example after Regenerate or an edit. With versions, a hidden version counts as gone; switching back to it brings the memory back.
+- **Kept** and a date: its source changed or went, and you chose to keep it.
+- **From someone else**: it describes what someone else wrote.
+
+In a chat, what you said or confirmed about yourself is given to the model at the start; it can look up your other memories when it needs them.
+
+A memory whose source changed or went isn't used in chats until you decide. **Why** says so and offers **Keep** (it's used again, as yours, and no longer shows the old quote) or **Delete**. Regenerate and edits never delete a memory on their own.
+
 ## People, organisations and projects
 
 The tabs **People**, **Organisations** and **Projects** list who and what your memories are about. Open one to see its other names (an address, a spelling, a domain), its links ("Works at", "Member of", threads) and where each came from. Things made from your mail's headers are shown at once, marked "From your mail", and you can remove them; a removed one isn't made again from the same mail.

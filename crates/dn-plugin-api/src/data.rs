@@ -35,7 +35,7 @@ impl ConversationSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// The person using Demios.
+    /// The person using Almend.
     User,
     /// The model.
     Assistant,

@@ -122,10 +122,20 @@ pub struct Library {
 
 impl Library {
     pub fn set_pending_import(&self, p: Option<PathBuf>) {
-        *self
-            .pending_import
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = p;
+        let old = std::mem::replace(
+            &mut *self
+                .pending_import
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            p.clone(),
+        );
+        // A zip that was unpacked for a pick that is now over is not left behind.
+        if let Some(old) = old
+            && Some(&old) != p.as_ref()
+            && let Some(user) = self.user_dir()
+        {
+            crate::skill_import::discard_extracted(&old, user);
+        }
     }
 
     pub fn take_pending_import(&self) -> Option<PathBuf> {
@@ -273,6 +283,16 @@ impl Library {
         Arc::clone(&self.loaded.read().unwrap_or_else(|p| p.into_inner()))
     }
 
+    /// Whether a built-in skill, or a built-in guide, already has this name.
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        dn_artifacts::protocol::builtin_guide(name).is_some()
+            || self
+                .current()
+                .skills
+                .iter()
+                .any(|k| k.source == SkillSource::Builtin && k.skill.name == name)
+    }
+
     pub fn list(&self) -> Vec<SkillInfo> {
         self.current().skills.iter().map(|s| s.info()).collect()
     }
@@ -311,7 +331,9 @@ impl Library {
                 _ => s.skill.instructions.clone(),
             }),
             None => {
-                let names: Vec<String> = std::iter::once(dn_artifacts::protocol::GUIDE_DOC.into())
+                let names: Vec<String> = dn_artifacts::protocol::BUILTIN_GUIDES
+                    .iter()
+                    .map(|(n, _)| (*n).to_owned())
                     .chain(self.guides().into_iter().map(|g| g.0))
                     .collect();
                 Err(format!(
@@ -408,7 +430,7 @@ fn scan_skill(
 /// Why a person's skill of this name can't load, apart from what is in its files: a built-in
 /// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
 fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
-    if name == dn_artifacts::protocol::GUIDE_DOC {
+    if dn_artifacts::protocol::builtin_guide(name).is_some() {
         return Some(format!(
             "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
         ));
@@ -689,7 +711,7 @@ mod tests {
             lib.overview().problems
         );
         let names: Vec<String> = lib.guides().into_iter().map(|g| g.0).collect();
-        for want in ["artifact-design", "artifact-checklist"] {
+        for want in ["artifact-design", "artifact-checklist", "artifact-fix"] {
             assert!(names.iter().any(|n| n == want), "{names:?}");
             let full = lib.guide(want, false).unwrap();
             let short = lib.guide(want, true).unwrap();
@@ -697,6 +719,214 @@ mod tests {
         }
         let checklist = lib.guide("artifact-checklist", true).unwrap();
         assert!(checklist.contains("type=\"checkbox\"") && checklist.contains("storage"));
+        // The fix guide is the view, update, check path; it turns a rewrite of a fix down.
+        let fix = lib.guide("artifact-fix", true).unwrap();
+        assert!(fix.contains("artifact_view") && fix.contains("artifact_update"));
+        assert!(fix.contains("artifact_rewrite") && fix.contains("150"));
+    }
+
+    /// Asking to write, draft or jot down a standalone piece to keep or send is a request for an
+    /// artifact, as much as "make" is; a question or an explanation still gets a chat answer.
+    #[test]
+    fn the_design_rule_counts_write_draft_and_jot_down_as_requests_for_an_artifact() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for short in [false, true] {
+            let text = lib.guide("artifact-design", short).unwrap();
+            for word in [
+                "write", "draft", "jot down", "note", "letter", "report", "plan",
+            ] {
+                assert!(text.contains(word), "{word} (short={short})");
+            }
+            assert!(
+                text.contains("A question"),
+                "questions stay chat answers (short={short})"
+            );
+            assert!(text.contains("can you make images?"), "short={short}");
+        }
+    }
+
+    /// The checklist template starts from the items the brief asks for when nothing is saved, so
+    /// the page holds the list and not only the reply; a saved list (even an empty one) wins.
+    #[test]
+    fn the_checklist_template_seeds_the_requested_items_only_when_nothing_is_saved() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for short in [false, true] {
+            let text = lib.guide("artifact-checklist", short).unwrap();
+            assert!(text.contains("const SEED: Item[] = ["), "short={short}");
+            assert!(
+                text.contains("if (raw === null) return SEED;"),
+                "short={short}"
+            );
+            assert!(
+                !text.contains("raw ? JSON.parse(raw) : []"),
+                "short={short}"
+            );
+            // The saved empty list stays empty: only `null` seeds.
+            assert!(!text.contains("if (!raw) return SEED"), "short={short}");
+            assert!(text.contains("SEED"), "short={short}");
+        }
+        // The design guide's short form is capped for the preload, so only the full one says it.
+        let design = lib.guide("artifact-design", false).unwrap();
+        assert!(design.contains("in your reply"));
+    }
+
+    /// A skill with `allowed-tools: []` leaves the chat with no tools at all, the artifact tools
+    /// included. The two guides are chosen in the composer to make artifacts, so they keep them:
+    /// with none, a local model writes its `<tool_call>` as plain text and nothing is made.
+    #[test]
+    fn the_artifact_guides_keep_the_artifact_tools_when_chosen_for_a_chat() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for name in ["artifact-design", "artifact-checklist"] {
+            let skill = lib.get(name).unwrap_or_else(|| panic!("{name} is shipped"));
+            for tool in ["artifact.create", "artifact.update", "artifact.rewrite"] {
+                assert!(skill.allows(tool), "{name} turns off {tool}");
+            }
+        }
+    }
+
+    /// The inline code spans of `text`, line by line: a stray backtick spoils only its own
+    /// line, and fenced blocks (templates, code) are skipped.
+    fn code_spans(text: &str) -> Vec<String> {
+        let (mut spans, mut fenced) = (vec![], false);
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                // Only a span that closes on its line counts.
+                let parts: Vec<&str> = line.split('`').collect();
+                spans.extend(
+                    (1..parts.len().saturating_sub(1))
+                        .step_by(2)
+                        .map(|i| parts[i].to_string()),
+                );
+            }
+        }
+        spans
+    }
+
+    /// The capability id a code span names, when it names a tool: `artifact_guide(..)`,
+    /// `artifact.update`, `web_search`. A span that isn't tool-shaped has none.
+    fn tool_id(span: &str) -> Option<String> {
+        const NAMESPACES: [&str; 6] = ["artifact", "data", "contrast", "blocks", "memory", "web"];
+        let name = span.split('(').next().unwrap();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+        {
+            return None;
+        }
+        if let Some(id) = crate::artifacts::capability_id(name) {
+            return Some(id);
+        }
+        let (space, rest) = name.split_once(['.', '_'])?;
+        (NAMESPACES.contains(&space) && !rest.is_empty()).then(|| format!("{space}.{rest}"))
+    }
+
+    #[test]
+    fn the_skill_test_reads_tool_names_the_way_it_says() {
+        // An unbalanced backtick spoils only its own line; fenced code is skipped.
+        let text = "Call `artifact_guide(\"x\")` now.\nA stray ` here.\n```\n`web_search`\n```\nThen `artifact.update`.";
+        assert_eq!(
+            code_spans(text),
+            ["artifact_guide(\"x\")", "artifact.update"]
+        );
+        assert_eq!(tool_id("web_search").as_deref(), Some("web.search"));
+        assert_eq!(
+            tool_id("artifact.update").as_deref(),
+            Some("artifact.update")
+        );
+        assert_eq!(tool_id("data_profile").as_deref(), Some("data.profile"));
+        assert_eq!(tool_id("window.almend.storage"), None);
+        assert_eq!(tool_id(".save"), None);
+        assert_eq!(tool_id("Label"), None);
+    }
+
+    /// A skill's text must not tell the model to call a tool the skill's `allowed-tools` turns
+    /// off (`artifact_guide` in a skill with `allowed-tools: []` was the bug: the chat had no
+    /// tools, and the model wrote its call as text). An empty list is for a text-only skill,
+    /// and both files say so. Only names in backticks are read; a tool named another way in
+    /// prose is not found, so a skill's text names tools in backticks.
+    #[test]
+    fn a_bundled_skills_text_only_names_tools_it_allows() {
+        let dir = crate::agent::skills_dir(None)
+            .expect("repo skills/")
+            .join("library");
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut skills = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let folder = entry.unwrap().path();
+            let file = folder.join(dn_agent::chat_skill::SKILL_FILE);
+            let skill = dn_agent::chat_skill::load(&file)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", file.display()));
+            skills += 1;
+            let allow = ToolAllowlist::new(&skill.allowed_tools).unwrap();
+            let mut texts = vec![skill.instructions.clone()];
+            texts.extend(dn_agent::chat_skill::load_local(&folder, &skill).unwrap());
+            for text in &texts {
+                for token in code_spans(text) {
+                    let Some(id) = tool_id(&token) else {
+                        continue;
+                    };
+                    assert!(
+                        allow.allows(&id),
+                        "{}: the text says to use `{token}`, but allowed-tools has no `{id}`",
+                        skill.name
+                    );
+                    *counts.entry(skill.name.clone()).or_default() += 1;
+                }
+            }
+            // The local file's list is not read by the app (the skill's is), so it must match.
+            let local_file = folder.join(dn_agent::chat_skill::LOCAL_SKILL_FILE);
+            let mut files = vec![file.clone()];
+            if local_file.is_file() {
+                let text = std::fs::read_to_string(&local_file).unwrap();
+                let local =
+                    dn_agent::chat_skill::parse(&local_file, &text, Some(&skill.name)).unwrap();
+                assert_eq!(
+                    local.allowed_tools, skill.allowed_tools,
+                    "{}: SKILL.local.md has a different allowed-tools",
+                    skill.name
+                );
+                files.push(local_file);
+            }
+            if skill.allowed_tools.is_empty() {
+                for f in files {
+                    let raw = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+                    assert!(
+                        raw.contains("\n# Text-only on purpose")
+                            && raw.contains("\nallowed-tools: []\n")
+                            && raw.find("\n# Text-only on purpose")
+                                < raw.find("\nallowed-tools: []\n"),
+                        "{}: an empty allowed-tools in {} needs a front-matter comment above it saying \
+                         it is text-only on purpose",
+                        skill.name,
+                        f.display()
+                    );
+                }
+            }
+        }
+        assert!(skills >= 9, "found {skills} bundled skills");
+        // Tool names each skill's text (full and local) puts in backticks: a skill that loses
+        // its mentions, or a reader that stops finding them, fails here.
+        for (skill, at_least) in [
+            ("artifact-design", 1),
+            ("artifact-checklist", 1),
+            ("artifact-fix", 3),
+            ("design-review", 2),
+            ("analyze-data-file", 2),
+        ] {
+            let found = counts.get(skill).copied().unwrap_or(0);
+            assert!(
+                found >= at_least,
+                "{skill}: found {found} tool names, expected {at_least}"
+            );
+        }
     }
 
     #[test]
@@ -767,7 +997,10 @@ mod tests {
         // Another skill, a path and the crate's own guide name are not served from here.
         for name in ["notes", "../notes", "artifact-doc", ""] {
             let e = lib.guide(name, false).unwrap_err();
-            assert!(e.contains("Guides: artifact-doc, artifact-recipe."), "{e}");
+            assert!(
+                e.contains("Guides: artifact-doc, artifact-slides, artifact-recipe."),
+                "{e}"
+            );
         }
         // A person's skill can't take the reserved name.
         assert!(
