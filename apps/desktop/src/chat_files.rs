@@ -762,25 +762,53 @@ pub async fn add_dropped_files(
     model: Option<String>,
     on_progress: tauri::ipc::Channel<Progress>,
 ) -> IpcResult<AddedFiles> {
-    let paths = drops.take(token).ok_or_else(|| {
-        IpcError::new(
-            "drop_gone",
-            "Those files can't be attached any more. Drop them again.",
-        )
-    })?;
+    let drops = drops.inner().clone();
     crate::commands::blocking(&state, move |s| {
-        pick_and_add(
+        add_drop(
             s,
+            &drops,
+            token,
             conversation_id,
             project_id,
             model.as_deref(),
-            move || Some(paths),
             &|a| {
                 let _ = on_progress.send(a);
             },
         )
     })
     .await
+}
+
+/// Lets a drop go without attaching it: it landed off the chat, or the chat can't take files.
+#[tauri::command]
+pub fn release_dropped_files(drops: tauri::State<'_, crate::file_drop::FileDrops>, token: u64) {
+    drops.release(token);
+}
+
+/// [`add_dropped_files`] without the window: the drop `token`'s paths, through [`pick_and_add`].
+fn add_drop(
+    state: &std::sync::Arc<AppState>,
+    drops: &crate::file_drop::FileDrops,
+    token: u64,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<&str>,
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
+    let paths = drops.take(token).ok_or_else(|| {
+        IpcError::new(
+            "drop_gone",
+            "Those files can't be attached any more. Drop them again.",
+        )
+    })?;
+    pick_and_add(
+        state,
+        conversation_id,
+        project_id,
+        model,
+        move || Some(paths),
+        on_progress,
+    )
 }
 
 /// [`add_to`] with the files `pick` returns (`None` or none picked: cancelled). What can be
@@ -871,6 +899,66 @@ pub(crate) mod tests {
         let p = s.join(name);
         std::fs::write(&p, content).unwrap();
         p
+    }
+
+    #[test]
+    fn a_drop_attaches_through_its_token_once_then_says_it_is_gone() {
+        use tauri::DragDropEvent;
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
+        let drops = crate::file_drop::FileDrops::default();
+        let token = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let t = token.clone();
+        drops.watch(std::sync::Arc::new(move |d| {
+            if let crate::file_drop::FileDrag::Drop { token, .. } = d {
+                *t.lock().unwrap() = token;
+            }
+            true
+        }));
+        drops.on_event(
+            &DragDropEvent::Drop {
+                paths: vec![csv],
+                position: tauri::PhysicalPosition { x: 0.0, y: 0.0 },
+            },
+            1.0,
+        );
+        let token = *token.lock().unwrap();
+        let r = add_drop(&st, &drops, token, Some(conv.id), None, None, &|_| {}).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.added[0].name, "sales.csv");
+        let e = add_drop(&st, &drops, token, Some(conv.id), None, None, &|_| {}).unwrap_err();
+        assert_eq!(e.code, "drop_gone");
+        assert_eq!(
+            e.message,
+            "Those files can't be attached any more. Drop them again."
+        );
+        assert_eq!(
+            list(&st.db().unwrap(), conv.id).unwrap().len(),
+            1,
+            "nothing attached twice"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_a_file_attaches_a_copy_of_the_file_under_the_links_name() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let target = src(&dir, "real.csv", b"a,b\n1,2\n");
+        let link = dir.join("src").join("linked.csv");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let r = add(&st, conv.id, &[link.clone()]).unwrap();
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.added[0].name, "linked.csv");
+        assert_eq!(r.added[0].size, 8);
+        // A copy, not the link: the chat keeps it when the original goes.
+        std::fs::remove_file(&target).unwrap();
+        let copies = chat_dir(st.chat_files_root().unwrap(), conv.id);
+        let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().flatten().collect();
+        assert!(kept.iter().all(|e| !e.file_type().unwrap().is_symlink()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

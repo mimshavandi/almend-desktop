@@ -879,6 +879,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             chat_files::restore_chat_file,
             chat_files::watch_file_drags,
             chat_files::add_dropped_files,
+            chat_files::release_dropped_files,
             voice::voice_status,
             voice::voice_set_settings,
             voice::voice_download,

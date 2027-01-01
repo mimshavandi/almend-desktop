@@ -197,6 +197,8 @@ export interface Attachments {
   /** Follows files dragged onto the window, and attaches a drop that landed on the chat (#2053). */
   watchDrags: Api["watchFileDrags"];
   onDrop: (token: number) => void;
+  /** Lets a drop that won't be attached go (off the chat, or the chat can't take files). */
+  onRelease: (token: number) => void;
   onRemove: (f: ChatFile) => void;
   onDismissNotes: () => void;
 }
@@ -549,6 +551,7 @@ export function ChatView(p: Props) {
                   : null
           }
           onDrop={p.attachments.onDrop}
+          onRelease={p.attachments.onRelease}
         />
       )}
       <div className="messages" ref={listRef} data-testid="messages">

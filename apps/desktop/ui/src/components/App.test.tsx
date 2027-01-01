@@ -196,6 +196,7 @@ function fakeApi() {
     /** The chat pane's subscription to files dragged onto the window (#2053). */
     drag: null as ((d: FileDrag) => void) | null,
     dropTokens: [] as number[],
+    released: [] as number[],
   };
   const project = {
     failList: false,
@@ -622,6 +623,10 @@ function fakeApi() {
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
     watchFileDrags: async (on) => {
       chat.drag = on;
+      return null;
+    },
+    releaseDroppedFiles: async (token) => {
+      chat.released.push(token);
       return null;
     },
     addDroppedFiles: async (token, cid, projectId, model, onProgress) => {
@@ -3848,6 +3853,31 @@ describe("Files dragged onto the window (#2053)", () => {
     );
   });
 
+  it("while the chat can't take files the overlay says why, and a drop there attaches nothing and is let go", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    let release = () => {};
+    f.chat.gate = new Promise<void>((r) => {
+      release = r;
+    });
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    drag(f, { kind: "drop", token: 5, count: 1, x: 10, y: 10 });
+    await screen.findByText("orders.csv");
+    // Files are still being added: the next drag is told why it can't drop.
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Adding files…");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 6, count: 1, x: 10, y: 10 });
+    await waitFor(() => expect(f.chat.released).toEqual([6]));
+    expect(f.chat.dropTokens).toEqual([5]);
+    release();
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
   it("anywhere else the overlay goes quiet and a drop attaches nothing", async () => {
     const f = fakeApi();
     render(<App api={f.api} />);
@@ -3860,6 +3890,8 @@ describe("Files dragged onto the window (#2053)", () => {
     drag(f, { kind: "drop", token: 3, count: 2, x: 900, y: 10 });
     expect(screen.queryByTestId("file-drop")).toBeNull();
     expect(f.chat.dropTokens).toEqual([]);
+    // Its paths are let go at once.
+    await waitFor(() => expect(f.chat.released).toEqual([3]));
     drag(f, { kind: "enter", count: 1, x: 900, y: 10 });
     drag(f, { kind: "leave" });
     expect(screen.queryByTestId("file-drop")).toBeNull();

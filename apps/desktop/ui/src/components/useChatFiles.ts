@@ -188,6 +188,11 @@ export function useChatFiles({
     onAttach,
     watchDrags: api.watchFileDrags,
     onDrop,
+    onRelease: (token: number) => {
+      void api.releaseDroppedFiles(token).catch(() => {
+        // Nothing to tell: the paths go anyway with the next drag or after 30 s.
+      });
+    },
     onRemove,
     onDismissNotes: () => setNotes([]),
   };
