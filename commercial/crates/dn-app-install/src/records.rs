@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Elastic-2.0
+//! The installed apps, in `artifact_app_installed` (dn-artifacts owns the table's migration,
+//! so a database keeps one history in either build). An app is a pinned version of an
+//! artifact, with its name and tile colour, and where its shortcut was written.
+//!
+//! Remove only marks the record (`removed_at`), so it can be undone during the Undo period;
+//! `purge_removed` deletes what has passed it. A record never holds content: the pinned
+//! version is read from the artifact store, which keeps an artifact that has a live app.
+
+use crate::name::{NameError, check_name};
+use dn_core::Id;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// The tile colours an app can have: the app's own tokens, never an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tile {
+    Accent,
+    Success,
+    Local,
+    Warning,
+    Danger,
+    Muted,
+}
+
+impl Tile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accent => "accent",
+            Self::Success => "success",
+            Self::Local => "local",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+            Self::Muted => "muted",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "accent" => Self::Accent,
+            "success" => Self::Success,
+            "local" => Self::Local,
+            "warning" => Self::Warning,
+            "danger" => Self::Danger,
+            "muted" => Self::Muted,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum RecordsError {
+    #[error(transparent)]
+    Name(#[from] NameError),
+    #[error("this artifact is already installed as an app")]
+    AlreadyInstalled,
+    #[error("that app isn't installed")]
+    NotInstalled,
+    #[error("the apps' records couldn't be read: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("a record is damaged: {0}")]
+    Damaged(String),
+}
+
+/// One installed app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InstalledApp {
+    pub id: Id,
+    pub artifact_id: Id,
+    /// The pinned version.
+    pub version_n: u32,
+    pub name: String,
+    pub tile: Tile,
+    pub installed_at: i64,
+    /// Where the shortcut was written; `None` when it has none.
+    pub shortcut: Option<String>,
+}
+
+const COLUMNS: &str = "id, artifact_id, version_n, name, tile, installed_at, shortcut";
+
+fn app_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<InstalledApp, RecordsError>> {
+    let id: String = r.get(0)?;
+    let artifact: String = r.get(1)?;
+    let tile: String = r.get(4)?;
+    let parse = |s: &str| {
+        s.parse()
+            .map(Id)
+            .map_err(|_| RecordsError::Damaged(format!("id {s:?}")))
+    };
+    Ok((|| {
+        Ok(InstalledApp {
+            id: parse(&id)?,
+            artifact_id: parse(&artifact)?,
+            version_n: r.get::<_, u32>(2)?,
+            name: r.get(3)?,
+            tile: Tile::parse(&tile)
+                .ok_or_else(|| RecordsError::Damaged(format!("tile {tile:?}")))?,
+            installed_at: r.get(5)?,
+            shortcut: r.get(6)?,
+        })
+    })())
+}
+
+pub struct Records<'c> {
+    conn: &'c Connection,
+}
+
+impl<'c> Records<'c> {
+    pub fn new(conn: &'c Connection) -> Self {
+        Self { conn }
+    }
+
+    /// Installs `artifact_id` at `version_n`. The name goes through [`check_name`]. One live
+    /// app per artifact. `now` is Unix seconds.
+    pub fn install(
+        &self,
+        artifact_id: Id,
+        version_n: u32,
+        name: &str,
+        tile: Tile,
+        now: i64,
+    ) -> Result<InstalledApp, RecordsError> {
+        let name = check_name(name)?;
+        if self.for_artifact(artifact_id)?.is_some() {
+            return Err(RecordsError::AlreadyInstalled);
+        }
+        let id = Id::new();
+        self.conn
+            .execute(
+                "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id.to_string(), artifact_id.to_string(), version_n, name, tile.as_str(), now],
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+                    RecordsError::AlreadyInstalled
+                }
+                e => RecordsError::Db(e),
+            })?;
+        Ok(InstalledApp {
+            id,
+            artifact_id,
+            version_n,
+            name,
+            tile,
+            installed_at: now,
+            shortcut: None,
+        })
+    }
+
+    /// The live apps, newest first.
+    pub fn list(&self) -> Result<Vec<InstalledApp>, RecordsError> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM artifact_app_installed WHERE removed_at IS NULL
+             ORDER BY installed_at DESC, id"
+        ))?;
+        let rows = st.query_map([], app_from)?;
+        rows.map(|r| r?).collect()
+    }
+
+    /// A live app by id: the only lookup a link uses. A removed or unknown id is `None`.
+    pub fn get(&self, id: Id) -> Result<Option<InstalledApp>, RecordsError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM artifact_app_installed WHERE id = ?1 AND removed_at IS NULL"),
+                [id.to_string()],
+                app_from,
+            )
+            .optional()?
+            .transpose()
+    }
+
+    pub fn for_artifact(&self, artifact_id: Id) -> Result<Option<InstalledApp>, RecordsError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM artifact_app_installed WHERE artifact_id = ?1 AND removed_at IS NULL"),
+                [artifact_id.to_string()],
+                app_from,
+            )
+            .optional()?
+            .transpose()
+    }
+
+    pub fn set_shortcut(&self, id: Id, shortcut: Option<&str>) -> Result<(), RecordsError> {
+        self.changed(self.conn.execute(
+            "UPDATE artifact_app_installed SET shortcut = ?2 WHERE id = ?1 AND removed_at IS NULL",
+            params![id.to_string(), shortcut],
+        )?)
+    }
+
+    /// Moves the pin to another version, when the person chose to update.
+    pub fn pin(&self, id: Id, version_n: u32) -> Result<(), RecordsError> {
+        self.changed(self.conn.execute(
+            "UPDATE artifact_app_installed SET version_n = ?2 WHERE id = ?1 AND removed_at IS NULL",
+            params![id.to_string(), version_n],
+        )?)
+    }
+
+    /// Remove: hidden at once, kept until [`Self::purge_removed`] so it can be undone.
+    pub fn remove(&self, id: Id, now: i64) -> Result<(), RecordsError> {
+        self.changed(self.conn.execute(
+            "UPDATE artifact_app_installed SET removed_at = ?2 WHERE id = ?1 AND removed_at IS NULL",
+            params![id.to_string(), now],
+        )?)
+    }
+
+    /// Undo a Remove. Refused when the artifact has another live app meanwhile.
+    pub fn restore(&self, id: Id) -> Result<InstalledApp, RecordsError> {
+        let artifact: String = self
+            .conn
+            .query_row(
+                "SELECT artifact_id FROM artifact_app_installed WHERE id = ?1 AND removed_at IS NOT NULL",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(RecordsError::NotInstalled)?;
+        let artifact: Id = artifact
+            .parse()
+            .map(Id)
+            .map_err(|_| RecordsError::Damaged(artifact))?;
+        if self.for_artifact(artifact)?.is_some() {
+            return Err(RecordsError::AlreadyInstalled);
+        }
+        self.conn.execute(
+            "UPDATE artifact_app_installed SET removed_at = NULL WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        self.get(id)?.ok_or(RecordsError::NotInstalled)
+    }
+
+    /// Deletes what was removed at or before `cutoff` (Unix seconds). Returns the shortcuts of
+    /// the deleted records, so the caller can take the files away.
+    pub fn purge_removed(&self, cutoff: i64) -> Result<Vec<String>, RecordsError> {
+        let mut st = self.conn.prepare(
+            "SELECT shortcut FROM artifact_app_installed
+             WHERE removed_at IS NOT NULL AND removed_at <= ?1 AND shortcut IS NOT NULL",
+        )?;
+        let shortcuts = st
+            .query_map([cutoff], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        self.conn.execute(
+            "DELETE FROM artifact_app_installed WHERE removed_at IS NOT NULL AND removed_at <= ?1",
+            [cutoff],
+        )?;
+        Ok(shortcuts)
+    }
+
+    fn changed(&self, n: usize) -> Result<(), RecordsError> {
+        if n == 0 {
+            Err(RecordsError::NotInstalled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for m in dn_artifacts::migrations() {
+            c.execute_batch(m).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn install_list_and_get() {
+        let c = db();
+        let r = Records::new(&c);
+        let art = Id::new();
+        let app = r.install(art, 2, "  Snake ", Tile::Accent, 10).unwrap();
+        assert_eq!(app.name, "Snake");
+        assert_eq!(r.list().unwrap(), vec![app.clone()]);
+        assert_eq!(r.get(app.id).unwrap(), Some(app.clone()));
+        assert_eq!(r.for_artifact(art).unwrap(), Some(app));
+        assert_eq!(r.get(Id::new()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_bad_name_and_a_second_install_are_refused() {
+        let c = db();
+        let r = Records::new(&c);
+        let art = Id::new();
+        assert!(matches!(
+            r.install(art, 1, "Almend Notes", Tile::Accent, 1),
+            Err(RecordsError::Name(NameError::Reserved))
+        ));
+        r.install(art, 1, "Notes", Tile::Muted, 1).unwrap();
+        assert!(matches!(
+            r.install(art, 1, "Notes 2", Tile::Muted, 2),
+            Err(RecordsError::AlreadyInstalled)
+        ));
+    }
+
+    #[test]
+    fn remove_hides_undo_restores_and_purge_deletes() {
+        let c = db();
+        let r = Records::new(&c);
+        let app = r.install(Id::new(), 1, "Snake", Tile::Local, 1).unwrap();
+        r.set_shortcut(app.id, Some("/x/Snake.webloc")).unwrap();
+        r.remove(app.id, 100).unwrap();
+        assert!(r.list().unwrap().is_empty());
+        assert_eq!(
+            r.get(app.id).unwrap(),
+            None,
+            "a link to a removed app finds nothing"
+        );
+        assert!(matches!(
+            r.remove(app.id, 101),
+            Err(RecordsError::NotInstalled)
+        ));
+        let back = r.restore(app.id).unwrap();
+        assert_eq!(back.shortcut.as_deref(), Some("/x/Snake.webloc"));
+        r.remove(app.id, 200).unwrap();
+        assert!(r.purge_removed(199).unwrap().is_empty(), "not yet");
+        assert_eq!(
+            r.purge_removed(200).unwrap(),
+            vec!["/x/Snake.webloc".to_string()]
+        );
+        assert!(matches!(r.restore(app.id), Err(RecordsError::NotInstalled)));
+    }
+
+    #[test]
+    fn restore_is_refused_when_the_artifact_was_installed_again() {
+        let c = db();
+        let r = Records::new(&c);
+        let art = Id::new();
+        let first = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
+        r.remove(first.id, 2).unwrap();
+        r.install(art, 1, "Snake", Tile::Accent, 3).unwrap();
+        assert!(matches!(
+            r.restore(first.id),
+            Err(RecordsError::AlreadyInstalled)
+        ));
+    }
+
+    #[test]
+    fn pin_moves_the_version() {
+        let c = db();
+        let r = Records::new(&c);
+        let app = r.install(Id::new(), 1, "Snake", Tile::Danger, 1).unwrap();
+        r.pin(app.id, 4).unwrap();
+        assert_eq!(r.get(app.id).unwrap().unwrap().version_n, 4);
+        assert!(matches!(
+            r.pin(Id::new(), 2),
+            Err(RecordsError::NotInstalled)
+        ));
+    }
+
+    #[test]
+    fn the_table_itself_allows_one_live_app_per_artifact() {
+        let c = db();
+        let sql = "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+                   VALUES (?1, 'a', 1, 'X', 'accent', 0)";
+        c.execute(sql, ["one"]).unwrap();
+        assert!(c.execute(sql, ["two"]).is_err());
+    }
+
+    #[test]
+    fn a_damaged_record_is_an_error_not_a_skipped_row() {
+        let c = db();
+        c.execute(
+            "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+             VALUES ('not-an-id', 'x', 1, 'X', 'accent', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            Records::new(&c).list(),
+            Err(RecordsError::Damaged(_))
+        ));
+    }
+}

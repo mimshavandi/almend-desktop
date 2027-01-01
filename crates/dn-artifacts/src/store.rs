@@ -271,7 +271,8 @@ CREATE TABLE artifact_app_installed (
     shortcut     TEXT,
     removed_at   INTEGER
 );
-CREATE INDEX artifact_app_installed_artifact ON artifact_app_installed (artifact_id);
+-- One live app per artifact, enforced here and not only by the caller.
+CREATE UNIQUE INDEX artifact_app_installed_artifact ON artifact_app_installed (artifact_id) WHERE removed_at IS NULL;
 "#,
     ]
 }
@@ -4980,7 +4981,9 @@ mod library_tests {
         assert!(s.latest(plain).is_err());
         assert_eq!(s.delete_all().unwrap(), 1);
         let left: i64 = c
-            .query_row("SELECT COUNT(*) FROM artifact_app_installed", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM artifact_app_installed", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(left, 0);
     }
