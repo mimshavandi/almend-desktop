@@ -305,6 +305,7 @@ pub enum Rule {
     MissingHeading,
     EmptySlide,
     BadAsset,
+    PicturesFromChat,
     BadTable,
     TableTooLarge,
     BadChart,
@@ -340,6 +341,7 @@ impl Rule {
             Rule::MissingHeading => "missing_heading",
             Rule::EmptySlide => "empty_slide",
             Rule::BadAsset => "bad_asset",
+            Rule::PicturesFromChat => "pictures_from_chat",
             Rule::BadTable => "bad_table",
             Rule::TableTooLarge => "table_too_large",
             Rule::BadChart => "bad_chart",
@@ -384,6 +386,9 @@ impl Rule {
             Rule::TooManyWords => "about 40 words of body text fit on a slide: split it",
             Rule::MissingHeading => "each column of a `comparison` has a `heading`",
             Rule::EmptySlide => "a `title-only` slide has a `title` or `notes`",
+            Rule::PicturesFromChat => {
+                "pictures can't be added from a chat yet: use a layout without a picture"
+            }
             Rule::BadAsset => {
                 "an image's asset is the 64-character SHA-256 hash, in lower case, of a picture \
                  stored for this artifact"
@@ -919,6 +924,10 @@ impl Cx {
                 ..
             } => {
                 self.text(title, &f("title"), MAX_TITLE_CHARS);
+                // A model has no way to store a picture for a deck yet; a person's edit can.
+                if self.author == Author::Model {
+                    self.err(&f("layout"), Rule::PicturesFromChat);
+                }
                 if !valid_asset(&image.asset) {
                     self.err(&f("image.asset"), Rule::BadAsset);
                 }
@@ -1191,7 +1200,8 @@ mod tests {
 
     #[test]
     fn every_layout_is_accepted_and_stored_as_canonical_json() {
-        let ok = run(&deck(), Author::Model).unwrap();
+        // Written by a person: the deck has pictures, which a model can't add.
+        let ok = run(&deck(), Author::User).unwrap();
         assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
         assert_eq!(ok.deck.slides.len(), 16);
         let names: Vec<String> = deck()["slides"]
@@ -1204,7 +1214,7 @@ mod tests {
             assert!(names.iter().any(|n| n == l), "the example lacks {l}");
         }
         // The stored JSON reads back the same, and an absent optional field stays absent.
-        let again = check(ok.to_json().as_bytes(), Author::Model).unwrap();
+        let again = check(ok.to_json().as_bytes(), Author::User).unwrap();
         assert_eq!(again.deck, ok.deck);
         assert!(!ok.to_json().contains("null"));
         assert_eq!(
@@ -1236,7 +1246,7 @@ mod tests {
         for t in THEMES {
             let mut d = deck();
             d["theme"] = json!(t);
-            assert!(run(&d, Author::Model).is_ok(), "{t}");
+            assert!(run(&d, Author::User).is_ok(), "{t}");
         }
     }
 
@@ -1576,7 +1586,7 @@ mod tests {
         );
         assert!(n.contains("no `id`, given: slides[0] `s1`"), "{n}");
         // A deck that needed nothing has no notices.
-        assert!(run(&deck(), Author::Model).unwrap().notices.is_empty());
+        assert!(run(&deck(), Author::User).unwrap().notices.is_empty());
     }
 
     #[test]
@@ -1605,13 +1615,28 @@ mod tests {
             let msg = run(&with(slide), Author::Model).unwrap_err().to_string();
             assert!(msg.contains("must be an object with a `layout`"), "{msg}");
         }
-        // Names with spaces, capitals and padding are read as layouts.
-        for name in ["  Bullets ", "BULLET POINTS", "Title_Only"] {
+        // Names with spaces, capitals and padding are read as the layout they mean, and say so.
+        for (name, layout) in [
+            ("  Bullets ", "content"),
+            ("BULLET POINTS", "content"),
+            ("Title_Only", "title-only"),
+        ] {
             let v = with(json!({"id": "s1", "layout": name, "title": "T", "bullets": ["a"]}));
-            let r = run(&v, Author::Model);
+            if layout == "title-only" {
+                // `title-only` takes no bullets: the name is read, then the slide is refused.
+                let msg = run(&v, Author::Model).unwrap_err().to_string();
+                assert!(msg.contains("a `title-only` slide"), "{name}: {msg}");
+                continue;
+            }
+            let ok = run(&v, Author::Model).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let stored: Value = serde_json::from_str(&ok.to_json()).unwrap();
+            assert_eq!(stored["slides"][0]["layout"], layout, "{name}");
             assert!(
-                r.is_ok() || r.unwrap_err().to_string().contains("slide"),
-                "{name}"
+                ok.notices
+                    .iter()
+                    .any(|n| n.contains("slides[0]") && n.contains(&format!("read as `{layout}`"))),
+                "{name}: {:?}",
+                ok.notices
             );
         }
         // The broad names are not guessed at.
@@ -1619,6 +1644,22 @@ mod tests {
             let v = with(json!({"id": "s1", "layout": name, "title": "T"}));
             let msg = run(&v, Author::Model).unwrap_err().to_string();
             assert!(msg.contains(&format!("is `{name}`; use one of")), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_model_cannot_write_a_picture_layout_but_a_person_can() {
+        let picture = |layout: &str| json!({"id": "s1", "layout": layout, "title": "T", "image": {"asset": "a".repeat(64), "alt": "A warehouse"}});
+        for name in ["image-left", "image-right", "Image Left", "image_right"] {
+            let msg = run(&with(picture(name)), Author::Model)
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                msg.contains(".layout`") && msg.contains("pictures can't be added from a chat yet"),
+                "{name}: {msg}"
+            );
+            assert!(run(&with(picture(name)), Author::User).is_ok(), "{name}");
         }
     }
 
