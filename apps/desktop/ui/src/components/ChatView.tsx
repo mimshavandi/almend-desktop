@@ -319,6 +319,14 @@ const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("exampl
 /** How far from the last line the view may be and still count as "at the bottom" (CSS pixels). */
 const NEAR_BOTTOM_PX = 80;
 const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+/** `target` is in an element inside `list` that has its own scroll (a code block, a wide table). */
+const inNestedScroller = (target: EventTarget, list: HTMLElement) => {
+  for (let n = target instanceof Element ? target : null; n !== null && n !== list; n = n.parentElement) {
+    const overflowY = getComputedStyle(n).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && n.scrollHeight > n.clientHeight) return true;
+  }
+  return false;
+};
 const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
 
 export function ChatView(p: Props) {
@@ -468,14 +476,20 @@ export function ChatView(p: Props) {
     following.current = true;
     if (listRef.current !== null) lastTop.current = listRef.current.scrollTop;
   }, [p.state.conversationId, p.loading]);
+  // Not on every render: typing in the message box renders this too, and reading the list's size
+  // each time forces a layout. What changes the list's height without changing these (a card that
+  // loads, the message box growing a line) is caught by the size observer below, before paint.
   useLayoutEffect(() => {
     if (p.state.messages.length > 0) keepInView();
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.state, p.loading, p.approvals, p.unknowns, p.artifactCards, p.error]);
   useEffect(() => {
-    const column = listRef.current?.firstElementChild;
-    if (column == null || typeof ResizeObserver === "undefined") return;
+    const list = listRef.current;
+    const column = list?.firstElementChild;
+    if (list == null || column == null || typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(keepInView);
     watch.observe(column);
+    watch.observe(list);
     return () => watch.disconnect();
     // keepInView only reads refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -595,7 +609,9 @@ export function ChatView(p: Props) {
           following.current = movedUp ? atBottom(el) : nearBottom(el);
         }}
         onWheel={(e) => {
-          if (e.deltaY < 0) following.current = false;
+          // A wheel turned up that the list can follow: not one with nothing above to scroll to (scrollTop 0,
+          // or no overflow yet early in a stream), and not one over a code block or table that scrolls by itself.
+          if (e.deltaY < 0 && e.currentTarget.scrollTop > 0 && !inNestedScroller(e.target, e.currentTarget)) following.current = false;
         }}
       >
         <div className="column">

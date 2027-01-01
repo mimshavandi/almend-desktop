@@ -6762,6 +6762,77 @@ describe("the chat follows what is written (#2050)", () => {
     expect(view.at()).toBeLessThan(view.bottom());
   });
 
+  it("a wheel turned up with nothing above to scroll to (early in a stream) does not stop following", async () => {
+    const { view, write } = await started();
+    write(10);
+    // The list has no overflow yet: as high as its view, nothing above to scroll to.
+    const list = screen.getByTestId("messages");
+    const tall = Object.getOwnPropertyDescriptor(list, "scrollHeight")!.get!;
+    let short = true;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => (short ? VIEW : tall()) });
+    view.scrollTo(0);
+    fireEvent.wheel(list, { deltaY: -3 });
+    short = false;
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a wheel turned up over a code block that scrolls by itself does not stop following", async () => {
+    const { view, write } = await started();
+    write(900);
+    expect(view.at()).toBeGreaterThan(0);
+    const code = document.createElement("pre");
+    code.style.overflowY = "auto";
+    Object.defineProperty(code, "scrollHeight", { configurable: true, get: () => 500 });
+    Object.defineProperty(code, "clientHeight", { configurable: true, get: () => 100 });
+    screen.getByTestId("messages").firstElementChild!.appendChild(code);
+    fireEvent.wheel(code, { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    // Over the text around it, the same wheel does stop it.
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("a chat opened at a message found by search stays there while the person types", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+      id,
+      conversation_id: "c1",
+      role,
+      content: [{ type: "text", text }],
+      tool_calls: [],
+      tool_call_id: null,
+      model: null,
+      status: "complete",
+      finish_reason: null,
+      error: null,
+      created_at: 0,
+      updated_at: 0,
+    });
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "x".repeat(3000))]);
+    api.searchMessages = async () => ({
+      messages: [{ conversation_id: "c1", message_id: "m2", chat_title: "Garden plan", project: null, from_person: true, snippet: "Which tomato varieties?", at: 0 }],
+      files: [],
+      meanings: false,
+    });
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    await screen.findByTestId("open-search");
+    fireEvent.keyDown(window, { key: "k", metaKey: true, ctrlKey: true });
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+    await screen.findByTestId("found-pill");
+    const there = view.at();
+    expect(there).toBeLessThan(view.bottom());
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "and another thing" } });
+    expect(view.at()).toBe(there);
+  });
+
   it("follows content that grows without a render, such as an image that loads", async () => {
     const { view, write } = await started();
     write(600);
