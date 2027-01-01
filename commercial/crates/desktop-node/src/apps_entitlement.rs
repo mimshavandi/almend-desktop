@@ -26,7 +26,7 @@ pub enum NotEntitled {
 
 /// The answer, from what the two views say.
 pub fn decide(role: &RoleView, overview: Option<&NodeOverview>) -> Result<(), NotEntitled> {
-    if let RoleView::Active { licence } = role {
+    if let RoleView::Active { licence, .. } = role {
         return if licence.allows_use() {
             Ok(())
         } else {
@@ -96,15 +96,31 @@ mod tests {
 
     #[test]
     fn the_active_nodes_own_licence_decides() {
-        assert_eq!(decide(&RoleView::Active { licence: valid() }, None), Ok(()));
         assert_eq!(
-            decide(&RoleView::Active { licence: ended() }, None),
+            decide(
+                &RoleView::Active {
+                    licence: valid(),
+                    network: false
+                },
+                None
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            decide(
+                &RoleView::Active {
+                    licence: ended(),
+                    network: false
+                },
+                None
+            ),
             Err(NotEntitled::Licence(ended()))
         );
         assert_eq!(
             decide(
                 &RoleView::Active {
-                    licence: Status::Missing
+                    licence: Status::Missing,
+                    network: false
                 },
                 None
             ),
