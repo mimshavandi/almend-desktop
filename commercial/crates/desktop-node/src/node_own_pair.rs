@@ -172,10 +172,10 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
     while let Ok(event) = open.session.events.try_recv() {
         apply(own, &mut open.progress, event);
     }
-    if let PairProgress::Waiting { expires_at } = open.progress {
-        if dn_store::now_ms() / 1000 >= expires_at as i64 {
-            open.progress = PairProgress::Expired;
-        }
+    if let PairProgress::Waiting { expires_at } = open.progress
+        && dn_store::now_ms() / 1000 >= expires_at as i64
+    {
+        open.progress = PairProgress::Expired;
     }
     let now = open.progress.clone();
     let over = matches!(

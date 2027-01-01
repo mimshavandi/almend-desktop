@@ -233,6 +233,41 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A device paired with the Node is what makes the app start it when it opens; the Node's
+    /// own entry is not. A database that can't be read is an error, not "nobody".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_device_is_the_reason_to_start_the_node() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        // Starting makes the Node's database; stopping lets go of it.
+        start(&e, &dir).await.unwrap();
+        e.stop().await;
+        assert!(!has_paired_devices(&dir).unwrap());
+
+        let db = dir.join(config::DATABASE_FILE);
+        {
+            let conn = dn_store::open_connection(&db).unwrap();
+            let phone = DeviceKeys::generate().unwrap().public();
+            DeviceList::add(&conn, &phone, "Phone", DeviceKind::Phone, None, 1).unwrap();
+        }
+        assert!(has_paired_devices(&dir).unwrap());
+
+        for extra in ["-wal", "-shm"] {
+            let mut name = db.clone().into_os_string();
+            name.push(extra);
+            let _ = std::fs::remove_file(name);
+        }
+        std::fs::write(
+            &db,
+            b"this is not a database, and it is long enough to have a header",
+        )
+        .unwrap();
+        let err = has_paired_devices(&dir).unwrap_err();
+        assert!(err.contains("couldn't read the Node"), "{err}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// With nobody paired, ending a pairing stops the Node; once a device is paired it stays.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_node_nobody_is_paired_with_stops_when_its_pairing_ends() {

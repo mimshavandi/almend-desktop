@@ -18,9 +18,10 @@ fn node_dir(state: &AppState) -> IpcResult<PathBuf> {
         .ok_or_else(|| IpcError::new("node_run", "this app has no data folder to keep a Node in"))
 }
 
-/// Starts the Node of this computer, unless it runs. Only a computer that holds the role
-/// with a licence in force has one to start; the refusal says why. Nothing falls back to
-/// anything: a failed start leaves nothing running, and the reason is the Node's own.
+/// Starts the Node of this computer, unless it runs. Only a computer that holds the role has
+/// one to start; this checks the role, and the Node itself refuses to start without a licence
+/// that can be used. The refusal says why. Nothing falls back to anything: a failed start
+/// leaves nothing running, and the reason is the Node's own.
 pub async fn start(state: &Arc<AppState>) -> IpcResult<()> {
     if !matches!(node_role::status(state).await?, RoleView::Active { .. }) {
         return Err(IpcError::new(
@@ -75,12 +76,23 @@ impl Drop for DeleteGuard {
 /// nobody paired stays off.
 pub fn resume(state: &Arc<AppState>) {
     let Ok(dir) = node_dir(state) else { return };
-    let paired = matches!(dn_node::embedded::has_paired_devices(&dir), Ok(true));
-    if !paired {
-        return;
-    }
     let st = state.clone();
     tauri::async_runtime::spawn(async move {
+        // Reading the Node's database blocks, so it is off the launch and the async threads.
+        // A read that fails leaves the Node off (nothing shows a reason to start it) and says so.
+        let paired =
+            tokio::task::spawn_blocking(move || dn_node::embedded::has_paired_devices(&dir))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|read| read);
+        match paired {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!("the Node wasn't started with the app: {e}");
+                return;
+            }
+        }
         if let Err(e) = start(&st).await {
             tracing::warn!("the Node didn't start with the app: {}", e.message);
         }
