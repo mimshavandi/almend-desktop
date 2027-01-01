@@ -64,6 +64,17 @@ impl Own {
         })
     }
 
+    /// Forgets the task whose flag is `adding`, as it exits.
+    fn forget_finishing(&self, adding: &Arc<AtomicBool>) {
+        let mut slot = self.finishing.lock().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(&f.adding, adding))
+        {
+            *slot = None;
+        }
+    }
+
     /// A closed pairing's device is really still being added.
     fn add_in_progress(&self) -> bool {
         self.finishing
@@ -371,6 +382,12 @@ enum Closed {
 async fn cancel_within(state: &Arc<AppState>, wait: Duration) -> Closed {
     let own = &state.node().own_pair;
     let mut slot = own.open.lock().await;
+    if slot.is_none() && own.add_in_progress() {
+        // The pairing was closed already and its device is still being added (the dialog
+        // was closed again, say after a refused new code): ending it now would stop the
+        // Node mid-add. The task ends it when the add is over.
+        return Closed::Finishing;
+    }
     if let Some(open) = slot.as_mut() {
         // What the Node has already said counts: it may have ended the add.
         while let Ok(event) = open.session.events.try_recv() {
@@ -416,7 +433,15 @@ async fn finish(
     wait: Duration,
     in_progress: Arc<AtomicBool>,
 ) {
+    /// Forgets the task when it exits, however it does.
+    struct Forget<'a>(&'a Own, Arc<AtomicBool>);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            self.0.forget_finishing(&self.1);
+        }
+    }
     let own = &state.node().own_pair;
+    let _forget = Forget(own, in_progress.clone());
     let deadline = tokio::time::Instant::now() + wait;
     while adding(&open) {
         match tokio::time::timeout_at(deadline, open.session.events.recv()).await {
@@ -710,6 +735,17 @@ mod tests {
             assert_eq!(counts(&state), (0, 0), "{tag}: ended at once");
             assert!(ended(&state, Duration::from_secs(20)).await, "{tag}");
             assert_eq!(counts(&state), (1, 1), "{tag}");
+            // The task forgets itself as it exits.
+            let start = std::time::Instant::now();
+            while state.node().own_pair.finishing.lock().unwrap().is_some()
+                && start.elapsed() < Duration::from_secs(20)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                state.node().own_pair.finishing.lock().unwrap().is_none(),
+                "{tag}: a finished task was left in place"
+            );
             drop(state);
             let _ = std::fs::remove_dir_all(&base);
         }
@@ -832,6 +868,12 @@ mod tests {
         );
         assert_eq!(counts(&state), (0, 0));
         assert!(own.add_in_progress(), "the task is still waiting");
+
+        // The dialog is closed again meanwhile: the pairing is already closed and the add is
+        // still going on, so nothing is ended and the Node isn't stopped.
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+        assert_eq!(counts(&state), (0, 0));
+        assert!(own.add_in_progress());
 
         // Nothing being added and a terminal's pairing holds the Node: the plain refusal.
         let err = settle_open(&state, &mut slot, refused(true), false)
