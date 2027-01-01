@@ -83,6 +83,16 @@ export function useAttachNotices() {
   );
 }
 
+/** How far the row's fade reaches (`dn-space-8`): a chip is scrolled this far clear of the edge. */
+const FADE_PX = 32;
+
+/** The row's scroll position that shows a chip at `start`…`start + width` whole, moving as little as it can. */
+export function scrollToShow(scroll: number, view: number, start: number, width: number, pad: number): number {
+  if (start - pad < scroll) return Math.max(0, start - pad);
+  if (start + width + pad > scroll + view) return start + width + pad - view;
+  return scroll;
+}
+
 /** Which ends of the row have chips scrolled out of sight, for the edge fades. */
 function markEdges(row: HTMLElement) {
   row.classList.toggle("is-clipped-start", row.scrollLeft > 1);
@@ -119,9 +129,12 @@ export function FileChips({
     if (el === null) return;
     const edges = () => markEdges(el);
     const wheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      // At an end (or with nothing to scroll) the wheel goes on to the page as usual.
+      if ((e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= max - 1)) return;
       e.preventDefault();
-      el.scrollLeft += e.deltaY;
+      el.scrollLeft = Math.min(max, Math.max(0, el.scrollLeft + e.deltaY));
     };
     edges();
     el.addEventListener("scroll", edges, { passive: true });
@@ -149,11 +162,15 @@ export function FileChips({
     e.preventDefault();
     buttons[j]?.focus();
   };
-  // A focused chip is scrolled fully into view, past the fade.
+  // A focused chip is scrolled fully into view, past the fade. Only the row scrolls, never the page around it.
   const onFocus = (e: FocusEvent<HTMLUListElement>) => {
-    const chip = (e.target as HTMLElement).closest(".chat-file");
+    const list = e.currentTarget;
+    const chip = (e.target as HTMLElement).closest<HTMLElement>(".chat-file");
+    if (chip === null) return;
+    const left = scrollToShow(list.scrollLeft, list.clientWidth, chip.offsetLeft, chip.offsetWidth, FADE_PX);
+    if (left === list.scrollLeft) return;
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
-    chip?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: reduce ? "auto" : "smooth" });
+    list.scrollTo({ left, behavior: reduce ? "auto" : "smooth" });
   };
 
   return (

@@ -2131,6 +2131,13 @@ describe("App", () => {
         expect(document.querySelector(".dn-toast-info")?.textContent).toMatch(/OpenAI gets what the data tools compute/),
       );
       expect(document.getElementById("chat-files-help")?.textContent).toMatch(/OpenAI gets what the data tools compute/);
+      // Once per chat: the next attach doesn't say it again.
+      fireEvent.click(within(document.querySelector(".dn-toast-info") as HTMLElement).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(document.querySelector(".dn-toast-info")).toBeNull());
+      chat.pick = [{ name: "budget.xlsx", size: 2_458 }];
+      await attachFiles();
+      expect(await screen.findByText("budget.xlsx")).toBeTruthy();
+      expect(document.querySelector(".dn-toast-info")).toBeNull();
     });
 
     it("consent finishes the switch in the chat it was asked for", async () => {
@@ -3843,14 +3850,34 @@ describe("Files dragged onto the window (#2053)", () => {
     expect(notice.closest(".dn-toast-warning")).not.toBeNull();
   });
 
-  it("the toast stack is kept above the composer, so a notice never covers the send button", async () => {
+  it("the toast stack is kept above the composer, and follows it when something under it moves it", async () => {
     const f = fakeApi();
     render(<App api={f.api} />);
-    await screen.findByRole("textbox", { name: "Message" });
+    const clearance = () => document.documentElement.style.getPropertyValue("--dn-composer-clearance");
+    const box = await screen.findByRole("textbox", { name: "Message" });
     // jsdom has no layout: the composer's top is at 0, so the clearance is the whole window height.
-    await waitFor(() =>
-      expect(document.documentElement.style.getPropertyValue("--dn-composer-clearance")).toBe(`${window.innerHeight}px`),
-    );
+    await waitFor(() => expect(clearance()).toBe(`${window.innerHeight}px`));
+    const form = box.closest("form") as HTMLFormElement;
+    let top = window.innerHeight - 160;
+    form.getBoundingClientRect = () => ({ top }) as DOMRect;
+    // A notice appears under the composer and pushes it up, without the composer changing size.
+    const below = document.createElement("div");
+    act(() => {
+      top = window.innerHeight - 220;
+      form.parentElement?.appendChild(below);
+    });
+    await waitFor(() => expect(clearance()).toBe("220px"));
+    // It goes; and the window is resized.
+    act(() => {
+      top = window.innerHeight - 160;
+      below.remove();
+    });
+    await waitFor(() => expect(clearance()).toBe("160px"));
+    act(() => {
+      top = window.innerHeight - 180;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(clearance()).toBe("180px");
   });
 
   it("while the chat can't take files the overlay says why, and a drop there attaches nothing and is let go", async () => {

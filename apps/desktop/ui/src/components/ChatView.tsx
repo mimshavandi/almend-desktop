@@ -897,22 +897,41 @@ export function ChatView(p: Props) {
 /**
  * Keeps toasts clear of the composer (#2053): `--dn-composer-clearance` on the page is how far the composer's top
  * edge is from the window's bottom edge, and the toast stack sits above it (styles.css `.dn-toast-viewport`).
+ * The composer moves without resizing when something appears under it (a notice about a document, a banner) or
+ * the pane changes, so the pane and everything in it beside the form are watched too, not only the form.
  */
-function useComposerClearance(form: RefObject<HTMLFormElement | null>) {
+export function useComposerClearance(form: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const el = form.current;
-    if (el === null) return;
+    const pane = el?.parentElement;
+    if (el === null || el === undefined || pane === null || pane === undefined) return;
     const root = document.documentElement;
+    let last = "";
     const measure = () => {
-      root.style.setProperty("--dn-composer-clearance", `${Math.max(0, window.innerHeight - el.getBoundingClientRect().top)}px`);
+      const value = `${Math.max(0, Math.round(window.innerHeight - el.getBoundingClientRect().top))}px`;
+      if (value === last) return;
+      last = value;
+      root.style.setProperty("--dn-composer-clearance", value);
     };
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const watchAll = () => {
+      sizes?.disconnect();
+      sizes?.observe(pane);
+      for (const child of Array.from(pane.children)) sizes?.observe(child);
+    };
+    // A sibling that comes or goes moves the form: measure, and watch the new set's sizes.
+    const children = new MutationObserver(() => {
+      watchAll();
+      measure();
+    });
+    watchAll();
+    children.observe(pane, { childList: true });
     measure();
     window.addEventListener("resize", measure);
-    const seen = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    seen?.observe(el);
     return () => {
       window.removeEventListener("resize", measure);
-      seen?.disconnect();
+      sizes?.disconnect();
+      children.disconnect();
       root.style.removeProperty("--dn-composer-clearance");
     };
   }, [form]);

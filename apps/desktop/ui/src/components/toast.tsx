@@ -94,8 +94,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               {t.lines !== undefined && t.lines.length > 0 && (
                 <RToast.Description asChild>
                   <ul className="dn-toast-lines">
-                    {t.lines.map((line) => (
-                      <li key={line}>{line}</li>
+                    {t.lines.map((line, i) => (
+                      // Two files can share a name: the place in the list keeps the lines apart.
+                      <li key={i}>{line}</li>
                     ))}
                   </ul>
                 </RToast.Description>

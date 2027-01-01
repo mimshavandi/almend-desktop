@@ -515,6 +515,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .chat-files { display: flex; align-items: center; gap: var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3) 0; }
 .chat-files-list {
   display: flex; flex-wrap: nowrap; flex: 1; min-width: 0; gap: var(--dn-space-2); list-style: none; margin: 0; padding: 0;
+  position: relative; /* chips' offsetLeft is from the row's own edge */
   overflow-x: auto; scrollbar-width: none; scroll-padding-inline: var(--dn-space-8);
   --fade-start: 0px; --fade-end: 0px;
   mask-image: linear-gradient(to right, transparent, var(--dn-color-bg) var(--fade-start), var(--dn-color-bg) calc(100% - var(--fade-end)), transparent);
@@ -522,7 +523,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .chat-files-list::-webkit-scrollbar { display: none; }
 .chat-files-list.is-clipped-start { --fade-start: var(--dn-space-8); }
 .chat-files-list.is-clipped-end { --fade-end: var(--dn-space-8); }
-/* No ring or coloured border on a click, hover or press: keyboard focus alone rings the focused × (owner, 2027-01-01). */
+/* No ring or coloured border on a click, hover or press: keyboard focus alone rings the focused × (#2053). */
 .chat-file .dn-iconbtn:focus:not(:focus-visible) { outline: none; }
 .chat-file { flex: none; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .chat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
