@@ -1,10 +1,18 @@
-//! Links in answers open in the system browser (T-SHELL-09, issue #50).
+//! Links open in the system browser (T-SHELL-09, issue #50; #2033).
 //!
 //! The webview can only *ask*: `open_link` checks the URL here (http/https only, no
 //! credentials, a host, a sane length), then shows a native confirmation from Rust with the
-//! full normalised URL, and only on "Open" hands it to the system browser. Model output is
-//! untrusted, so the user always sees exactly where a link goes, outside the page that
-//! showed it. The webview has no opener permission of its own.
+//! site the link goes to, and only on "Open" hands it to the system browser. Answers are
+//! untrusted, so the user always sees where a link goes, outside the page that showed it. The
+//! dialog shows the scheme and host only: a path or query can carry a sign-in token, and
+//! nothing on screen should show it.
+//!
+//! The app's own buttons use `open_trusted_link`: an address on [`TRUSTED_HOSTS`] (exact
+//! `https` and host, no port) opens at once; any other asks as `open_link` does. The list is
+//! fixed here; content and settings can't add to it. The subscription page isn't on it: it is
+//! trusted by its source, opened by `plan_open_subscription_page` with the address the licence
+//! service gives, which never reaches the webview. The webview has no opener permission of its
+//! own.
 
 use url::Url;
 
@@ -46,25 +54,35 @@ pub fn check_link(raw: &str) -> Result<Url, Refused> {
     Ok(u)
 }
 
+/// The hosts the app's own buttons open without asking. Matched exactly, never by suffix.
+pub const TRUSTED_HOSTS: &[&str] = &["almend.ai"];
+
+/// Whether a checked link may open without asking: `https`, a host on [`TRUSTED_HOSTS`]
+/// exactly, and no port other than the default.
+pub fn is_trusted(u: &Url) -> bool {
+    u.scheme() == "https"
+        && u.port().is_none()
+        && matches!(u.host(), Some(url::Host::Domain(d)) if TRUSTED_HOSTS.contains(&d))
+}
+
+/// Who asks to open a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// One of the app's own buttons (`open_trusted_link`).
+    AppButton,
+    /// A link in an answer, a source or other outside content (`open_link`).
+    Content,
+}
+
+/// Whether a checked link opens without the confirmation: only from the app's own buttons,
+/// and only to a trusted address. A link in an answer always asks, wherever it goes.
+pub fn opens_without_asking(caller: Caller, u: &Url) -> bool {
+    caller == Caller::AppButton && is_trusted(u)
+}
+
 /// Characters that change the display order of text (RTL/LTR overrides, isolates, marks).
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Longest URL shown in full; longer ones keep their start and end with "…" between.
-pub const SHOWN_URL_LEN: usize = 200;
-
-/// The URL as the dialog shows it: long ones shortened in the middle (the site is shown on
-/// its own line above, so a long path can't push it out of view or imitate it).
-pub fn shown_url(u: &Url) -> String {
-    let s = u.as_str();
-    let n = s.chars().count();
-    if n <= SHOWN_URL_LEN {
-        return s.to_string();
-    }
-    let head: String = s.chars().take(120).collect();
-    let tail: String = s.chars().skip(n - 60).collect();
-    format!("{head}…{tail}")
 }
 
 fn is_loopback(u: &Url) -> bool {
@@ -79,18 +97,15 @@ fn is_loopback(u: &Url) -> bool {
     }
 }
 
-/// The confirmation's text: the site on its own line, then the URL (shortened when very
-/// long), with notes for plain http, encoded host names, links to this computer, and that the
-/// link comes from an AI answer.
+/// The confirmation's text: the site (scheme and host, and a port if any) on its own line,
+/// never the path, query or fragment, with notes for plain http, encoded host names and
+/// links to this computer.
 pub fn confirm_text(u: &Url) -> String {
     let site = match u.port() {
-        Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
-        None => u.host_str().unwrap_or("").to_string(),
+        Some(p) => format!("{}://{}:{p}", u.scheme(), u.host_str().unwrap_or("")),
+        None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
     };
-    let mut t = format!(
-        "Open this link in your browser?\n\nSite: {site}\n\n{}",
-        shown_url(u)
-    );
+    let mut t = format!("Open this link in your browser?\n\nSite: {site}");
     if is_loopback(u) {
         t.push_str("\n\nThis link points to your own computer.");
     }
@@ -104,7 +119,7 @@ pub fn confirm_text(u: &Url) -> String {
             "\n\nThe address uses non-Latin characters; it's shown in its encoded form so look-alike letters can't hide where it goes.",
         );
     }
-    t.push_str("\n\nThe link comes from an AI answer. Open it only if you trust it.");
+    t.push_str("\n\nOpen it only if you trust this site.");
     t
 }
 
@@ -168,28 +183,76 @@ mod tests {
         // A %-encoded host is decoded, so the dialog shows the real one.
         let u = check_link("https://%65vil.com/").unwrap();
         assert_eq!(u.host_str(), Some("evil.com"));
-        assert!(confirm_text(&u).contains("Site: evil.com"));
+        assert!(confirm_text(&u).contains("Site: https://evil.com"));
     }
 
     #[test]
-    fn the_site_is_on_its_own_line_and_long_paths_are_shortened() {
+    fn the_dialog_shows_the_site_and_never_the_path_query_or_fragment() {
         let tricky = format!("https://evil.com/https://apple.com/{}", "x".repeat(400));
-        let u = check_link(&tricky).unwrap();
-        let t = confirm_text(&u);
-        let lines: Vec<&str> = t.lines().collect();
-        assert!(lines.contains(&"Site: evil.com"), "{t}");
-        let shown = shown_url(&u);
-        assert!(
-            shown.chars().count() <= SHOWN_URL_LEN + 1,
-            "{}",
-            shown.len()
-        );
-        assert!(shown.starts_with("https://evil.com/https://apple.com/"));
-        assert!(shown.contains('…'));
+        let t = confirm_text(&check_link(&tricky).unwrap());
+        assert!(t.lines().any(|l| l == "Site: https://evil.com"), "{t}");
+        assert!(!t.contains("apple.com"), "{t}");
+        let portal = "https://pay.example/session_1?token=secret&action=overview#plan";
+        let t = confirm_text(&check_link(portal).unwrap());
+        assert!(t.lines().any(|l| l == "Site: https://pay.example"), "{t}");
+        for hidden in [
+            "?token",
+            "token=",
+            "secret",
+            "session_1",
+            "#plan",
+            "overview",
+        ] {
+            assert!(!t.contains(hidden), "{hidden} in {t}");
+        }
+        assert!(t.ends_with("Open it only if you trust this site."), "{t}");
+        assert!(!t.contains("AI"), "{t}");
         assert!(
             confirm_text(&check_link("https://example.com:8443/x").unwrap())
-                .contains("Site: example.com:8443")
+                .contains("Site: https://example.com:8443")
         );
+    }
+
+    #[test]
+    fn a_link_in_an_answer_always_asks_and_an_app_button_asks_off_the_list() {
+        let site = check_link("https://almend.ai/buy?claim=0123").unwrap();
+        assert!(opens_without_asking(Caller::AppButton, &site));
+        assert!(!opens_without_asking(Caller::Content, &site));
+        let other = check_link("https://almend.ai.evil.test/").unwrap();
+        assert!(!opens_without_asking(Caller::AppButton, &other));
+        let elsewhere = check_link("https://pay.example/session_1?token=x").unwrap();
+        assert!(!opens_without_asking(Caller::AppButton, &elsewhere));
+    }
+
+    #[test]
+    fn only_exact_https_hosts_on_the_list_are_trusted() {
+        for ok in [
+            "https://almend.ai",
+            "https://almend.ai/buy?claim=0123",
+            "https://ALMEND.ai/",
+            "https://almend.ai:443/",
+        ] {
+            assert!(is_trusted(&check_link(ok).unwrap()), "{ok}");
+        }
+        for look_alike in [
+            "https://almend.ai.evil.test/",
+            "https://evil-almend.ai/",
+            "https://evilalmend.ai/",
+            "https://www.almend.ai/",
+            "https://licence.almend.ai/",
+            "https://almend.ai./",
+            "https://xn--lmend-6qa.ai/",
+            "http://almend.ai/",
+            "https://almend.ai:8443/",
+            "https://evil.test/https://almend.ai/",
+            "https://evil.test/?u=https://almend.ai",
+            "https://pay.example/",
+        ] {
+            assert!(
+                !is_trusted(&check_link(look_alike).unwrap()),
+                "{look_alike}"
+            );
+        }
     }
 
     #[test]
@@ -213,7 +276,8 @@ mod tests {
         // A look-alike host is shown in punycode, not as the friendly text.
         let u = check_link("https://аpple.com/login").unwrap(); // Cyrillic "а"
         let t = confirm_text(&u);
-        assert!(t.contains("https://xn--pple-43d.com/login"), "{t}");
+        assert!(t.contains("Site: https://xn--pple-43d.com"), "{t}");
+        assert!(!t.contains("/login"), "{t}");
         assert!(t.contains("encoded form"));
         // Backslashes and odd spacing can't disguise the host.
         let u = check_link("https://example.com\\@evil.com/").unwrap();

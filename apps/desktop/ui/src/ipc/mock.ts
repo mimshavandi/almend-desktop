@@ -1011,6 +1011,10 @@ export function createMockApi(): Api {
       console.info("mock: would confirm and open", url);
       return false;
     },
+    openTrustedLink: async (url) => {
+      console.info("mock: would open", url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       console.info("mock: would open the report form", kind, messageId);
       return null;
@@ -1469,6 +1473,7 @@ export function createMockApi(): Api {
       console.info("mock: would export memories");
       return "/Users/you/almend-memories.json";
     },
+    listUnsearchableFiles: async () => [],
     listProjectFiles: async (pid) => {
       liveProject(pid);
       return projectFiles.filter((f) => f.project_id === pid && !f.deleted).map(({ deleted: _d, ...f }) => f);
@@ -1865,7 +1870,10 @@ export function createMockApi(): Api {
       if (planView.subscription !== null) planView = { ...planView, subscription: { ...planView.subscription, checked_at: planNow() } };
       return planView;
     },
-    planSubscriptionPage: async () => "https://customer-portal.example/mock",
+    planOpenSubscriptionPage: async () => {
+      console.info("mock: would open the subscription page");
+      return null;
+    },
     planReminderShown: async (key) => {
       planView = { ...planView, reminders_shown: [...planView.reminders_shown, key] };
       return null;
