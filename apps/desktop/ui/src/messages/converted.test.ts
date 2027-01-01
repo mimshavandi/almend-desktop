@@ -19,6 +19,7 @@ type Names = Partial<Record<"t" | "tc", Area>>;
 /** The converted files (under `ui/src`) and the area each of their text functions reads. */
 const CONVERTED: Record<string, Names> = {
   "components/Sidebar.tsx": { t: "sidebar", tc: "chat" },
+  "components/ArtifactResultLine.tsx": { t: "chat" },
   "components/ChatView.tsx": { t: "chat" },
   "components/ChatTitle.tsx": { t: "chat" },
   "components/chatMenu.tsx": { t: "chat" },
@@ -28,6 +29,7 @@ const CONVERTED: Record<string, Names> = {
   "components/RunProgress.tsx": { t: "chat", tc: "tools" },
   "components/RateLimited.tsx": { t: "chat" },
   "components/PurchaseWait.tsx": { t: "plan" },
+  "components/PlanCheck.tsx": { t: "plan" },
   "components/Sources.tsx": { t: "chat" },
   "components/WebSources.tsx": { t: "chat" },
   "components/SearchSuggestions.tsx": { t: "chat" },
@@ -58,6 +60,7 @@ const CONVERTED: Record<string, Names> = {
   "components/AddonTools.tsx": { t: "addons" },
   "components/AddonView.tsx": { t: "addons" },
   "components/addonText.ts": { t: "addons" },
+  "components/SettingsView.tsx": { t: "settings" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });

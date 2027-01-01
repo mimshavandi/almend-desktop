@@ -140,7 +140,7 @@ The check is worth building only if N1 and N2 both pass. If not, the report says
 
 `dn.eval.memory.v1`: a JSON report per run and a `records.jsonl` with one line per question: id, set, entity, attribute, age bucket, chain length, competing, phrasing, No-answer type, arm, the model's answer, the accepted and wrong values, the scorer's verdict, whether the value was delivered and used, both probes' answers, and the latency. The tables are generated from the records, so any number can be traced to its questions. The report carries the hashes and generator version of §1.
 
-## Decided (owner, 2026-12-16)
+## Decided (2026-12-16)
 
 1. **Models:** Llama 3.2 3B Q8_0 and Qwen3 8B Q4_K_M, with the YaRN or 32k note; no cloud model in the first baseline.
 2. **Hand-checks:** one blinded check per scorer version, by someone who didn't write the scorer (the owner or a person they name) (§3).
