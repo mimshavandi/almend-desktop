@@ -69,6 +69,14 @@ pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the 
     {\"component\":\"ActionButton\",\"label\":\"More examples\",\"action\":{\"event\":{\"name\":\"send_message\"}}} (its label is sent as the person's next message); \
     {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options).";
 
+/// Whether a model is shown the `Choices` component (ADR-0034, amendment of 2027-01-01). The
+/// engine accepts and draws it either way, but a component added to what a model is offered
+/// changes the measured tool, so it stays out of [`tool_schema`] and [`TOOL_DESCRIPTION`] until
+/// `dn eval blocks` has been run again with it. The change that sets this to `true` also adds
+/// `Choices` to the description, adds its requests to the eval set and records the new counts in
+/// the desktop's `MEASURED` list.
+pub const OFFER_CHOICES: bool = false;
+
 /// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
 /// in text.
 pub const EVAL_WANTED: u32 = 14;
@@ -127,6 +135,12 @@ pub fn tool_schema() -> &'static Value {
             if let Some(Value::Object(props)) = o.get_mut("properties") {
                 props.remove("version");
             }
+        }
+        if !OFFER_CHOICES
+            && let Some(Value::Array(one_of)) =
+                v.pointer_mut("/properties/createSurface/properties/components/items/oneOf")
+        {
+            one_of.retain(|c| c.pointer("/properties/component/const") != Some(&json!("Choices")));
         }
         v
     })
@@ -382,6 +396,18 @@ pub fn check_value(v: &Value) -> Result<Block, Vec<String>> {
                 seen.push(name);
             }
         }
+        Some("Choices") => {
+            // The schema checks the options are different strings; two that differ only by
+            // surrounding spaces would draw as the same button.
+            let mut seen: Vec<&str> = Vec::new();
+            for (i, o) in comp["options"].as_array().into_iter().flatten().enumerate() {
+                let text = o.as_str().unwrap_or_default().trim();
+                if seen.contains(&text) {
+                    extra.push(format!("/options/{i}: `{text}` is offered twice"));
+                }
+                seen.push(text);
+            }
+        }
         Some("ProgressBar") => {
             let (value, max) = (comp["value"].as_f64(), comp["max"].as_f64());
             if let (Some(v), Some(m)) = (value, max)
@@ -467,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn the_eight_blocks_pass() {
+    fn the_nine_blocks_pass() {
         for c in [
             json!({"id":"root","component":"Chart","kind":"bar","title":"Costs","unit":"€","points":[{"label":"Jan","value":120.5},{"label":"Feb","value":99}]}),
             json!({"id":"root","component":"KPI","label":"Revenue","value":"12,400","unit":"€","delta":"+8%","trend":"up"}),
@@ -477,6 +503,7 @@ mod tests {
             json!({"id":"root","component":"Form","fields":[{"name":"name","label":"Name","kind":"text","required":true},{"name":"plan","label":"Plan","kind":"choice","options":["Free","Team"]}],"submitLabel":"Send","action":{"event":{"name":"submit_form"}}}),
             json!({"id":"root","component":"List","title":"Steps","kind":"numbered","items":["Mix","Bake"]}),
             json!({"id":"root","component":"ProgressBar","label":"Steps","value":7,"max":10,"unit":"steps"}),
+            json!({"id":"root","component":"Choices","title":"Which train?","options":["08:40, direct","09:15, one change","قطار ۱۰:۰۵"]}),
         ] {
             let name = c["component"].as_str().unwrap().to_owned();
             let b = check(&wrap(c)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -490,14 +517,79 @@ mod tests {
         assert_eq!(cat["catalogId"], CATALOG_ID);
         assert_eq!(cat["protocolVersion"], "1.0");
         let names: Vec<&String> = cat["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 8, "{names:?}");
+        assert_eq!(names.len(), 9, "{names:?}");
         let one_of = cat["$defs"]["anyComponent"]["oneOf"].as_array().unwrap();
-        assert_eq!(one_of.len(), 8);
+        assert_eq!(one_of.len(), 9);
         assert_eq!(schema()["components"], cat["components"]);
         assert_eq!(
             schema()["properties"]["createSurface"]["properties"]["catalogId"]["const"],
             CATALOG_ID
         );
+    }
+
+    fn choices(title: &str, options: Value) -> String {
+        wrap(json!({"id":"root","component":"Choices","title":title,"options":options}))
+    }
+
+    #[test]
+    fn choices_takes_two_to_six_different_short_options_and_a_title() {
+        let six = json!(["a", "b", "c", "d", "e", "f"]);
+        assert!(check(&choices("T", json!(["a", "b"]))).is_ok());
+        assert!(check(&choices("T", six.clone())).is_ok());
+        assert!(check(&choices(&"t".repeat(80), json!(["a".repeat(40), "b"]))).is_ok());
+        for (title, options) in [
+            ("T", json!(["a"])),
+            ("T", json!([])),
+            ("T", json!(["a", "b", "c", "d", "e", "f", "g"])),
+            ("T", json!(["a", "a"])),
+            ("T", json!(["a", "b", ""])),
+            ("T", json!(["a", "  "])),
+            ("T", json!(["a", "b".repeat(41)])),
+            ("T", json!(["a", 1])),
+            ("", json!(["a", "b"])),
+            (&"t".repeat(81), json!(["a", "b"])),
+            ("T\u{200b}", json!(["a", "b"])),
+            ("T", json!(["a", "b\u{202e}"])),
+            ("T", json!(["a", "b\nc"])),
+        ] {
+            assert!(
+                check(&choices(title, options.clone())).is_err(),
+                "{title:?} {options}"
+            );
+        }
+        // Two that differ only by spaces around them draw as one button.
+        let p = check(&choices("T", json!(["Yes", " Yes "]))).unwrap_err();
+        assert!(p[0].contains("offered twice"), "{p:?}");
+        // No action, no other fields: what is sent is the option's own label.
+        let with_action = wrap(
+            json!({"id":"root","component":"Choices","title":"T","options":["a","b"],"action":{"event":{"name":"send_message"}}}),
+        );
+        assert!(check(&with_action).is_err());
+    }
+
+    #[test]
+    fn choices_is_shown_to_a_model_only_when_it_has_been_measured() {
+        let one_of = tool_schema()["properties"]["createSurface"]["properties"]["components"]["items"]
+            ["oneOf"]
+            .as_array()
+            .unwrap()
+            .len();
+        let v = jsonschema::validator_for(tool_schema()).unwrap();
+        let block = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Choices","title":"T","options":["a","b"]}]}});
+        if OFFER_CHOICES {
+            assert_eq!(one_of, 9);
+            assert!(tool_schema().to_string().contains("Choices"));
+            assert!(TOOL_DESCRIPTION.contains("Choices"), "say what it is for");
+            assert!(v.is_valid(&block));
+        } else {
+            assert_eq!(one_of, 8);
+            assert!(!tool_schema().to_string().contains("Choices"));
+            assert!(!TOOL_DESCRIPTION.contains("Choices"));
+            assert!(!v.is_valid(&block), "a model is not told it may write one");
+        }
+        // Either way the engine accepts a Choices block it is given, and draws it.
+        assert!(schema().to_string().contains("Choices"));
+        assert!(check(&choices("T", json!(["a", "b"]))).is_ok());
     }
 
     #[test]

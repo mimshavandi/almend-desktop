@@ -1337,6 +1337,7 @@ export function Message({
           key={c.call_id}
           args={c.arguments}
           used={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.values}
+          picked={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.picked}
           onAction={onBlockAction === undefined ? undefined : (a) => onBlockAction(m.id, c.call_id, a)}
         />
       ))}

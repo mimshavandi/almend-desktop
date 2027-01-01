@@ -1406,6 +1406,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .ib-action { background: none; border: 0; padding: 0; display: flex; align-items: center; gap: var(--dn-space-2); }
 .ib-actions { display: flex; align-items: center; gap: var(--dn-space-2); }
 .ib-sent { color: var(--dn-color-text-muted); font-size: var(--dn-text-xs); }
+/* Choices: options as a column of full-width buttons; the picked one is marked by the edge, the ground and the Check, not by colour alone. */
+.ib-choices-group { display: flex; flex-direction: column; gap: var(--dn-space-2); }
+.ib-choice { width: 100%; justify-content: flex-start; text-align: start; white-space: normal; height: auto; min-height: var(--dn-space-8); padding-block: var(--dn-space-1); gap: var(--dn-space-2); }
+.ib-choice-slot { inline-size: 16px; flex: none; display: inline-flex; }
+.ib-choice.is-picked, .ib-choice.is-picked:disabled { border-color: var(--dn-color-accent); outline: 1px solid var(--dn-color-accent); outline-offset: -2px; background: var(--dn-color-accent-soft); color: var(--dn-color-text); opacity: 1; }
+.ib-choice.is-picked .ib-choice-slot { color: var(--dn-color-accent-text); }
+.ib-choice.is-locked:not(.is-picked), .ib-choice.is-locked:not(.is-picked):disabled { background: var(--dn-color-surface-sunken); border-color: var(--dn-color-border); color: var(--dn-color-text-muted); opacity: 1; }
+.ib-choices-sent { display: flex; align-items: center; gap: var(--dn-space-1); margin-top: var(--dn-space-2); color: var(--dn-color-text-muted); }
+.ib-choices > .dn-inline { margin-top: var(--dn-space-2); }
+@media (pointer: coarse) { .ib-choice { min-height: var(--dn-hit-target-touch); } }
 .ib-form { display: flex; flex-direction: column; gap: var(--dn-space-2); }
 .ib-note { color: var(--dn-color-text-subtle); font-size: var(--dn-text-xs); }
 .ib-field { display: flex; flex-direction: column; gap: var(--dn-space-1); color: var(--dn-color-text-muted); }
