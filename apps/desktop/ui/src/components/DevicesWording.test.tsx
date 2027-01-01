@@ -191,6 +191,7 @@ describe("Pair a device: the words", () => {
   it.each([
     ["node_pair_busy", ["Try again", "Cancel"]],
     ["node_pair_licence", ["Cancel"]],
+    ["node_pair_full", ["Cancel"]],
     ["node_pair_kind", ["Cancel"]],
     ["node_version", ["Cancel"]],
   ])("a refusal (%s) shows the Node's sentence alone, with nothing put before it", async (code, buttons) => {

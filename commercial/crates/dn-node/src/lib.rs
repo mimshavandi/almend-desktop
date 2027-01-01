@@ -28,6 +28,7 @@ mod connect_messages;
 mod connect_signin;
 mod connect_tools;
 pub mod consent;
+pub mod device_limits;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
@@ -1183,6 +1184,17 @@ impl control::NodeOps for Shared {
         self.base.licence.refusal()
     }
 
+    fn pairing_room(&self) -> Result<device_limits::Room, String> {
+        let members = DeviceList::members(&lock(&self.db))
+            .map_err(|e| format!("couldn't read the device list: {e}"))?;
+        let limits = licence::limits(&*self.secrets, licence::trusted())
+            .map_err(|e| format!("couldn't read the licence's device limits: {e}"))?;
+        Ok(device_limits::Room {
+            counts: device_limits::Counts::of(members.iter().map(|d| d.kind)),
+            limits,
+        })
+    }
+
     fn refresh_licence(&self) {
         self.base.licence.ask_refresh();
         self.recheck.notify_one();
@@ -1472,18 +1484,42 @@ async fn pair_device(
     };
     let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    // Room under the licence for this kind of device, before the person is asked to compare
+    // anything. A licence whose limits can't be read refuses too: the device isn't added.
+    let class = device_limits::Class::of(request.kind);
+    let room_now = match control::NodeOps::pairing_room(shared) {
+        Ok(room) => room,
+        Err(e) => {
+            eprintln!("dn node: pairing from {peer} refused: {e}");
+            return;
+        }
+    };
+    let refused = room_now.check(class).err();
+    let recheck = || {
+        control::NodeOps::pairing_room(shared)
+            .and_then(|room| room.check(class).map_err(|full| full.message()))
+    };
     let asked = joining_tx
         .send(control::Joining {
             name: request.name.clone(),
             kind: request.kind,
             numbers: request.numbers,
+            refused,
             answer: answer_tx,
             result: result_rx,
         })
         .await
         .is_ok();
     // No time limit: the person is comparing the numbers. Closing `dn node pair` answers no.
-    let accepted = asked && answer_rx.await.unwrap_or(false);
+    let mut accepted = asked && answer_rx.await.unwrap_or(false);
+    // Checked again where the device is added: another pairing may have filled the room while
+    // the person compared the numbers.
+    let mut not_added = None;
+    if accepted && let Err(why) = recheck() {
+        eprintln!("dn node: pairing from {peer} refused: {why}");
+        accepted = false;
+        not_added = Some(why);
+    }
     let finished = dn_sync_engine::node_pairing::finish_join(
         db,
         &mut channel,
@@ -1504,7 +1540,7 @@ async fn pair_device(
                 Err(e) => Err(e),
             }
         }
-        Ok(None) => Err("declined".to_owned()),
+        Ok(None) => Err(not_added.unwrap_or_else(|| "declined".to_owned())),
         Err(e) => Err(format!("couldn't add the device: {e}")),
     };
     let _ = result_tx.send(outcome);
@@ -4365,6 +4401,101 @@ mod tests {
             serving.await.unwrap().unwrap();
         }
 
+        /// Puts a licence bound to this Node, with room for `computers` and `phones`, in the
+        /// running Node's own secret store. Its own check of the licence ran at its start; the
+        /// limits are read when a device pairs.
+        fn bind_limits(node: &Node, computers: u32, phones: u32) {
+            let text = licence::test_key::bound(
+                &"ab".repeat(32),
+                computers,
+                phones,
+                licence::test_key::CERT_FROM + 86_400,
+                licence::test_key::CERT_FROM + 30 * 86_400,
+            );
+            node.secrets
+                .set(&licence::licence_id(), &dn_secrets::Secret::new(text))
+                .unwrap();
+        }
+
+        /// When every kind of device the licence allows is paired, a code would be useless: the
+        /// app's pairing is refused with the numbers, and no code is made.
+        #[tokio::test]
+        async fn a_session_is_refused_when_nothing_the_licence_allows_fits() {
+            let dir = TempDir::new("sessionfull");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            // Room for one computer (the Node) and no phones.
+            bind_limits(&node, 1, 0);
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let first = session.events.recv().await;
+            let Some(control::PairEvent::Full(full)) = first else {
+                panic!("expected the refusal, got {first:?}");
+            };
+            assert_eq!(full.counts.computers, 1);
+            assert_eq!((full.limits.computers, full.limits.phones), (1, 0));
+            assert!(session.events.recv().await.is_none(), "no code was made");
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// A third computer is refused before the numbers are shown, while a phone still fits:
+        /// the device is told no, the person why, and nothing is added.
+        #[tokio::test]
+        async fn a_third_computer_is_refused_and_a_phone_still_pairs() {
+            let dir = TempDir::new("thirdcomputer");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let second = DeviceKeys::generate().unwrap();
+            add_device(&dir.0, &second.public(), "MacBook Air");
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let db = node.db.clone();
+            bind_limits(&node, 2, 1);
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let join = |kind: DeviceKind, link: String, name: &'static str| async move {
+                let keys = DeviceKeys::generate().unwrap();
+                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                let stream = TcpStream::connect(addr).await.unwrap();
+                match transport::join(stream, &keys, &link, name, kind).await {
+                    Ok(pending) => pending.answer().await.map(|_| ()),
+                    Err(e) => Err(e),
+                }
+            };
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Offer { link, .. }) = session.events.recv().await else {
+                panic!("a phone still fits, so a code is made");
+            };
+            let device = tokio::spawn(join(DeviceKind::Desktop, link, "Work PC"));
+            let Some(control::PairEvent::Full(full)) = session.events.recv().await else {
+                panic!("the third computer is refused before the numbers");
+            };
+            assert_eq!(full.class, device_limits::Class::Computer);
+            assert_eq!((full.counts.computers, full.limits.computers), (2, 2));
+            assert!(device.await.unwrap().is_err(), "the device was told no");
+            assert_eq!(DeviceList::members(&lock(&db)).unwrap().len(), 2);
+            // A phone, with a new code, pairs.
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Offer { link, .. }) = session.events.recv().await else {
+                panic!("no code");
+            };
+            let phone = tokio::spawn(join(DeviceKind::Phone, link, "Jo's iPhone"));
+            let Some(control::PairEvent::Joining { .. }) = session.events.recv().await else {
+                panic!("the phone fits");
+            };
+            session.answer(true).await;
+            assert!(matches!(
+                session.events.recv().await,
+                Some(control::PairEvent::Paired { .. })
+            ));
+            phone.await.unwrap().unwrap();
+            assert_eq!(DeviceList::members(&lock(&db)).unwrap().len(), 3);
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
         /// Dropping the session closes the pairing, so the code stops working and a new one
         /// can be opened.
         #[tokio::test]
@@ -5136,6 +5267,47 @@ mod tests {
             assert_eq!(
                 detail.as_deref(),
                 Some("Pairing is off while the Node's licence can't be used.")
+            );
+            assert_eq!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::None
+            );
+            stop.notify_waiters();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// When every kind of device the licence allows is paired, a paired desktop's request
+        /// for a code is refused with its own code (`full`) and the numbers in a sentence,
+        /// and opens nothing, as `dn node pair` is.
+        #[tokio::test]
+        async fn a_pairing_from_the_app_is_refused_when_the_licence_has_no_room() {
+            let dir = TempDir::new("ap-full");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node_key = {
+                let node = started(&dir.0).await;
+                let conn = lock(&node.db);
+                DeviceList::members(&conn).unwrap()[0].keys.ed25519
+            };
+            let laptop = DeviceKeys::generate().unwrap();
+            add_device(&dir.0, &laptop.public(), "MacBook Pro");
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            // The Node and the laptop fill the two computers; no phones are allowed.
+            bind_limits(&node, 2, 0);
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+
+            let refused = open(addr, &laptop, &node_key).await;
+            let node_wire::PairStartOutcome::Refused { reason, detail } = refused else {
+                panic!("expected a refusal: {refused:?}");
+            };
+            assert_eq!(reason, node_wire::PAIR_FULL);
+            assert!(
+                detail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("room for 2 computers"),
+                "{detail:?}"
             );
             assert_eq!(
                 progress(addr, &laptop, &node_key).await,

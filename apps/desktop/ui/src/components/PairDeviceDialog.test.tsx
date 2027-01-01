@@ -194,6 +194,34 @@ describe("Pair a device", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("a device the licence has no room for ends the pairing and says which kind is full", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "full", kind: "computer", computers: 2, max_computers: 2, phones: 0, max_phones: 1 });
+    expect(await screen.findByText(/no room for another computer/, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByText(/another phone/)).toBeNull();
+  });
+
+  it("a state from a newer Node says this device needs an update", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "unknown" });
+    expect(await screen.findByText(/needs an update to finish pairing/, {}, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("a full Node refuses a code with its own sentence and no Try again", async () => {
+    const { api } = fake({
+      nodePairStart: async () => {
+        throw { code: "node_pair_full", message: "There is no room for another device." };
+      },
+    });
+    show(api);
+    expect(await screen.findByText("There is no room for another device.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("an old Node can't pair from here, says so and offers no Try again", async () => {
     const { api } = fake({
       nodePairStart: async () => {

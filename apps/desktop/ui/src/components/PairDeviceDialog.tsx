@@ -307,6 +307,7 @@ export function PairDeviceDialog({
                 tone="error"
                 action={
                   code.code === "node_pair_licence" ||
+                  code.code === "node_pair_full" ||
                   code.code === "node_pair_kind" ||
                   code.code === "node_version" ? undefined : (
                     <Button ref={againRef} size="sm" onClick={again}>
@@ -317,6 +318,7 @@ export function PairDeviceDialog({
               >
                 {code.code === "node_pair_busy" ||
                 code.code === "node_pair_licence" ||
+                code.code === "node_pair_full" ||
                 code.code === "node_pair_kind" ||
                 code.code === "node_version"
                   ? code.message
@@ -416,8 +418,14 @@ function next(current: Code, p: PairProgress, t: T): Code {
       return { kind: "ended", message: t("pair-locked") };
     case "failed":
       return { kind: "ended", message: p.message };
+    case "full": {
+      const max = p.kind === "phone" ? p.max_phones : p.max_computers;
+      return { kind: "ended", message: t(p.kind === "phone" ? "pair-full-phone" : "pair-full-computer", { count: max, shown: t.num(max) }) };
+    }
     case "none":
       return { kind: "ended", message: t("pair-stopped") };
+    case "unknown":
+      return { kind: "ended", message: t("pair-update-needed") };
     case "paired":
       // The dialog that answered closes itself; a poll that sees it first does the same.
       return { kind: "ended", message: t("pair-added", { name: isolate(p.name) }) };

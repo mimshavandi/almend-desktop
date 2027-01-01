@@ -1325,7 +1325,18 @@ export type PairProgress =
   | { state: "declined" }
   | { state: "expired" }
   | { state: "locked" }
-  | { state: "failed"; message: string };
+  | { state: "failed"; message: string }
+  /** The licence has no room for the device: nothing was added. `kind` is what was refused. */
+  | {
+      state: "full";
+      kind: "computer" | "phone";
+      computers: number;
+      max_computers: number;
+      phones: number;
+      max_phones: number;
+    }
+  /** A state this app doesn't know: a newer Node answered. */
+  | { state: "unknown" };
 
 export interface JoinStarted {
   numbers: [string, string, string];

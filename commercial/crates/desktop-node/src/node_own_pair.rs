@@ -88,6 +88,7 @@ fn apply(own: &Own, progress: &mut PairProgress, event: PairEvent) {
         PairEvent::Busy => PairProgress::Failed {
             message: dn_node::control::PAIRING_OPEN.into(),
         },
+        PairEvent::Full(full) => full.progress(),
         PairEvent::Ended { reason } => PairProgress::Failed { message: reason },
     };
 }
@@ -193,6 +194,8 @@ async fn open_with(
             error: unavailable(dn_node::control::PAIRING_OPEN),
             held_elsewhere: true,
         }),
+        // Nothing the licence allows fits, so there's no code to show.
+        Some(PairEvent::Full(full)) => Err(IpcError::new("node_pair_full", full.message()).into()),
         Some(PairEvent::Ended { reason }) => Err(unavailable(reason).into()),
         Some(PairEvent::Declined) => {
             Err(unavailable("The Node stopped the pairing. Try again.").into())
@@ -221,7 +224,10 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
     let now = open.progress.clone();
     let over = matches!(
         now,
-        PairProgress::Expired | PairProgress::Declined | PairProgress::Failed { .. }
+        PairProgress::Expired
+            | PairProgress::Declined
+            | PairProgress::Failed { .. }
+            | PairProgress::Full { .. }
     );
     if over {
         end(state, &mut slot).await;
@@ -268,7 +274,10 @@ pub async fn answer(
     let now = open.progress.clone();
     if matches!(
         now,
-        PairProgress::Failed { .. } | PairProgress::Declined | PairProgress::Expired
+        PairProgress::Failed { .. }
+            | PairProgress::Declined
+            | PairProgress::Expired
+            | PairProgress::Full { .. }
     ) {
         end(state, &mut slot).await;
     }
@@ -412,6 +421,55 @@ mod tests {
             assert!(slot.is_none(), "{tag}");
             let _ = std::fs::remove_dir_all(&base);
         }
+    }
+
+    /// Nothing the licence allows fits: no code is shown, and the error says so with its own
+    /// code, not as a failure of the Node. A device the licence has no room for after the code
+    /// was shown ends the pairing with the numbers for the screen.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pairing_the_licence_has_no_room_for_says_so() {
+        let full = r#"{"type":"limit_reached","class":"computer","counts":{"computers":2,"phones":1},"limits":{"computers":2,"phones":1}}"#;
+        let base = short_folder("full");
+        let dir = base.join("node");
+        fake_node(&dir, Some(full)).await;
+        let mut slot = None;
+        let Err(refused) = open_with(&mut slot, &dir, "192.168.1.2:7443".into()).await else {
+            panic!("no pairing should open");
+        };
+        assert_eq!(refused.error.code, "node_pair_full");
+        assert!(refused.error.message.contains("room for 2 computers"));
+        assert!(!refused.held_elsewhere);
+        assert!(slot.is_none());
+        let _ = std::fs::remove_dir_all(&base);
+
+        // After the code: the progress carries the numbers, and it is over.
+        let own = Own::default();
+        let mut progress = PairProgress::Waiting { expires_at: 9 };
+        let room = dn_node::device_limits::Room {
+            counts: dn_node::device_limits::Counts {
+                computers: 2,
+                phones: 0,
+            },
+            limits: Some(dn_node::device_limits::Limits {
+                computers: 2,
+                phones: 1,
+            }),
+        };
+        let full = room
+            .check(dn_node::device_limits::Class::Computer)
+            .unwrap_err();
+        apply(&own, &mut progress, PairEvent::Full(full));
+        assert_eq!(
+            progress,
+            PairProgress::Full {
+                kind: "computer".into(),
+                computers: 2,
+                max_computers: 2,
+                phones: 0,
+                max_phones: 1,
+            }
+        );
     }
 
     /// Only a private (RFC 1918) address goes in a link: not a tunnel's carrier-grade or a
