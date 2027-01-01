@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 pub fn start(_state: &Arc<AppState>) {}
 
+pub fn stop_at_exit(_state: &Arc<AppState>) {}
+
 pub async fn stop_for_delete_all(_state: &Arc<AppState>) {}
 
 /// A pairing made by a build with the paid features keeps group keys and sync tables only

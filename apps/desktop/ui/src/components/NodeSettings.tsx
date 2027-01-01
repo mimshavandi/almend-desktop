@@ -366,6 +366,7 @@ export function NodeSettings({
         computer={view?.this_computer ?? ""}
         made={made}
         onCloseMade={() => setMade(null)}
+        network={role.network}
         licence={
           trialLeft !== null ? (
             <dd>{t("licence-trial-named", { plan: PLAN_NAME, count: trialLeft, shown: t.num(trialLeft) })}</dd>

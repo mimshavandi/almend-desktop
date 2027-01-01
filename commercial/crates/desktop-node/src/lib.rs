@@ -16,6 +16,7 @@ pub mod node_addons;
 pub mod node_connect;
 pub mod node_pair;
 pub mod node_role;
+pub mod node_run;
 pub mod node_sync;
 pub mod plan;
 #[cfg(test)]
