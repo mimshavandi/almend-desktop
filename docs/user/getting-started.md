@@ -8,7 +8,7 @@ Almend Desktop 0.2.1 is available for macOS (Apple silicon and Intel), Windows 1
 
 The Windows installer isn't signed, so Windows warns you the first time you run it. The Linux packages aren't code-signed either. The release notes have the details for each system.
 
-- **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications.
+- **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications. If macOS says it can't check the app, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 - **Windows:** run the `-unsigned-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
 - **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`. If your computer is set to Japanese, the app needs a Japanese font: the `.deb` and `.rpm` recommend Noto Sans CJK (about 55 MB to download), so a normal install fetches it. If you skip recommended packages or use the AppImage and see empty boxes, install `fonts-noto-cjk` (Debian, Ubuntu) or `google-noto-sans-cjk-ttc-fonts` (Fedora).
 

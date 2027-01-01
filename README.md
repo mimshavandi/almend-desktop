@@ -125,7 +125,7 @@ Almend Desktop 0.2.1 is available for macOS, Windows and Linux. Download it from
 
 **The Windows installer isn't signed**, so Windows shows "Windows protected your PC" the first time you run it. **Check for updates** in that build, and in the `.deb` and `.rpm`, says it couldn't get the update information; download newer versions from the releases page. The AppImage updates itself. The Linux packages aren't code-signed. The release notes have the details for each system.
 
-- **macOS:** open the `.dmg` and drag the app to Applications.
+- **macOS:** open the `.dmg` and drag the app to Applications. If macOS says it can't check the app, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 - **Windows:** run the `-unsigned-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
 - **Linux:**
   - AppImage: `chmod +x Almend-Desktop-*.AppImage`, then run it. If it says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04).
