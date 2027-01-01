@@ -339,6 +339,7 @@ interface Commands {
   pick_skill_zip: { args: Record<string, never>; ret: PickedSkill | null };
   import_picked_skill: { args: { replace: boolean }; ret: ImportedSkill };
   open_skills_folder: { args: Record<string, never>; ret: null };
+  open_log_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
   get_chat_thinking: { args: { conversationId: Id }; ret: ThinkingLevel | null };
@@ -855,6 +856,7 @@ export const api = {
   importPickedSkill: (replace: boolean) => call("import_picked_skill", { replace }),
   /** Opens the user's skills folder (created if missing) in the file manager. */
   openSkillsFolder: () => call("open_skills_folder", {}),
+  openLogFolder: () => call("open_log_folder", {}),
   getChatSkill: (conversationId: Id) => call("get_chat_skill", { conversationId }),
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>

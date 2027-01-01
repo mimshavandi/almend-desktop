@@ -1191,6 +1191,13 @@ impl AppState {
                 failed.push("chats, settings and keys");
             }
         }
+        // The log files too (#2107): the file is closed first, so Windows can delete it.
+        if let Some(data) = crate::data_dir()
+            && let Err(e) = crate::log_file::delete_all(&data)
+        {
+            tracing::warn!("could not delete the log files: {e}");
+            failed.push("the log files");
+        }
         // An encrypted database goes with its key: older copies and their keys now; the key
         // to this one and the file itself in the last step, by restarting the app (the
         // command does that, once nothing here has failed).

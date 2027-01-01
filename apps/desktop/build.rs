@@ -72,6 +72,7 @@ const COMMANDS: &[&str] = &[
     "skills_overview",
     "reload_skills",
     "open_skills_folder",
+    "open_log_folder",
     "pick_skill_folder",
     "pick_skill_zip",
     "import_picked_skill",

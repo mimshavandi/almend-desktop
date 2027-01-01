@@ -1295,12 +1295,48 @@ fn error_kind(e: &CoreError) -> String {
         CoreError::ModelSourceRequired { capability, .. } => {
             format!("no model configured for {capability:?}")
         }
-        CoreError::ModelUnavailable { .. } => "model unavailable".to_owned(),
+        // The status, error type and code and request id, when the developer message is
+        // exactly that shape (#2107). Anything else, such as a local model's error that can
+        // echo the request, logs only the kind.
+        CoreError::ModelUnavailable {
+            developer_message, ..
+        } => match cleaned_detail(developer_message) {
+            Some(d) => format!("model unavailable: {d}"),
+            None => "model unavailable".to_owned(),
+        },
         CoreError::Capability { capability_id, .. } => {
             format!("capability `{capability_id}` failed")
         }
         CoreError::Cancelled => "cancelled".to_owned(),
     }
+}
+
+/// A provider's error detail in the shape `dn-providers` writes it, and nothing else:
+/// `<provider>: HTTP <status>` or `<provider>: stream error`, then `: <type>[/<code>]` and
+/// `, request <id>`, each part an identifier (letters, digits, `_.:-`, at most 80).
+fn cleaned_detail(dev: &str) -> Option<&str> {
+    fn ident(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+    }
+    let (provider, rest) = dev.split_once(": ")?;
+    let rest = if let Some(r) = rest.strip_prefix("HTTP ") {
+        let n = r.bytes().take_while(u8::is_ascii_digit).count();
+        (n == 3).then_some(&r[n..])?
+    } else {
+        rest.strip_prefix("stream error")?
+    };
+    let (label, request) = match rest.split_once(", request ") {
+        Some((l, r)) => (l, Some(r)),
+        None => (rest, None),
+    };
+    let label_ok = label.is_empty()
+        || label
+            .strip_prefix(": ")
+            .is_some_and(|l| l.split('/').all(ident) && l.split('/').count() <= 2);
+    (ident(provider) && label_ok && request.is_none_or(ident)).then_some(dev)
 }
 
 /// Google's Search Suggestions are kept only for a Gemini model whose own search the
@@ -1323,4 +1359,31 @@ fn accept_suggestions(cfg: &LoopConfig, html: String) -> Result<String, CoreErro
         developer_message: why.into(),
         recovery: vec![],
     })
+}
+
+#[cfg(test)]
+mod cleaned_detail_tests {
+    use super::cleaned_detail;
+
+    #[test]
+    fn only_the_cleaned_shape_is_kept() {
+        for ok in [
+            "openai: HTTP 400: invalid_request_error/context_length_exceeded, request req_01H8",
+            "openai: stream error: server_error",
+            "anthropic: HTTP 529",
+            "gemini: HTTP 400: INVALID_ARGUMENT/400",
+        ] {
+            assert_eq!(cleaned_detail(ok), Some(ok), "{ok}");
+        }
+        for text in [
+            "local: SECRET-ECHO the prompt came back",
+            "openai: HTTP 400: Dear Ana, the contract",
+            "openai: stream error: a/b/c",
+            "openai: HTTP 4000",
+            "openai: couldn't connect (api.openai.com)",
+            "model said: please send the file",
+        ] {
+            assert_eq!(cleaned_detail(text), None, "{text}");
+        }
+    }
 }

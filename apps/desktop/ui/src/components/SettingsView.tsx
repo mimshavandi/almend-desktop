@@ -1,4 +1,4 @@
-import { Activity, BadgeCheck, Gauge, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, ListChecks, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Activity, BadgeCheck, Gauge, BookMarked, Blocks, Boxes, Cpu, ExternalLink, FolderOpen, Info, KeyRound, List, ListChecks, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -1174,6 +1174,14 @@ function AboutPage({
     }
   };
 
+  const openLogFolder = async () => {
+    try {
+      await api.openLogFolder();
+    } catch (e) {
+      toast({ tone: "error", title: t("settings-help-log-failed", { reason: errorMessage(e) }) });
+    }
+  };
+
   // Through the same native "Open link?" confirm as links in answers (`open_link`).
   const openPage = async (url: string) => {
     try {
@@ -1290,6 +1298,12 @@ function AboutPage({
               {t("settings-help-report")}
             </Button>
             <span className="dn-help">{t("settings-help-report-text")}</span>
+          </li>
+          <li>
+            <Button icon={<FolderOpen {...ICON} aria-hidden="true" />} onClick={() => void openLogFolder()}>
+              {t("settings-help-log")}
+            </Button>
+            <span className="dn-help">{t("settings-help-log-text")}</span>
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(PRIVACY_URL)}>
@@ -1446,6 +1460,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
             )}
           </li>
           <li>{t("settings-delete-app-storage")}</li>
+          <li>{t("settings-delete-logs")}</li>
         </ul>
         <p>
           <strong>{t("settings-delete-cant-undo")}</strong>{" "}

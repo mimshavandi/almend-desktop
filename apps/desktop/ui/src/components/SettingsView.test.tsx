@@ -205,6 +205,10 @@ describe("the words of Settings › About", () => {
         "Report a problem",
         "A form on GitHub with the app version and your operating system filled in. Nothing from your chats is sent. To report an answer, use the flag under it.",
       ],
+      [
+        "Open log folder",
+        "The app's log on this computer: errors and timings, never your chats, files or keys. If a report asks for it, attach the newest file.",
+      ],
       ["Privacy policy", "What Almend does with your data, on almend.ai."],
       ["Accessibility", "How accessible Almend is and how to report a barrier, on almend.ai."],
     ]);
@@ -216,6 +220,17 @@ describe("the words of Settings › About", () => {
     fireEvent.click(within(help).getByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(openLink).toHaveBeenCalledTimes(2));
     expect(openLink.mock.calls.map((c) => (c as unknown as [string])[0])).toEqual([PRIVACY_URL, ACCESSIBILITY_URL]);
+  });
+
+  it("opens the log folder, and says why when it can't", async () => {
+    const openLogFolder = vi.fn(async () => {
+      throw new Error("no file manager");
+    });
+    open("about", { openLogFolder });
+    const help = (await screen.findByRole("heading", { level: 2, name: "Help and legal" })).closest("section")!;
+    fireEvent.click(within(help).getByRole("button", { name: "Open log folder" }));
+    expect(await screen.findByText("Couldn't open the log folder. no file manager")).toBeTruthy();
+    expect(openLogFolder).toHaveBeenCalledTimes(1);
   });
 
   it("says why the report form or a page didn't open", async () => {
@@ -264,6 +279,7 @@ describe("the words of Settings › General › Delete local data", () => {
       "Downloaded models in /data/models (4.2 GB), also the ones the dn command-line tool uses",
       "Keys in your system keychain: OpenAI key, Hugging Face token",
       "App storage of this window",
+      "The app's log files",
     ]);
     expect(d.querySelector("p strong")?.textContent).toBe("This can't be undone.");
     expect(d.textContent).toContain(
@@ -291,6 +307,7 @@ describe("the words of Settings › General › Delete local data", () => {
       "Downloaded models, also the ones the dn command-line tool uses",
       "Keys in your system keychain",
       "App storage of this window",
+      "The app's log files",
     ]);
   });
 
@@ -312,6 +329,7 @@ describe("the words of Settings › General › Delete local data", () => {
       "Downloaded models (none), also the ones the dn command-line tool uses",
       "Keys in your system keychain: none saved",
       "App storage of this window",
+      "The app's log files",
     ]);
   });
 
@@ -325,6 +343,7 @@ describe("the words of Settings › General › Delete local data", () => {
       "Downloaded models in /data/models (4.2 GB), also the ones the dn command-line tool uses",
       "Keys in your system keychain, including the key that opens your data: OpenAI key, Hugging Face token",
       "App storage of this window",
+      "The app's log files",
     ]);
     // The whole closing paragraph, word for word: the restart is part of what the person agrees to.
     expect(d.querySelector("p strong")?.parentElement?.textContent).toBe(

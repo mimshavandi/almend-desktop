@@ -49,6 +49,7 @@ pub mod hub;
 pub mod knowledge;
 pub mod links;
 pub mod local;
+pub mod log_file;
 pub mod mcp;
 pub mod memory;
 pub mod memory_map;
@@ -503,11 +504,34 @@ fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new("warn,almend_desktop_lib=info,dn_agent=info")
     });
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    // The same lines in a file in the data folder (#2107). Without one, stderr only, and
+    // the reason is the first line there.
+    let file =
+        data_dir().map(|d| log_file::RotatingFile::open(&log_file::dir(&d), log_file::MAX_BYTES));
+    let (file, failed) = match file {
+        Some(Ok(f)) => (Some(f), None),
+        Some(Err(e)) => (None, Some(format!("the log file couldn't be opened: {e}"))),
+        None => (
+            None,
+            Some("there is no data folder for the log file".to_string()),
+        ),
+    };
+    let file_layer = file.map(|f| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(log_file::start(f))
+    });
     // Fails only when a subscriber is already set (e.g. by an embedding build): keep that one.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(file_layer)
         .try_init();
+    if let Some(why) = failed {
+        tracing::warn!("{why}");
+    }
 }
 
 /// [`run`] with add-ons (ADR-0013 §1): an add-on build's `main` passes its registry list.
@@ -708,6 +732,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::skills_overview,
             commands::reload_skills,
             commands::open_skills_folder,
+            commands::open_log_folder,
             commands::pick_skill_folder,
             commands::pick_skill_zip,
             commands::import_picked_skill,

@@ -356,6 +356,15 @@ settings-help-report-text = A form on GitHub with the app version and your opera
 # Toast after the form to report a problem was opened.
 settings-help-report-opened = Opened the report form in your browser
 
+# Button that opens the folder with the app's log files.
+settings-help-log = Open log folder
+
+# Help next to settings-help-log.
+settings-help-log-text = The app's log on this computer: errors and timings, never your chats, files or keys. If a report asks for it, attach the newest file.
+
+# Toast when the log folder could not be opened. { $reason } says why.
+settings-help-log-failed = Couldn't open the log folder. { $reason }
+
 # Button that opens the privacy policy in the browser.
 settings-help-privacy = Privacy policy
 
@@ -480,6 +489,9 @@ settings-delete-keys-problem = Couldn't check all of them. { $problem }
 
 # Fifth item of the list: what a web page keeps in the app's window.
 settings-delete-app-storage = App storage of this window
+
+# Sixth item of the list: the files the app writes its log to.
+settings-delete-logs = The app's log files
 
 # Bold sentence after the list.
 settings-delete-cant-undo = This can't be undone.

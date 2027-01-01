@@ -633,6 +633,26 @@ pub async fn open_skills_folder(app: tauri::AppHandle, state: AppStateRef<'_>) -
         })
 }
 
+/// Opens the folder with the app's log files (#2107) in the file manager. The path is the
+/// app's own; the webview can't pass one.
+#[tauri::command]
+pub async fn open_log_folder(app: tauri::AppHandle) -> IpcResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = crate::data_dir()
+        .map(|d| crate::log_file::dir(&d))
+        .ok_or_else(|| IpcError::new("unavailable", "There is no data folder for the log."))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        tracing::warn!("could not create the log folder: {e}");
+        IpcError::new("unavailable", "Couldn't create the log folder.")
+    })?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| {
+            tracing::warn!("could not open the log folder: {e}");
+            IpcError::new("unavailable", "Couldn't open the log folder.")
+        })
+}
+
 /// The answers of a chat that were written with a skill, with the skill's label then.
 #[tauri::command]
 pub async fn list_answer_skills(

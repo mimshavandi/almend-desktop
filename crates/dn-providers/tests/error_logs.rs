@@ -126,14 +126,17 @@ fn a_failed_model_call_through_the_agent_loop_logs_no_body_text() {
     );
     let leaked: Vec<&String> = all.iter().filter(|l| l.contains("SENTINEL")).collect();
     assert!(leaked.is_empty(), "body text in log lines: {leaked:#?}");
-    // Only the error's kind: not even the provider's sanitised detail.
+    // The error's kind and its cleaned detail (status, error type and code), so a failure
+    // can be read afterwards (#2107); never the body.
     assert!(
         all.iter()
-            .any(|l| l.contains("error.type=model unavailable")),
+            .any(|l| l.contains("error.type=model unavailable")
+                || l.contains("error=model unavailable")),
         "the error kind is logged: {all:#?}"
     );
     assert!(
-        !all.iter().any(|l| l.contains("invalid_request_error")),
-        "no provider error text in log lines: {all:#?}"
+        all.iter()
+            .any(|l| l.contains("HTTP 400") && l.contains("invalid_request_error")),
+        "the status and the error type are logged: {all:#?}"
     );
 }

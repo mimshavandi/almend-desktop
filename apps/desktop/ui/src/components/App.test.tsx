@@ -725,6 +725,7 @@ function fakeApi() {
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     openSkillsFolder: async () => null,
+    openLogFolder: async () => null,
     cancelSkillImport: async () => null,
     pickSkillFolder: async () => null,
     pickSkillZip: async () => null,
