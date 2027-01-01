@@ -68,6 +68,8 @@ pub struct ProviderConfig {
     /// Which local server an `OpenAiCompatible` endpoint is, for its thinking switch.
     /// `Unknown` (default) sends nothing server-specific. See [`detect_server_family`].
     pub server_family: ServerFamily,
+    /// Where pictures in a request are read (#2053). `None`: a request with a picture fails.
+    pub images: Option<Arc<dyn crate::pictures::ImageSource>>,
 }
 
 /// The server behind an OpenAI-compatible endpoint. Only matters for switching thinking on
@@ -184,7 +186,13 @@ impl ProviderConfig {
             idle_timeout: Duration::from_secs(60),
             first_byte_timeout: Duration::from_secs(300),
             server_family: ServerFamily::Unknown,
+            images: None,
         }
+    }
+
+    pub fn with_images(mut self, images: Arc<dyn crate::pictures::ImageSource>) -> Self {
+        self.images = Some(images);
+        self
     }
 
     /// Stream timeouts: before the first body byte, and between bytes after that.
@@ -393,7 +401,7 @@ pub(crate) fn guess_caps(
             ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
                 .iter()
                 .any(|k| m.contains(k)),
-            // Images aren't sent to Kimi yet.
+            // Pictures aren't sent to Kimi yet (`pictures::load` refuses them).
             ProviderKind::Moonshot => false,
         };
     // Hosted providers support tool calls on every chat model. An OpenAI-compatible server
@@ -506,15 +514,13 @@ impl Inner {
     }
 }
 
-/// Text of a message; images are not sent yet (the attachment store is wired in later).
+/// The text parts of a message. Pictures are checked by [`crate::pictures::load`] (only a
+/// person's message may carry them) and sent by [`crate::pictures::user_parts`].
 pub(crate) fn text_of(parts: &[ContentPart]) -> String {
     let mut out = String::new();
     for p in parts {
-        match p {
-            ContentPart::Text { text } => out.push_str(text),
-            ContentPart::Image { mime_type, .. } => {
-                out.push_str(&format!("[image attachment ({mime_type}) not sent]"))
-            }
+        if let ContentPart::Text { text } = p {
+            out.push_str(text);
         }
     }
     out

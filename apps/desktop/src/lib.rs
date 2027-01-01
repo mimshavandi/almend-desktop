@@ -372,6 +372,12 @@ fn finish_start(
     addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
+    // Provider models read a message's pictures from the chat's copies (#2053).
+    state
+        .models
+        .set_images(std::sync::Arc::new(chat_files::Pictures(
+            std::sync::Arc::downgrade(state),
+        )));
     // The page's first commands need these, so they come before the window.
     app.manage(state.clone());
     app.manage(artifact_child::ChildState::default());

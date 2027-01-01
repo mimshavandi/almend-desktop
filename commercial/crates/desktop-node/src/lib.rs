@@ -7,6 +7,7 @@
 //! through [`host::Host`], which the app implements; the app's commands are thin wrappers
 //! over the functions here.
 
+pub mod apps_entitlement;
 pub mod host;
 pub mod node;
 pub mod node_activity;
