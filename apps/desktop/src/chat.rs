@@ -7764,6 +7764,12 @@ mod tests {
         )
     }
 
+    fn choices() -> serde_json::Value {
+        block_msg(
+            serde_json::json!({"id":"root","component":"Choices","title":"Which train?","options":["08:40, direct","09:15, one change","Later"]}),
+        )
+    }
+
     fn tool_names(req: &dn_core::chat::ChatRequest) -> Vec<String> {
         req.tools.iter().map(|t| t.name.clone()).collect()
     }
@@ -7992,6 +7998,56 @@ mod tests {
             (holder.id, "b1")
         );
         assert_eq!(sent[0].values.get("city").map(String::as_str), Some("Oslo"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pick_sends_the_option_once_and_the_window_can_read_which_after_a_reload() {
+        let (st, conv, holder, model) = shown(choices()).await;
+        let pick = |index| crate::blocks::BlockAction::Pick { index };
+        // A position the block does not have sends nothing and leaves the block unused.
+        let before = store::list_messages(&st.db().unwrap(), conv).unwrap().len();
+        assert!(click(&st, conv, holder.id, pick(3)).await.is_err());
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv).unwrap().len(),
+            before
+        );
+        let started = click(&st, conv, holder.id, pick(1)).await.unwrap();
+        let sent = started.user_message.unwrap();
+        assert_eq!(sent.text(), "09:15, one change");
+        assert_eq!(sent.role, Role::User);
+        {
+            let reqs = model.requests.lock().unwrap();
+            let seen = last_user_text(reqs.last().unwrap());
+            assert!(seen.contains("<<<SOURCE block"), "{seen}");
+            assert!(seen.contains("09:15, one change"), "{seen}");
+            assert!(
+                !seen.contains("Later"),
+                "only the chosen option is sent: {seen}"
+            );
+        }
+        // Once: a second pick of the same or another option is refused.
+        for i in [1, 0] {
+            let again = click(&st, conv, holder.id, pick(i)).await;
+            assert!(
+                format!("{:?}", again.unwrap_err()).contains("already used"),
+                "option {i}"
+            );
+        }
+        // What a reloaded window is told: this block, and the words that were sent.
+        let db = st.db().unwrap();
+        let locked = crate::blocks::sent_blocks(&db, conv).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].picked.as_deref(), Some("09:15, one change"));
+        assert!(locked[0].values.is_empty());
+        // Removing the sent message keeps the fact of use and forgets which option it was.
+        db.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            rusqlite::params![sent.id.to_string()],
+        )
+        .unwrap();
+        let locked = crate::blocks::sent_blocks(&db, conv).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].picked, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -4,7 +4,7 @@
   "protocolVersion": "1.0",
   "catalogId": "almend.app:inline-blocks/v1",
   "title": "Almend inline blocks",
-  "description": "The catalog of ADR-0034: eight blocks, literal values only (no data binding, no function calls, no children). Each surface holds one component with id root. The message schema the engine validates with is generated from this file.",
+  "description": "The catalog of ADR-0034: nine blocks, literal values only (no data binding, no function calls, no children). Each surface holds one component with id root. The message schema the engine validates with is generated from this file.",
   "components": {
     "Chart": {
       "type": "object",
@@ -388,6 +388,40 @@
           "maxLength": 12
         }
       }
+    },
+    "Choices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "title",
+        "options"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "Choices"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        }
+      }
     }
   },
   "functions": {},
@@ -417,6 +451,9 @@
         },
         {
           "$ref": "#/components/ProgressBar"
+        },
+        {
+          "$ref": "#/components/Choices"
         }
       ]
     },

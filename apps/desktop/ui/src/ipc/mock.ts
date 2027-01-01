@@ -831,6 +831,7 @@ export function createMockApi(): Api {
     { component: "List", title: "Steps", kind: "numbered", items: ["Mix the dough", "Let it rest", "Bake"] },
     { component: "ProgressBar", label: "Reading", value: 7, max: 10, unit: "chapters" },
     { component: "ActionButton", label: "Summarise this chat", action: { event: { name: "send_message" } } },
+    { component: "Choices", title: "Which train do you want?", options: ["08:40, direct", "09:15, one change", "10:05, direct", "Show me later trains"] },
     { component: "Form", title: "About you", fields: [{ name: "name", label: "Name", kind: "text", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Team"] }], submitLabel: "Send", action: { event: { name: "submit_form" } } },
     { component: "Video", url: "https://example.com/x.mp4" },
   ];
@@ -973,7 +974,7 @@ export function createMockApi(): Api {
     // shape so the blocks can be drawn; the app never uses it.
     blockCheck: async (args: unknown) => {
       const c = (args as { createSurface?: { components?: { component?: string }[] } } | null)?.createSurface?.components?.[0];
-      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form"];
+      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form", "Choices"];
       if (c === undefined) return { component: null, problems: ["no component"] };
       if (!known.includes(String(c.component))) return { component: null, problems: [`/createSurface/components/0: \`${String(c.component)}\` is not in the catalog`] };
       return { component: c as never, problems: [] };
@@ -1725,17 +1726,28 @@ export function createMockApi(): Api {
       const call = msgs.get(cid)?.find((m) => m.id === messageId)?.tool_calls.find((c) => c.id === callId);
       const comp = (call?.arguments as { createSurface?: { components?: Record<string, unknown>[] } } | undefined)?.createSurface?.components?.[0];
       if (comp === undefined) throw { code: "invalid_input", message: "That block isn't in this message." };
+      const picked =
+        action.kind === "pick" ? (comp["options"] as string[] | undefined)?.[action.index] : undefined;
+      if (action.kind === "pick" && picked === undefined) throw { code: "invalid_input", message: "That option isn't in this block." };
       const text =
         action.kind === "click"
           ? String(comp["label"])
-          : (comp["fields"] as { name: string; label: string }[])
-              .filter((f) => (action.values[f.name] ?? "").trim() !== "")
-              .map((f) => `${f.label}: ${action.values[f.name]}`)
-              .join("\n");
+          : action.kind === "pick"
+            ? String(picked)
+            : (comp["fields"] as { name: string; label: string }[])
+                .filter((f) => (action.values[f.name] ?? "").trim() !== "")
+                .map((f) => `${f.label}: ${action.values[f.name]}`)
+                .join("\n");
       if (sentBlocks.some((s) => s.holder_id === messageId && s.call_id === callId)) {
         throw { code: "invalid_input", message: "That block was already used." };
       }
-      sentBlocks.push({ cid, holder_id: messageId, call_id: callId, values: action.kind === "click" ? {} : { ...action.values } });
+      sentBlocks.push({
+        cid,
+        holder_id: messageId,
+        call_id: callId,
+        values: action.kind === "submit" ? { ...action.values } : {},
+        picked: action.kind === "submit" ? null : text,
+      });
       const u = message(cid, "user", text, "complete");
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);

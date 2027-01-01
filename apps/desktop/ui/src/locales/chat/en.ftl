@@ -838,6 +838,21 @@ block-form-default = Form
 # Note under a form's fields: sending the form sends the answers to the chat's model.
 block-form-note = This goes to the chat’s model.
 
+# Line under a block of options after one was chosen: its words were sent as the person's message.
+block-choices-sent = Sent as your message
+
+# Read out by a screen reader before "Sent as your message". { $option } is the words of the option that was chosen.
+block-choices-chose = You chose: { $option }.
+
+# Name of the option that was chosen, in a block of options that was answered, read out by a screen reader (the other options are named by their words alone). { $option } is the words of the option.
+block-choices-yours = { $option } (your choice)
+
+# Line under a block of options that was answered when which option was chosen is no longer known (the message that was sent was removed).
+block-choices-answered = Already answered.
+
+# Shown under a block of options when sending the chosen option did not work. The options can be used again.
+block-choices-failed = Couldn’t send your choice. Try again.
+
 ### Retrying an answer
 
 # Name of the arrow beside Retry that opens the list of models to retry with.
