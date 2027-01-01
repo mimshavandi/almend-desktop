@@ -322,6 +322,7 @@ pub fn set_model(
     let model = state
         .agent
         .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    check_pictures(state, conversation_id, &model)?;
     let db = state.db()?;
     store::get_conversation(&db, conversation_id)?;
     check_consent(&db, conversation_id, &model)?;
@@ -332,6 +333,28 @@ pub fn set_model(
         grants_reset,
         thinking_dropped,
     })
+}
+
+/// A chat whose messages carry pictures goes only to a model that reads them (#2053): a switch,
+/// a send or a retry with one that can't is refused before anything changes, never answered
+/// without the pictures.
+fn check_pictures(state: &AppState, conversation_id: Id, model: &ModelRef) -> IpcResult<()> {
+    if crate::models::reads_pictures(&state.models, model) {
+        return Ok(());
+    }
+    let shown = store::list_messages(&*state.db()?, conversation_id)?;
+    if shown.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|p| matches!(p, ContentPart::Image { .. }))
+    }) {
+        return Err(IpcError::new(
+            "no_vision",
+            "This chat has pictures, and this model can't read them. Choose a model that can, \
+             or start a new chat.",
+        ));
+    }
+    Ok(())
 }
 
 /// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
@@ -561,6 +584,7 @@ fn send_turn(
             "This model can't read pictures. Choose a model that can, or remove the pictures.",
         ));
     }
+    check_pictures(state, conversation_id, &model)?;
     let mode = if repair {
         ArtifactMode::Repair
     } else {
@@ -748,6 +772,7 @@ pub fn regenerate(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
+    check_pictures(state, conversation_id, &model)?;
     // An answer to the app's repair request stays a tool-free, history-free repair turn.
     let repair = {
         let db = state.db()?;
@@ -3934,6 +3959,40 @@ mod tests {
             (vec![picture.to_string()], vec![picture.to_string()]),
             "the message keeps its pictures"
         );
+    }
+
+    /// A chat with pictures doesn't move to a model that can't read them (#2053): a switch, a
+    /// send and a retry with one are refused before anything changes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_with_pictures_stays_with_models_that_read_them() {
+        let (st, conv, _first, _picture) = chat_with_a_sent_picture(false).await;
+        let before = count(&st, conv);
+        let model_of = |st: &AppState| {
+            store::get_conversation(&st.db().unwrap(), conv)
+                .unwrap()
+                .model
+        };
+        let was = model_of(&st);
+        let err = set_model(&st, conv, "local:dev-plain").unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert!(err.message.starts_with("This chat has pictures"));
+        assert_eq!(model_of(&st), was, "the chat keeps its model");
+        let (_e, s2) = sink();
+        let err = regenerate(&st, conv, Some("local:dev-plain"), s2).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        // A send to a model that can't read them: the chat's model is changed behind the check's
+        // back, as another window could.
+        store::set_conversation_model(&st.db().unwrap(), conv, "local:dev-plain").unwrap();
+        let (_e, s3) = sink();
+        assert_eq!(
+            send(&st, conv, "And now?".into(), s3).unwrap_err().code,
+            "no_vision"
+        );
+        assert_eq!(count(&st, conv), before, "nothing written");
+        // A model that reads pictures is fine; so is any model in a chat without pictures.
+        set_model(&st, conv, "local:dev-fake").unwrap();
+        let other = st.create_conversation().unwrap();
+        set_model(&st, other.id, "local:dev-plain").unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

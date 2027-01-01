@@ -794,6 +794,7 @@ fn keep_picture(dir: &Path, src: &Path) -> Result<(Id, u64, String, &'static str
             AssetError::TimedOut => "reading it took too long.".to_string(),
             _ => "it can't be read as a picture.".to_string(),
         })?;
+    fits_a_request(processed.bytes().len() as u64)?;
     let thumb = processed
         .thumbnail(THUMB_SIDE)
         .map_err(|_| "it can't be read as a picture.".to_string())?;
@@ -1468,6 +1469,15 @@ impl dn_providers::ImageSource for Pictures {
             })?;
         picture(&db, root, attachment_id)
     }
+}
+
+/// A kept picture must fit what a model can be sent ([`dn_providers::MAX_PICTURE_BYTES`]), so
+/// it's refused when attached rather than when the message goes.
+fn fits_a_request(kept_bytes: u64) -> Result<(), String> {
+    if kept_bytes > dn_providers::MAX_PICTURE_BYTES {
+        return Err("even made smaller, it's over 3.75 MB, the most a model can be sent.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2539,5 +2549,14 @@ pub(crate) mod tests {
                 .starts_with("A picture in this chat can't be read any more.")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_kept_picture_must_fit_what_a_model_can_be_sent() {
+        assert!(fits_a_request(dn_providers::MAX_PICTURE_BYTES).is_ok());
+        assert_eq!(
+            fits_a_request(dn_providers::MAX_PICTURE_BYTES + 1).unwrap_err(),
+            "even made smaller, it's over 3.75 MB, the most a model can be sent."
+        );
     }
 }
