@@ -1,0 +1,181 @@
+# The Windows release: builds, signs (Authenticode through SSL.com eSigner and jsign, 10
+# signings) and tests the Windows installer for a `v<version>` tag and creates a DRAFT GitHub
+# release with it and an updater `latest.json` for Windows. It never publishes. A release
+# without every eSigner secret fails: there is no unsigned Windows release.
+#
+# Split from the combined release workflow: macOS has its own pipeline (release-macos.yml),
+# started when a release pull request is merged. This workflow is started only by hand
+# (workflow_dispatch) on a `v<version>` tag: Actions › release-windows › Run workflow › "Use workflow
+# from" the tag. A tag push alone never starts it. It still creates its own draft release and
+# refuses a tag that already has one; adding Windows to a release made by another platform's
+# pipeline (and merging the platforms in latest.json) is for when this pipeline is taken up.
+#
+# The tag must be `v<version>` for the version in tauri.conf.json, package.json and Cargo.toml,
+# with a CHANGELOG section, on a commit that is on `main` (scripts/release/tag-check.mjs). The
+# build is called with `secrets: inherit`: GitHub gives a job in a called workflow only the
+# secrets its caller passes, the secrets of the job's own Environment included, so without it
+# build-windows.yml's `windows-signed` would get the Environment `release`'s variables but none
+# of its secrets. Only jobs that name that environment, which allows only `main` and `v*` tags,
+# get its secrets; with `release-env: true` the build's unsigned job doesn't run.
+name: release-windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.t.outputs.version }}
+      prerelease: ${{ steps.t.outputs.prerelease }}
+      short: ${{ steps.m.outputs.short }}
+      prefix: ${{ steps.m.outputs.prefix }}
+    steps:
+      # Started by hand on a v* tag only (Use workflow from: the tag).
+      - name: The run is for a release tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::run this workflow on a v<version> tag (Use workflow from: the tag), not $GITHUB_REF"; exit 1 ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: the tagged commit must be on main.
+          fetch-depth: 0
+          persist-credentials: false
+      # A tag on a commit that isn't on main is a mistake (a release from an unmerged branch).
+      # This is a check for mistakes, not a boundary: a tag on a commit whose workflow files
+      # were edited runs those files. Who may create `v*` tags is a repository ruleset.
+      - name: The tagged commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main: merge the release pull request, then tag the merge commit"; exit 1; }
+      - id: t
+        name: The tag, the versions and the CHANGELOG agree
+        run: node scripts/release/tag-check.mjs "$GITHUB_REF_NAME"
+      # Connect (ADR-0018): refuse a release whose catalogue isn't signed with the maintainer's
+      # current key (no secret involved). With no key yet it passes.
+      - run: node scripts/connect/check-signature.mjs
+      # The list of blocked models: same rule, its own key.
+      - run: node scripts/models/denylist.mjs check
+      - id: m
+        env:
+          VERSION: ${{ steps.t.outputs.version }}
+        run: |
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo "prefix=Almend-Desktop-$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+  # No release without its update key: fail here, before any build. Names only, never values.
+  updater-key:
+    needs: meta
+    runs-on: ubuntu-latest
+    environment: release
+    # The public key, for the `draft` job (which has no environment, so it can't read an
+    # environment variable itself).
+    outputs:
+      pubkey: ${{ steps.key.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The updater's private key, its password and its public key are set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/signing-check.mjs updater
+      - name: Pass the public key on
+        id: key
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: |
+          {
+            echo "pubkey<<EOF_PUBKEY"
+            printf '%s\n' "$ALMEND_UPDATER_PUBKEY"
+            echo "EOF_PUBKEY"
+          } >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-windows.yml
+    secrets: inherit
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      release-env: true
+      updater: true
+      publishing: true
+
+  # The draft release. Only after the build and its smoke test passed. It holds no signing
+  # secret and never publishes: `gh release create --draft`, nothing that edits it afterwards.
+  draft:
+    needs: [meta, updater-key, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Only scripts and CHANGELOG.md are needed; don't leave the write token in .git/config.
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installer-windows-*
+          path: dist
+          merge-multiple: true
+      - name: latest.json, SHA256SUMS.txt and the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          ALMEND_UPDATER_PUBKEY: ${{ needs.updater-key.outputs.pubkey }}
+          WIN_MODE: ${{ needs.windows.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
+          # The tag still points at the commit this run built: a tag moved since would
+          # release other code than the one that was built and tested.
+          [ "$(node scripts/release/remote-ref.mjs "refs/tags/$TAG")" = "$GITHUB_SHA" ] \
+            || { echo "::error::$TAG no longer points at $GITHUB_SHA, the commit this run built"; exit 1; }
+          mkdir -p smoke
+          mv dist/smoke-* smoke/
+          # Every update signature is made with the key pair of ALMEND_UPDATER_PUBKEY, so the
+          # installed apps accept the updates (scripts/release/verify-sigs.mjs).
+          node scripts/release/verify-sigs.mjs dist
+          # Windows only, and only signed (a release without signing fails before building).
+          [ "$WIN_MODE" = signed ] || { echo "::error::the Windows build is $WIN_MODE, not signed"; exit 1; }
+          platforms=windows-x86_64
+          node scripts/release/latest-json.mjs --tag "$TAG" --dir dist --repo "$GITHUB_REPOSITORY" --platforms "$platforms" > latest.json
+          mv latest.json dist/latest.json
+          # The notes are the version's section of CHANGELOG.md, as written.
+          node -p "require('./dist/latest.json').notes" > notes.md
+          (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt dist/
+          cat dist/SHA256SUMS.txt
+          flags=(--draft --verify-tag)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* "${flags[@]}" --target "$GITHUB_SHA" --title "Almend Desktop $VERSION" --notes-file notes.md
+          {
+            echo "## Almend Desktop $VERSION for Windows: draft release created (not published)"
+            echo
+            echo "Windows: $WIN_MODE. latest.json lists: $platforms"
+            echo
+            echo "### Smoke tests"
+            echo '```'
+            cat smoke/*.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ needs.meta.outputs.version }}-windows-smoke
+          path: smoke/
+          retention-days: 14
+          if-no-files-found: error

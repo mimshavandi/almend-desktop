@@ -80,23 +80,23 @@ pub(super) struct Verdict<T> {
 
 /// Walks the target's samples for `drafted` (sample `i` is the target's choice at the
 /// position of drafted token `i`; there's one more sample than drafted tokens).
-pub(super) fn verify<T: PartialEq + Copy>(
+pub(super) fn verify<T: PartialEq + Copy, E>(
     drafted: &[T],
-    mut sample: impl FnMut(usize) -> T,
-) -> Verdict<T> {
+    mut sample: impl FnMut(usize) -> Result<T, E>,
+) -> Result<Verdict<T>, E> {
     for (i, &d) in drafted.iter().enumerate() {
-        let t = sample(i);
+        let t = sample(i)?;
         if t != d {
-            return Verdict {
+            return Ok(Verdict {
                 accepted: i,
                 next: t,
-            };
+            });
         }
     }
-    Verdict {
+    Ok(Verdict {
         accepted: drafted.len(),
-        next: sample(drafted.len()),
-    }
+        next: sample(drafted.len())?,
+    })
 }
 
 #[cfg(test)]
@@ -116,7 +116,7 @@ mod tests {
     fn drafted_tokens_are_kept_while_the_target_agrees() {
         // The target would write 1 2 3 9; the draft proposed 1 2 4 5.
         let target = [1, 2, 3, 9, 0];
-        let v = verify(&[1, 2, 4, 5], |i| target[i]);
+        let v = verify(&[1, 2, 4, 5], |i| Ok::<_, ()>(target[i])).unwrap();
         assert_eq!(
             v,
             Verdict {
@@ -125,7 +125,7 @@ mod tests {
             }
         );
         // Everything kept: the next token is the target's own after the last drafted one.
-        let v = verify(&[1, 2, 3], |i| target[i]);
+        let v = verify(&[1, 2, 3], |i| Ok::<_, ()>(target[i])).unwrap();
         assert_eq!(
             v,
             Verdict {
@@ -134,7 +134,7 @@ mod tests {
             }
         );
         // Nothing kept.
-        let v = verify(&[7], |i| target[i]);
+        let v = verify(&[7], |i| Ok::<_, ()>(target[i])).unwrap();
         assert_eq!(
             v,
             Verdict {
@@ -149,8 +149,23 @@ mod tests {
         let mut asked = vec![];
         let _ = verify(&[1, 2, 3], |i| {
             asked.push(i);
-            [1, 2, 8, 0][i]
+            Ok::<_, ()>([1, 2, 8, 0][i])
         });
         assert_eq!(asked, [0, 1, 2], "it stops at the first mismatch");
+    }
+
+    #[test]
+    fn a_sampler_error_ends_the_walk() {
+        let mut asked = vec![];
+        let r = verify(&[1, 2, 3], |i| {
+            asked.push(i);
+            if i == 1 {
+                Err("rejected")
+            } else {
+                Ok(i as i32 + 1)
+            }
+        });
+        assert_eq!(r, Err("rejected"));
+        assert_eq!(asked, [0, 1], "nothing is sampled after the error");
     }
 }

@@ -15,7 +15,7 @@ Versions published up to and including v0.1.0-preview.8cd482c were released unde
 
 **PolyForm Shield 1.0.0** covers the app, the `dn` command-line tool, the shared crates, the Relay client and server, the share viewer, the licence check and the add-on interface. You may use, copy, change and pass on this code for any purpose except providing a product that competes with Almend.
 
-**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Pro plan you pay for (the Node and sync across your devices), the Mesh plan's team features, organisation features and paid add-ons. You may read, use, copy, change and pass on this code, with three limits:
+**The Elastic License 2.0** covers the paid features in `commercial/`: the parts of the Pro plan you pay for (the Node, which holds your devices together, syncs with them and keeps working while your computer is off), the Mesh plan's team features and organisation features. You may read, use, copy, change and pass on this code, with three limits:
 
 1. You may not provide it to others as a hosted or managed service that gives them a substantial set of its features.
 2. You may not move, change, disable or get around the licence key, or remove or hide anything the key protects.
@@ -57,9 +57,33 @@ You may package Almend for a Linux distribution, a package manager or your organ
 
 ### Building without the paid code
 
-Release builds include the code in `commercial/`, switched off until a licence turns it on. The desktop app and `dn` have a Cargo feature, `commercial`, that is on by default. Building with `--no-default-features` and without `commercial` gives a build that contains no code from `commercial/` at all, only PolyForm Shield code. Settings › Add-ons and the paid features don't appear in such a build. Both builds are tested.
+Release builds include the code in `commercial/`, switched off until a licence turns it on. The desktop app and `dn` have a Cargo feature, `commercial`, that is on by default. Building with `--no-default-features` and without `commercial` gives a build that contains no code from `commercial/` at all, only PolyForm Shield code. In such a build `dn` has no `node` command, and the app's paid screens don't appear. Both builds are tested.
 
-The `commercial/` folder holds no code yet, so for now every build contains only free code.
+The Node was free code under PolyForm Shield in the versions published before it moved into `commercial/`; those versions stay available under PolyForm Shield.
+
+## What counts as competing
+
+This section explains how we read the PolyForm Shield licence. It is not part of the licence and doesn't change it. The licence text in the repository on GitHub (`LICENSE`, and `commercial/LICENSE` for the paid features) is the legal reference; if this section and a licence differ, the licence applies.
+
+PolyForm Shield lets you use the free code for any purpose except providing a product that competes with Almend, or with another product its publisher offers using the code. The licence says products compete even when they are free, run on a different platform or are written in a different language.
+
+**Usually fine:**
+
+- Using Almend for your own work or your company's, at any size.
+- Changing the code for yourself or your team, for example to fix a bug or add a setting.
+- Building an internal tool for your organisation on the code.
+- Writing an add-on that works with Almend through the add-on interface.
+- Using a piece of the code inside a product that does something different, for example a game or an accounting tool that runs a model.
+- Packaging Almend for a Linux distribution or an internal software catalogue.
+- Teaching, studying and research.
+
+**Not allowed:**
+
+- Publishing the app, or a rebranded copy of it, as your own AI desktop app, even for free.
+- Offering an AI chat or workspace service to others that is built on this code.
+- Selling or giving away a product built on this code whose main purpose is to replace Almend or one of its parts, such as its model runner or its Relay.
+
+**Not sure?** Write to hello@almend.ai before you start; we'll tell you how we read your case. If a product of yours doesn't compete today and we later release something that competes with it, the licence lets you keep using the versions published before that for your product, but not later versions.
 
 ## Contributing
 

@@ -17,8 +17,10 @@ mod gemini;
 mod http;
 pub mod limits;
 pub mod listing;
+mod moonshot;
 mod openai;
 mod openai_context;
+mod pictures;
 pub mod policy;
 pub mod presets;
 mod rate_limit;
@@ -32,11 +34,14 @@ mod web_search;
 
 pub use adapter::{
     ModelCaps, ModelInfo, ProviderAdapter, ProviderConfig, ProviderKind, ServerFamily, build,
-    detect_server_family,
+    detect_server_family, reads_pictures,
 };
 pub use dn_core::CoreError;
 pub use endpoint::{UrlRejected, check_server_url, is_local_host, same_origin_redirects};
-pub use policy::{Effort, ReasoningPolicy};
+pub use pictures::{
+    ImageSource, MAX_PICTURE_BYTES, MAX_REQUEST_PICTURE_BYTES, Picture, picture_type, too_large,
+};
+pub use policy::{Effort, ReasoningPolicy, register_prose_callers};
 pub use resolver::{ModelResolver, Resolved, ResolvedFrom, SourceEntry};
 pub use thinking::{sends_reasoning_text, thinking_always_on, thinking_levels};
 pub use util::{BoxFuture, next_event};

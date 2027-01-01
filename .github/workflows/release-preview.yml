@@ -3,7 +3,7 @@
 # SHA256SUMS.txt.
 #
 # The builds are the reusable workflows build-macos.yml, build-windows.yml and build-linux.yml,
-# which release.yml (the `v*` tag release) calls too.
+# which the release workflows (release-macos.yml, release-windows.yml, release-linux.yml) call too.
 #
 # Signing: Linux is unsigned. macOS has an ad-hoc signature, except in a run started by hand
 # from `main` (the builds then run in GitHub Environment `release`): there, if the environment
@@ -66,10 +66,14 @@ jobs:
 
   # On a run started by hand from `main` the macOS and Windows builds run in the Environment
   # `release` (which only main may use), where the signing secrets are; every other run builds
-  # them unsigned, without it.
+  # them unsigned, without it. Both calls pass `secrets: inherit`: GitHub gives a job in a
+  # called workflow only the secrets its caller passes, the secrets of the job's own Environment
+  # included, so without it the signed jobs would get the environment's variables but none of
+  # its secrets.
   macos:
     needs: meta
     uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
     with:
       prefix: ${{ needs.meta.outputs.prefix }}
       commit: ${{ needs.meta.outputs.short }}
@@ -80,6 +84,7 @@ jobs:
   windows:
     needs: meta
     uses: ./.github/workflows/build-windows.yml
+    secrets: inherit
     with:
       prefix: ${{ needs.meta.outputs.prefix }}
       commit: ${{ needs.meta.outputs.short }}

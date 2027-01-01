@@ -2,13 +2,16 @@
 // auto-dismiss after 5 s except errors, optional Undo, at most 3 stacked.
 
 import * as RToast from "@radix-ui/react-toast";
-import { X } from "lucide-react";
+import { TriangleAlert, X } from "lucide-react";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useT } from "../messages/useT";
 import { ICON } from "./primitives";
 
 export interface ToastSpec {
   tone: "info" | "success" | "warning" | "error";
   title: string;
+  /** Short lines under the title, such as "name: reason" for each file that wasn't attached. */
+  lines?: string[];
   /** Visible duration in ms; default 5000, errors stay until dismissed. */
   duration?: number;
   action?: { label: string; onAction: () => void };
@@ -33,6 +36,8 @@ export function useToast() {
 const MAX = 3;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  // `t` below is a toast; the app's own text is `tc`.
+  const tc = useT("common");
   const [toasts, setToasts] = useState<Live[]>([]);
   // Mirror of `toasts` so callbacks run outside state updaters (StrictMode runs
   // updaters twice; an onExpire in there would fire twice).
@@ -83,7 +88,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               if (!open) close(t.id);
             }}
           >
-            <RToast.Title className="dn-toast-title">{t.title}</RToast.Title>
+            {t.tone === "warning" && <TriangleAlert {...ICON} className="dn-toast-icon" aria-hidden="true" />}
+            <div className="dn-toast-text">
+              <RToast.Title className="dn-toast-title">{t.title}</RToast.Title>
+              {t.lines !== undefined && t.lines.length > 0 && (
+                <RToast.Description asChild>
+                  <ul className="dn-toast-lines">
+                    {t.lines.map((line, i) => (
+                      // Two files can share a name: the place in the list keeps the lines apart.
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                </RToast.Description>
+              )}
+            </div>
             {t.action !== undefined && (
               <RToast.Action asChild altText={t.action.label}>
                 <button
@@ -98,7 +116,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 </button>
               </RToast.Action>
             )}
-            <RToast.Close className="dn-iconbtn dn-iconbtn-sm" aria-label="Dismiss">
+            <RToast.Close className="dn-iconbtn dn-iconbtn-sm" aria-label={tc("toast-dismiss")}>
               <X {...ICON} aria-hidden="true" />
             </RToast.Close>
           </RToast.Root>

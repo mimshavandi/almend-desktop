@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-release-dropped-files"
+description = "Enables the release_dropped_files command without any pre-configured scope."
+commands.allow = ["release_dropped_files"]
+
+[[permission]]
+identifier = "deny-release-dropped-files"
+description = "Denies the release_dropped_files command without any pre-configured scope."
+commands.deny = ["release_dropped_files"]

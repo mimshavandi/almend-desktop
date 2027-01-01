@@ -64,6 +64,14 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 
 Select **+** in the message box, then **Attach files…**, to attach files to the chat. They belong to the chat, not to one message, and stay on this computer.
 
+You can also drag files from Finder or Explorer onto the chat: anywhere on the messages or the message box. Dropping them elsewhere in the window, such as on an artifact, attaches nothing. A folder can't be attached; drop the files inside it. Files can't be attached to an incognito chat.
+
+Attached files sit in one row above the message; scroll it sideways when there are more than fit. **ⓘ** at the end of the row says what Almend keeps and, with a provider's model, what the provider gets; the first time you attach files in such a chat, that also shows once as a notice. When a file can't be attached, a notice at the bottom right of the window says which one and why. It closes after 30 seconds, or stays while you point at it or move to it with the keyboard.
+
+You can also paste files into the message box with ⌘V (Ctrl+V on Windows and Linux): files copied in Finder or Explorer, or a screenshot. A pasted file with the same name as one already attached gets a number, such as "image 2.png".
+
+Pictures (PNG, JPEG, WebP, GIF) go only to a model that can read pictures; with any other model, a picture isn't attached and the notice says why. Almend keeps a smaller copy, at most 2,560 pixels on a side and without the camera data, never the original file. A picture goes with your next message: its chip carries a small arrow until then, and after you send, it shows under that message and leaves the row. Documents and data files stay in the chat. A picture can be up to 20 MB, a PDF or Word document up to 25 MB, and a data file up to 50 MB.
+
 - **Documents:** PDF and Word (DOCX) files. Almend reads their text and, for each question, gives the model the passages that match it (or the whole text of a short document). An answer shows which passages it was given under **Sources**.
 - **Data files:** CSV, TSV, TXT and Excel files. The model reads their numbers with the data tools.
 
@@ -79,7 +87,7 @@ A skill changes how the assistant works in a chat, for example to summarise or t
 
 ## Links in answers
 
-Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the full address, with a note when it uses plain http or contains look-alike letters, and reminds you that the link comes from an AI answer. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
+Selecting a link in an answer never opens it inside the app. Instead, a system dialog, **Open link?**, shows the site it goes to (such as `https://example.com`), with a note when it uses plain http or contains look-alike letters. The rest of the address isn't shown, because it can carry a sign-in code. Open it only if you trust the site. Select **Open in browser** to open it in your web browser, or **Cancel**. Only web links (http and https) can be opened.
 
 ## Artifacts
 

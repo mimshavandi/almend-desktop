@@ -8,6 +8,7 @@
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import type { PickerGroup } from "./ChatModelPicker";
+import { useT } from "../messages/useT";
 import { DataUseBadge } from "./FreePlans";
 import { NotOnListBadge } from "./NotOnList";
 import { ICON, IconButton } from "./primitives";
@@ -28,28 +29,29 @@ export function RetryButton({
   onRetry: () => void;
   onRetryWith: (ref: string) => void;
 }) {
+  const t = useT("chat");
   const usable = groups.map((g) => ({ ...g, options: g.options.filter((o) => o.available) })).filter((g) => g.options.length > 0);
   return (
     <span className="retry-split">
-      <IconButton size="sm" label="Retry" onClick={onRetry}>
+      <IconButton size="sm" label={t("retry")} onClick={onRetry}>
         <RotateCcw {...ICON} aria-hidden="true" />
       </IconButton>
       {usable.length > 0 && (
         <RMenu.Root>
           <RMenu.Trigger asChild>
-            <IconButton size="sm" label="Retry with another model">
+            <IconButton size="sm" label={t("retry-with-another")}>
               <ChevronDown {...ICON} aria-hidden="true" />
             </IconButton>
           </RMenu.Trigger>
           <RMenu.Portal>
             <RMenu.Content className="dn-menu model-picker-menu" align="start" side="top" sideOffset={4}>
               <RMenu.Label className="model-picker-group">
-                <span className="model-picker-name">Retry with</span>
+                <span className="model-picker-name">{t("retry-with")}</span>
                 {keepsOld !== null && (
                   <span className="dn-help">
                     {keepsOld
-                      ? "The answer before stays as an earlier version. The chat keeps its own model."
-                      : "Replaces the answer. This chat switches to the model you choose."}
+                      ? t("retry-keeps-old")
+                      : t("retry-replaces")}
                   </span>
                 )}
               </RMenu.Label>
@@ -73,7 +75,7 @@ export function RetryButton({
                     >
                       <span className="model-picker-label">
                         {o.label}
-                        {o.ref === model && <span className="dn-menu-hint"> · This answer's model</span>}
+                        {o.ref === model && <span className="dn-menu-hint"> {t("retry-this-model")}</span>}
                         {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
                         {o.unlisted && <NotOnListBadge short />}
                         {o.use !== null && (

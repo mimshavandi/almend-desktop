@@ -100,12 +100,14 @@ impl EntryExt for Entry {
             // A server that registers itself signs in only at the host of its own signed
             // address, as the Node does (`dn_connect::mcp_config`): an address the person
             // can't have meant gets no sign-in at all.
-            SignIn::Oauth => vec![dn_connect::server_host(&self.server.url).ok_or_else(|| {
-                crate::error::IpcError::invalid(format!(
-                    "{}'s address isn't a plain https address, so it can't be added.",
-                    self.service
-                ))
-            })?],
+            SignIn::Oauth => vec![
+                dn_tools::catalogue::server_host(&self.server.url).ok_or_else(|| {
+                    crate::error::IpcError::invalid(format!(
+                        "{}'s address isn't a plain https address, so it can't be added.",
+                        self.service
+                    ))
+                })?,
+            ],
         };
         let client_id = match (&self.sign_in, own_client_id.map(str::trim)) {
             (SignIn::Oauth, None) => None,

@@ -203,6 +203,40 @@ test("with the system theme, the page keeps its own scheme when the system chang
   expect(ratio(fg, bg)).toBeGreaterThanOrEqual(4.5);
 });
 
+// A model-made deck (#1746): a white card with the slide's text, and the navigation outside it on
+// the app's own page. The buttons are round and white and hold an icon that takes the text colour.
+// Three pieces of text sit on the card and one on the page; the icon-only buttons and a page that
+// paints nothing say nothing, so the card decides.
+const DECK = `import "tailwindcss";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+export default function App() {
+  return <div className="p-6">
+    <div className="bg-white aspect-video max-w-xl mx-auto rounded-lg p-6">
+      <h1 className="text-2xl font-bold text-gray-900">The ask</h1>
+      <ul className="list-disc pl-5"><li id="bullet">Two million to build</li><li>Twelve months of runway</li></ul>
+    </div>
+    <div className="flex items-center justify-center gap-4 mt-4">
+      <button id="prev" aria-label="Previous slide" className="p-2 rounded-full bg-white shadow"><ChevronLeft /></button>
+      <span>3 / 3</span>
+      <button id="next" aria-label="Next slide" className="p-2 rounded-full bg-white shadow"><ChevronRight /></button>
+    </div>
+  </div>;
+}`;
+
+test("a deck's white buttons keep their icons and its bullets stay readable in the dark app", async ({ page }) => {
+  await page.goto("/demo/index.html?theme=dark");
+  await show(page, { kind: "react" }, DECK);
+  const f = frame(page);
+  await expect(f.locator("#prev")).toBeVisible();
+  await settles(f, "#prev", "light");
+  for (const sel of ["#prev svg", "#next svg"]) {
+    const [fg, bg] = await textAndGround(f, sel);
+    expect(ratio(fg, bg), `${sel}: ${fg} on ${bg}`).toBeGreaterThanOrEqual(3);
+  }
+  const [fg, bg] = await textAndGround(f, "#bullet");
+  expect(ratio(fg, bg), `#bullet: ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+});
+
 test("a custom design keeps its colours when the page's scheme flips", async ({ page }) => {
   const design = ":root{--dn-color-bg:#1E3A5F;--dn-color-text:#FDF6E3}";
   const doc = build({ kind: "html" }, "<p>x</p>", { bridge: "" }, { nonce: "n", theme: "dark", designCss: design });

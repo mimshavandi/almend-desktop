@@ -1,6 +1,6 @@
 # ADR-0005: Agents and skills — manifests + model-driven tool-use loop
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
 Almend's ADL → skill.yaml + handler → versioned prompt format is good and data-driven, but has no schema, a hand-written YAML parser, Python handlers, and a 5.7k-line hard-coded orchestrator. Modern models route themselves via tool calls.

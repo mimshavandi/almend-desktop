@@ -3,7 +3,7 @@
 Almend Desktop doesn't come with a model. Add one in **Settings → Models**, in either of two ways:
 
 - **On this device:** download an open model and run it on your computer. Nothing you type leaves your computer.
-- **Your own key:** add an API key for Anthropic, OpenAI or Google Gemini. Your messages go to that provider under your account with them.
+- **Your own key:** add an API key for Anthropic, OpenAI, Google Gemini or Moonshot (Kimi). Your messages go to that provider under your account with them.
 
 You can do both and switch between them.
 
@@ -84,7 +84,7 @@ Each model on this device writes its prompts with its own chat template. The tem
 
 ## Your own key
 
-On the **Providers** tab there's a field for each provider: Anthropic, OpenAI and Google Gemini.
+On the **Providers** tab there's a field for each provider: Anthropic, OpenAI, Google Gemini and Moonshot (Kimi).
 
 1. Get an API key from the provider's website.
 2. Paste it into the provider's field and select **Save key**.
@@ -99,6 +99,18 @@ If a model you chose (for a chat, or as a task's default) isn't in the provider'
 
 Using a provider's model costs whatever that provider charges your account.
 
+### Moonshot (Kimi)
+
+A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi models your account can use. Almend uses Moonshot's international API (api.moonshot.ai), so create the key on platform.kimi.ai. Moonshot's China platform has its own API (api.moonshot.cn), and Almend doesn't connect to it.
+
+- **Kimi K3** always thinks. Its thinking level sets how much: Low, High or Max (the most expensive). With the level on Auto, Almend asks for High. Where Almend would otherwise turn thinking off (for example, for a chat's title), K3 thinks at Low, its minimum.
+- **Kimi K2.6** thinks unless you set its thinking level to Off (its instant mode).
+- **Kimi K2.7 Code** always thinks, and has no thinking level.
+
+While a Kimi model works through tool calls in one answer, Almend sends its reasoning back with each step, as Moonshot asks. Reasoning from earlier answers isn't kept, so it isn't sent again.
+
+By default, Moonshot's developer terms let it use what you send to improve its services. Read them before you add a key.
+
 ### Let a model search the web
 
 Once a provider's key is saved, each of its models has a **Search the web** switch in **Settings → Models**. It's off until you turn it on, for that model only. A note above the provider's models says what turning it on means; once a model's switch is on, a line under it says so again.
@@ -107,11 +119,11 @@ When it's on, the provider (Anthropic, OpenAI or Google) searches the web for yo
 
 Under the answer, **Web pages this answer cited** lists the pages the provider's search used. Open one and Almend asks before it opens your browser. With a Gemini model, Google's search suggestions show under the answer too; if Google sent none, the answer says so.
 
-## A model server (Ollama, LM Studio and others)
+## A model server (Ollama, LM Studio, Strata and others)
 
-If you already run models in Ollama, LM Studio, llama.cpp's `llama-server`, vLLM, or any server with an OpenAI-compatible API, add it in Settings › Models › **Model servers**:
+If you already run models in Ollama, LM Studio, llama.cpp's `llama-server`, vLLM, Strata, or any server with an OpenAI-compatible API, add it in Settings › Models › **Model servers**:
 
-1. Select **Add model server** and enter its address, for example `http://localhost:11434` (Ollama) or `http://localhost:1234` (LM Studio). If the address has no path, `/v1` is added.
+1. Select **Add model server** and enter its address, for example `http://localhost:11434` (Ollama) `http://localhost:1234` (LM Studio) or `http://127.0.0.1:8080` (Strata, its default address). If the address has no path, `/v1` is added.
 2. Optionally give it a name, and an API key if the server needs one. The key is stored in your system keychain and sent only to this server. On Linux, saving a key needs a system keychain (GNOME Keyring or KWallet); a server without a key works without one.
 3. Select **Add**. The app lists the server's models; they appear in the model lists under the server's name.
 
@@ -121,7 +133,9 @@ Addresses on your computer or local network (for example `localhost`, `192.168.x
 
 Messages in chats that use a server's model go to that server.
 
-**Tool calls.** Making artifacts and using tools need a model that makes tool calls. Ollama, LM Studio and llama.cpp say which of their models do; the list shows **Tool calls** or **No tool calls** for each. If a server doesn't say, turn **tool calls** on for a model only if it supports them. Otherwise the model can chat, but can't make artifacts or use tools.
+**Tool calls.** Making artifacts and using tools need a model that makes tool calls. Ollama, LM Studio, llama.cpp and Strata say which of their models do; the list shows **Tool calls** or **No tool calls** for each. If a server doesn't say, turn **tool calls** on for a model only if it supports them. Otherwise the model can chat, but can't make artifacts or use tools.
+
+**Strata.** Start the Strata server first, using Strata's own instructions; the app does not install, start or bundle it. Add `http://127.0.0.1:8080` as above. If Strata was started with an API key (it asks for one when it listens beyond your computer), enter the same key in step 2; without it the card shows **Needs key**. If nothing is listening at the address the card shows **Unreachable**. The app shows the context size Strata reports for its loaded model, and sends the same thinking on/off switch as it does to llama.cpp.
 
 Select **Refresh** after loading or removing models on the server. **Remove** deletes the server's address, model list and key from this computer, and tasks that used one of its models ask you to choose another. You can undo it for 10 seconds.
 

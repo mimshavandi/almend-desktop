@@ -7,7 +7,7 @@ permissions:
   contents: read
 # A new push to a pull request cancels that PR's older runs, so outdated runs don't hold the
 # shared macOS and Windows runners. Pushes to main each get their own group and are never
-# cancelled (owner's decision, 2026-12-25).
+# cancelled (decided 2026-12-25).
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -20,6 +20,33 @@ env:
   # the runner's extras (#900).
   GGML_NATIVE: "OFF"
 jobs:
+  # Whether the change touches what the desktop app (the two real-app e2e jobs) or the iPhone
+  # core (ios-core) is built from (scripts/ci/affected.mjs). Those jobs run only if it does.
+  # Pushes to main always say yes.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.which.outputs.app }}
+      ios: ${{ steps.which.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge commit and its two parents: HEAD^1 is the base branch.
+          fetch-depth: 2
+      - id: which
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          for target in desktop ios; do
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              answer=$(node scripts/ci/affected.mjs "$target" HEAD^1 HEAD)
+            else
+              answer=true
+            fi
+            name=$target; [ "$target" = desktop ] && name=app
+            echo "$name=$answer" | tee -a "$GITHUB_OUTPUT"
+          done
   # Secret scanning (ADR-0009). On a pull request, only the PR's own commits: the checkout is
   # GitHub's merge commit, so HEAD^1 is the base and HEAD^2 the PR's head. Scanning every
   # fetched branch here would let one branch's finding fail every open PR. Full-history scans
@@ -36,6 +63,9 @@ jobs:
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz | tar xz gitleaks
           ./gitleaks git --redact --verbose --config .gitleaks.toml --log-opts="HEAD^1..HEAD^2" .
   rust:
+    # A hung step must not hold a machine for GitHub's default of six hours. The slowest leg
+    # (Windows) takes about 70 minutes with a warm cache and longer with a cold one.
+    timeout-minutes: 150
     env:
       # No test may open the real OS keychain (dn-secrets panics if one does, #298).
       ALMEND_TEST_KEYCHAIN_ONLY: "1"
@@ -123,9 +153,54 @@ jobs:
       # decision, 2026-12-25).
       - run: cargo test --workspace -- --nocapture
         if: runner.os == 'Windows'
+      # dn-secrets against the real OS keychain (#1892), under a test service name. An entry
+      # is saved first the way keyring 3 did, so keys saved before the keyring 4 upgrade are
+      # shown to be found. On Windows and Linux the OS's own tool saves it (Credential Manager
+      # target "<account>.<service>" with a UTF-16 password; Secret Service attributes
+      # service/username/target=default). On macOS the test saves it itself, because macOS
+      # asks the person at the screen before a program reads an entry another program saved.
+      # Linux gets a session bus and an unlocked gnome-keyring, as in `e2e`.
+      #
+      # Only on a GitHub-hosted runner, which is thrown away after the job. Anywhere else the
+      # keychain belongs to a person: no test entry is saved there and no keychain test runs.
+      - name: OS keychain (skipped, this runner is not GitHub-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "::notice title=OS keychain tests skipped::They run only on a GitHub-hosted runner; this one's keychain belongs to a person."
+      - name: OS keychain
+        if: runner.environment == 'github-hosted'
+        # A keychain that asks a question nobody can answer must fail here, not hold the job
+        # for hours.
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          svc=ai.almend.app.test
+          acct=provider/keyring3-check
+          val=saved-by-keyring-3-format
+          case "$RUNNER_OS" in
+            macOS)
+              # The test saves, reads and deletes its own entry: see the test.
+              cargo test -p dn-secrets -- --ignored
+              ;;
+            Windows)
+              cmdkey "/generic:$acct.$svc" "/user:$acct" "/pass:$val"
+              cargo test -p dn-secrets -- --ignored
+              ;;
+            Linux)
+              for attempt in 1 2 3; do
+                if sudo apt-get install -y gnome-keyring libsecret-tools dbus-x11; then break; fi
+                [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+              done
+              command -v secret-tool gnome-keyring-daemon > /dev/null
+              dbus-run-session -- bash -euo pipefail -c "
+                printf ci-throwaway | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
+                printf %s '$val' | timeout 15 secret-tool store --label='keyring3 check' service '$svc' username '$acct' target default
+                cargo test -p dn-secrets -- --ignored
+              "
+              ;;
+          esac
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
-      # that a run is refused with its reason. Here the restriction is turned off (owner's OK,
+      # that a run is refused with its reason. Here the restriction is turned off (decided
       # 2026-11-30), and DN_SANDBOX_REQUIRE_NETWORK makes the full path required: these fail
       # rather than check the refusal.
       - name: Allow user namespaces for the sandbox's network tests
@@ -165,8 +240,13 @@ jobs:
           echo "$MOE_MODEL_SHA256  $HOME/dn-test-models/stories15M_MOE-Q8_0.gguf" | shasum -a 256 -c -
           DN_TEST_MOE_GGUF=$HOME/dn-test-models/stories15M_MOE-Q8_0.gguf \
             cargo test -p dn-inference --test moe_offload -- --ignored --test-threads=1
-      # The shell without the dev fake model (what release builds ship) and with it.
-      - run: cargo test -p almend-desktop --no-default-features
+      # The app as release builds ship it: default features, so with commercial/ and without the
+      # dev fake model.
+      - run: cargo test -p almend-desktop
+      # The free build, with no code from commercial/ (docs/licensing.md).
+      - run: cargo clippy -p almend-desktop -p dn --all-targets --no-default-features -- -D warnings
+      - run: cargo test -p almend-desktop -p dn --no-default-features
+      # With the dev fake model.
       - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
       - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
@@ -238,6 +318,10 @@ jobs:
   # The iPhone app's Rust core as an XCFramework, device and Simulator (ADR-0019 §2). Its
   # tests run on the host in the main Rust job.
   ios-core:
+    # Not a required check, but skipped by `if` like the e2e jobs, since a workflow-level
+    # `paths` filter would stop all of ci.yml.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ios != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -271,6 +355,11 @@ jobs:
       - run: node --test "scripts/package/*.test.mjs"
       # Connect catalogue scripts (ADR-0018): the release signature check, key and signing.
       - run: node --test "scripts/connect/*.test.mjs"
+      # Which changes run the e2e jobs (reads `cargo metadata`, which the pinned toolchain
+      # file would otherwise make rustup install first).
+      - run: node --test "scripts/ci/*.test.mjs"
+        env:
+          RUSTUP_TOOLCHAIN: stable
   ui:
     runs-on: ubuntu-latest
     defaults:
@@ -296,6 +385,11 @@ jobs:
   # Real-app e2e (T-SHELL-05): tauri-driver + WebdriverIO against a debug build with
   # the dev fake model. macOS has no WKWebView WebDriver; see apps/desktop/e2e/README.md.
   e2e:
+    # Required check, so the job is skipped (a skipped job passes) rather than left out of the
+    # workflow. `changes` failing leaves its answer empty, and the job then runs: only an
+    # explicit "false" skips it.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -366,6 +460,8 @@ jobs:
   # multiwebview API, so EVERY TAURI UPGRADE MUST PASS THIS JOB before it merges. Its e2e build turns on WebView2 remote debugging through the
   # window config (apps/desktop/e2e/README.md, "T-SHELL-06: Windows WebView2 session").
   e2e-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 25
     env:

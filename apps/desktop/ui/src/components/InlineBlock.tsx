@@ -4,9 +4,11 @@
 // A button or a form does one thing: it asks the engine to send a message as the person's. The
 // engine builds that message from the stored block, so what the person reads is what is sent.
 
+import { Check } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { BlockAction, BlockCheck, InlineBlockComponent } from "../ipc/types";
-import { Button, Select } from "./primitives";
+import { useT } from "../messages/useT";
+import { Button, ICON, InlineMessage, Select } from "./primitives";
 
 /** The tool whose calls are blocks. */
 export const SHOW_BLOCK = "show_block";
@@ -23,16 +25,22 @@ export function InlineBlock({
   args,
   onAction,
   used,
+  picked,
 }: {
   /** The `show_block` call's arguments, as stored. */
   args: unknown;
   /** What the engine has stored for this block if it was already used: it stays locked. */
   used?: Record<string, string> | undefined;
+  /** For a used Choices block: the option that was sent. Null or absent: not known (the message was removed). */
+  picked?: string | null | undefined;
   /** Sends the person's click; resolves false if it did not start. Absent: nothing is clickable. */
   onAction?: ((a: BlockAction) => Promise<boolean>) | undefined;
 }) {
+  const t = useT("chat");
   const [res, setRes] = useState<BlockCheck | null>(null);
   const [now, setNow] = useState<Record<string, string> | "click" | null>(null);
+  // The position of the option picked in this window just now (Choices).
+  const [nowPick, setNowPick] = useState<number | null>(null);
   const stored = used === undefined ? null : Object.keys(used).length === 0 ? "click" : used;
   const sent = now ?? stored;
   const key = JSON.stringify(args);
@@ -46,7 +54,7 @@ export function InlineBlock({
         live &&
         setRes({
           component: null,
-          problems: [`The check failed: ${String(e)}`],
+          problems: [t("block-check-failed", { error: String(e) })],
         }),
     );
     return () => {
@@ -62,20 +70,31 @@ export function InlineBlock({
     sent !== null || onAction === undefined
       ? undefined
       : async (a: BlockAction) => {
-          setNow(a.kind === "click" ? "click" : a.values);
-          if (!(await onAction(a))) setNow(null);
+          setNow(a.kind === "submit" ? a.values : "click");
+          setNowPick(a.kind === "pick" ? a.index : null);
+          const ok = await onAction(a);
+          if (!ok) {
+            setNow(null);
+            setNowPick(null);
+          }
+          return ok;
         };
-  return <Block c={res.component} onAction={act} sent={sent} justSent={now !== null} />;
+  const pickedLabel =
+    res.component.component === "Choices" && nowPick !== null
+      ? (res.component.options[nowPick] ?? null)
+      : (picked ?? null);
+  return <Block c={res.component} onAction={act} sent={sent} justSent={now !== null} pickedLabel={pickedLabel} />;
 }
 
 function BlockError({ problems }: { problems: string[] }) {
+  const t = useT("chat");
   return (
     <div
       className="ib ib-status ib-status-error"
       role="alert"
       data-testid="inline-block-error"
     >
-      <div className="ib-title">This block couldn’t be shown</div>
+      <div className="ib-title">{t("block-error-title")}</div>
       <ul className="ib-problems">
         {problems.map((p, i) => (
           <li key={i}>{p}</li>
@@ -90,13 +109,17 @@ function Block({
   onAction,
   sent,
   justSent,
+  pickedLabel,
 }: {
   c: InlineBlockComponent;
-  onAction: ((a: BlockAction) => Promise<void>) | undefined;
+  onAction: ((a: BlockAction) => Promise<boolean>) | undefined;
   sent: Record<string, string> | "click" | null;
   /** Sent in this window just now (not a reloaded record): focus moves to "Sent". */
   justSent: boolean;
+  /** The option of a used Choices block that was sent; null when it is not known. */
+  pickedLabel: string | null;
 }) {
+  const t = useT("chat");
   switch (c.component) {
     case "Chart":
       return <ChartBlock c={c} />;
@@ -112,6 +135,7 @@ function Block({
           </div>
           {c.delta !== undefined && (
             <div className={`ib-kpi-delta ib-trend-${c.trend ?? "flat"}`}>
+              {/* The arrow is a symbol, not a word: it reads the same in every language, and the colour class says the same. */}
               {c.trend === "up" ? "▲ " : c.trend === "down" ? "▼ " : ""}
               {c.delta}
             </div>
@@ -159,8 +183,8 @@ function Block({
         <div className="ib ib-list" data-testid="inline-block-list">
           {c.title !== undefined && <div className="ib-title">{c.title}</div>}
           <Tag>
-            {c.items.map((t, i) => (
-              <li key={i}>{t}</li>
+            {c.items.map((item, i) => (
+              <li key={i}>{item}</li>
             ))}
           </Tag>
         </div>
@@ -168,14 +192,13 @@ function Block({
     }
     case "ProgressBar": {
       const frac = Math.min(Math.max(c.value / c.max, 0), 1);
-      const unit = c.unit !== undefined ? ` ${c.unit}` : "";
+      const amount = { hasUnit: c.unit !== undefined ? "yes" : "no", value: String(c.value), max: String(c.max), unit: c.unit ?? "" };
       return (
         <div className="ib ib-progress" data-testid="inline-block-progress">
           <div className="ib-progress-head">
             <span>{c.label}</span>
             <span className="ib-progress-num">
-              {c.value} / {c.max}
-              {unit}
+              {t("block-progress-shown", amount)}
             </span>
           </div>
           <div
@@ -185,7 +208,7 @@ function Block({
             aria-valuemin={0}
             aria-valuemax={c.max}
             aria-valuenow={c.value}
-            aria-valuetext={`${c.value} of ${c.max}${unit}`}
+            aria-valuetext={t("block-progress-spoken", amount)}
           >
             <div className="ib-progress-fill" style={{ width: `${frac * 100}%` }} />
           </div>
@@ -205,6 +228,8 @@ function Block({
           {sent === "click" && <SentMark focus={justSent} />}
         </div>
       );
+    case "Choices":
+      return <ChoicesBlock c={c} onAction={onAction} locked={sent !== null} pickedLabel={pickedLabel} justSent={justSent} />;
     case "Form":
       return <FormBlock c={c} onAction={onAction} sent={sent === "click" ? null : sent} justSent={justSent} />;
   }
@@ -224,6 +249,7 @@ function ChartBlock({
 }: {
   c: Extract<InlineBlockComponent, { component: "Chart" }>;
 }) {
+  const t = useT("chat");
   const W = 360;
   const H = 180;
   const pad = 28;
@@ -233,7 +259,10 @@ function ChartBlock({
   const n = c.points.length;
   const x = (i: number) => pad + (W - pad * 2) * (n === 1 ? 0.5 : i / (n - 1));
   const y = (v: number) => H - pad - ((H - pad * 2) * (v - min)) / span;
-  const label = `${c.title ?? "Chart"}: ${c.points.map((p) => `${p.label} ${p.value}${c.unit ?? ""}`).join(", ")}`;
+  const label = t("block-chart-label", {
+    title: c.title ?? t("block-chart-default"),
+    points: t.list(c.points.map((p) => t("block-chart-point", { label: p.label, value: String(p.value), unit: c.unit ?? "" }))),
+  });
   return (
     <figure className="ib ib-chart" data-testid="inline-block-chart">
       {c.title !== undefined && (
@@ -304,8 +333,7 @@ function ChartBlock({
                 style={{ background: PALETTE[i % PALETTE.length] ?? "" }}
               />
             )}
-            {p.label}: {p.value}
-            {c.unit ?? ""}
+            {t("block-legend-point", { label: p.label, value: String(p.value), unit: c.unit ?? "" })}
           </li>
         ))}
       </ul>
@@ -353,14 +381,95 @@ function Pie({
 
 /** "Sent". After a send in this window it takes focus: the button it replaces is disabled now. */
 function SentMark({ focus }: { focus: boolean }) {
+  const t = useT("chat");
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (focus) ref.current?.focus();
   }, [focus]);
   return (
     <span className="ib-sent" ref={ref} tabIndex={-1}>
-      Sent
+      {t("block-sent")}
     </span>
+  );
+}
+
+/**
+ * Two to six options; one tap sends the option's own words as the person's message and locks the
+ * block (Design System: Choices). The picked option keeps its place and is marked by more than
+ * colour (the Check, the accent edge, and "(your choice)" for a screen reader); the others stay
+ * readable. A failed send enables the options again and puts focus back on the one tapped.
+ */
+function ChoicesBlock({
+  c,
+  onAction,
+  locked,
+  pickedLabel,
+  justSent,
+}: {
+  c: Extract<InlineBlockComponent, { component: "Choices" }>;
+  onAction: ((a: BlockAction) => Promise<boolean>) | undefined;
+  locked: boolean;
+  pickedLabel: string | null;
+  justSent: boolean;
+}) {
+  const t = useT("chat");
+  const uid = useId();
+  const [failed, setFailed] = useState(false);
+  const tapped = useRef<number | null>(null);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const status = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (failed && tapped.current !== null) buttons.current[tapped.current]?.focus();
+  }, [failed]);
+  useEffect(() => {
+    if (locked && justSent) status.current?.focus();
+  }, [locked, justSent]);
+  const pick = async (index: number) => {
+    tapped.current = index;
+    setFailed(false);
+    if ((await onAction?.({ kind: "pick", index })) === false) setFailed(true);
+  };
+  return (
+    <div className="ib ib-choices" data-testid="inline-block-choices">
+      <div className="ib-title" id={`${uid}-title`} dir="auto">
+        {c.title}
+      </div>
+      <div className="ib-choices-group" role="group" aria-labelledby={`${uid}-title`}>
+        {c.options.map((o, i) => {
+          const mine = locked && pickedLabel === o;
+          return (
+            <Button
+              key={i}
+              ref={(el) => {
+                buttons.current[i] = el;
+              }}
+              size="sm"
+              className={`ib-choice${locked ? " is-locked" : ""}${mine ? " is-picked" : ""}`}
+              disabled={locked || onAction === undefined}
+              aria-label={mine ? t("block-choices-yours", { option: o }) : undefined}
+              onClick={() => void pick(i)}
+            >
+              <span className="ib-choice-slot">{mine && <Check {...ICON} aria-hidden="true" />}</span>
+              <span dir="auto">{o}</span>
+            </Button>
+          );
+        })}
+      </div>
+      {locked && (
+        <div className="ib-choices-sent" role="status" ref={status} tabIndex={-1}>
+          <Check {...ICON} aria-hidden="true" />
+          {pickedLabel === null ? (
+            t("block-choices-answered")
+          ) : (
+            <span>
+              <span className="sr-only">{t("block-choices-chose", { option: pickedLabel })} </span>
+              {t("block-choices-sent")}
+            </span>
+          )}
+        </div>
+      )}
+      {failed && <InlineMessage tone="error">{t("block-choices-failed")}</InlineMessage>}
+    </div>
   );
 }
 
@@ -371,10 +480,11 @@ function FormBlock({
   justSent,
 }: {
   c: Extract<InlineBlockComponent, { component: "Form" }>;
-  onAction: ((a: BlockAction) => Promise<void>) | undefined;
+  onAction: ((a: BlockAction) => Promise<boolean>) | undefined;
   sent: Record<string, string> | null;
   justSent: boolean;
 }) {
+  const t = useT("chat");
   const uid = useId();
   const [v, setV] = useState<Record<string, string>>({});
   const shown = sent ?? v;
@@ -386,7 +496,7 @@ function FormBlock({
       className="ib ib-form"
       data-testid="inline-block-form"
       role="group"
-      aria-label={c.title ?? "Form"}
+      aria-label={c.title ?? t("block-form-default")}
     >
       {c.title !== undefined && <div className="ib-title">{c.title}</div>}
       {c.fields.map((f) => {
@@ -395,6 +505,7 @@ function FormBlock({
           <div key={f.name} className="ib-field">
             <label htmlFor={id}>
               {f.label}
+              {/* The asterisk is a symbol for a required field, not a word; the input itself carries `required`. */}
               {f.required === true && " *"}
             </label>
             {sent !== null ? (
@@ -408,8 +519,8 @@ function FormBlock({
                 value={v[f.name] ?? ""}
                 aria-required={f.required === true}
                 groups={[{ label: "", options: (f.options ?? []).map((o) => ({ value: o, label: o })) }]}
-                placeholder="Choose"
-                emptyText="No choices"
+                placeholder={t("block-choose")}
+                emptyText={t("block-no-choices")}
                 onValueChange={(x) => setV({ ...v, [f.name]: x })}
               />
             ) : (
@@ -424,7 +535,7 @@ function FormBlock({
           </div>
         );
       })}
-      <div className="ib-note">This goes to the chat’s model.</div>
+      <div className="ib-note">{t("block-form-note")}</div>
       <div className="ib-actions">
         <Button
           size="sm"

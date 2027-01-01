@@ -1469,7 +1469,7 @@ mod tests {
     /// of the same call, then the new build starts again: the old row moves aside, nothing
     /// fails, and the hashed row is the one that replays.
     #[test]
-    fn a_raw_key_row_whose_hashed_twin_exists_moves_aside_and_the_ledger_keeps_working() {
+    fn a_raw_key_row_whose_hashed_copy_exists_moves_aside_and_the_ledger_keeps_working() {
         let db = test_db();
         let t = token();
         let args = json!({"request_id": t});

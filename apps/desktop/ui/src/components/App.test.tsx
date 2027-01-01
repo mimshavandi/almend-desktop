@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LangContext, dirOf } from "../i18n";
 import type { Api } from "../ipc/commands";
 import { tourText } from "../tour/text";
@@ -15,8 +15,11 @@ import type {
   ModelCatalog,
   Project,
   ChatFile,
+  SentPicture,
+  FileDrag,
   ProjectFile,
   Settings,
+  StartNotice,
   ThinkingLevel,
   TourState,
   StoredMessage,
@@ -191,6 +194,14 @@ function fakeApi() {
     addCalls: [] as [string | null, string | null][],
     /** When set, the copy waits for it after the picked names are reported. */
     gate: null as Promise<void> | null,
+    /** The chat pane's subscription to files dragged onto the window (#2053). */
+    drag: null as ((d: FileDrag) => void) | null,
+    dropTokens: [] as number[],
+    released: [] as number[],
+    /** The names of each paste (⌘V) sent to the engine. */
+    pasted: [] as string[][],
+    /** Sent pictures' thumbnails, by file id. */
+    pictures: new Map<string, SentPicture>(),
   };
   const project = {
     failList: false,
@@ -373,6 +384,10 @@ function fakeApi() {
       links.push(url);
       return true;
     },
+    openTrustedLink: async (url) => {
+      links.push(url);
+      return true;
+    },
     reportProblem: async (kind, messageId) => {
       reports.push([kind, messageId ?? null]);
       return null;
@@ -464,6 +479,7 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listUnsearchableFiles: async () => [],
     listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
     setPinned: async (kind, pid, pinned) => {
       if (project.failPin) throw { code: "storage", message: "Could not read or write local data." };
@@ -508,6 +524,9 @@ function fakeApi() {
       throw { code: "invalid", message: "not in this test" };
     },
     keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemorySource: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
     dismissMemory: async () => {
@@ -608,6 +627,23 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
+    watchFileDrags: async (on) => {
+      chat.drag = on;
+      return null;
+    },
+    releaseDroppedFiles: async (token) => {
+      chat.released.push(token);
+      return null;
+    },
+    addPastedFiles: async (files, cid, projectId, model) => {
+      chat.pasted.push(files.map((f) => f.name));
+      return api.addChatFiles(cid, projectId, model, () => {});
+    },
+    chatPicture: async (_cid, fid) => chat.pictures.get(fid) ?? null,
+    addDroppedFiles: async (token, cid, projectId, model, onProgress) => {
+      chat.dropTokens.push(token);
+      return api.addChatFiles(cid, projectId, model, onProgress);
+    },
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
@@ -637,6 +673,7 @@ function fakeApi() {
         sha256: "0".repeat(64),
         created_at: n,
         missing: false,
+        thumbnail: null,
       }));
       chat.files.push(...added.map((f) => ({ ...f, removed: false })));
       return { cancelled: false, added, skipped: chat.skipped, notes: [], conversation_id: conversationId };
@@ -707,6 +744,11 @@ function fakeApi() {
     sendMessage: async (cid, text, onEvent) => {
       listener = onEvent;
       const u = m(cid, "user", text, "complete");
+      // The pictures waiting in the composer go with the message and leave the row (#2053).
+      for (const p of chat.files.filter((x) => x.conversation_id === cid && !x.removed && x.media_type.startsWith("image/"))) {
+        u.content.push({ type: "image", attachment_id: p.id, mime_type: p.media_type });
+        p.removed = true;
+      }
       const a = m(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
       const c = convs.find((x) => x.id === cid);
@@ -748,6 +790,7 @@ function fakeApi() {
     closeWindowWatch: async () => null,
     closeWindow: async () => null,
     getSettings: async () => settings,
+    buildFeatures: async () => ({ paid: true }),
     getTour: async () => tourState,
     setTour: async (t) => {
       tourState = t;
@@ -759,6 +802,9 @@ function fakeApi() {
     },
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
+    nodeRole: async () => ({ role: "not_active" as const }),
+    nodeRoleRetry: async () => ({ role: "not_active" as const }),
+    nodeRoleDiscard: async () => ({ role: "not_active" as const }),
     nodeOverview: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinBegin: async () => ({ numbers: ["0000", "0000", "0000"], address: "nas:7443" }),
     nodeJoinWait: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
@@ -775,11 +821,11 @@ function fakeApi() {
     planStartTrial: async () => { throw new Error("not in this test"); },
     planBuy: async () => { throw new Error("not in this test"); },
     planCheckPayment: async () => false,
-    planCancelPayment: async () => null,
+    planCancelPayment: async () => false,
     planEnterLicence: async () => { throw new Error("not in this test"); },
     planRestore: async () => { throw new Error("not in this test"); },
     planRefresh: async () => { throw new Error("not in this test"); },
-    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planOpenSubscriptionPage: async () => { throw new Error("not in this test"); },
     planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
@@ -790,6 +836,8 @@ function fakeApi() {
     checkRemoteServer: async () => ({ state: "connected", models: 0 }) as const,
     modelContext: async () => ({ tokens: 200000, source: "published" }) as const,
     setNativeWebSearch: async () => null,
+    setModelsOn: async () => null,
+    modelUses: async () => ({}),
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
@@ -822,6 +870,12 @@ function fakeApi() {
     },
     removeLocalModel: async () => null,
     undoRemoveLocalModel: async () => null,
+    localModelUse: async () => ({ loaded: false, tasks: [] }),
+    stopUsingLocalModel: async () => "k",
+    listHiddenLocalModels: async () => [],
+    useLocalModelAgain: async () => null,
+    previewCacheRemoval: async () => ({ token: "t", files: ["m.gguf"], folder: "/cache/models--o--n", freed: 1, shared_kept: 0 }),
+    deleteCacheLocalModel: async () => ({ freed: 1, removed: 1 }),
     cancelDownload: async () => null,
     checkModelTools: async () => ({ kind: "chat", tool_support: "supported", source: "checked", label: "Chat · Tools" }),
     ...noAddons,
@@ -2092,7 +2146,18 @@ describe("App", () => {
       await attachFiles();
       expect(await screen.findByText("orders.csv")).toBeTruthy();
       await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
-      expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
+      // Said once as a notice the first time, and always behind the ⓘ at the end of the row.
+      await waitFor(() =>
+        expect(document.querySelector(".dn-toast-info")?.textContent).toMatch(/OpenAI gets what the data tools compute/),
+      );
+      expect(document.getElementById("chat-files-help")?.textContent).toMatch(/OpenAI gets what the data tools compute/);
+      // Once per chat: the next attach doesn't say it again.
+      fireEvent.click(within(document.querySelector(".dn-toast-info") as HTMLElement).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(document.querySelector(".dn-toast-info")).toBeNull());
+      chat.pick = [{ name: "budget.xlsx", size: 2_458 }];
+      await attachFiles();
+      expect(await screen.findByText("budget.xlsx")).toBeTruthy();
+      expect(document.querySelector(".dn-toast-info")).toBeNull();
     });
 
     it("consent finishes the switch in the chat it was asked for", async () => {
@@ -3427,6 +3492,66 @@ describe("App", () => {
     expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
+  it("a secret in the arguments or the result asks, says so, and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Let the result of Read file through?",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "result",
+          arguments: { tool: "Read file" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Let it through/ })).toBeTruthy();
+    expect(screen.getByText(/Result of/)).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This result looks like it holds a key, token or password");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+  });
+
+  it("a secret in the arguments says what the tool will receive and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret-args",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Read file",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "arguments",
+          arguments: { path: "notes.txt" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    await screen.findByTestId("approval-card");
+    expect(screen.getByText(/will receive/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByTestId("approval-why").textContent).toContain("look like they hold a key, token or password");
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
@@ -3765,6 +3890,173 @@ describe("App", () => {
   });
 });
 
+describe("Pictures and pasted files (#2053)", () => {
+  const picture = (cid: string, name: string): ChatFile & { removed: boolean } => ({
+    id: `pic-${name}`,
+    conversation_id: cid,
+    name,
+    media_type: "image/png",
+    size: 1_200,
+    sha256: "0".repeat(64),
+    created_at: 0,
+    missing: false,
+    thumbnail: "data:image/png;base64,AAAA",
+    removed: false,
+  });
+
+  it("files pasted into the message box attach through the app; text pastes as usual", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    const text = fireEvent.paste(box, { clipboardData: { files: [], getData: () => "hello" } });
+    expect(text).toBe(true);
+    expect(f.chat.pasted).toEqual([]);
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    const files = fireEvent.paste(box, { clipboardData: { files: [new File(["a,b"], "orders.csv")] } });
+    expect(files).toBe(false);
+    expect(await screen.findByText("orders.csv")).toBeTruthy();
+    expect(f.chat.pasted).toEqual([["orders.csv"]]);
+  });
+
+  it("a waiting picture is marked for the next message, then shows in the message it went with", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation(null);
+    f.chat.files.push(picture(c.id, "kitchen.png"));
+    f.chat.pictures.set("pic-kitchen.png", { name: "kitchen.png", thumbnail: "data:image/png;base64,BBBB" });
+    render(<App api={f.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: c.title }));
+    const chip = await screen.findByText("kitchen.png, goes with your next message");
+    expect(chip.className).toBe("sr-only");
+    const thumb = document.querySelector(".chat-file-thumb img") as HTMLImageElement;
+    expect(thumb.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    expect(thumb.getAttribute("alt")).toBe("");
+    expect(document.querySelector(".chat-file-next")).not.toBeNull();
+    const box2 = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(box2, { target: { value: "What's in it?" } });
+    fireEvent.keyDown(box2, { key: "Enter" });
+    // It leaves the row and shows under the message, drawn from the app's thumbnail.
+    await waitFor(() => expect(screen.queryByText("kitchen.png, goes with your next message")).toBeNull());
+    const shown = await screen.findByRole("img", { name: "kitchen.png" });
+    expect(shown.getAttribute("src")).toBe("data:image/png;base64,BBBB");
+    expect(screen.getByRole("list", { name: "1 picture" })).toBeTruthy();
+  });
+});
+
+describe("Files dragged onto the window (#2053)", () => {
+  /** jsdom has no layout: the point is "over" whatever element the test names. */
+  function pointAt(el: () => Element | null) {
+    document.elementFromPoint = () => el();
+  }
+  const drag = (f: ReturnType<typeof fakeApi>, d: FileDrag) => act(() => f.chat.drag?.(d));
+  const had = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = had;
+  });
+
+  it("over the chat the overlay invites the drop, and a drop there attaches through the app", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toContain("Drop files to attach");
+    expect(overlay.getAttribute("aria-hidden")).toBe("true");
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "drop", token: 7, count: 1, x: 10, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(await screen.findByText("orders.csv")).toBeTruthy();
+    expect(f.chat.dropTokens).toEqual([7]);
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
+  it("a dropped file that can't be attached is named in the notice at the bottom right, like one picked with +", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    f.chat.skipped = [{ name: "Invoices", reason: "a folder can't be attached. Drop the files inside it." }];
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    drag(f, { kind: "drop", token: 2, count: 1, x: 10, y: 10 });
+    const notice = await screen.findByText("Invoices wasn't attached: a folder can't be attached. Drop the files inside it.");
+    expect(notice.closest(".dn-toast-warning")).not.toBeNull();
+  });
+
+  it("the toast stack is kept above the composer, and follows it when something under it moves it", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    const clearance = () => document.documentElement.style.getPropertyValue("--dn-composer-clearance");
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    // jsdom has no layout: the composer's top is at 0, so the clearance is the whole window height.
+    await waitFor(() => expect(clearance()).toBe(`${window.innerHeight}px`));
+    const form = box.closest("form") as HTMLFormElement;
+    let top = window.innerHeight - 160;
+    form.getBoundingClientRect = () => ({ top }) as DOMRect;
+    // A notice appears under the composer and pushes it up, without the composer changing size.
+    const below = document.createElement("div");
+    act(() => {
+      top = window.innerHeight - 220;
+      form.parentElement?.appendChild(below);
+    });
+    await waitFor(() => expect(clearance()).toBe("220px"));
+    // It goes; and the window is resized.
+    act(() => {
+      top = window.innerHeight - 160;
+      below.remove();
+    });
+    await waitFor(() => expect(clearance()).toBe("160px"));
+    act(() => {
+      top = window.innerHeight - 180;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(clearance()).toBe("180px");
+  });
+
+  it("while the chat can't take files the overlay says why, and a drop there attaches nothing and is let go", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => screen.getByRole("textbox", { name: "Message" }));
+    let release = () => {};
+    f.chat.gate = new Promise<void>((r) => {
+      release = r;
+    });
+    f.chat.pick = [{ name: "orders.csv", size: 676 }];
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    drag(f, { kind: "drop", token: 5, count: 1, x: 10, y: 10 });
+    await screen.findByText("orders.csv");
+    // Files are still being added: the next drag is told why it can't drop.
+    drag(f, { kind: "enter", count: 1, x: 10, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Adding files…");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 6, count: 1, x: 10, y: 10 });
+    await waitFor(() => expect(f.chat.released).toEqual([6]));
+    expect(f.chat.dropTokens).toEqual([5]);
+    release();
+    await waitFor(() => expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached"));
+  });
+
+  it("anywhere else the overlay goes quiet and a drop attaches nothing", async () => {
+    const f = fakeApi();
+    render(<App api={f.api} />);
+    await waitFor(() => expect(f.chat.drag).not.toBeNull());
+    pointAt(() => document.body);
+    drag(f, { kind: "enter", count: 2, x: 900, y: 10 });
+    const overlay = await screen.findByTestId("file-drop");
+    expect(overlay.textContent).toBe("Drop on the chat to attach");
+    expect(overlay.className).toContain("is-quiet");
+    drag(f, { kind: "drop", token: 3, count: 2, x: 900, y: 10 });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+    expect(f.chat.dropTokens).toEqual([]);
+    // Its paths are let go at once.
+    await waitFor(() => expect(f.chat.released).toEqual([3]));
+    drag(f, { kind: "enter", count: 1, x: 900, y: 10 });
+    drag(f, { kind: "leave" });
+    expect(screen.queryByTestId("file-drop")).toBeNull();
+  });
+});
+
 describe("Data files attached to a chat (#370)", () => {
   it("a new chat is created only after a real pick, and cancelling creates nothing", async () => {
     const { api, chat, convs } = fakeApi();
@@ -3818,23 +4110,29 @@ describe("Data files attached to a chat (#370)", () => {
     expect(screen.getByTestId("attach-status").textContent).toBe("2 files attached");
   });
 
-  it("says why files weren't attached: one sentence, or a list for several", async () => {
+  it("says why files weren't attached in a notice at the bottom right: one sentence, or a list for several (#2053)", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
     chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
-    expect(
-      await screen.findByText("notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."),
-    ).toBeTruthy();
+    const one = await screen.findByText(
+      "notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached.",
+    );
+    const toast = one.closest(".dn-toast");
+    expect(toast?.classList.contains("dn-toast-warning")).toBe(true);
+    // Nothing under the composer any more.
+    expect(screen.queryByTestId("not-attached")).toBeNull();
+    fireEvent.click(within(toast as HTMLElement).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(/notes\.pdf wasn't attached/)).toBeNull());
+
+    chat.pick = [{ name: "orders.csv", size: 676 }];
     chat.skipped = [
       { name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
     await attachFiles();
-    expect(await screen.findByText("These files weren't attached:")).toBeTruthy();
+    expect(await screen.findByText("2 of 3 files weren't attached:")).toBeTruthy();
     expect(screen.getByText("big.xlsx: it's larger than 50 MB.")).toBeTruthy();
-    fireEvent.click(within(screen.getByTestId("not-attached")).getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByTestId("not-attached")).toBeNull();
   });
 
   it("removing takes the chip away at once, with Undo and no confirmation", async () => {
@@ -4172,6 +4470,30 @@ describe("Projects", () => {
     expect(screen.queryByTestId("project-item")).toBeNull();
     expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
     expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("lists the files left out of search because they hold a key, and says when it can't check", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => ["keys.txt", "notes/old.env"];
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/2 files aren't searchable: they look like they hold a key, token or password/)).toBeTruthy();
+    expect(screen.getByText("keys.txt")).toBeTruthy();
+    expect(screen.getByText("notes/old.env")).toBeTruthy();
+  });
+
+  it("says it couldn't check which files aren't searchable instead of showing none", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/Couldn't check which files can't be searched/)).toBeTruthy();
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -5404,6 +5726,28 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
   });
 
+  it("leaves out Plan, and keeps Devices, in a build without the paid features", async () => {
+    const { api } = fakeApi();
+    api.buildFeatures = async () => ({ paid: false });
+    render(<App api={api} />);
+    await openSettings("General");
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await waitFor(() =>
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "General",
+        "Models",
+        "Voice",
+        "Tools",
+        "Activity",
+        "Performance",
+        "Skills",
+        "Memory",
+        "Devices",
+        "About",
+      ]),
+    );
+  });
+
   it("shows Add-ons only in a build with add-ons", async () => {
     const { api } = fakeApi();
     api.addonsList = async () => [
@@ -5716,7 +6060,7 @@ describe("Search opens a message (#1718)", () => {
     msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "I only grow cherry tomatoes now."), say("m3", "assistant", "Nice.")]);
     const memory = {
       id: "mem", text: "Grows cherry tomatoes.", kind: "fact" as const, subject: "Garden", scope: "account", scope_label: "Everywhere",
-      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, created_by: "model:m@memory-extract-v3",
+      status: "active" as const, third_party: false, said_by_you: false, kept_by_you: true, source_check: "found" as const, created_by: "model:m@memory-extract-v3",
       valid_from: 0, updated_at: 0,
       source: { kind: "message" as const, title: "Garden plan", at: 0, conversation_id: "c1", message_id: "m2", quote: { text: "only grow cherry tomatoes", start: 2, end: 27 }, gone: false },
     };
@@ -5735,6 +6079,13 @@ describe("Search opens a message (#1718)", () => {
     await waitFor(() => expect([...document.querySelectorAll('[data-found="memory"]')].map((e) => e.getAttribute("data-message-id"))).toEqual(["m2"]));
     expect(screen.getByTestId("found-pill").textContent).toContain("The words a memory came from");
     expect(screen.getByText("Showing the words a memory came from")).toBeTruthy();
+    // Settings has gone, so focus is on the message (#1789).
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[data-found="memory"]')).toBeNull());
+    // Clearing the highlight leaves focus where it was, not on the page.
+    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-message-id")).toBe("m2");
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
   });
 
   it("keys that belong to an open menu or dialog don't clear it", async () => {
@@ -5782,5 +6133,1180 @@ describe("Search opens a message (#1718)", () => {
     expect(marked()).toEqual([]);
     expect(screen.queryByTestId("found-pill")).toBeNull();
     expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Garden plan");
+  });
+});
+
+// Every word the app's frame says by itself (the start notices, the banners above the chat, the
+// toasts, the live announcements and the incognito note), pinned on the code before the words moved
+// into a catalogue. A reason the backend gives is "It broke." here.
+describe("the words of the app's frame", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+  const startedWith = (api: Api, notice: StartNotice) => render(<App api={api} startNotice={notice} />);
+  /** The confirm button of a note is held for a moment against a double click. */
+  const confirm = async (dialog: HTMLElement, name: string) => {
+    const button = within(dialog).getByRole("button", { name }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+  };
+  const typeAndSend = async (text: string) => {
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+
+  describe("what the start says about the data", () => {
+    it("says the data is encrypted", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "encrypted" });
+      expect(await screen.findByText("Your data is encrypted.")).toBeTruthy();
+    });
+
+    it("says what was brought over, in the order chats, models, keys, and that the old copies are untouched", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "brought_over", data_files: 2, model_files: 1, keys: 3, skipped: [] });
+      expect(
+        await screen.findByText(
+          "Brought over your chats and settings, your downloaded models, 3 saved keys from the earlier version. The earlier copies are untouched; remove them when you no longer need them.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/weren't brought over/)).toBeNull();
+    });
+
+    it("one key is '1 saved key', and the keys that could not come over are named", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "brought_over", data_files: 0, model_files: 0, keys: 1, skipped: ["OpenAI", "Groq"] });
+      expect(
+        await screen.findByText(
+          "Brought over 1 saved key from the earlier version. The earlier copies are untouched; remove them when you no longer need them.",
+        ),
+      ).toBeTruthy();
+      expect(await screen.findByText("These keys weren't brought over: OpenAI, Groq. Add them again in Settings.")).toBeTruthy();
+    });
+
+    it("says encryption failed and that nothing was lost", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "not_encrypted", reason: "encryption_failed", details: "x" });
+      const banner = await screen.findByTestId("start-notice");
+      expect(within(banner).getByText("Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost.")).toBeTruthy();
+      fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("start-notice")).toBeNull();
+    });
+
+    it("says the system's password store could not keep a key", async () => {
+      const { api } = fakeApi();
+      startedWith(api, { kind: "not_encrypted", reason: "no_password_store", details: "x" });
+      const banner = await screen.findByTestId("start-notice");
+      expect(within(banner).getByText("Almend couldn't use your system's password store to keep a key, so your data is still stored as before.")).toBeTruthy();
+    });
+  });
+
+  describe("the banners above the chat", () => {
+    it("says chats can't start when the assistant's instructions didn't load, and offers the report", async () => {
+      const { api } = fakeApi();
+      const info = api.appInfo;
+      api.appInfo = async () => ({ ...(await info()), agent_error: "It broke." });
+      render(<App api={api} />);
+      const banner = await screen.findByTestId("agent-error");
+      expect(banner.textContent).toContain(
+        "Almend couldn't load its assistant instructions, so chats can't start. Reinstall Almend, or report a problem. (It broke.)",
+      );
+      expect(within(banner).getByRole("button", { name: "Report a problem" })).toBeTruthy();
+    });
+
+    it("says the models couldn't be loaded, with the reason and Retry", async () => {
+      const { api } = fakeApi();
+      api.listModels = bad();
+      render(<App api={api} />);
+      const banner = await screen.findByTestId("catalog-error");
+      expect(banner.textContent).toContain("Couldn't load your models. It broke.");
+      expect(within(banner).getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+
+    it("says another chat is waiting for an approval, and offers to open it", async () => {
+      const f = fakeApi();
+      render(<App api={f.api} />);
+      await screen.findByLabelText("Message");
+      act(() =>
+        f.approve({
+          type: "requested",
+          prompt: {
+            request_id: "r9",
+            scope: "conv:elsewhere",
+            capability_id: "mcp.files.write_file",
+            title: "Write",
+            description: "",
+            risk: "low_write",
+            policy: "always_ask",
+            arguments: {},
+            requester: { kind: "model" },
+          },
+        }),
+      );
+      const note = await screen.findByText("Another chat is waiting for your approval.");
+      expect(within(note.closest("[role='status']") as HTMLElement).getByRole("button", { name: "Open chat" })).toBeTruthy();
+    });
+
+    it("says a new version is available, and offers View update and Dismiss", async () => {
+      const { api, launch } = fakeApi();
+      launch.mode = "self_update";
+      launch.result = { status: "available", version: "0.2.0", current: "0.1.0", notes: "", date: null };
+      render(<App api={api} />);
+      const notice = await screen.findByTestId("update-notice");
+      expect(notice.textContent).toContain("Almend 0.2.0 is available.");
+      expect(within(notice).getByRole("button", { name: "View update" })).toBeTruthy();
+      fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("update-notice")).toBeNull();
+    });
+
+    it("says what an incognito chat is, in a banner and in the note before the first one", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      expect(within(note).getByText("An incognito chat is deleted for good when you open another chat or close Almend: its messages, artifacts, attached files and tool history. There is no Undo.")).toBeTruthy();
+      expect(within(note).getByText("While it lasts it doesn't read or add memories, and it isn't searched or synced to your other devices.")).toBeTruthy();
+      expect(within(note).getByText("The model and any tool you use still receive what you send, as in any chat.")).toBeTruthy();
+      await confirm(note, "Start incognito chat");
+      const banner = await screen.findByTestId("incognito-banner");
+      expect(banner.getAttribute("aria-label")).toBe("Incognito chat");
+      expect(banner.textContent).toBe(
+        "Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open another chat or close Almend.",
+      );
+    });
+
+    it("the title bar's buttons name what they do", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Hide sidebar" }));
+      expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+      expect(await screen.findByText("Dev build")).toBeTruthy();
+    });
+  });
+
+  describe("what the start of the app says when it fails", () => {
+    it("says background jobs could not start", async () => {
+      const { api } = fakeApi();
+      api.addonsStartJobs = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("Background jobs couldn't start. It broke.")).toBeTruthy();
+    });
+
+    it("says the add-ons could not be checked", async () => {
+      const { api } = fakeApi();
+      api.addonsPendingConsent = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("Couldn't check your add-ons. It broke.")).toBeTruthy();
+    });
+
+    it("says almend:// links can't open in this window", async () => {
+      const { api } = fakeApi();
+      api.watchAddLinks = bad();
+      render(<App api={api} />);
+      expect(await screen.findByText("almend:// links can't open in this window. It broke.")).toBeTruthy();
+    });
+
+    it("says the link could not be closed, and to restart before opening another", async () => {
+      const { api } = fakeApi();
+      api.watchAddLinks = async () => ({ repo: "org/Tiny-GGUF", file: null, quant: null, revision: null });
+      api.hubResolveLink = async () => {
+        throw { code: "model_unavailable", message: "offline in this test" };
+      };
+      api.addLinkDone = bad();
+      render(<App api={api} />);
+      await screen.findByText(/A link asked to add this model/);
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      expect(await screen.findByText("Couldn't close the link. Restart Almend before opening another one. It broke.")).toBeTruthy();
+    });
+
+    it("says the first-run notice could not be saved as read", async () => {
+      const { api } = fakeApi();
+      api.getTour = bad();
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+      expect(await screen.findByText("Couldn't save that you've read the notice. It broke.")).toBeTruthy();
+    });
+
+    it("says an incognito chat could not be started", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      api.createConversation = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      expect(await screen.findByText("Couldn't start an incognito chat. It broke.")).toBeTruthy();
+    });
+
+    it("says the note before the first incognito chat could not be saved as read, and that it will show again", async () => {
+      const { api } = fakeApi();
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      await confirm(note, "Start incognito chat");
+      expect(await screen.findByText("Couldn't save that you've read the note, so it will show again. It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("what a chat says when what it needs can't be read", () => {
+    it("says the thinking level could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.getChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read this chat's thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says the skill could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.getChatSkill = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read this chat's skill. It broke.")).toBeTruthy();
+    });
+
+    it("says which skills wrote the answers could not be read", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      api.listAnswerSkills = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't read which skills wrote these answers. It broke.")).toBeTruthy();
+    });
+
+    it("says the skills could not be loaded", async () => {
+      const { api } = fakeApi();
+      const c = await api.createConversation();
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: c.title });
+      await openSettings("General");
+      api.listSkills = bad();
+      fireEvent.click(screen.getByRole("button", { name: c.title }));
+      expect(await screen.findByText("Couldn't load the skills. It broke.")).toBeTruthy();
+    });
+
+    it("says a chat's saved answer could not be loaded once it finishes", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      api.listMessages = bad();
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 } });
+      });
+      expect(
+        await screen.findByText("Couldn't load the saved answer, so what you see may be incomplete. Open the chat again. It broke."),
+      ).toBeTruthy();
+    });
+
+    it("says an artifact that can't be read is not loaded, by its name", async () => {
+      const { api, emit, artifacts } = fakeApi();
+      api.getArtifact = bad("It can't be read.");
+      render(<App api={api} />);
+      await typeAndSend("Make an HTML artifact");
+      await screen.findByRole("button", { name: "Stop answer" });
+      artifacts.push({
+        id: "art-1",
+        conversation_id: "id-1",
+        artifact_type: { kind: "html" },
+        title: "Garden plan",
+        versions: [{ n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+      act(() => {
+        emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: {} });
+        emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "art-1", title: "Garden plan", version: 1 }), failure: null });
+        emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "art-1", title: "Garden plan", version: 1 });
+      });
+      expect(await screen.findByText("“Garden plan” couldn't be loaded. It can't be read.")).toBeTruthy();
+    });
+  });
+});
+
+// The announcements and toasts of the chat and project actions, pinned on the code before the
+// words moved into a catalogue.
+describe("the words of the app's announcements and toasts", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+  const typeAndSend = async (text: string) => {
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+  const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
+  const withLevels = (api: Api) => {
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        models: [
+          ...c.models.map((m) => (m.model_ref === "local:dev-fake" ? { ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] } : m)),
+          { model_ref: "local:other", label: "Other", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+          { model_ref: "local:deep", label: "Deep", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: ["medium", "high"] as ThinkingLevel[], thinking_always_on: false },
+        ],
+      };
+    };
+  };
+  const openMenuOf = async (name: RegExp | string) => {
+    const trigger = await screen.findByRole("button", { name });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    return screen.findByRole("menu");
+  };
+
+  describe("what the answer's end announces", () => {
+    it("says the answer is complete", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+      });
+      expect(await screen.findByText("Answer complete")).toBeTruthy();
+    });
+
+    it("says the answer was stopped", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "done", message_id: "id-3", finish_reason: "cancelled", usage });
+      });
+      expect(await screen.findByText("Answer stopped")).toBeTruthy();
+    });
+
+    it("says the answer failed", async () => {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "error", message_id: "id-3", message: "The model failed.", recovery: [] });
+      });
+      expect(await screen.findByText("Answer failed")).toBeTruthy();
+    });
+
+    it("says a tool call needs checking, and what was marked when it is", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: { to: "pat@example.com" }, error: "interrupted", updated_at_ms: 1 });
+      render(<App api={f.api} />);
+      expect(await screen.findByText("A tool call needs checking: did it go through?")).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "It didn't happen" }));
+      expect(await screen.findByText("Marked as not done; it can run again")).toBeTruthy();
+    });
+
+    it("says what was marked when a tool call did go through", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: { to: "pat@example.com" }, error: "interrupted", updated_at_ms: 1 });
+      render(<App api={f.api} />);
+      await screen.findByText("Did this go through?");
+      fireEvent.click(screen.getByRole("button", { name: /^It (went through|happened)/ }));
+      expect(await screen.findByText("Marked as done")).toBeTruthy();
+    });
+
+    it("says a tool server could not be resolved, with the reason", async () => {
+      const f = fakeApi();
+      await f.api.createConversation();
+      f.unknowns.push({ key: "k1", capability_id: "mcp.mail.send", arguments: {}, error: "interrupted", updated_at_ms: 1 });
+      f.api.resolveUnknownOutcome = bad();
+      render(<App api={f.api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "It didn't happen" }));
+      expect(await screen.findByText("It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("the model and the thinking level", () => {
+    it("announces the model a chat was switched to", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      expect(await screen.findByText("Switched this chat to On this device · Other.")).toBeTruthy();
+    });
+
+    it("announces the thinking level a person picked, and when it applies", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      expect(await screen.findByText("Thinking level: Low. It applies from the next answer.")).toBeTruthy();
+      const again = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(again).getByRole("menuitemradio", { name: /^Auto/ }));
+      expect(await screen.findByText("Thinking level: Auto. It applies from the next answer.")).toBeTruthy();
+    });
+
+    it("says the thinking level could not be saved", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      api.setChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Thinking level, /);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      expect(await screen.findByText("Couldn't save the thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says the thinking level could not be reset", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      api.getChatThinking = async () => {
+        throw { code: "thinking_unreadable", message: "It isn't known.", recovery: [] };
+      };
+      api.setChatThinking = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      fireEvent.click(await screen.findByRole("button", { name: "Reset to Auto" }));
+      expect(await screen.findByText("Couldn't reset the thinking level. It broke.")).toBeTruthy();
+    });
+
+    it("says a level the new model doesn't have was dropped, with the model's name", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      api.setChatModel = async (cid) => {
+        chatThinking.set(cid, null);
+        return { grants_reset: true, thinking_dropped: "low" };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const menu = await openMenuOf(/^Model for this chat:/);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByText("Low thinking isn't available for On this device · Deep. Using Auto.")).toBeTruthy();
+      expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+    });
+
+    it("says which model now answers new chats, and which one runs background jobs", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:other");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      const forNew = within(menu).getByRole("menuitem", { name: /^Use .* for new chats$/ });
+      forNew.focus();
+      fireEvent.keyDown(forNew, { key: "Enter" });
+      expect(await screen.findByText("Now used for new chats")).toBeTruthy();
+      const again = await openMenuOf(/^Model for this chat:/);
+      const forJobs = within(again).getByRole("menuitem", { name: /^Use .* for background jobs$/ });
+      forJobs.focus();
+      fireEvent.keyDown(forJobs, { key: "Enter" });
+      expect(await screen.findByText("Now used for background jobs")).toBeTruthy();
+    });
+
+    it("says the model for new chats and for background jobs could not be changed", async () => {
+      const { api } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:other");
+      api.updateSettings = bad();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openMenuOf(/^Model for this chat:/);
+      const forNew = within(menu).getByRole("menuitem", { name: /^Use .* for new chats$/ });
+      forNew.focus();
+      fireEvent.keyDown(forNew, { key: "Enter" });
+      expect(await screen.findByText("Couldn't change the model for new chats. It broke.")).toBeTruthy();
+      const again = await openMenuOf(/^Model for this chat:/);
+      const forJobs = within(again).getByRole("menuitem", { name: /^Use .* for background jobs$/ });
+      forJobs.focus();
+      fireEvent.keyDown(forJobs, { key: "Enter" });
+      expect(await screen.findByText("Couldn't change the model for background jobs. It broke.")).toBeTruthy();
+    });
+  });
+
+  describe("chats", () => {
+    it("says a chat could not be deleted, and that an incognito chat was deleted for good", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      api.deleteConversation = bad();
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Delete");
+      expect(await screen.findByText("Couldn't delete the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says an incognito chat is deleted for good", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Secret", model: null, project_id: null, incognito: true, created_at: 0, updated_at: 0 });
+      render(<App api={api} />);
+      await chatMenuItem("Secret", "Delete");
+      expect(await screen.findByText("Deleted the incognito chat for good")).toBeTruthy();
+    });
+
+    it("says a deleted chat could not be restored", async () => {
+      const { api, convs } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      api.restoreConversation = bad();
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Delete");
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+      expect(await screen.findByText("Couldn't restore the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says a pin or an unpin could not be done, by the chat's name", async () => {
+      const { api, convs, project } = fakeApi();
+      convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 30, updated_at: 30 });
+      project.failPin = true;
+      render(<App api={api} />);
+      await chatMenuItem("Draft", "Pin");
+      expect(await screen.findByText("Couldn't pin “Draft”. Could not read or write local data.")).toBeTruthy();
+    });
+
+    it("says a chat could not be started in a project", async () => {
+      const { api, projects } = fakeApi();
+      projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      api.createConversation = bad();
+      render(<App api={api} />);
+      await openProject("Thesis");
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "Start" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText("Couldn't start the chat. It broke.")).toBeTruthy();
+    });
+
+    it("says a chat could not be moved, and could not be moved back", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Loose chat", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+      render(<App api={f.api} />);
+      await screen.findByText("Loose chat", { selector: ".titlebar-title .chat-path-text" });
+      const move = async (name: string) => {
+        const trigger = await screen.findByTestId("titlebar-chat-menu");
+        trigger.focus();
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        await screen.findByRole("menu");
+        const sub = await screen.findByRole("menuitem", { name: /^Move to project/ }, { timeout: 4_000 });
+        sub.focus();
+        await waitFor(
+          () => {
+            if (sub.getAttribute("aria-expanded") !== "true") fireEvent.keyDown(sub, { key: "ArrowRight" });
+            expect(sub.getAttribute("aria-expanded")).toBe("true");
+          },
+          { timeout: 4_000 },
+        );
+        fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+      };
+      const real = f.api.moveConversation;
+      f.api.moveConversation = bad();
+      await move("Thesis");
+      expect(await screen.findByText("Couldn't move the chat. It broke.")).toBeTruthy();
+      f.api.moveConversation = real;
+      await move("Thesis");
+      await screen.findByText("Moved to “Thesis”");
+      f.api.moveConversation = bad();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(await screen.findByText("Couldn't move the chat back. It broke.")).toBeTruthy();
+    });
+
+    it("says where a chat was saved, with the file name and artifact notes", async () => {
+      const { api } = fakeApi();
+      await api.createConversation();
+      let answer: ChatExportResult = { status: "saved", place: null, made_safe: false, skipped: 0 };
+      api.exportChat = async () => answer;
+      render(<App api={api} />);
+      await chatMenuItem("New chat", "Export chat…");
+      expect(await screen.findByText("Saved “New chat” in the folder you chose")).toBeTruthy();
+      answer = { status: "saved", place: "Desktop", made_safe: true, skipped: 1 };
+      await chatMenuItem("New chat", "Export chat…");
+      expect(
+        await screen.findByText(
+          "Saved “New chat” in Desktop. A file name was changed to be safe. 1 artifact wasn't exported: a file in them can't be saved or read. chat.md lists it.",
+        ),
+      ).toBeTruthy();
+      answer = { status: "saved", place: "Desktop", made_safe: false, skipped: 3 };
+      await chatMenuItem("New chat", "Export chat…");
+      expect(
+        await screen.findByText(
+          "Saved “New chat” in Desktop. 3 artifacts weren't exported: a file in them can't be saved or read. chat.md lists them.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("says the last answer was copied", async () => {
+      const { api, emit } = fakeApi();
+      const written: string[] = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void written.push(t) } });
+      render(<App api={api} />);
+      await typeAndSend("Hello");
+      await screen.findByRole("button", { name: "Stop answer" });
+      act(() => {
+        emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi there" });
+        emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+      });
+      await screen.findByText("Answer complete");
+      fireEvent.keyDown(window, { key: "C", ctrlKey: true, metaKey: true, shiftKey: true });
+      expect(await screen.findByText("Answer copied")).toBeTruthy();
+      expect(written.length).toBe(1);
+    });
+  });
+
+  describe("projects", () => {
+    it("says a project could not be deleted, and how many chats went with it", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Notes", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c2", title: "Ideas", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      const real = f.api.deleteProject;
+      f.api.deleteProject = bad();
+      render(<App api={f.api} />);
+      await openProject("Thesis");
+      await openProjectSettings();
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Couldn't delete the project. It broke.")).toBeTruthy();
+      f.api.deleteProject = real;
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Deleted “Thesis” and its 2 chats")).toBeTruthy();
+    });
+
+    it("says a project with one chat, and a project with none, was deleted", async () => {
+      const f = fakeApi();
+      f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+      f.convs.push({ id: "c1", title: "Notes", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+      render(<App api={f.api} />);
+      await openProject("Thesis");
+      await openProjectSettings();
+      fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+      expect(await screen.findByText("Deleted “Thesis” and its chat")).toBeTruthy();
+    });
+
+    it("says a project page can't load, or that the project was deleted", async () => {
+      const f = fakeApi();
+      render(<App api={f.api} />);
+      const create = async (name: string) => {
+        fireEvent.click(await screen.findByTestId("open-projects"));
+        fireEvent.click((await screen.findAllByRole("button", { name: "New project" }))[0]!);
+        fireEvent.change(await screen.findByLabelText("Name"), { target: { value: name } });
+        fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+      };
+      f.api.listProjects = async () => [];
+      await create("Atlas");
+      expect(await screen.findByText("This project was deleted.")).toBeTruthy();
+      f.api.listProjects = bad();
+      fireEvent.click(await screen.findByTestId("open-projects"));
+      await create("Borealis");
+      expect(await screen.findByText("Couldn't load the project. It broke.")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Project" })).toBeTruthy();
+      expect(within(screen.getByRole("region", { name: "Project" })).getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+  });
+});
+
+describe("the words of the app's title bar and artifact restore", () => {
+  it("names the page in the title bar", async () => {
+    const f = fakeApi();
+    f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    render(<App api={f.api} />);
+    const title = () => document.querySelector(".titlebar-title")?.textContent;
+    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+    await waitFor(() => expect(title()).toBe("Settings"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    await waitFor(() => expect(title()).toBe("Projects"));
+    fireEvent.click(await screen.findByTestId("open-artifacts"));
+    await waitFor(() => expect(title()).toBe("Artifacts"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New project" }))[0]!);
+    await waitFor(() => expect(title()).toBe("New project"));
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    await openProject("Thesis");
+    await openProjectSettings();
+    await waitFor(() => expect(title()).toBe("Thesis / Project settings"));
+  });
+
+  it("says which version a restore made", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    shown.opts = null;
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    artifacts.push({
+      id: "art-1",
+      conversation_id: "id-1",
+      artifact_type: { kind: "html" },
+      title: "Fake artifact",
+      versions: [{ n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+    });
+    act(() => {
+      emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "art-1", title: "Fake artifact", version: 1 });
+    });
+    await waitFor(() => expect(shown.opts).not.toBeNull());
+    act(() => (shown.opts as unknown as { onRestore: (id: string, n: number) => void }).onRestore("art-1", 1));
+    expect(await screen.findByText("Restored v1 as v2")).toBeTruthy();
+  });
+});
+
+describe("the rest of the app's toasts", () => {
+  const bad = (message = "It broke.") => async (): Promise<never> => {
+    throw { code: "failed", message };
+  };
+
+  it("says an approval expired, so the tool didn't run", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: { request_id: "r2", scope: `conv:${c.id}`, capability_id: "mcp.files.write_file", title: "Write", description: "", risk: "low_write", policy: "always_ask", arguments: {}, requester: { kind: "model" } },
+      }),
+    );
+    await screen.findByTestId("approval-card");
+    act(() => f.approve({ type: "resolved", request_id: "r2", expired: true }));
+    expect(await screen.findByText("An approval request expired, so the tool didn't run")).toBeTruthy();
+  });
+
+  it("says an incognito chat could not be deleted, with the reason", async () => {
+    const { api } = fakeApi();
+    await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+    await screen.findByTestId("incognito-banner");
+    api.discardIncognitoChat = bad();
+    fireEvent.click(screen.getByTestId("new-chat"));
+    expect(await screen.findByText("Couldn't delete the incognito chat. It broke.")).toBeTruthy();
+  });
+
+  it("says a deleted project could not be restored, with the reason", async () => {
+    const { api, projects } = fakeApi();
+    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    api.restoreProject = bad();
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Couldn't restore the project. It broke.")).toBeTruthy();
+  });
+
+  it("names an artifact that can't be loaded 'An artifact' when the list doesn't have it", async () => {
+    const { api, emit } = fakeApi();
+    api.getArtifact = bad("It can't be read.");
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    act(() => {
+      emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: {} });
+      emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "gone", title: "Gone", version: 1 }), failure: null });
+      emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: "gone", title: "Gone", version: 1 });
+    });
+    expect(await screen.findByText("“An artifact” couldn't be loaded. It can't be read.")).toBeTruthy();
+  });
+});
+
+describe("the chat follows what is written (#2050)", () => {
+  const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0, prompt_ms: 0, gen_ms: 0 };
+  const VIEW = 400;
+
+  /**
+   * jsdom has no layout: the list is as high as its text asks for (a tool card counts as 600), the view is 400 high, and
+   * a position (set by the app or by the test) is kept as it is.
+   */
+  function layout(list: HTMLElement) {
+    let top = 0;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 300 + (list.textContent ?? "").length * 3 + list.querySelectorAll('[data-testid="tool-call-card"]').length * 600 });
+    Object.defineProperty(list, "clientHeight", { configurable: true, get: () => VIEW });
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      // A browser keeps the position inside the list.
+      set: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+      },
+    });
+    return {
+      /** The scroll position that shows the last line. */
+      bottom: () => list.scrollHeight - VIEW,
+      at: () => top,
+      /** The view is moved to `v` and the browser has not reported the scroll yet. */
+      nudge: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+      },
+      /** The person scrolls to `v`. */
+      scrollTo: (v: number) => {
+        top = Math.max(0, Math.min(v, list.scrollHeight - VIEW));
+        fireEvent.scroll(list);
+      },
+    };
+  }
+
+  /** A ResizeObserver the test can fire: the list grew without the app rendering. */
+  const watchers: (() => void)[] = [];
+  beforeEach(() => {
+    watchers.length = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly cb: () => void) {}
+        observe() {
+          watchers.push(this.cb);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function started() {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    let written = 0;
+    /** The model writes `n` more characters. */
+    const write = (n: number) => {
+      act(() => emit({ type: "text_delta", message_id: "id-3", offset: written, text: "x".repeat(n) }));
+      written += n;
+    };
+    const finish = async () => {
+      const answer = [...msgs.values()][0]!.at(-1)!;
+      answer.content = [{ type: "text", text: "x".repeat(written) }];
+      answer.status = "complete";
+      act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage }));
+      await act(async () => {});
+    };
+    return { view, write, finish, box };
+  }
+
+  it("keeps showing the last line while a long piece arrives at once", async () => {
+    const { view, write } = await started();
+    view.scrollTo(Math.max(0, view.bottom()));
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(900);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("stops following when the person scrolls up to read, and follows again at the bottom", async () => {
+    const { view, write } = await started();
+    write(600);
+    view.scrollTo(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    write(600);
+    expect(view.at()).toBe(0);
+    view.scrollTo(view.bottom() - 20);
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("jumps to the last line when a message is sent, even from far up", async () => {
+    const { view, write, finish, box } = await started();
+    write(900);
+    await finish();
+    view.scrollTo(0);
+    fireEvent.change(box, { target: { value: "and then?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getAllByTestId("message-user")).toHaveLength(2));
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a slow scroll up, even a few pixels, is not pulled back by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    write(600);
+    expect(view.at()).toBe(y);
+    // The bottom again: following resumes.
+    view.scrollTo(view.bottom());
+    write(40);
+    expect(view.at()).toBe(view.bottom());
+  });
+
+  it("a move up that the scroll event has not reported yet is not undone by the next words", async () => {
+    const { view, write } = await started();
+    write(600);
+    const y = view.bottom() - 30;
+    view.nudge(y);
+    write(40);
+    expect(view.at()).toBe(y);
+    view.scrollTo(y);
+    write(40);
+    expect(view.at()).toBe(y);
+  });
+
+  it("a wheel turned up stops following before the view has moved", async () => {
+    const { view, write } = await started();
+    write(600);
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("a wheel turned up with nothing above to scroll to (early in a stream) does not stop following", async () => {
+    const { view, write } = await started();
+    write(10);
+    // The list has no overflow yet: as high as its view, nothing above to scroll to.
+    const list = screen.getByTestId("messages");
+    const tall = Object.getOwnPropertyDescriptor(list, "scrollHeight")!.get!;
+    let short = true;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => (short ? VIEW : tall()) });
+    view.scrollTo(0);
+    fireEvent.wheel(list, { deltaY: -3 });
+    short = false;
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+  });
+
+  it("a wheel turned up over a code block that scrolls by itself does not stop following", async () => {
+    const { view, write } = await started();
+    write(900);
+    expect(view.at()).toBeGreaterThan(0);
+    const code = document.createElement("pre");
+    code.style.overflowY = "auto";
+    Object.defineProperty(code, "scrollHeight", { configurable: true, get: () => 500 });
+    Object.defineProperty(code, "clientHeight", { configurable: true, get: () => 100 });
+    screen.getByTestId("messages").firstElementChild!.appendChild(code);
+    fireEvent.wheel(code, { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    // Over the text around it, the same wheel does stop it.
+    fireEvent.wheel(screen.getByTestId("messages"), { deltaY: -3 });
+    write(600);
+    expect(view.at()).toBeLessThan(view.bottom());
+  });
+
+  it("a chat opened at a message found by search stays there while the person types", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const say = (id: string, role: "user" | "assistant", text: string): StoredMessage => ({
+      id,
+      conversation_id: "c1",
+      role,
+      content: [{ type: "text", text }],
+      tool_calls: [],
+      tool_call_id: null,
+      model: null,
+      status: "complete",
+      finish_reason: null,
+      error: null,
+      created_at: 0,
+      updated_at: 0,
+    });
+    convs.push(conv("c1", "Garden plan", null, 30));
+    msgs.set("c1", [say("m1", "user", "What can I grow?"), say("m2", "user", "Which tomato varieties?"), say("m3", "assistant", "x".repeat(3000))]);
+    api.searchMessages = async () => ({
+      messages: [{ conversation_id: "c1", message_id: "m2", chat_title: "Garden plan", project: null, from_person: true, snippet: "Which tomato varieties?", at: 0 }],
+      files: [],
+      meanings: false,
+    });
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    await screen.findByTestId("open-search");
+    fireEvent.keyDown(window, { key: "k", metaKey: true, ctrlKey: true });
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "tomato" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Message from You in Garden plan/ }));
+    await screen.findByTestId("found-pill");
+    const there = view.at();
+    expect(there).toBeLessThan(view.bottom());
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "and another thing" } });
+    expect(view.at()).toBe(there);
+  });
+
+  it("follows content that grows without a render, such as an image that loads", async () => {
+    const { view, write } = await started();
+    write(600);
+    const list = screen.getByTestId("messages");
+    const extra = document.createElement("div");
+    extra.textContent = "x".repeat(900);
+    list.firstElementChild!.appendChild(extra);
+    expect(view.at()).toBeLessThan(view.bottom());
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(view.bottom());
+    view.scrollTo(0);
+    extra.textContent = "x".repeat(1800);
+    act(() => watchers.forEach((w) => w()));
+    expect(view.at()).toBe(0);
+  });
+
+  it("opens a chat, and switches to another, at its last line", async () => {
+    const { api, convs, msgs } = fakeApi();
+    const base = { tool_call_id: null, model: "local:dev-fake", status: "complete" as const, error: null, tool_calls: [], created_at: 1, updated_at: 1, finish_reason: null };
+    const talk = (id: string, answer: string) => [
+      { ...base, id: `${id}-u`, conversation_id: id, role: "user" as const, content: [{ type: "text" as const, text: "question" }] },
+      { ...base, id: `${id}-a`, conversation_id: id, role: "assistant" as const, content: [{ type: "text" as const, text: answer }], finish_reason: "stop" as const },
+    ];
+    convs.push(conv("c1", "Long chat", null, 30), conv("c2", "Short chat", null, 20));
+    msgs.set("c1", talk("c1", "x".repeat(2000)));
+    msgs.set("c2", talk("c2", "short"));
+    render(<App api={api} />);
+    const view = layout(await screen.findByTestId("messages"));
+    // A chat is listed in the sidebar (and maybe elsewhere): the first entry opens it.
+    const open = async (title: string) => fireEvent.click((await screen.findAllByText(title))[0]!);
+    await open("Long chat");
+    await screen.findAllByTestId("message-assistant");
+    expect(view.bottom()).toBeGreaterThan(1000);
+    expect(view.at()).toBe(view.bottom());
+    // The reader goes up, leaves for another chat, and comes back: the chat opens at its end.
+    view.scrollTo(0);
+    await open("Short chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("short"));
+    await open("Long chat");
+    await waitFor(() => expect(screen.getByTestId("message-assistant").textContent).toContain("xxxx"));
+    expect(view.at()).toBe(view.bottom());
+  });
+
+  describe("Jump to latest", () => {
+    const jump = () => screen.queryByRole("button", { name: "Jump to latest" });
+
+    it("is not there while the reader is at the bottom, or within 80 px of it", async () => {
+      const { view, write } = await started();
+      write(600);
+      expect(jump()).toBeNull();
+      view.scrollTo(view.bottom() - 60);
+      expect(jump()).toBeNull();
+    });
+
+    it("shows when the reader is more than 80 px above the last line, and goes when they are near it again", async () => {
+      const { view, write } = await started();
+      write(600);
+      view.scrollTo(view.bottom() - 200);
+      expect(jump()).not.toBeNull();
+      write(300);
+      expect(jump()).not.toBeNull();
+      view.scrollTo(view.bottom() - 40);
+      expect(jump()).toBeNull();
+    });
+
+    it("shows in a finished chat opened away from its end", async () => {
+      const { view, write, finish } = await started();
+      write(900);
+      await finish();
+      view.scrollTo(0);
+      expect(jump()).not.toBeNull();
+    });
+
+    it("comes after the messages and before the message box, so Tab meets it in reading order", async () => {
+      const { view, write, box } = await started();
+      write(900);
+      view.scrollTo(0);
+      const button = jump()!;
+      expect(screen.getByTestId("messages").compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(button.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("does not take focus when it appears", async () => {
+      const { view, write, box } = await started();
+      write(900);
+      box.focus();
+      view.scrollTo(0);
+      expect(jump()).not.toBeNull();
+      expect(document.activeElement).toBe(box);
+    });
+
+    it("goes to the last line at once, follows again, and moves focus to the message box", async () => {
+      const { view, write } = await started();
+      write(900);
+      view.scrollTo(0);
+      const smooth = vi.fn();
+      screen.getByTestId("messages").scrollTo = smooth;
+      fireEvent.click(jump()!);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+      expect(smooth).not.toHaveBeenCalled();
+      expect(jump()).toBeNull();
+      expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+      write(600);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    });
+
+    it("is reached and used with the keyboard", async () => {
+      const { view, write } = await started();
+      write(900);
+      view.scrollTo(0);
+      const button = jump()!;
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      fireEvent.click(button);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+      expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+    });
+
+    it("is not shown in an empty chat (the first-run card is all there is)", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      await screen.findByLabelText("Message");
+      expect(jump()).toBeNull();
+    });
+  });
+
+  it("Jump to latest with no message box to use (no model chosen) keeps focus in the messages", async () => {
+    const { api, convs, msgs } = fakeApi();
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
+      return { ...c, models: [...c.models, other] };
+    };
+    const base = { tool_call_id: null, model: "local:dev-fake", status: "complete" as const, error: null, tool_calls: [], created_at: 1, updated_at: 1 };
+    convs.push(conv("c1", "Long chat", null, 30));
+    msgs.set("c1", [
+      { ...base, id: "u", conversation_id: "c1", role: "user" as const, content: [{ type: "text" as const, text: "question" }], finish_reason: null },
+      { ...base, id: "a", conversation_id: "c1", role: "assistant" as const, content: [{ type: "text" as const, text: "x".repeat(2000) }], finish_reason: "stop" as const },
+    ]);
+    render(<App api={api} />);
+    fireEvent.click((await screen.findAllByText("Long chat"))[0]!);
+    await screen.findAllByTestId("message-assistant");
+    const messages = screen.getByTestId("messages");
+    const view = layout(messages);
+    view.scrollTo(0);
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    expect(document.activeElement).toBe(messages);
+  });
+
+  it("follows a tool card that is added during the turn, unless the person has scrolled up", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const view = layout(screen.getByTestId("messages"));
+    view.scrollTo(Math.max(0, view.bottom()));
+    const before = view.bottom();
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_create", arguments: { title: "x".repeat(400) } }));
+    expect(view.bottom()).toBeGreaterThan(before);
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    view.scrollTo(0);
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c2", name: "artifact_create", arguments: { title: "y".repeat(400) } }));
+    expect(view.at()).toBe(0);
   });
 });

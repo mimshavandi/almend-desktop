@@ -58,24 +58,25 @@ use dn_blocks::{EVAL_PLAIN as PLAIN, EVAL_WANTED as WANTED};
 /// The models that qualify. A model that was not measured does not get the tool, and neither
 /// does one that was measured and fell short: a block shown for every request makes chats
 /// worse. Not listed because they fell short: Llama 3.2 3B Q4_K_M (10 of 14 right, 12 of 12
-/// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right). The two below were measured with
-/// `dn eval blocks --repeats 3` through Anthropic's OpenAI-compatible endpoint, and once more
-/// through the app's own Anthropic adapter (`--provider anthropic`, #1203), with the same result
+/// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right), both on the first 26-request set.
+/// The two below were measured with the show_block text that names `Choices` (nine blocks),
+/// `dn eval blocks --provider anthropic --repeats 3` on the 39-request set (the app's own
+/// Anthropic adapter, #1203), and `dn_blocks::MEASURED_TOOL_SHA256` pins that text
 /// (`evals/inline-blocks`).
 pub const MEASURED: &[Measured] = &[
     Measured {
         model: "byok:anthropic:claude-haiku-5-5",
-        right: 37,
-        wanted: 42,
+        right: 63,
+        wanted: 63,
         false_positives: 0,
-        plain: 36,
+        plain: 54,
     },
     Measured {
         model: "byok:anthropic:claude-sonnet-5-5",
-        right: 42,
-        wanted: 42,
+        right: 63,
+        wanted: 63,
         false_positives: 0,
-        plain: 36,
+        plain: 54,
     },
 ];
 
@@ -126,6 +127,9 @@ pub enum BlockAction {
     Click,
     /// Submitted a form: the typed value of each field, by field name.
     Submit { values: BTreeMap<String, String> },
+    /// Chose an option of a `Choices` block, by its position in the stored block. Never the
+    /// option's text: the window says which one, the engine reads what it says.
+    Pick { index: usize },
 }
 
 /// A block that was used, as the window draws it: locked, with what was sent.
@@ -135,6 +139,10 @@ pub struct SentBlock {
     pub call_id: String,
     /// What the person typed, by field name (empty for a button).
     pub values: BTreeMap<String, String>,
+    /// The words of the button or option that was pressed, so a `Choices` block can show which
+    /// one. `None` for a form, and after the sent message was removed (only the fact that the
+    /// block was used stays).
+    pub picked: Option<String>,
 }
 
 /// Every block of the chat that was used, read from the stored markers so "Sent" survives a
@@ -149,6 +157,9 @@ pub fn sent_blocks(
             holder_id: b.holder_id,
             call_id: b.call_id,
             values: b.names.into_iter().zip(b.typed).collect(),
+            picked: (b.handler == "send_message")
+                .then(|| b.written_by_model.into_iter().next())
+                .flatten(),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -194,6 +205,24 @@ pub fn prepare(
     match (c["component"].as_str(), action) {
         (Some("ActionButton"), BlockAction::Click) => {
             let label = c["label"].as_str().unwrap_or_default().to_owned();
+            Ok(Prepared {
+                text: label.clone(),
+                send: BlockSend {
+                    holder_id: holder.id,
+                    call_id: call_id.to_owned(),
+                    handler: "send_message".into(),
+                    written_by_model: vec![label],
+                    typed: vec![],
+                    names: vec![],
+                },
+            })
+        }
+        (Some("Choices"), BlockAction::Pick { index }) => {
+            let label = c["options"]
+                .get(*index)
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("That option isn't in this block."))?
+                .to_owned();
             Ok(Prepared {
                 text: label.clone(),
                 send: BlockSend {
@@ -412,6 +441,60 @@ mod tests {
         let bytes = serde_json::to_string(&spec).unwrap().len();
         eprintln!("show_block tool spec: {bytes} bytes");
         assert!(bytes < 16_000, "{bytes} bytes");
+    }
+
+    fn choices_holder() -> StoredMessage {
+        let mut m = holder();
+        m.tool_calls[0].arguments = serde_json::json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":dn_blocks::CATALOG_ID,"components":[{"id":"root","component":"Choices","title":"Which train?","options":["08:40, direct","09:15, one change","Later"]}]}});
+        m
+    }
+
+    #[test]
+    fn a_pick_sends_the_stored_options_own_words_by_position() {
+        let h = choices_holder();
+        let p = prepare(&h, "b1", &BlockAction::Pick { index: 1 }).unwrap();
+        assert_eq!(p.text, "09:15, one change");
+        assert_eq!(p.send.handler, "send_message");
+        assert_eq!(
+            p.send.written_by_model,
+            vec!["09:15, one change".to_owned()]
+        );
+        assert!(p.send.typed.is_empty() && p.send.names.is_empty());
+        assert_eq!(p.send.holder_id, h.id);
+        // A position that is not in the stored block sends nothing.
+        let e = prepare(&h, "b1", &BlockAction::Pick { index: 3 }).unwrap_err();
+        assert!(e.message.contains("isn't in this block"), "{e:?}");
+        assert!(prepare(&h, "b1", &BlockAction::Pick { index: usize::MAX }).is_err());
+    }
+
+    #[test]
+    fn a_pick_and_a_click_each_fit_only_their_own_block() {
+        assert!(prepare(&choices_holder(), "b1", &BlockAction::Click).is_err());
+        assert!(
+            prepare(
+                &choices_holder(),
+                "b1",
+                &BlockAction::Submit {
+                    values: BTreeMap::new()
+                }
+            )
+            .is_err()
+        );
+        assert!(prepare(&holder(), "b1", &BlockAction::Pick { index: 0 }).is_err());
+    }
+
+    #[test]
+    fn the_window_asks_for_a_pick_by_position_only() {
+        let a: BlockAction = serde_json::from_str(r#"{"kind":"pick","index":2}"#).unwrap();
+        assert!(matches!(a, BlockAction::Pick { index: 2 }));
+        for bad in [
+            r#"{"kind":"pick"}"#,
+            r#"{"kind":"pick","index":-1}"#,
+            r#"{"kind":"pick","index":"x"}"#,
+            r#"{"kind":"pick","text":"Later"}"#,
+        ] {
+            assert!(serde_json::from_str::<BlockAction>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

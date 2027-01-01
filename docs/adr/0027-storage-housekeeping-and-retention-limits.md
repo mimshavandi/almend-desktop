@@ -1,6 +1,6 @@
 # ADR-0027: Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed
 
-**Status:** Accepted by the project owner on 2026-12-14, with every default as written. Nothing here is built yet, and no code changes with this document. · **Date:** 2026-12-15 · **Deciders:** project owner, lead · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
+**Status:** Accepted 2026-12-14, with every default as written. Nothing here is built yet, and no code changes with this document. · **Date:** 2026-12-15 · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
 
 ## Context
 
@@ -57,7 +57,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 |---|---|
 | Models folder | **Remove** on a model (with Undo); **Delete all**. A cancelled download leaves a `.part` file so it can resume; no sweep of old ones was found (*to check*). One such file is 14 GB on the maintainer's Mac. |
 | Speech models (`speech/` in the models folder) | removable; recordings are never kept |
-| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never deletes from it; it is not Almend's to trim |
+| Hugging Face cache (`~/.cache/huggingface`) | the app reads it and never trims it; it deletes a model's files only when the person chooses "Delete the file too" for that model and confirms (rule 10) |
 | Sandbox run folders | removed when the run ends; a sweep exists for leftovers after a crash, but a call from the running app was not found (*to check*) |
 | Chat and project file copies | with the chat or project; **Delete all** |
 | Prompt cache | in memory only; nothing is written to disk (#611 is about memory) |
@@ -90,7 +90,7 @@ These come first; every keep rule below gives way to them.
 7. **A lapsed licence deletes nothing** (ADR-0014 §9a). No trimming rule may depend on licence state.
 8. **Delete all means all.** Anything this ADR adds (the log file, cleared-space bookkeeping, a trim journal) is covered by **Delete all local data** and by the Node's delete-all.
 9. **No content in logs, diagnostics or crash files** (ADR-0022 §5), and no secret anywhere but the keychain.
-10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend.
+10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend. The one deletion in the cache is a single model's own files, on that model's bin: "Stop using in Almend" is the main choice and leaves the file; "Delete the file too" is a second choice with its own confirmation that names the folder, the size, and that other programs using the cache lose the model. It deletes only that model's files (a file another model in the cache uses stays), never follows a path out of the cache, and refuses with nothing deleted when anything about the files is unexpected.
 11. **Nothing is trimmed silently.** Anything an automatic rule removes that the person might want is announced once (what and how much), and where it makes sense can be undone for a short time; the exception is data that only exists to be thrown away (stale partial files, leftover temporary folders).
 
 ## 3. Keep rules, by store
@@ -186,7 +186,7 @@ Each is a recommendation with its reason; all are settings, not constants.
 
 ## 9. Questions for the owner
 
-The project owner answered all ten as recommended on 2026-12-14. Each default in this document stands as written.
+All ten were answered as recommended on 2026-12-14. Each default in this document stands as written.
 
 1. **Should Almend ever remove old tool results and run history by itself?** The proposal is yes, after 90 days for tool results and 30 days for run debug data, with a one-time notice and a switch to turn it off. The other choice is to keep everything and only offer buttons.
 2. **A cap on how large Almend's own data may grow on a desktop.** The proposal has none for chats, only a warning when the disk is nearly full. Do you want a cap the person can set (for example "keep Almend under 20 GB, excluding models")?

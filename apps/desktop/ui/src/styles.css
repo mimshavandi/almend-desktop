@@ -268,7 +268,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 
 /* ---------- toast ---------- */
 .dn-toast-viewport {
-  position: fixed; right: var(--dn-space-4); bottom: var(--dn-space-4); z-index: var(--dn-z-toast);
+  /* Above the composer (ChatView sets the clearance), so no toast covers the send button (#2053). */
+  position: fixed; right: var(--dn-space-4); z-index: var(--dn-z-toast);
+  bottom: max(var(--dn-space-4), calc(var(--dn-composer-clearance, 0px) + var(--dn-space-3)));
   display: flex; flex-direction: column; gap: var(--dn-space-2); margin: 0; padding: 0; list-style: none;
   width: calc(var(--dn-space-16) * 6); max-width: calc(100vw - var(--dn-space-8)); outline: none;
 }
@@ -280,7 +282,10 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 }
 .dn-toast[data-state="open"] { animation: dn-toast-in var(--dn-motion-base) var(--dn-motion-ease); }
 .dn-toast[data-state="closed"] { animation: dn-toast-out var(--dn-motion-fast) var(--dn-motion-ease) forwards; }
-.dn-toast-title { flex: 1; min-width: 0; font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.dn-toast-text { flex: 1; min-width: 0; }
+.dn-toast-title { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.dn-toast-lines { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-4); display: grid; gap: var(--dn-space-1); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
+.dn-toast-icon { flex: none; color: var(--dn-color-warning); }
 .dn-toast-error { border-color: var(--dn-color-danger); }
 .dn-toast-warning { border-color: var(--dn-color-warning); }
 .dn-toast-success .dn-toast-title { color: var(--dn-color-success); }
@@ -344,7 +349,17 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--dn-color-bg); }
 .approval-elsewhere { padding: var(--dn-space-2) var(--dn-space-6) 0; }
 .incognito-banner { padding: var(--dn-space-2) var(--dn-space-6) 0; }
-.chat { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.chat { position: relative; flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+/* Files dragged onto the window (#2053; design: ChatFileDrop). Over the chat, or quiet when the
+   pointer is elsewhere or the chat can't take files. Opacity only, the shared fade (none with Reduce Motion). */
+.file-drop { position: absolute; inset: var(--dn-space-2); z-index: var(--dn-z-sticky); display: grid; place-content: center; justify-items: center; gap: var(--dn-space-1); text-align: center; border: 2px dashed var(--dn-color-accent); border-radius: var(--dn-radius-lg); background: var(--dn-color-accent-soft); color: var(--dn-color-text); pointer-events: none; animation: dn-fade-in var(--dn-motion-fast) var(--dn-motion-ease); }
+.file-drop.is-quiet { border-color: var(--dn-color-border-strong); background: var(--dn-color-bg); }
+.file-drop-icon { color: var(--dn-color-accent-text); }
+.file-drop.is-quiet .file-drop-icon { color: var(--dn-color-text-muted); }
+.file-drop-title { font-size: var(--dn-text-md); line-height: var(--dn-leading-md); font-weight: var(--dn-weight-semibold); }
+.file-drop-sub { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-muted); }
+.file-drop.is-quiet .file-drop-sub:only-of-type { color: var(--dn-color-text); }
+
 .messages { overflow-y: auto; padding: var(--dn-space-6) var(--dn-space-6) var(--dn-space-4); }
 .column { max-width: var(--dn-chat-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: var(--dn-space-5); }
 .msg-skeleton { display: grid; gap: var(--dn-space-3); }
@@ -364,6 +379,10 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 
 .msg { font-size: var(--dn-text-md); line-height: var(--dn-leading-md); }
 .msg-user { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: var(--dn-space-1); }
+/* The pictures a message went with (#2053): thumbnails under the bubble, with the chip's 1 px ring. */
+.msg-pictures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); margin: 0; padding: 0; list-style: none; }
+.msg-picture { display: grid; place-items: center; width: var(--dn-space-16); height: var(--dn-space-16); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); color: var(--dn-color-text-muted); border: 1px solid var(--dn-color-border); overflow: hidden; }
+.msg-picture img { width: 100%; height: 100%; object-fit: cover; }
 /* UserMessageActions: time, Copy and Edit under the bubble, right-aligned; shown on hover or
    focus, and always on the last message sent. */
 .msg-user-actions { display: flex; align-items: center; gap: var(--dn-space-1); color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
@@ -495,15 +514,29 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-chip.is-missing { border-style: dashed; }
 .composer-chip-name { min-width: 0; min-height: var(--dn-hit-target); padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-chip-name:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
-.composer-chip-note { color: var(--dn-color-warning); }
 /* Data files attached to the chat (#370; design: ChatAttachments). Quiet: context, not an action. */
-.chat-files { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-3) 0; }
-.chat-files-label { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
-.chat-files-help { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
-.chat-files-list { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); list-style: none; margin: 0; padding: 0; }
-.chat-file { display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
+/* One row that scrolls sideways, with a fade at an end where chips are out of sight, and the ⓘ after it (#2053). */
+.chat-files { display: flex; align-items: center; gap: var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3) 0; }
+.chat-files-list {
+  display: flex; flex-wrap: nowrap; flex: 1; min-width: 0; gap: var(--dn-space-2); list-style: none; margin: 0; padding: 0;
+  position: relative; /* chips' offsetLeft is from the row's own edge */
+  overflow-x: auto; scrollbar-width: none; scroll-padding-inline: var(--dn-space-8);
+  --fade-start: 0px; --fade-end: 0px;
+  mask-image: linear-gradient(to right, transparent, var(--dn-color-bg) var(--fade-start), var(--dn-color-bg) calc(100% - var(--fade-end)), transparent);
+}
+.chat-files-list::-webkit-scrollbar { display: none; }
+.chat-files-list.is-clipped-start { --fade-start: var(--dn-space-8); }
+.chat-files-list.is-clipped-end { --fade-end: var(--dn-space-8); }
+/* No ring or coloured border on a click, hover or press: keyboard focus alone rings the focused × (#2053). */
+.chat-file .dn-iconbtn:focus:not(:focus-visible) { outline: none; }
+.chat-file { flex: none; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .chat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-missing { color: var(--dn-color-warning); flex: none; }
+/* A picture's chip (#2053): a 32 px thumbnail with a 1 px ring, so a white picture keeps an edge, and the
+   next-message badge on its corner. */
+.chat-file-thumb { position: relative; flex: none; display: inline-grid; place-items: center; width: var(--dn-space-8); height: var(--dn-space-8); }
+.chat-file-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--dn-radius-sm); outline: 1px solid var(--dn-color-border); outline-offset: -1px; }
+.chat-file-next { position: absolute; right: calc(var(--dn-space-1) * -1); bottom: calc(var(--dn-space-1) * -1); padding: 1px; border-radius: var(--dn-radius-full); background: var(--dn-color-surface); color: var(--dn-color-text); border: 1px solid var(--dn-color-border); }
 /* The chip is already on surface-sunken: the bar uses the hairline colour so it shows. */
 .chat-file .dn-skeleton { width: var(--dn-space-8); background: var(--dn-color-border-strong); }
 .chat-file-size { color: var(--dn-color-text-muted); white-space: nowrap; }
@@ -591,6 +624,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- local models (download rows, §4) ---------- */
 .local-row { align-items: flex-start; }
 .local-found { margin: var(--dn-space-4) 0 var(--dn-space-1); font-size: var(--dn-text-sm); font-weight: 600; color: var(--dn-color-text-muted); }
+.cache-dialog { display: flex; flex-direction: column; gap: var(--dn-space-4); }
+.cache-dialog h3 { margin: 0 0 var(--dn-space-1); font-size: var(--dn-text-sm); font-weight: 600; }
+.cache-dialog section { display: flex; flex-direction: column; align-items: flex-start; gap: var(--dn-space-2); }
 .local-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 /* The model-card line stays on one line: the address shrinks with an ellipsis (its full text is
    the tooltip) and the copy button keeps its place after it. */
@@ -706,7 +742,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 .artifact-card-text { flex: 1; min-width: 0; display: grid; }
 .artifact-card-title { font-weight: var(--dn-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifact-card-meta { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
+.artifact-card-meta, .artifact-card-result { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
 
 /* ---------- file cards (ADR-0047) ---------- */
 .file-list { display: grid; gap: var(--dn-space-2); list-style: none; margin: var(--dn-space-2) 0 0; padding: 0; max-width: 28rem; }
@@ -956,7 +992,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip { animation: none !important; }
+  .caret, .dn-skeleton, .dn-spin, .dn-toast, .dn-dialog, .dn-dialog-overlay, .mf-tip, .file-drop, .jump-latest { animation: none !important; }
 }
 
 .update-offer-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; }
@@ -1160,6 +1196,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .plan-facts dd { margin: 0; }
 .plan-adds { margin: 0; padding-inline-start: var(--dn-space-5); display: grid; gap: var(--dn-space-2); }
 .plan-actions, .plan-code-links { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+/* The check line under "Your plan" (#2034, design: PlanCheck). */
+.plan-check { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-3); }
+.plan-check > span { font-size: var(--dn-font-size-sm); color: var(--dn-color-text-muted); }
+.plan-check strong { color: var(--dn-color-text); }
+@media (max-width: 640px) { .plan-check > .dn-btn { width: 100%; } }
 .plan-licence-text { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
 .plan-file { align-self: flex-start; cursor: pointer; }
 .node-device > svg { color: var(--dn-color-text-muted); flex: none; }
@@ -1399,6 +1440,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .ib-action { background: none; border: 0; padding: 0; display: flex; align-items: center; gap: var(--dn-space-2); }
 .ib-actions { display: flex; align-items: center; gap: var(--dn-space-2); }
 .ib-sent { color: var(--dn-color-text-muted); font-size: var(--dn-text-xs); }
+/* Choices: options as a column of full-width buttons; the picked one is marked by the edge, the ground and the Check, not by colour alone. */
+.ib-choices-group { display: flex; flex-direction: column; gap: var(--dn-space-2); }
+.ib-choice { width: 100%; justify-content: flex-start; text-align: start; white-space: normal; height: auto; min-height: var(--dn-space-8); padding-block: var(--dn-space-1); gap: var(--dn-space-2); }
+.ib-choice-slot { inline-size: 16px; flex: none; display: inline-flex; }
+.ib-choice.is-picked, .ib-choice.is-picked:disabled { border-color: var(--dn-color-accent); outline: 1px solid var(--dn-color-accent); outline-offset: -2px; background: var(--dn-color-accent-soft); color: var(--dn-color-text); opacity: 1; }
+.ib-choice.is-picked .ib-choice-slot { color: var(--dn-color-accent-text); }
+.ib-choice.is-locked:not(.is-picked), .ib-choice.is-locked:not(.is-picked):disabled { background: var(--dn-color-surface-sunken); border-color: var(--dn-color-border); color: var(--dn-color-text-muted); opacity: 1; }
+.ib-choices-sent { display: flex; align-items: center; gap: var(--dn-space-1); margin-top: var(--dn-space-2); color: var(--dn-color-text-muted); }
+.ib-choices > .dn-inline { margin-top: var(--dn-space-2); }
+@media (pointer: coarse) { .ib-choice { min-height: var(--dn-hit-target-touch); } }
 .ib-form { display: flex; flex-direction: column; gap: var(--dn-space-2); }
 .ib-note { color: var(--dn-color-text-subtle); font-size: var(--dn-text-xs); }
 .ib-field { display: flex; flex-direction: column; gap: var(--dn-space-1); color: var(--dn-color-text-muted); }
@@ -1493,6 +1544,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .found-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: 80%; padding: var(--dn-space-1) var(--dn-space-1) var(--dn-space-1) var(--dn-space-3); border-radius: var(--dn-radius-full); background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border-strong); box-shadow: var(--dn-shadow-2); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
 .found-pill > svg { color: var(--dn-color-text-muted); flex: none; }
 .found-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* "Jump to latest" (Design System, JumpToLatest): a pill over the bottom of the messages, centred. The wrapper has no
+   height, so it never changes how tall the list is; with the found pill showing it sits above it. */
+.jump-latest-wrap { position: sticky; bottom: var(--dn-space-4); height: 0; display: flex; justify-content: center; pointer-events: none; }
+.jump-latest-wrap.over-pill { bottom: calc(var(--dn-space-4) + var(--dn-hit-target) + var(--dn-space-3)); }
+.jump-latest { position: absolute; bottom: 0; pointer-events: auto; border-radius: var(--dn-radius-full); background: var(--dn-color-surface); box-shadow: var(--dn-shadow-1); animation: dn-fade-in var(--dn-motion-fast) var(--dn-motion-ease); }
 
 /* ---- the Artifacts library (ArtifactsPage) */
 .library { max-width: calc(var(--dn-space-16) * 14); }
@@ -1658,3 +1715,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .perf-rows li:first-child { border-top: 0; }
 .perf-rows li > span:first-child { display: grid; gap: var(--dn-space-1); }
 .perf-rows li > span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* #1964: a provider model's own switch; Search the web is secondary under a model that's on. */
+.provider-models-bar { align-items: end; margin-bottom: var(--dn-space-3); }
+.model-row-uses { display: flex; flex-wrap: wrap; gap: var(--dn-space-1); }
+.model-row-secondary { padding-inline-start: var(--dn-space-4); font-size: var(--dn-text-sm); }
+.provider-models-dated { padding-inline-start: var(--dn-space-4); border-inline-start: 1px solid var(--dn-color-border); }
+.provider-models-dated > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-2) 0 var(--dn-space-2) var(--dn-space-3); }

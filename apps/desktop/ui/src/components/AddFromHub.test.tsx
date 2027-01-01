@@ -58,6 +58,7 @@ function fake(view = repoView()) {
   let status: Record<string, { part: number; parts: number; done_bytes: number; total_bytes: number }> = {};
   const api = {
     modelCheckResult: async () => null,
+    listHiddenLocalModels: async () => [],
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     hubSearch: async (text: string, sort: string, cursor: string | null) => {
       calls.push(["search", text, sort, cursor]);
@@ -261,6 +262,7 @@ describe("LocalModelsCard with Hub and cache models", () => {
     let sink: ((e: LocalModelEvent) => void) | null = null;
     const api = {
       denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
+      listHiddenLocalModels: async () => [],
       watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), []),
     } as unknown as Api;
     ui(<LocalModelsCard api={api} initial={[]} onReady={() => {}} />);
@@ -403,7 +405,7 @@ describe("Add a model dialog (#174)", () => {
 });
 
 describe("LocalModelsCard says where local models run", () => {
-  const api = { watchLocalModels: async () => [], denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }) } as unknown as Api;
+  const api = { watchLocalModels: async () => [], listHiddenLocalModels: async () => [], denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }) } as unknown as Api;
 
   it("labels the processor mode as a notice", async () => {
     ui(

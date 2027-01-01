@@ -322,6 +322,7 @@ pub fn set_model(
     let model = state
         .agent
         .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    check_pictures(state, conversation_id, &model)?;
     let db = state.db()?;
     store::get_conversation(&db, conversation_id)?;
     check_consent(&db, conversation_id, &model)?;
@@ -332,6 +333,28 @@ pub fn set_model(
         grants_reset,
         thinking_dropped,
     })
+}
+
+/// A chat whose messages carry pictures goes only to a model that reads them (#2053): a switch,
+/// a send or a retry with one that can't is refused before anything changes, never answered
+/// without the pictures.
+fn check_pictures(state: &AppState, conversation_id: Id, model: &ModelRef) -> IpcResult<()> {
+    if crate::models::reads_pictures(&state.models, model) {
+        return Ok(());
+    }
+    let shown = store::list_messages(&*state.db()?, conversation_id)?;
+    if shown.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|p| matches!(p, ContentPart::Image { .. }))
+    }) {
+        return Err(IpcError::new(
+            "no_vision",
+            "This chat has pictures, and this model can't read them. Choose a model that can, \
+             or start a new chat.",
+        ));
+    }
+    Ok(())
 }
 
 /// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
@@ -531,6 +554,37 @@ fn send_turn(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, None)?;
+    // The pictures waiting in the composer go with a new message of the person's own (#2053),
+    // and only to a model that reads them: refused before anything is written, never sent as
+    // a note in their place.
+    let pictures = if edit.is_none() && from_block.is_none() && !repair {
+        crate::chat_files::waiting_pictures(&*state.db()?, conversation_id)?
+    } else {
+        Vec::new()
+    };
+    // An edit keeps the pictures the message was sent with: the new text goes with them.
+    let carried: Vec<ContentPart> = match edit {
+        // A message that isn't this chat's is refused below, with the edit's own reason.
+        Some(of) => match store::get_message(&*state.db()?, of) {
+            Ok(m) if m.conversation_id == conversation_id => m
+                .content
+                .into_iter()
+                .filter(|p| matches!(p, ContentPart::Image { .. }))
+                .collect(),
+            Ok(_) | Err(dn_store::StoreError::NotFound(_)) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        },
+        None => Vec::new(),
+    };
+    if (!pictures.is_empty() || !carried.is_empty())
+        && !crate::models::reads_pictures(&state.models, &model)
+    {
+        return Err(IpcError::new(
+            "no_vision",
+            "This model can't read pictures. Choose a model that can, or remove the pictures.",
+        ));
+    }
+    check_pictures(state, conversation_id, &model)?;
     let mode = if repair {
         ArtifactMode::Repair
     } else {
@@ -573,7 +627,25 @@ fn send_turn(
                         conversation_id,
                         NewMessage::user_text(text),
                     )?,
-                    None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+                    None => {
+                        let mut message = NewMessage::user_text(text);
+                        message
+                            .content
+                            .extend(pictures.iter().map(|f| ContentPart::Image {
+                                attachment_id: f.id.to_string(),
+                                mime_type: f.media_type.clone(),
+                            }));
+                        let user = store::add_message(&db, conversation_id, message)?;
+                        // Marked sent, or the message is taken back: pictures that stayed
+                        // waiting would go again with the next message.
+                        if let Err(e) = crate::chat_files::picture_sent(&db, &pictures, user.id) {
+                            if let Err(back) = store::truncate_from(&db, conversation_id, user.id) {
+                                tracing::warn!("could not take back a message: {back}");
+                            }
+                            return Err(e.into());
+                        }
+                        user
+                    }
                     Some((send, origins)) => dn_store::block_send::add_message(
                         &db,
                         conversation_id,
@@ -583,16 +655,24 @@ fn send_turn(
                 },
                 None,
             ),
-            Some(of) if store::versions_on(&db)? => (
-                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?,
-                Some(EditOutcome::Version),
-            ),
+            Some(of) if store::versions_on(&db)? => {
+                let mut message = NewMessage::user_text(text);
+                message.content.extend(carried);
+                let user = store::edit_message(&db, conversation_id, of, message)?;
+                // The newest version holds the pictures; the older one still shows them.
+                crate::chat_files::move_pictures(&db, of, user.id)?;
+                (user, Some(EditOutcome::Version))
+            }
             Some(of) => {
                 store::truncate_from(&db, conversation_id, of)?;
-                (
-                    store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
-                    Some(EditOutcome::Replaced),
-                )
+                let mut message = NewMessage::user_text(text);
+                message.content.extend(carried);
+                let user = store::add_message(&db, conversation_id, message)?;
+                // The edited message's pictures go with its replacement; those of later
+                // messages that were dropped go with them.
+                crate::chat_files::move_pictures(&db, of, user.id)?;
+                crate::chat_files::forget_orphan_pictures(&db, state.chat_files_root())?;
+                (user, Some(EditOutcome::Replaced))
             }
         };
         let assistant = store::add_message(
@@ -600,6 +680,11 @@ fn send_turn(
             conversation_id,
             NewMessage::assistant_placeholder(Some(model.to_string())),
         )?;
+        // An edit replaced or hid a message: the past-chats index follows now, not only when
+        // the answer ends, so search doesn't trace hits through lines that changed (#1738).
+        if outcome.is_some() {
+            crate::knowledge::chat_changed(conversation_id);
+        }
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
@@ -687,6 +772,7 @@ pub fn regenerate(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
+    check_pictures(state, conversation_id, &model)?;
     // An answer to the app's repair request stays a tool-free, history-free repair turn.
     let repair = {
         let db = state.db()?;
@@ -736,6 +822,8 @@ pub fn regenerate(
         // With versions off the old answer is dropped, as it always was.
         if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
+            // The pictures that went with a dropped message go with it.
+            crate::chat_files::forget_orphan_pictures(&db, state.chat_files_root())?;
         }
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
         let assistant = match after {
@@ -745,6 +833,10 @@ pub fn regenerate(
             }
             _ => store::add_message(&db, conversation_id, placeholder)?,
         };
+        // The old answer was dropped or hidden: the past-chats index follows now (#1738).
+        if after.is_some() {
+            crate::knowledge::chat_changed(conversation_id);
+        }
         // Everything after the answer is written: a refused retry (the version limit) has
         // changed nothing else. If a step fails, the answer is marked failed rather than left
         // streaming, which would block its arrows and Retry until the app restarts.
@@ -1086,11 +1178,31 @@ fn turn_parts(
     // A message sent from a block: the block's own words are quoted as untrusted text, and only
     // what the person typed counts as theirs (ADR-0034 §5 rule 4).
     let from_blocks = dn_store::block_send::for_conversation(db, conversation_id)?;
+    // An earlier turn's `recall` results aren't sent again (#1768): their labels were that
+    // turn's, and a memory deleted, edited or flagged since must not reach the model.
+    let recalls: std::collections::HashSet<String> = kept
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .filter(|c| c.name == crate::recall::TOOL_NAME)
+        .map(|c| c.id.clone())
+        .collect();
     let history: Vec<ChatMessage> = kept
         .into_iter()
         .map(|m| match from_blocks.get(&m.id) {
             Some(send) if !m.redacted => {
                 ChatMessage::text(Role::User, crate::blocks::render_for_model(send))
+            }
+            _ if m.role == Role::Tool
+                && m.tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| recalls.contains(id)) =>
+            {
+                ChatMessage {
+                    content: vec![ContentPart::Text {
+                        text: crate::recall::EARLIER.into(),
+                    }],
+                    ..m.to_chat_message()
+                }
             }
             _ => m.to_chat_message(),
         })
@@ -1314,6 +1426,9 @@ fn start(
     // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
     let base_origins = base_origins.union(&history.profile_origins);
     let profile_labels = history.profile_labels.clone();
+    // The memory labels the turn gives: the profile's, then each `recall`'s (#1768).
+    let memory_labels: crate::recall::Given =
+        Arc::new(std::sync::Mutex::new(profile_labels.clone()));
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
     // The level the person chose, used as it is over the reasoning policy (#1548).
@@ -1403,6 +1518,7 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
+    let locality = gate.locality;
     // Every request of the run, compaction included, passes the consent backstop; what it
     // needs is kept here, and the guard is put round the backend once that is loaded.
     let consent = (
@@ -1439,6 +1555,12 @@ fn start(
             chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
                 state: Arc::clone(&state),
                 conversation_id,
+            }),
+            recall: (mode == ArtifactMode::Tools).then(|| crate::recall::Recall {
+                state: Arc::clone(&state),
+                conversation_id,
+                given: Arc::clone(&memory_labels),
+                locality,
             }),
             activity: state.executor.clone(),
         })
@@ -1538,6 +1660,7 @@ fn start(
                             result: result.clone(),
                             final_text: String::new(),
                             stop_note: None,
+                            call_retries: 0,
                         };
                         (Ok(outcome), CallLog::default(), result)
                     }
@@ -1545,7 +1668,15 @@ fn start(
             }
         };
         calls.base = base_origins;
-        calls.profile_labels = profile_labels;
+        let labels = memory_labels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        calls.recalled = labels[profile_labels.len()..]
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        calls.profile_labels = labels;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -1703,8 +1834,11 @@ struct CallLog {
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
-    /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
+    /// The memory labels the turn gave (`M<n>` → memory item id): the core profile's, then
+    /// each `recall`'s, for their citations (#346, #1768).
     profile_labels: Vec<(String, String)>,
+    /// The items `recall` returned: all count as used by the answer.
+    recalled: Vec<String>,
     /// The chat's scope in the approval gate, to record that the model's own web search ran.
     scope: Option<String>,
 }
@@ -1777,6 +1911,9 @@ fn on_agent_event(
                 summary: summary(&output.content),
             })
         }
+        // A call the model writes again isn't shown; a turn that runs out of tries fails with
+        // its reason, as before.
+        AgentEvent::ToolCallRefused { .. } => {}
         AgentEvent::WebSearched { .. } => {
             // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
             if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {
@@ -1994,10 +2131,21 @@ fn persist(
             &mut w,
         )?;
     }
-    // The profile items the answer cited (decision (b) on #346), on the answer's row.
-    if !cited.is_empty() {
+    // The profile items the answer cited (decision (b) on #346) and every item it recalled
+    // (#1768), on the answer's row.
+    if !cited.is_empty() || !calls.recalled.is_empty() {
         let title = store::get_conversation(&db, conversation_id)?.title;
-        let used: Vec<(String, &str)> = cited.into_iter().map(|id| (id, "profile")).collect();
+        let mut used: Vec<(String, &str)> = calls
+            .recalled
+            .iter()
+            .map(|id| (id.clone(), "retrieved"))
+            .collect();
+        used.extend(
+            cited
+                .into_iter()
+                .filter(|id| !calls.recalled.contains(id))
+                .map(|id| (id, "profile")),
+        );
         if let Err(e) = dn_memory::record_used(&db, &placeholder.to_string(), &title, &used) {
             tracing::warn!("couldn't record which memories an answer used: {e}");
         }
@@ -2236,6 +2384,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             paused: None,
+            secret: None,
         };
         tokio::join!(gate.check(prompt), async {
             let req = rx.recv().await.unwrap();
@@ -2518,6 +2667,7 @@ mod tests {
         // what the answer writes, is reached part way through the quote.
         send(&st, conv.id, "word ".repeat(1_600), sink).unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
 
         let evs = events.lock().unwrap().clone();
         // Not an error: the answer is complete and the event says why it stopped.
@@ -2572,6 +2722,7 @@ mod tests {
         let started = send(&st, conv.id, "Hello there".into(), sink).unwrap();
         assert_eq!(started.title.as_deref(), Some("Hello there"));
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
 
         let evs = events.lock().unwrap().clone();
         let streamed: String = evs
@@ -2822,6 +2973,46 @@ mod tests {
             }),
             Duration::from_millis(load_ms),
         );
+        state_with_chat_model(models)
+    }
+
+    /// A shut-or-open door for a model's load: the load waits at it (at most a minute, so a
+    /// broken test ends instead of hanging) until the test opens it.
+    #[derive(Clone, Default)]
+    struct LoadGate(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+    impl LoadGate {
+        fn open(&self) {
+            *self.0.0.lock().unwrap() = true;
+            self.0.1.notify_all();
+        }
+
+        fn wait(&self) {
+            let _ = self
+                .0
+                .1
+                .wait_timeout_while(self.0.0.lock().unwrap(), Duration::from_secs(60), |open| {
+                    !*open
+                })
+                .unwrap();
+        }
+    }
+
+    /// A state whose only model keeps loading until `gate` is opened.
+    fn gated_loading_state(gate: &LoadGate) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        let gate = gate.clone();
+        models.register_loading(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+            move || gate.wait(),
+        );
+        state_with_chat_model(models)
+    }
+
+    fn state_with_chat_model(models: crate::models::ModelRegistry) -> Arc<AppState> {
         let mut s = AppState::in_memory().unwrap();
         s.models = models;
         let st = Arc::new(s);
@@ -2838,13 +3029,16 @@ mod tests {
     /// is refused as busy (the chat shows the running turn and Stop, not nothing).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_loading_model_lets_the_turn_start_at_once_and_says_it_is_loading() {
-        let st = slow_loading_state(800);
+        // The model stays "loading" until the gate is opened below, so a call that waited for it
+        // would sit here for the gate's whole minute: the check is the order, not a clock.
+        let gate = LoadGate::default();
+        let st = gated_loading_state(&gate);
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let began = std::time::Instant::now();
         let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
         assert!(
-            began.elapsed() < Duration::from_millis(400),
+            began.elapsed() < Duration::from_secs(30),
             "the call waited for the model: {:?}",
             began.elapsed()
         );
@@ -2854,7 +3048,11 @@ mod tests {
             send(&st, conv.id, "again".into(), s2).unwrap_err().code,
             "busy"
         );
+        // Told it is loading while the model is still shut out.
+        wait_for_event(&events, |e| matches!(e, ChatEvent::ModelLoading { .. })).await;
+        gate.open();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         let seen = events.lock().unwrap().clone();
         let at = |f: fn(&ChatEvent) -> bool| seen.iter().position(f);
         let loading =
@@ -3133,6 +3331,62 @@ mod tests {
             shown[1].versions.as_ref().map(|v| (v.index, v.count)),
             Some((2, 2))
         );
+    }
+
+    /// An earlier turn's recall results aren't sent again, so its labels can't meet this
+    /// turn's and a memory deleted since doesn't reach the model; other tools' results are.
+    #[test]
+    fn an_earlier_turns_recall_results_arent_sent_again() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let search = crate::knowledge::prepare_search(&st, conv.id, None).unwrap();
+        let db = st.db().unwrap();
+        store::add_message(&db, conv.id, NewMessage::user_text("Where do I fly?")).unwrap();
+        let step =
+            store::add_message(&db, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+        let call = |id: &str, name: &str| dn_core::chat::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({}),
+        };
+        store::finish_message(
+            &db,
+            step.id,
+            store::MessageOutcome {
+                content: vec![],
+                tool_calls: vec![call("r1", crate::recall::TOOL_NAME), call("c1", "calc")],
+                status: MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        store::add_message(
+            &db,
+            conv.id,
+            NewMessage::tool_result("r1", "SOURCE M2: Flies to Lisbon in May"),
+        )
+        .unwrap();
+        store::add_message(&db, conv.id, NewMessage::tool_result("c1", "42")).unwrap();
+        store::add_message(&db, conv.id, NewMessage::user_text("And back?")).unwrap();
+        let m: ModelRef = "local:dev-fake".parse().unwrap();
+        let history = turn_parts(&st, &db, conv.id, Id::new(), &m, None, &search)
+            .unwrap()
+            .history;
+        let result = |id: &str| {
+            history
+                .iter()
+                .find(|h| h.tool_call_id.as_deref() == Some(id))
+                .map(|h| match &h.content[..] {
+                    [ContentPart::Text { text }] => text.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .unwrap()
+        };
+        assert_eq!(result("r1"), crate::recall::EARLIER);
+        assert_eq!(result("c1"), "42");
     }
 
     /// A model chosen for one retry reads the memory its own locality allows: a chat on this
@@ -3566,6 +3820,179 @@ mod tests {
         assert_eq!(err.code, "model_unavailable");
         let db = st.db().unwrap();
         assert!(store::list_messages(&db, conv.id).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_picture_waiting_for_a_model_that_cant_read_pictures_stops_the_send_before_any_write()
+    {
+        let st = state(0);
+        let conv = st.create_conversation().unwrap();
+        // A picture waiting in the composer (the in-memory state keeps no copies; only the
+        // row is read before the send is refused).
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'floorplan.png', 'image/png', 1, 'x', 0)",
+                rusqlite::params![Id::new().to_string(), conv.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s1) = sink();
+        let err = send(&st, conv.id, "What's in it?".into(), s1).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert_eq!(
+            err.message,
+            "This model can't read pictures. Choose a model that can, or remove the pictures."
+        );
+        assert_eq!(count(&st, conv.id), 0, "nothing written");
+        let db = st.db().unwrap();
+        assert_eq!(
+            crate::chat_files::waiting_pictures(&db, conv.id)
+                .unwrap()
+                .len(),
+            1,
+            "the picture still waits in the composer"
+        );
+    }
+
+    /// A chat whose model reads pictures, with one message sent with a picture.
+    async fn chat_with_a_sent_picture(versions: bool) -> (Arc<AppState>, Id, Id, Id) {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register_reading_pictures(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::from_millis(0),
+            }),
+        );
+        models.register(
+            "local:dev-plain".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::from_millis(0),
+            }),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+        store::set_versions_on(&st.db().unwrap(), versions).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let picture = Id::new();
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'floorplan.png', 'image/png', 1, 'x', 0)",
+                rusqlite::params![picture.to_string(), conv.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "What's in it?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let first = store::list_messages(&st.db().unwrap(), conv.id).unwrap()[0].id;
+        (st, conv.id, first, picture)
+    }
+
+    fn pictures_of(st: &AppState, message: Id) -> (Vec<String>, Vec<String>) {
+        let db = st.db().unwrap();
+        let parts = store::get_message(&db, message)
+            .unwrap()
+            .content
+            .into_iter()
+            .filter_map(|p| match p {
+                ContentPart::Image { attachment_id, .. } => Some(attachment_id),
+                _ => None,
+            })
+            .collect();
+        let mut stmt = db
+            .prepare("SELECT id FROM app_chat_files WHERE message_id = ?1")
+            .unwrap();
+        let rows = stmt
+            .query_map([message.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (parts, rows)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_keeps_the_pictures_its_message_was_sent_with() {
+        for versions in [false, true] {
+            let (st, conv, first, picture) = chat_with_a_sent_picture(versions).await;
+            assert_eq!(
+                pictures_of(&st, first),
+                (vec![picture.to_string()], vec![picture.to_string()]),
+                "sent with the message"
+            );
+            let (_e, s2) = sink();
+            edit(&st, conv, first, "And the kitchen?".into(), s2).unwrap();
+            wait_idle(&st, conv).await;
+            let edited = store::list_messages(&st.db().unwrap(), conv)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.role == Role::User && m.id != first)
+                .expect("the edited message")
+                .id;
+            assert_eq!(
+                pictures_of(&st, edited),
+                (vec![picture.to_string()], vec![picture.to_string()]),
+                "versions on: {versions}: the new text goes with the pictures"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_with_pictures_to_a_model_that_cant_read_them_is_refused_before_any_write() {
+        let (st, conv, first, picture) = chat_with_a_sent_picture(false).await;
+        // The chat's model changes to one that reads no pictures.
+        store::set_conversation_model(&st.db().unwrap(), conv, "local:dev-plain").unwrap();
+        let before = count(&st, conv);
+        let (_e, s2) = sink();
+        let err = edit(&st, conv, first, "And the kitchen?".into(), s2).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert_eq!(count(&st, conv), before, "nothing written");
+        assert_eq!(
+            pictures_of(&st, first),
+            (vec![picture.to_string()], vec![picture.to_string()]),
+            "the message keeps its pictures"
+        );
+    }
+
+    /// A chat with pictures doesn't move to a model that can't read them (#2053): a switch, a
+    /// send and a retry with one are refused before anything changes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_with_pictures_stays_with_models_that_read_them() {
+        let (st, conv, _first, _picture) = chat_with_a_sent_picture(false).await;
+        let before = count(&st, conv);
+        let model_of = |st: &AppState| {
+            store::get_conversation(&st.db().unwrap(), conv)
+                .unwrap()
+                .model
+        };
+        let was = model_of(&st);
+        let err = set_model(&st, conv, "local:dev-plain").unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert!(err.message.starts_with("This chat has pictures"));
+        assert_eq!(model_of(&st), was, "the chat keeps its model");
+        let (_e, s2) = sink();
+        let err = regenerate(&st, conv, Some("local:dev-plain"), s2).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        // A send to a model that can't read them: the chat's model is changed behind the check's
+        // back, as another window could.
+        store::set_conversation_model(&st.db().unwrap(), conv, "local:dev-plain").unwrap();
+        let (_e, s3) = sink();
+        assert_eq!(
+            send(&st, conv, "And now?".into(), s3).unwrap_err().code,
+            "no_vision"
+        );
+        assert_eq!(count(&st, conv), before, "nothing written");
+        // A model that reads pictures is fine; so is any model in a chat without pictures.
+        set_model(&st, conv, "local:dev-fake").unwrap();
+        let other = st.create_conversation().unwrap();
+        set_model(&st, other.id, "local:dev-plain").unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4269,6 +4696,99 @@ mod tests {
         );
     }
 
+    /// Writes an unreadable tool call first, then (told why) answers.
+    struct UnreadableThenAnswer;
+
+    impl ChatModel for UnreadableThenAnswer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            let told = req
+                .messages
+                .iter()
+                .any(|m| m.role == Role::User && format!("{:?}", m.content).contains("Not run:"));
+            let events: Vec<Result<StreamEvent, CoreError>> = if told {
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Here it is.".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            } else {
+                vec![
+                    Ok(StreamEvent::ToolCallRefused {
+                        reason: dn_core::chat::ToolCallRefusal::Unreadable,
+                        bytes: 30,
+                        stopped_at: Some(30),
+                        tool: None,
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            };
+            Box::pin(Iter(events.into_iter()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retried_tool_call_leaves_no_row_in_the_persons_voice_and_the_run_finishes() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(
+            "local:scripted".parse().unwrap(),
+            Arc::new(UnreadableThenAnswer),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "make it".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 0..POLLS {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Done { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+        // The person's message, then the answer: no "Not run: …" row.
+        assert_eq!(roles, [Role::User, Role::Assistant]);
+        assert_eq!(msgs[1].text(), "Here it is.");
+        assert!(msgs.iter().all(|m| m.status == MessageStatus::Complete));
+        let evs = events.lock().unwrap().clone();
+        assert!(matches!(
+            evs.last(),
+            Some(ChatEvent::Done {
+                stop: "completed",
+                ..
+            })
+        ));
+        assert!(!evs.iter().any(|e| matches!(e, ChatEvent::Error { .. })));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_tool_calls_are_stored_as_errors() {
         let mut models = crate::models::ModelRegistry::default();
@@ -4705,6 +5225,7 @@ mod tests {
             .expect("the database is held")
             .unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(
             events
                 .lock()
@@ -5287,6 +5808,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: None,
         };
         let on = run(true);
@@ -5313,6 +5835,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: None,
         };
         let ctx = dn_agent::ToolContext {
@@ -5386,6 +5909,7 @@ mod tests {
             files: None,
             data: None,
             chats: None,
+            recall: None,
             activity: Some(Arc::clone(&exec)),
         };
         let conversation = Id::new();
@@ -5888,6 +6412,7 @@ mod tests {
             .unwrap()
             .unwrap();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Error { .. })).await;
         {
             let db = st.db().unwrap();
             let msgs = store::list_messages(&db, conv.id).unwrap();
@@ -6187,6 +6712,72 @@ mod tests {
         let next = all_text(&reqs[2]);
         assert!(next.contains("The person's flight number is LH 2024."));
         assert!(!next.contains("Question 0."));
+    }
+
+    /// #1837: a summary of an earlier turn that called `recall` holds the note later turns
+    /// read, never the recalled text, so a memory deleted or flagged since can't live on in it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summary_never_holds_what_recall_returned() {
+        let model = Arc::new(Summer::default());
+        let st = artifact_state("local:summer", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            store::add_message(&db, conv.id, NewMessage::user_text("Where do I fly?")).unwrap();
+            let step =
+                store::add_message(&db, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message(
+                &db,
+                step.id,
+                store::MessageOutcome {
+                    content: vec![],
+                    tool_calls: vec![dn_core::chat::ToolCall {
+                        id: "r1".into(),
+                        name: crate::recall::TOOL_NAME.into(),
+                        arguments: serde_json::json!({}),
+                    }],
+                    status: MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
+                },
+            )
+            .unwrap();
+            store::add_message(
+                &db,
+                conv.id,
+                NewMessage::tool_result("r1", "SOURCE M1: Flies to Lisbon in May"),
+            )
+            .unwrap();
+            for i in 0..30 {
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                store::add_message(&db, conv.id, a).unwrap();
+                store::add_message(
+                    &db,
+                    conv.id,
+                    NewMessage::user_text(format!("Question {i}. {}", "q".repeat(1200))),
+                )
+                .unwrap();
+            }
+        }
+        turn(&st, conv.id, "And back?").await;
+        let reqs = model.requests.lock().unwrap();
+        let asked = reqs
+            .iter()
+            .find(|r| r.caller == "chat.summary")
+            .map(all_text)
+            .expect("summarised");
+        assert!(
+            asked.contains("Where do I fly?"),
+            "the recall's turn is summarised"
+        );
+        assert!(asked.contains(crate::recall::EARLIER));
+        assert!(!asked.contains("Lisbon"), "{asked}");
     }
 
     /// ADR-0022 §2: a run's messages are stored with what it read: a tool result with its
@@ -6613,6 +7204,129 @@ mod tests {
         );
     }
 
+    /// #1768: calls `recall`, then answers citing the profile item and the recalled one.
+    #[derive(Default)]
+    struct Recalls {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Recalls {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::{StreamEvent, ToolCall};
+            let answered = req.messages.iter().any(|m| m.role == Role::Tool);
+            self.requests.lock().unwrap().push(req);
+            let events: Vec<Result<StreamEvent, CoreError>> = if answered {
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Briefly [M1]: you fly in May [M2].".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+            } else {
+                vec![
+                    Ok(StreamEvent::ToolCall {
+                        call: ToolCall {
+                            id: "call_1".into(),
+                            name: crate::recall::TOOL_NAME.into(),
+                            arguments: serde_json::json!({ "query": "Lisbon trip" }),
+                        },
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::ToolCalls,
+                        usage: Usage::default(),
+                    }),
+                ]
+            };
+            Box::pin(Iter(events.into_iter()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recalled_memories_are_labelled_after_the_profile_and_recorded_as_used() {
+        let model = Arc::new(Recalls::default());
+        let st = artifact_state("local:recalls", model.clone(), true);
+        let conv = st.create_conversation().unwrap();
+        let (profile, trip) = {
+            let db = st.db().unwrap();
+            let add = |kind, subject: &str, text: &str| {
+                dn_memory::add_user(&db, dn_memory::Scope::Account, kind, subject, text, None)
+                    .unwrap()
+            };
+            (
+                add(
+                    dn_memory::Kind::Preference,
+                    "answers",
+                    "Prefers short answers.",
+                ),
+                add(dn_memory::Kind::Fact, "trip", "Flies to Lisbon in May."),
+            )
+        };
+        // The profile has room for both; take the trip out of it so only recall finds it.
+        {
+            let db = st.db().unwrap();
+            db.execute(
+                "UPDATE memory_items SET trust = 1 WHERE id = ?1",
+                [&trip.id],
+            )
+            .unwrap();
+        }
+        let (started, _) = turn(&st, conv.id, "When do I fly?").await;
+        wait_idle(&st, conv.id).await;
+
+        let reqs = model.requests.lock().unwrap();
+        assert!(
+            reqs[0]
+                .tools
+                .iter()
+                .any(|t| t.name == crate::recall::TOOL_NAME),
+            "offered"
+        );
+        let result = reqs[1]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .map(all_text_of)
+            .unwrap();
+        assert!(
+            result.contains("SOURCE M2") && result.contains("Flies to Lisbon in May."),
+            "{result}"
+        );
+        drop(reqs);
+
+        let db = st.db().unwrap();
+        let answer = store::list_messages(&db, conv.id)
+            .unwrap()
+            .into_iter()
+            .rfind(|m| m.role == Role::Assistant)
+            .unwrap();
+        assert_eq!(answer.text(), "Briefly: you fly in May.");
+        // Recorded on the row the turn started with, as for the profile's citations.
+        let mut used: Vec<(String, String)> =
+            dn_memory::used_by(&db, &started.assistant_message.id.to_string())
+                .unwrap()
+                .into_iter()
+                .map(|(i, how)| (i.id, how))
+                .collect();
+        used.sort();
+        let mut want = vec![
+            (profile.id.clone(), "profile".to_owned()),
+            (trip.id.clone(), "retrieved".to_owned()),
+        ];
+        want.sort();
+        assert_eq!(used, want);
+    }
+
     fn all_text_of(m: &ChatMessage) -> String {
         m.content
             .iter()
@@ -6848,6 +7562,76 @@ mod tests {
         assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
     }
 
+    /// #1964: a chat whose model was turned off is refused at send, edit-and-resend and
+    /// Retry, with its own code, writes nothing and keeps its model; it can't be chosen
+    /// again; and the Background slot naming it is refused too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turned_off_model_is_refused_everywhere_and_never_swapped() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        set_model(&st, conv.id, "byok:openai:gpt").unwrap();
+        let (_e, s) = sink();
+        let first = send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let mut settings = st.settings().unwrap();
+        settings.models_off.insert("byok:openai:gpt".into());
+        settings
+            .slots
+            .insert("fast".into(), "byok:openai:gpt".into());
+        st.save_settings(&settings).unwrap();
+        let written = count(&st, conv.id);
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "again".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_turned_off", "{e:?}");
+        assert!(e.message.contains("turned off"), "{}", e.message);
+        let q = first.user_message.unwrap().id;
+        let (_e, s) = sink();
+        assert_eq!(
+            edit(&st, conv.id, q, "edited".into(), s).unwrap_err().code,
+            "model_turned_off"
+        );
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, None, s).unwrap_err().code,
+            "model_turned_off"
+        );
+        // Retry with this model chosen for one answer is refused the same way.
+        let (_e, s) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, Some("byok:openai:gpt"), s)
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        assert_eq!(count(&st, conv.id), written);
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("byok:openai:gpt"));
+        let other = st.create_conversation().unwrap();
+        assert_eq!(
+            set_model(&st, other.id, "byok:openai:gpt")
+                .unwrap_err()
+                .code,
+            "model_turned_off"
+        );
+        let keys = crate::models::provider_keys(&st.keys);
+        let bg = st
+            .agent
+            .resolve_background_model(&st.settings().unwrap(), &st.models, &keys)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(bg.code, "model_turned_off");
+        // Turned on again, the same chat answers with the same model.
+        let mut settings = st.settings().unwrap();
+        settings.models_off.clear();
+        st.save_settings(&settings).unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "back".into(), s).unwrap();
+        assert_eq!(
+            t.assistant_message.model.as_deref(),
+            Some("byok:openai:gpt")
+        );
+        wait_idle(&st, conv.id).await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_chat_whose_model_is_gone_says_so_and_writes_nothing() {
         let st = two_models(0);
@@ -6977,6 +7761,12 @@ mod tests {
             {"name":"nights","label":"Nights","kind":"number"},
             {"name":"plan","label":"Plan","kind":"choice","options":["Free","Team"]}],
             "submitLabel":"Send","action":{"event":{"name":"submit_form"}}}),
+        )
+    }
+
+    fn choices() -> serde_json::Value {
+        block_msg(
+            serde_json::json!({"id":"root","component":"Choices","title":"Which train?","options":["08:40, direct","09:15, one change","Later"]}),
         )
     }
 
@@ -7208,6 +7998,56 @@ mod tests {
             (holder.id, "b1")
         );
         assert_eq!(sent[0].values.get("city").map(String::as_str), Some("Oslo"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pick_sends_the_option_once_and_the_window_can_read_which_after_a_reload() {
+        let (st, conv, holder, model) = shown(choices()).await;
+        let pick = |index| crate::blocks::BlockAction::Pick { index };
+        // A position the block does not have sends nothing and leaves the block unused.
+        let before = store::list_messages(&st.db().unwrap(), conv).unwrap().len();
+        assert!(click(&st, conv, holder.id, pick(3)).await.is_err());
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv).unwrap().len(),
+            before
+        );
+        let started = click(&st, conv, holder.id, pick(1)).await.unwrap();
+        let sent = started.user_message.unwrap();
+        assert_eq!(sent.text(), "09:15, one change");
+        assert_eq!(sent.role, Role::User);
+        {
+            let reqs = model.requests.lock().unwrap();
+            let seen = last_user_text(reqs.last().unwrap());
+            assert!(seen.contains("<<<SOURCE block"), "{seen}");
+            assert!(seen.contains("09:15, one change"), "{seen}");
+            assert!(
+                !seen.contains("Later"),
+                "only the chosen option is sent: {seen}"
+            );
+        }
+        // Once: a second pick of the same or another option is refused.
+        for i in [1, 0] {
+            let again = click(&st, conv, holder.id, pick(i)).await;
+            assert!(
+                format!("{:?}", again.unwrap_err()).contains("already used"),
+                "option {i}"
+            );
+        }
+        // What a reloaded window is told: this block, and the words that were sent.
+        let db = st.db().unwrap();
+        let locked = crate::blocks::sent_blocks(&db, conv).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].picked.as_deref(), Some("09:15, one change"));
+        assert!(locked[0].values.is_empty());
+        // Removing the sent message keeps the fact of use and forgets which option it was.
+        db.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            rusqlite::params![sent.id.to_string()],
+        )
+        .unwrap();
+        let locked = crate::blocks::sent_blocks(&db, conv).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].picked, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

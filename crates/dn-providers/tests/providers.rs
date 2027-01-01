@@ -1608,7 +1608,7 @@ async fn body_sent(family: dn_providers::ServerFamily, caller: &str) -> serde_js
 async fn thinking_switch_follows_policy_per_server_family() {
     use dn_providers::ServerFamily::*;
     // `chat.reply` is a prose caller (thinking on under Auto); `extract.fields` is not.
-    for fam in [LlamaCpp, Vllm] {
+    for fam in [LlamaCpp, Vllm, Strata] {
         let on = body_sent(fam, "chat.reply").await;
         assert_eq!(
             on["chat_template_kwargs"],
@@ -1706,6 +1706,42 @@ async fn detects_server_family() {
     let srv = serve(vec![
         models("someone"),
         Reply::inline(404, "application/json", "{}"),
+    ])
+    .await;
+    assert_eq!(
+        detect_server_family(&compat(&srv)).await,
+        ServerFamily::Unknown
+    );
+}
+
+#[tokio::test]
+async fn detects_strata_by_owner_and_by_health_when_a_key_is_needed() {
+    use dn_providers::{ServerFamily, detect_server_family};
+    // Its model list names it.
+    let srv = serve(vec![Reply::json(200, "strata/models.json")]).await;
+    assert_eq!(
+        detect_server_family(&compat(&srv)).await,
+        ServerFamily::Strata
+    );
+    // With a key set and none given, `/v1/models` is refused and Ollama's version call
+    // finds nothing; `/health` needs no key and says what the server is.
+    let srv = serve(vec![
+        Reply::json(401, "strata/unauthorized.json"),
+        Reply::inline(404, "application/json", "{}"),
+        Reply::json(200, "strata/health.json"),
+    ])
+    .await;
+    assert_eq!(
+        detect_server_family(&compat(&srv)).await,
+        ServerFamily::Strata
+    );
+    let paths: Vec<_> = srv.requests().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(paths, ["/v1/models", "/api/version", "/health"]);
+    // Another server's `/health` does not make it Strata.
+    let srv = serve(vec![
+        Reply::json(401, "strata/unauthorized.json"),
+        Reply::inline(404, "application/json", "{}"),
+        Reply::inline(200, "application/json", r#"{"status":"ok"}"#),
     ])
     .await;
     assert_eq!(

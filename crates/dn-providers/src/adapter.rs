@@ -23,6 +23,9 @@ pub enum ProviderKind {
     Gemini,
     /// Any server speaking OpenAI Chat Completions: Ollama, LM Studio, vLLM, OpenRouter, ...
     OpenAiCompatible,
+    /// Moonshot's Kimi API: Chat Completions with Kimi's own thinking settings, and its
+    /// reasoning sent back with the turn's tool calls (`moonshot.rs`).
+    Moonshot,
 }
 
 impl ProviderKind {
@@ -31,6 +34,7 @@ impl ProviderKind {
             Self::OpenAi => Some("https://api.openai.com/v1"),
             Self::Anthropic => Some("https://api.anthropic.com/v1"),
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
+            Self::Moonshot => Some("https://api.moonshot.ai/v1"),
             Self::OpenAiCompatible => None,
         }
     }
@@ -64,6 +68,8 @@ pub struct ProviderConfig {
     /// Which local server an `OpenAiCompatible` endpoint is, for its thinking switch.
     /// `Unknown` (default) sends nothing server-specific. See [`detect_server_family`].
     pub server_family: ServerFamily,
+    /// Where pictures in a request are read (#2053). `None`: a request with a picture fails.
+    pub images: Option<Arc<dyn crate::pictures::ImageSource>>,
 }
 
 /// The server behind an OpenAI-compatible endpoint. Only matters for switching thinking on
@@ -79,6 +85,9 @@ pub enum ServerFamily {
     Ollama,
     /// LM Studio: no request-level switch; nothing extra is sent.
     LmStudio,
+    /// Strata (a local inference server): reads `chat_template_kwargs.enable_thinking` and
+    /// answers `GET /props` like `llama-server`.
+    Strata,
     #[default]
     Unknown,
 }
@@ -90,6 +99,7 @@ impl ServerFamily {
             "llamacpp" | "llama.cpp" | "llama-server" => Self::LlamaCpp,
             "vllm" => Self::Vllm,
             "organization_owner" => Self::LmStudio,
+            "strata" => Self::Strata,
             "library" | "ollama" => Self::Ollama,
             _ => Self::Unknown,
         }
@@ -150,6 +160,16 @@ async fn probe_family(cfg: &ProviderConfig) -> ServerFamily {
     {
         return ServerFamily::Ollama;
     }
+    // Strata asks for the key on `/v1/models` but not on `/health`, which names the service,
+    // so a Strata server that needs a key is still recognised before one is entered.
+    if let Ok(r) = client.get(format!("{root}/health")).send().await
+        && r.status().is_success()
+        && let Ok(b) = r.bytes().await
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
+        && v["service"].as_str() == Some("strata")
+    {
+        return ServerFamily::Strata;
+    }
     ServerFamily::Unknown
 }
 
@@ -166,7 +186,13 @@ impl ProviderConfig {
             idle_timeout: Duration::from_secs(60),
             first_byte_timeout: Duration::from_secs(300),
             server_family: ServerFamily::Unknown,
+            images: None,
         }
+    }
+
+    pub fn with_images(mut self, images: Arc<dyn crate::pictures::ImageSource>) -> Self {
+        self.images = Some(images);
+        self
     }
 
     /// Stream timeouts: before the first body byte, and between bytes after that.
@@ -339,6 +365,13 @@ pub trait ProviderAdapter: ChatModel {
     }
 }
 
+/// Whether a provider's model reads pictures, from its name: the same rule as
+/// [`ModelCaps::vision`] from [`ProviderAdapter::probe_capabilities`], for callers without a
+/// model list (#2053).
+pub fn reads_pictures(kind: ProviderKind, model_id: &str) -> bool {
+    guess_caps(kind, model_id, None).vision
+}
+
 pub(crate) fn guess_caps(
     kind: ProviderKind,
     model_id: &str,
@@ -375,6 +408,8 @@ pub(crate) fn guess_caps(
             ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
                 .iter()
                 .any(|k| m.contains(k)),
+            // Pictures aren't sent to Kimi yet (`pictures::load` refuses them).
+            ProviderKind::Moonshot => false,
         };
     // Hosted providers support tool calls on every chat model. An OpenAI-compatible server
     // supports them only when it says so: a model it says nothing about isn't assumed to.
@@ -415,7 +450,9 @@ pub fn build(cfg: ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>
         limits: Default::default(),
     });
     Ok(match inner.cfg.kind {
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => Arc::new(openai::OpenAi(inner)),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::Moonshot => {
+            Arc::new(openai::OpenAi(inner))
+        }
         ProviderKind::Anthropic => Arc::new(anthropic::Anthropic(inner)),
         ProviderKind::Gemini => Arc::new(gemini::Gemini(inner)),
     })
@@ -484,15 +521,13 @@ impl Inner {
     }
 }
 
-/// Text of a message; images are not sent yet (the attachment store is wired in later).
+/// The text parts of a message. Pictures are checked by [`crate::pictures::load`] (only a
+/// person's message may carry them) and sent by [`crate::pictures::user_parts`].
 pub(crate) fn text_of(parts: &[ContentPart]) -> String {
     let mut out = String::new();
     for p in parts {
-        match p {
-            ContentPart::Text { text } => out.push_str(text),
-            ContentPart::Image { mime_type, .. } => {
-                out.push_str(&format!("[image attachment ({mime_type}) not sent]"))
-            }
+        if let ContentPart::Text { text } = p {
+            out.push_str(text);
         }
     }
     out

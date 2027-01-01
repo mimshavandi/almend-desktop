@@ -1,5 +1,5 @@
-import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowDown, ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   toolFailureOf,
@@ -19,20 +19,21 @@ import {
   type StoredMessage,
   type UnknownOutcome,
 } from "../ipc/types";
-import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { parseFixMessage, type FixMessage } from "../fixMessage";
-import { markPhrase, markWords } from "../foundMarks";
+import { focusFound, markPhrase, markWords } from "../foundMarks";
 import { textWords } from "../searchMatch";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, chatSlotUsable, describeModel } from "../models";
 import { useLang } from "../i18n";
+import { useT, type T } from "../messages/useT";
 import { mod } from "../platform";
 import { stopView } from "../stopNoteText";
 import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips } from "./ChatAttachments";
+import { FileDropOverlay } from "./FileDrop";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
@@ -49,6 +50,7 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
+import { MessagePictures } from "./MessagePictures";
 import { UserMessage, type MessageFocus } from "./UserMessage";
 import { AnswerVersions } from "./AnswerVersions";
 import type { PickerGroup } from "./ChatModelPicker";
@@ -175,13 +177,13 @@ interface Props {
   onManageSkills?: () => void;
   /** Data files attached to this chat (#370). Absent where chats can't have files. */
   attachments?: Attachments;
+  /** The chat is incognito: nothing of it is stored, so files can't be dropped on it. */
+  incognito?: boolean;
 }
 
 /** What the composer shows for a chat's data files (design: ChatAttachments). */
 export interface Attachments {
   files: ChatFile[];
-  /** Files the last attach turned away, with the engine's reasons. */
-  skipped: { name: string; reason: string }[];
   /** What was left out of an attached document's text. */
   notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
@@ -193,8 +195,16 @@ export interface Attachments {
   /** Read out politely after attaching: "orders.csv attached", "2 files attached". */
   status: string;
   onAttach: () => void;
+  /** Follows files dragged onto the window, and attaches a drop that landed on the chat (#2053). */
+  watchDrags: Api["watchFileDrags"];
+  onDrop: (token: number) => void;
+  /** Lets a drop that won't be attached go (off the chat, or the chat can't take files). */
+  onRelease: (token: number) => void;
+  /** Attaches files pasted into the message box (⌘V), as Attach files… does (#2053). */
+  onPaste: (files: File[]) => void;
+  /** A message was sent: the pictures that went with it leave the row. */
+  onSent: () => void;
   onRemove: (f: ChatFile) => void;
-  onDismissSkipped: () => void;
   onDismissNotes: () => void;
 }
 
@@ -314,13 +324,23 @@ interface ToolResult {
   failure?: ToolFailure | undefined;
 }
 
-const EXAMPLES = [
-  "Explain how a hash map works, with a short Rust example",
-  "Draft a polite reply declining a meeting",
-  "Give me a checklist for reviewing a pull request",
-];
+const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("example-checklist")];
+
+/** How far from the last line the view may be and still count as "at the bottom" (CSS pixels). */
+const NEAR_BOTTOM_PX = 80;
+const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+/** `target` is in an element inside `list` that has its own scroll (a code block, a wide table). */
+const inNestedScroller = (target: EventTarget, list: HTMLElement) => {
+  for (let n = target instanceof Element ? target : null; n !== null && n !== list; n = n.parentElement) {
+    const overflowY = getComputedStyle(n).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && n.scrollHeight > n.clientHeight) return true;
+  }
+  return false;
+};
+const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
 
 export function ChatView(p: Props) {
+  const t = useT("chat");
   const connectRef = useRef<HTMLButtonElement>(null);
   // First run: the start card carries the AI notice. Where the tour isn't there (it can't be read,
   // or it was already started), the notice shows on its own; while it loads, neither does.
@@ -338,6 +358,9 @@ export function ChatView(p: Props) {
   const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useComposerClearance(formRef);
   // The "+" (design ComposerPlus): focus lands here after the last file or the skill chip goes.
   const plusRef = useRef<HTMLButtonElement>(null);
   const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -397,7 +420,8 @@ export function ChatView(p: Props) {
           if (v === null) return;
           setFocusOn({ id, what: via });
           const model = v.model != null ? describeModel(v.model, p.catalog)?.text : undefined;
-          say(`Answer ${v.index} of ${v.count}${model !== undefined ? `, ${model}` : ""}`);
+          const place = { index: t.num(v.index), count: t.num(v.count) };
+          say(model !== undefined ? t("answer-version-said-model", { ...place, model }) : t("answer-version-said", place));
         });
       },
     };
@@ -414,7 +438,7 @@ export function ChatView(p: Props) {
       onFocused: () => setFocusOn(null),
       onEditStart: () => p.onEditStart?.(),
       onEdit: async (text) => {
-        const why = (await p.onEditMessage?.(m.id, text)) ?? "Editing isn't available here.";
+        const why = (await p.onEditMessage?.(m.id, text)) ?? t("edit-unavailable");
         if (why === null) setFocusOn({ id: "last-user", what: "edit" });
         return why;
       },
@@ -422,7 +446,7 @@ export function ChatView(p: Props) {
         void p.onChooseVersion?.(id).then((v) => {
           if (v === null) return;
           setFocusOn({ id, what: via });
-          say(`Version ${v.index} of ${v.count}`);
+          say(t("version-said", { index: t.num(v.index), count: t.num(v.count) }));
         });
       },
       onRemoveDevice: (d) => p.onRemoveDevice?.(d),
@@ -430,13 +454,69 @@ export function ChatView(p: Props) {
     };
   };
 
-  // Follow the stream while the reader is near the bottom.
-  useEffect(() => {
+  // Follow what is written: the view stays on the last line while the reader is at the bottom, so
+  // new text, tool cards and approvals are in sight. A chat that is opened or switched to starts
+  // there too. Whether the reader has left the bottom is read when they scroll (never after new
+  // content has made the list taller: a long piece arriving at once would look like "scrolled
+  // away"): any move up, even a few pixels, or a wheel turned up, stops it at once, so a slow
+  // scroll up is never pulled back by the next word; returning to the bottom, or sending a
+  // message, starts it again. Content that grows without a render (images, previews) is followed
+  // too. The position is set directly, never animated, so reduced motion needs nothing more, and
+  // focus stays where it is.
+  const following = useRef(true);
+  /** Where the view was last seen: a smaller position is a move up. */
+  const lastTop = useRef(0);
+  /** The reader is more than NEAR_BOTTOM_PX above the last line: "Jump to latest" is offered. */
+  const [away, setAway] = useState(false);
+  const syncAway = () => {
     const el = listRef.current;
-    if (el === null) return;
-    if (p.state.messages.length === 0) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
-  }, [p.state.messages]);
+    if (el !== null) setAway(!nearBottom(el));
+  };
+  const pin = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
+  /**
+   * Keeps the last line in view while following. A position above the last one seen, with the
+   * scroll event not delivered yet (a reader moving the view between two words), is the reader
+   * moving up: following stops and the view is left where they put it.
+   */
+  const keepInView = () => {
+    const el = listRef.current;
+    if (el === null || !following.current) return;
+    if (el.scrollTop < lastTop.current && !atBottom(el)) {
+      following.current = false;
+      lastTop.current = el.scrollTop;
+      return;
+    }
+    pin(el);
+  };
+  useLayoutEffect(() => {
+    following.current = true;
+    if (listRef.current !== null) lastTop.current = listRef.current.scrollTop;
+  }, [p.state.conversationId, p.loading]);
+  // Not on every render: typing in the message box renders this too, and reading the list's size
+  // each time forces a layout. What changes the list's height without changing these (a card that
+  // loads, the message box growing a line) is caught by the size observer below, before paint.
+  useLayoutEffect(() => {
+    if (p.state.messages.length > 0) keepInView();
+    syncAway();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.state, p.loading, p.approvals, p.unknowns, p.artifactCards, p.error]);
+  useEffect(() => {
+    const list = listRef.current;
+    const column = list?.firstElementChild;
+    if (list == null || column == null || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      keepInView();
+      syncAway();
+    });
+    watch.observe(column);
+    watch.observe(list);
+    return () => watch.disconnect();
+    // keepInView and syncAway only read refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Opened from Search at a message: scroll it a third of the way down with its neighbours
   // around it, highlight it and mark the words. It stays until the person clicks, scrolls, presses
@@ -456,9 +536,13 @@ export function ChatView(p: Props) {
     }
     const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTop = Math.max(0, top - list.clientHeight / 3);
+    lastTop.current = list.scrollTop;
+    following.current = nearBottom(list);
     const memory = found.from === "memory";
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
+    // The view it came from has gone, so focus goes to the message itself (#1789).
+    focusFound(el);
     foundCount.current = p.state.messages.length;
     setFoundShown(true);
     const clear = () => p.onFoundClear?.();
@@ -495,16 +579,23 @@ export function ChatView(p: Props) {
 
   // The first-run card is the first thing to read: show it from its top.
   useEffect(() => {
-    if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
+    if (!startCard || listRef.current === null) return;
+    listRef.current.scrollTop = 0;
+    lastTop.current = listRef.current.scrollTop;
+    following.current = nearBottom(listRef.current);
   }, [startCard]);
 
   const submit = async (text = draft.trim()) => {
     if (text === "" || streaming || sending || !p.ready) return;
+    // The message and the answer that follows are what the person wants to see.
+    following.current = true;
+    if (listRef.current !== null) lastTop.current = listRef.current.scrollTop;
     setSending(true);
     setDraft("");
     const ok = await p.onSend(text);
     // Keep the prompt when sending failed.
     if (!ok) setDraft(text);
+    else p.attachments?.onSent();
     setSending(false);
   };
 
@@ -525,11 +616,62 @@ export function ChatView(p: Props) {
     }
   }
 
+  /** "Jump to latest": the view goes to the last line at once and follows again; focus goes to the message box. */
+  const jumpToLatest = () => {
+    const el = listRef.current;
+    if (el === null) return;
+    pin(el);
+    following.current = true;
+    setAway(false);
+    const box = p.composerRef.current;
+    if (box !== null && !box.disabled) box.focus();
+    else {
+      // No message box to use (no model): the button is about to go, so focus stays in the messages.
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
+  };
+
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
-    <section className="chat" aria-label="Conversation">
-      <div className="messages" ref={listRef} data-testid="messages">
+    <section className="chat" aria-label={t("conversation-label")} ref={paneRef}>
+      {p.attachments !== undefined && (
+        <FileDropOverlay
+          watch={p.attachments.watchDrags}
+          target={paneRef}
+          blocked={
+            p.incognito === true
+              ? t("drop-incognito")
+              : !p.ready
+                ? t("drop-no-model")
+                : p.attachments.busy
+                  ? t("attach-busy")
+                  : null
+          }
+          onDrop={p.attachments.onDrop}
+          onRelease={p.attachments.onRelease}
+        />
+      )}
+      <div
+        className="messages"
+        ref={listRef}
+        data-testid="messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const movedUp = el.scrollTop < lastTop.current;
+          lastTop.current = el.scrollTop;
+          // A smaller position is the reader moving up, unless the list got shorter and the view
+          // was pulled down to its end.
+          following.current = movedUp ? atBottom(el) : nearBottom(el);
+          setAway(!nearBottom(el));
+        }}
+        onWheel={(e) => {
+          // A wheel turned up that the list can follow: not one with nothing above to scroll to (scrollTop 0,
+          // or no overflow yet early in a stream), and not one over a code block or table that scrolls by itself.
+          if (e.deltaY < 0 && e.currentTarget.scrollTop > 0 && !inNestedScroller(e.target, e.currentTarget)) following.current = false;
+        }}
+      >
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
@@ -559,11 +701,11 @@ export function ChatView(p: Props) {
                     else connectRef.current?.focus();
                   }}
                 >
-                  Got it
+                  {t("notice-dismiss")}
                 </Button>
               }
             >
-              {AI_FIRST_RUN_NOTICE}
+              {t("ai-first-run-notice")}
             </InlineMessage>
           ) : null}
           {!p.ready && p.catalog !== null && p.catalog.keychain.state !== "ok" ? (
@@ -572,12 +714,12 @@ export function ChatView(p: Props) {
               tone={p.catalog.keychain.state === "checking" ? "info" : "warning"}
               action={
                 <Button size="sm" onClick={p.onKeychain}>
-                  Open Providers
+                  {t("open-providers")}
                 </Button>
               }
             >
               {p.catalog.keychain.state === "checking"
-                ? "Checking your system keychain for saved API keys…"
+                ? t("keychain-checking")
                 : p.catalog.keychain.message}
             </InlineMessage>
           ) : (
@@ -588,27 +730,27 @@ export function ChatView(p: Props) {
                 tone="warning"
                 action={
                   <Button size="sm" onClick={p.onChooseModel ?? p.onConnect}>
-                    Choose a model
+                    {t("choose-model-button")}
                   </Button>
                 }
               >
-                Choose a model for Chat.
+                {t("choose-model-prompt")}
               </InlineMessage>
             ) : (
               <InlineMessage
                 tone="warning"
                 action={
                   <Button size="sm" onClick={p.onConnect}>
-                    Connect a model
+                    {t("connect-model-button")}
                   </Button>
                 }
               >
-                No model connected. Download a model or add a provider key to start chatting.
+                {t("no-model-connected")}
               </InlineMessage>
             ))
           )}
           {p.loading && (
-            <div className="msg-skeleton" aria-busy="true" aria-label="Loading messages">
+            <div className="msg-skeleton" aria-busy="true" aria-label={t("messages-loading")}>
               <Skeleton width="40%" />
               <Skeleton kind="block" />
               <Skeleton width="55%" />
@@ -617,12 +759,12 @@ export function ChatView(p: Props) {
           {empty && (
             <div className="welcome">
               <AlmendMark size="var(--dn-space-12)" className="welcome-mark" />
-              <h1>What can I help with?</h1>
+              <h1>{t("welcome-title")}</h1>
               <div className="welcome-model">
                 <ModelBadge info={p.ready ? describeModel(p.model, p.catalog) : null} />
               </div>
-              <ul className="examples" aria-label="Example prompts">
-                {EXAMPLES.map((ex) => (
+              <ul className="examples" aria-label={t("examples-label")}>
+                {examples(t).map((ex) => (
                   <li key={ex}>
                     <button
                       type="button"
@@ -717,11 +859,11 @@ export function ChatView(p: Props) {
               action={
                 p.modelGone === true && p.onChooseModel !== undefined ? (
                   <Button size="sm" onClick={p.onChooseModel}>
-                    Choose another model
+                    {t("choose-another-model")}
                   </Button>
                 ) : p.thinkingStuck === true && p.onResetThinking !== undefined ? (
                   <Button size="sm" onClick={p.onResetThinking}>
-                    Reset to Auto
+                    {t("reset-to-auto")}
                   </Button>
                 ) : undefined
               }
@@ -729,11 +871,11 @@ export function ChatView(p: Props) {
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">
-                  <Button size="sm" variant="ghost" aria-label={`Allow ${p.consent.name}'s content for cloud models`} onClick={() => p.onAllowConsent?.()}>
-                    Allow for {p.consent.name}
+                  <Button size="sm" variant="ghost" aria-label={t("consent-allow-label", { name: p.consent.name })} onClick={() => p.onAllowConsent?.()}>
+                    {t("consent-allow", { name: p.consent.name })}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
-                    Choose local model
+                    {t("consent-choose-local")}
                   </Button>
                 </span>
               )}
@@ -742,23 +884,32 @@ export function ChatView(p: Props) {
         </div>
         {/* There before its text, so a screen reader announces the change. */}
         <span className="dn-visually-hidden" role="status">
-          {found !== null && foundShown ? (found.from === "memory" ? "Showing the words a memory came from" : "Showing the message found by search") : ""}
+          {found !== null && foundShown ? t(found.from === "memory" ? "found-said-memory" : "found-said-search") : ""}
         </span>
         {found !== null && foundShown && (
           <div className="found-pill-wrap">
             <span className="found-pill" data-testid="found-pill">
               {found.from === "memory" ? <BookmarkCheck {...ICON} aria-hidden="true" /> : <Search {...ICON} aria-hidden="true" />}
-              <span className="found-pill-text">{found.from === "memory" ? "The words a memory came from" : `Found by search: ${found.query}`}</span>
-              <IconButton label="Clear highlight" onClick={() => p.onFoundClear?.()}>
+              <span className="found-pill-text">{found.from === "memory" ? t("found-pill-memory") : t("found-pill-search", { query: found.query })}</span>
+              <IconButton label={t("found-clear")} onClick={() => p.onFoundClear?.()}>
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
             </span>
+          </div>
+        )}
+        {away && !empty && !p.loading && (
+          <div className={`jump-latest-wrap${found !== null && foundShown ? " over-pill" : ""}`}>
+            <button type="button" className="dn-btn dn-btn-secondary dn-btn-sm jump-latest" onClick={jumpToLatest}>
+              <ArrowDown {...ICON} aria-hidden="true" />
+              {t("jump-latest")}
+            </button>
           </div>
         )}
       </div>
 
       <div ref={setVoicePanel} className="dictation-panel" />
       <form
+        ref={formRef}
         className={`composer${p.ready ? "" : " is-disabled"}`}
         onSubmit={(e) => {
           e.preventDefault();
@@ -781,7 +932,7 @@ export function ChatView(p: Props) {
           />
         )}
         <label htmlFor="composer-input" className="dn-visually-hidden">
-          Message
+          {t("message-label")}
         </label>
         <textarea
           id="composer-input"
@@ -790,11 +941,18 @@ export function ChatView(p: Props) {
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-          placeholder={p.ready ? "Message Almend" : choose ? "Choose a model for Chat to start chatting" : "Connect a model to start chatting"}
+          placeholder={p.ready ? t("placeholder-ready") : choose ? t("placeholder-choose") : t("placeholder-connect")}
           disabled={!p.ready}
           aria-describedby="composer-hint composer-disclosure"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={(e) => {
+            // Copied files or a screenshot attach (#2053); text pastes as usual.
+            const files = Array.from(e.clipboardData.files);
+            if (files.length === 0 || p.attachments === undefined) return;
+            e.preventDefault();
+            if (!p.attachments.busy) p.attachments.onPaste(files);
+          }}
         />
         <div className="composer-bar">
           <ComposerPlus
@@ -813,7 +971,7 @@ export function ChatView(p: Props) {
             id="composer-hint"
             className={p.skill != null && p.onSkill !== undefined ? "dn-visually-hidden" : "composer-hint"}
           >
-            Enter to send · Shift+Enter for a new line
+            {t("composer-hint")}
           </span>
           {p.voiceApi !== undefined && (
             <Dictation
@@ -827,7 +985,7 @@ export function ChatView(p: Props) {
           )}
           {streaming || sending ? (
             <IconButton
-              label="Stop answer"
+              label={t("stop-answer")}
               shortcut={`${mod}.`}
               className="composer-stop"
               onClick={p.onStop}
@@ -837,7 +995,7 @@ export function ChatView(p: Props) {
             </IconButton>
           ) : p.ready ? (
             <IconButton
-              label="Send message"
+              label={t("send-message")}
               data-testid="send-button"
               shortcut="Enter"
               className="composer-send"
@@ -848,7 +1006,7 @@ export function ChatView(p: Props) {
             </IconButton>
           ) : (
             <Button ref={connectRef} variant="primary" size="sm" onClick={choose ? (p.onChooseModel ?? p.onConnect) : p.onConnect}>
-              {choose ? "Choose a model" : "Connect a model"}
+              {choose ? t("choose-model-button") : t("connect-model-button")}
             </Button>
           )}
         </div>
@@ -859,23 +1017,61 @@ export function ChatView(p: Props) {
         )}
       </form>
       {p.attachments !== undefined && (
-        <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
-      )}
-      {p.attachments !== undefined && (
         <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
       )}
       <p id="composer-disclosure" className="composer-disclosure">
-        {AI_DISCLOSURE}
+        {t("ai-disclosure")}
       </p>
     </section>
   );
 }
 
-const SKILL_ABOUT = "Skills change how the assistant works in this chat. They never skip a tool approval.";
+/**
+ * Keeps toasts clear of the composer (#2053): `--dn-composer-clearance` on the page is how far the composer's top
+ * edge is from the window's bottom edge, and the toast stack sits above it (styles.css `.dn-toast-viewport`).
+ * The composer moves without resizing when something appears under it (a notice about a document, a banner) or
+ * the pane changes, so the pane and everything in it beside the form are watched too, not only the form.
+ */
+export function useComposerClearance(form: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = form.current;
+    const pane = el?.parentElement;
+    if (el === null || el === undefined || pane === null || pane === undefined) return;
+    const root = document.documentElement;
+    let last = "";
+    const measure = () => {
+      const value = `${Math.max(0, Math.round(window.innerHeight - el.getBoundingClientRect().top))}px`;
+      if (value === last) return;
+      last = value;
+      root.style.setProperty("--dn-composer-clearance", value);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const watchAll = () => {
+      sizes?.disconnect();
+      sizes?.observe(pane);
+      for (const child of Array.from(pane.children)) sizes?.observe(child);
+    };
+    // A sibling that comes or goes moves the form: measure, and watch the new set's sizes.
+    const children = new MutationObserver(() => {
+      watchAll();
+      measure();
+    });
+    watchAll();
+    children.observe(pane, { childList: true });
+    measure();
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      sizes?.disconnect();
+      children.disconnect();
+      root.style.removeProperty("--dn-composer-clearance");
+    };
+  }, [form]);
+}
 
 /** The skill choices: No skill, then each skill with what it does. */
-function skillOptions(skills: SkillInfo[]): MenuOption[] {
-  return [{ value: "", label: "No skill" }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
+function skillOptions(skills: SkillInfo[], t: T): MenuOption[] {
+  return [{ value: "", label: t("skill-none") }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
 }
 
 /**
@@ -906,25 +1102,26 @@ export function ComposerPlus({
   onSkill: ((name: string | null) => void) | undefined;
   onManageSkills: (() => void) | undefined;
 }) {
+  const t = useT("chat");
   const [said, setSaid] = useState("");
   const chosen = skills.find((s) => s.name === skill);
   const choose = (name: string) => {
     const next = name === "" ? null : name;
     onSkill?.(next);
-    setSaid(next === null ? "No skill chosen" : `Skill ${skills.find((s) => s.name === next)?.label ?? next} chosen`);
+    setSaid(next === null ? t("skill-said-none") : t("skill-said-chosen", { name: skills.find((s) => s.name === next)?.label ?? next }));
   };
   const manage =
     onManageSkills !== undefined
-      ? { label: "Manage skills", icon: <Library {...ICON} aria-hidden="true" />, failure: "Couldn't open the skills", run: onManageSkills }
+      ? { label: t("manage-skills"), icon: <Library {...ICON} aria-hidden="true" />, failure: t("manage-skills-failed"), run: onManageSkills }
       : undefined;
   const entries: MenuEntry[] = [];
   if (attachments !== undefined) {
     entries.push({
       kind: "item",
-      label: "Attach files…",
+      label: t("attach-files"),
       icon: <Paperclip {...ICON} aria-hidden="true" />,
-      disabled: attachments.busy ? "Adding files…" : undefined,
-      failure: "Couldn't attach the files",
+      disabled: attachments.busy ? t("attach-busy") : undefined,
+      failure: t("attach-failed"),
       // Focus comes back here; once files are added, the attach moves it to the text.
       run: attachments.onAttach,
     });
@@ -932,14 +1129,14 @@ export function ComposerPlus({
   if (skills.length > 0 && onSkill !== undefined) {
     entries.push({
       kind: "choice",
-      label: "Skill",
+      label: t("skill-menu"),
       icon: <Sparkles {...ICON} aria-hidden="true" />,
-      groupLabel: "Skill",
+      groupLabel: t("skill-menu"),
       value: chosen?.name ?? "",
-      options: skillOptions(skills),
+      options: skillOptions(skills, t),
       showValue: true,
-      description: SKILL_ABOUT,
-      failure: "Couldn't choose the skill",
+      description: t("skill-about"),
+      failure: t("skill-choose-failed"),
       onChoose: choose,
       extra: manage,
     });
@@ -951,7 +1148,7 @@ export function ComposerPlus({
     <>
       {entries.length > 0 && (
         <DropdownMenu
-          label="Add files and skills"
+          label={t("add-menu-label")}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={entries}
           triggerSize="md"
@@ -961,17 +1158,16 @@ export function ComposerPlus({
           triggerClassName="composer-plus"
           testId="composer-plus"
           disabled={!ready}
-          triggerNote={busy ? "Applies to your next message" : undefined}
+          triggerNote={busy ? t("add-menu-next") : undefined}
         />
       )}
       {skill !== null && onSkill !== undefined && (
         <span className={`composer-chip${missing ? " is-missing" : ""}`} data-testid="skill-chip">
           <DropdownMenu
-            label={`Skill: ${chosen?.label ?? skill}${missing ? ", missing" : ""}. Change skill`}
+            label={t(missing ? "skill-chip-label-missing" : "skill-chip-label", { name: chosen?.label ?? skill })}
             trigger={
               <>
-                Skill: {chosen?.label ?? skill}
-                {missing && <span className="composer-chip-note"> · missing</span>}
+                {t(missing ? "skill-chip-missing" : "skill-chip", { name: chosen?.label ?? skill })}
               </>
             }
             textTrigger
@@ -982,10 +1178,10 @@ export function ComposerPlus({
             entries={[
               {
                 kind: "radio",
-                groupLabel: "Skill",
+                groupLabel: t("skill-menu"),
                 value: chosen?.name ?? "",
-                options: skillOptions(skills),
-                failure: "Couldn't choose the skill",
+                options: skillOptions(skills, t),
+                failure: t("skill-choose-failed"),
                 onChoose: choose,
               },
               ...(manage !== undefined ? [{ kind: "separator" } as const, { kind: "item", ...manage } as const] : []),
@@ -993,7 +1189,7 @@ export function ComposerPlus({
           />
           <IconButton
             size="sm"
-            label={`Remove skill ${chosen?.label ?? skill}`}
+            label={t("skill-remove-label", { name: chosen?.label ?? skill })}
             onClick={() => {
               choose("");
               (plusRef.current ?? composerRef.current)?.focus();
@@ -1003,8 +1199,8 @@ export function ComposerPlus({
           </IconButton>
           <span id="composer-skill-d" className="dn-visually-hidden">
             {missing
-              ? `The skill “${skill}” chosen for this chat was removed or didn't load. Choose another skill or No skill.`
-              : `${chosen?.description ?? ""} Applies from the next answer. It never skips a tool approval.`}
+              ? t("skill-missing-help", { name: skill })
+              : t("skill-help", { hasDescription: chosen?.description ? "yes" : "no", description: chosen?.description ?? "" })}
           </span>
         </span>
       )}
@@ -1120,6 +1316,7 @@ export function Message({
   /** A call of this answer waits for the person to allow or deny it. */
   awaitingApproval?: boolean;
 }) {
+  const t = useT("chat");
   const toast = useToast();
   const lang = useLang();
   // A stop note (#1163) is written in the person's language from its code; any other error shows as stored.
@@ -1159,13 +1356,19 @@ export function Message({
     problems,
   );
   const text = raw;
+  // The artifacts of this chat by id, so a reply that links one gets a button that opens it.
+  const chatTitles = useMemo(
+    () => new Map([...(known ?? []), ...artifacts].map((a) => [a.id.toLowerCase(), a.title] as const)),
+    [known, artifacts],
+  );
   const fix = m.role === "user" ? parseFixMessage(text) : null;
   if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} id={m.id} />;
   if (m.role === "user") {
     if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
-      <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={m.id}>
+      <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={m.id}>
         <div className="bubble">{text}</div>
+        <MessagePictures m={m} />
       </article>
     );
   }
@@ -1173,7 +1376,9 @@ export function Message({
   return (
     <article
       className="msg msg-assistant"
-      aria-label={`AI answer${m.model !== null ? ` from ${describeModel(m.model, catalog)?.text ?? m.model}` : ""}`}
+      aria-label={
+        m.model !== null ? t("answer-label-from", { model: describeModel(m.model, catalog)?.text ?? m.model }) : t("answer-label")
+      }
       data-ai-generated="true"
       data-generator={m.model ?? undefined}
       aria-busy={streaming}
@@ -1190,7 +1395,12 @@ export function Message({
       ) : (
         text !== "" && (
           <div className="msg-body">
-            <Markdown source={text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
+            <Markdown
+              source={text}
+              artifacts={chatTitles}
+              onOpenArtifact={onOpenArtifact}
+              {...(onOpenLink !== undefined ? { onOpenLink } : {})}
+            />
             {streaming && <span className="caret" aria-hidden="true" />}
           </div>
         )
@@ -1207,6 +1417,7 @@ export function Message({
           key={c.call_id}
           args={c.arguments}
           used={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.values}
+          picked={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.picked}
           onAction={onBlockAction === undefined ? undefined : (a) => onBlockAction(m.id, c.call_id, a)}
         />
       ))}
@@ -1254,6 +1465,7 @@ export function Message({
             status={c.call.status}
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            // i18n-ok: a failure code the card reads, not text
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
             afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
@@ -1269,16 +1481,16 @@ export function Message({
           action={
             stop.note?.code === "token_limit" && onChangeLimit !== undefined ? (
               <Button size="sm" onClick={onChangeLimit}>
-                Change limit
+                {t("change-limit")}
               </Button>
             ) : undefined
           }
         >
-          {stopText ?? "The answer hit the length limit."}
+          {stopText ?? t("answer-length-limit")}
         </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
-        <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
+        <InlineMessage tone="info">{t("answer-tool-steps-limit")}</InlineMessage>
       )}
       {m.status === "cancelled" && (
         <InlineMessage
@@ -1286,19 +1498,19 @@ export function Message({
           action={
             retry ? (
               <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                Retry
+                {t("retry")}
               </Button>
             ) : undefined
           }
         >
-          Stopped
+          {t("answer-stopped")}
         </InlineMessage>
       )}
       {m.status === "error" && needsSize !== undefined && (
         <ContextSizeWarning
           modelRef={needsSize}
           name={catalog?.models.find((x) => x.model_ref === needsSize)?.label ?? needsSize}
-          message={m.error ?? "The answer failed."}
+          message={m.error ?? t("answer-failed")}
           saved={sizeSaved.includes(needsSize)}
           retry={retry}
           onRetry={onRetry}
@@ -1307,7 +1519,7 @@ export function Message({
       )}
       {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
         <RateLimitedMessage
-          message={m.error ?? "The provider is limiting requests."}
+          message={m.error ?? t("answer-rate-limited")}
           limit={rateLimited.limit}
           receivedAt={rateLimited.at}
           canRetry={retry}
@@ -1327,12 +1539,12 @@ export function Message({
               <>
                 {onChooseModel !== undefined && (
                   <Button size="sm" onClick={onChooseModel}>
-                    Choose model
+                    {t("choose-model-short")}
                   </Button>
                 )}
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Try again
+                    {t("try-again")}
                   </Button>
                 )}
               </>
@@ -1353,19 +1565,19 @@ export function Message({
               <>
                 {retry && (
                   <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                    Retry
+                    {t("retry")}
                   </Button>
                 )}
                 {newChat !== undefined && (
                   <Button size="sm" variant="ghost" onClick={newChat}>
-                    Start new chat
+                    {t("start-new-chat")}
                   </Button>
                 )}
               </>
             ) : undefined
           }
         >
-          {stopText ?? "The answer failed."}
+          {stopText ?? t("answer-failed")}
         </InlineMessage>
       )}
       {!streaming && (text !== "" || answerVersions !== undefined) && (
@@ -1376,11 +1588,11 @@ export function Message({
           {text !== "" && (
             <IconButton
               size="sm"
-              label="Copy answer"
+              label={t("copy-answer")}
               onClick={() =>
                 void navigator.clipboard
                   ?.writeText(text)
-                  .then(() => toast({ tone: "success", title: "Answer copied" }))
+                  .then(() => toast({ tone: "success", title: t("answer-copied") }))
               }
             >
               <Copy {...ICON} aria-hidden="true" />
@@ -1396,19 +1608,19 @@ export function Message({
                 onRetryWith={retryWith.onPick}
               />
             ) : (
-              <IconButton size="sm" label="Retry" onClick={onRetry}>
+              <IconButton size="sm" label={t("retry")} onClick={onRetry}>
                 <RotateCcw {...ICON} aria-hidden="true" />
               </IconButton>
             )
           )}
           {onReport !== undefined && (
-            <IconButton size="sm" label="Report this answer" onClick={() => onReport(m.id)}>
+            <IconButton size="sm" label={t("report-answer")} onClick={() => onReport(m.id)}>
               <Flag {...ICON} aria-hidden="true" />
             </IconButton>
           )}
           {skill !== undefined && (
             <span data-testid="answer-skill">
-              <Badge>Skill: {skill}</Badge>
+              <Badge>{t("answer-skill", { name: skill })}</Badge>
             </span>
           )}
           <ModelBadge info={describeModel(m.model, catalog)} />
@@ -1437,6 +1649,7 @@ export function ContextSizeWarning({
   onRetry: () => void;
   onSet?: ((modelRef: string) => void) | undefined;
 }) {
+  const t = useT("chat");
   if (saved) {
     return (
       <InlineMessage
@@ -1444,12 +1657,12 @@ export function ContextSizeWarning({
         action={
           retry ? (
             <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-              Retry
+              {t("retry")}
             </Button>
           ) : undefined
         }
       >
-        Context size saved for {name}.
+        {t("context-saved", { name })}
       </InlineMessage>
     );
   }
@@ -1460,10 +1673,10 @@ export function ContextSizeWarning({
         onSet ? (
           <Button
             size="sm"
-            aria-label={`Set context size for ${name} in Settings`}
+            aria-label={t("context-set-label", { name })}
             onClick={() => onSet(modelRef)}
           >
-            Set context size
+            {t("context-set")}
           </Button>
         ) : undefined
       }
@@ -1476,9 +1689,10 @@ export function ContextSizeWarning({
 /** Where the earlier messages were summarised for the model (ADR-0020 §3, design
  * SummaryMarker). Every message stays; the summary is shown word for word on request. */
 function SummaryMarker({ text }: { text: string }) {
+  const t = useT("chat");
   const [open, setOpen] = useState(false);
   const id = useId();
-  const label = "Earlier messages summarised for the model";
+  const label = t("summary-label");
   return (
     <div className="summary-marker" data-testid="summary-marker">
       <div className="summary-divider" role="separator" aria-label={label}>
@@ -1494,16 +1708,13 @@ function SummaryMarker({ text }: { text: string }) {
           aria-controls={id}
           onClick={() => setOpen((o) => !o)}
         >
-          Show summary
+          {t("summary-show")}
         </Button>
         <span className="summary-rule" aria-hidden="true" />
       </div>
       {open && (
         <div id={id} className="summary-text">
-          <p className="dn-help">
-            The messages above are kept in full. The model reads this summary instead, so it may
-            miss details from them. Mention a detail again if it matters.
-          </p>
+          <p className="dn-help">{t("summary-help")}</p>
           <div className="summary-body">{text}</div>
         </div>
       )}
@@ -1546,8 +1757,9 @@ function switchedSince(messages: StoredMessage[], model: string | null): boolean
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
+  const t = useT("chat");
   const name = describeModel(model, catalog)?.text ?? model ?? "";
-  return <p className="model-switch">Switched this chat to {name}.</p>;
+  return <p className="model-switch">{t("switched-to", { name })}</p>;
 }
 
 /**
@@ -1555,19 +1767,20 @@ function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCa
  * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
  */
 function FixRow({ fix, id }: { fix: FixMessage; id: Id }) {
+  const t = useT("chat");
   const label =
     fix.auto !== null
-      ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
-      : `Asked to fix ${fix.what} error`;
+      ? t("fix-auto", { kind: fix.kind, n: t.num(fix.auto.n), of: t.num(fix.auto.of) })
+      : t("fix-asked", { kind: fix.kind });
   return (
-    <article className="msg msg-user" aria-label="You" data-testid="message-user" data-message-id={id}>
+    <article className="msg msg-user" aria-label={t("message-you-label")} data-testid="message-user" data-message-id={id}>
       <div className="fixrow" data-testid="fix-row">
         <div className="fixrow-line">
           <Wrench {...ICON} aria-hidden="true" />
           <span>{label}</span>
         </div>
         <details className="fixrow-details">
-          <summary>Details</summary>
+          <summary>{t("fix-details")}</summary>
           <pre>{fix.report}</pre>
         </details>
       </div>

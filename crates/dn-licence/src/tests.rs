@@ -62,6 +62,7 @@ fn the_signing_label_says_almend_and_a_signature_under_the_old_one_is_refused() 
         key: "test-1".into(),
         cert: None,
         payload,
+        binding: None,
         signature: key
             .pair
             .sign(&bytes)
@@ -162,10 +163,10 @@ fn damaged_and_newer_files_are_refused_with_a_reason() {
         Err(LicenceError::Damaged(_))
     ));
 
-    value["format"] = 3.into();
+    value["format"] = 4.into();
     assert_eq!(
         verify(&serde_json::to_vec(&value).unwrap(), &keys),
-        Err(LicenceError::NewerFormat(3))
+        Err(LicenceError::NewerFormat(4))
     );
     value["format"] = 1.into();
 
@@ -196,6 +197,7 @@ fn a_signed_payload_must_still_make_sense() {
             key: "test-1".into(),
             cert: None,
             payload,
+            binding: None,
             signature: sig.as_ref().iter().map(|b| format!("{b:02x}")).collect(),
         };
         serde_json::to_vec(&envelope).unwrap()
@@ -222,6 +224,7 @@ fn a_signed_payload_must_still_make_sense() {
         key: "test-1".into(),
         cert: None,
         payload: p,
+        binding: None,
         signature: "00".repeat(64),
     };
     assert!(matches!(

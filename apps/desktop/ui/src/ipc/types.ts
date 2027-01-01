@@ -175,6 +175,13 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
+/** A picture sent with a message (#2053): its name, and its thumbnail as a `data:` URL
+ *  (`null` when it can't be read any more). */
+export interface SentPicture {
+  name: string;
+  thumbnail: string | null;
+}
+
 /** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
@@ -187,6 +194,8 @@ export interface ChatFile {
   created_at: number;
   /** The stored copy is gone: the chip warns, and the file can only be removed. */
   missing: boolean;
+  /** A picture's small PNG as a `data:` URL (#2053); `null` for other files or when it can't be read. */
+  thumbnail: string | null;
 }
 
 /**
@@ -199,6 +208,17 @@ export interface ChatFilesProgress {
   name: string;
   state: "copying" | "attached" | "skipped";
 }
+
+/**
+ * Files dragged onto the window (#2053), told by the app: where the pointer is, in CSS pixels
+ * from the window's top left, and how many files. Never their paths: a `drop` gives a token,
+ * which `addDroppedFiles` turns into the files.
+ */
+export type FileDrag =
+  | { kind: "enter"; count: number; x: number; y: number }
+  | { kind: "over"; x: number; y: number }
+  | { kind: "leave" }
+  | { kind: "drop"; token: number; count: number; x: number; y: number };
 
 export interface AddedChatFiles {
   /** The file picker was closed without a choice: nothing was created or added. */
@@ -454,6 +474,11 @@ export interface ApprovalPrompt {
   read?: ReadSource[];
   /** The standing choice paused for this call because of `read`. */
   paused?: "chat_grant" | "run_without_asking" | null;
+  /**
+   * A key, token or password was found in the arguments, or in the result (then the card
+   * asks whether to let the result through). Allow once and Deny only (#1244).
+   */
+  secret?: "arguments" | "result";
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -503,6 +528,8 @@ export interface Settings {
   slots_filled?: string[];
   /** Provider models that use their provider's own web search (#369). */
   native_web_search?: string[];
+  /** Provider models turned off (#1964); every other model is on. */
+  models_off?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -583,6 +610,12 @@ export interface FreePlanPreset {
   checked: string;
 }
 
+/** What this build includes (`build_features`). */
+export interface BuildFeatures {
+  /** The paid features: the Node and this computer's link to it, the Node role and Settings › Plan. */
+  paid: boolean;
+}
+
 /** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
 export interface TourState {
   status: "new" | "started" | "finished" | "stopped";
@@ -614,6 +647,10 @@ export interface ModelOption {
   thinking_levels: ThinkingLevel[];
   /** The model thinks at its lowest level too (its list has no "off"). */
   thinking_always_on: boolean;
+  /** The person turned this provider model off (#1964): pickers leave it out unless it's the current choice. */
+  off?: boolean;
+  /** A dated version whose name the provider lists too: that name's ref (Settings groups it there). */
+  dated_of?: string | null;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
@@ -704,7 +741,7 @@ export interface LocalModelRow {
   fit: FitView;
   /** What the model is for (T-INF-26); null when unknown. */
   traits: ModelTraits | null;
-  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
+  /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. A model in the Hugging Face cache has its own bin dialog instead. */
   remove_blocked: string | null;
   /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
   blocked?: { reason: string; listed: string } | null;
@@ -903,6 +940,7 @@ export type InlineBlockComponent =
   | { id: "root"; component: "List"; title?: string; kind?: "bullet" | "numbered"; items: string[] }
   | { id: "root"; component: "ProgressBar"; label: string; value: number; max: number; unit?: string }
   | { id: "root"; component: "ActionButton"; label: string; action: BlockEvent }
+  | { id: "root"; component: "Choices"; title: string; options: string[] }
   | {
       id: "root";
       component: "Form";
@@ -922,8 +960,14 @@ export interface SentBlock {
   holder_id: Id;
   call_id: string;
   values: Record<string, string>;
+  /** The words of the button or option that was pressed; null for a form, or once the sent message was removed. */
+  picked: string | null;
 }
-export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<string, string> };
+export type BlockAction =
+  | { kind: "click" }
+  | { kind: "submit"; values: Record<string, string> }
+  /** An option of a Choices block, by its position (never its text). */
+  | { kind: "pick"; index: number };
 
 /** What the start says about how the data is stored (the window says it once). */
 export type StartNotice =
@@ -1193,7 +1237,11 @@ export type NodeLicence =
 // ---- Settings › Plan (ADR-0041, design PlanSettings)
 
 /** This computer's Node role and its licence (`node_role::RoleView`). */
-export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+export type RoleView =
+  | { role: "not_active" }
+  | { role: "active"; licence: NodeLicence; network: boolean }
+  /** A licence arrived but the Node couldn't be set up: the licence is kept for another try. */
+  | { role: "failed"; reason: string; ends_at: number | null };
 
 /** What the licence service last said about the subscription (not signed: shown only). */
 export interface Subscription {
@@ -1592,7 +1640,7 @@ export interface ArtifactDetail {
 // ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
 
 /** The type kinds the library filters by. */
-export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides";
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides" | "sheet";
 export type LibrarySort = "recent" | "name" | "created";
 
 /** What a page asks for; every field may be left out. */
@@ -1942,6 +1990,13 @@ export interface MemoryItem {
   source?: MemorySource;
   /** When the person edited it: the Edited tag. */
   edited_at?: number;
+  /** When the person kept it after its source changed or went: the Kept tag. */
+  kept_at?: number;
+  /**
+   * Whether the words it came from are still there (ADR-0046). A changed or gone source keeps
+   * it out of chats until the person keeps or deletes it.
+   */
+  source_check: "found" | "changed" | "gone";
 }
 
 export interface MemoryList {
@@ -2292,3 +2347,37 @@ export type CheckEvent =
   | { kind: "finished"; result: CheckResult }
   | { kind: "stopped" }
   | { kind: "failed"; message: string };
+
+/** Where a Hugging Face cache model is used right now (the bin's dialog, #1965). */
+export interface LocalModelUse {
+  /** Loaded in memory at this moment. */
+  loaded: boolean;
+  /** The tasks (as Settings names them) that have it chosen. */
+  tasks: string[];
+}
+
+/** A cache model the person stopped using; its file is still in the cache. */
+export interface HiddenLocalModel {
+  key: string;
+  name: string;
+  repo: string;
+  size: number;
+}
+
+/** What deleting a cache model's files would do. */
+export interface CacheRemovalPreview {
+  /** One-time token: `deleteCacheLocalModel` removes exactly this plan, once, within minutes. */
+  token: string;
+  /** The model's files. */
+  files: string[];
+  folder: string;
+  /** Bytes freed; a file another revision or repository of the cache uses stays. */
+  freed: number;
+  /** Files kept because something else in the cache uses them. */
+  shared_kept: number;
+}
+
+export interface CacheDeleted {
+  freed: number;
+  removed: number;
+}

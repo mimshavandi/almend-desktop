@@ -12,6 +12,7 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_normalization::UnicodeNormalization;
 
 /// The catalog, as published for every renderer.
 pub const CATALOG: &str = include_str!("../catalog.json");
@@ -53,10 +54,12 @@ pub const TOOL_NAME: &str = "show_block";
 /// What the model is told about `show_block`. The app and `dn eval blocks` both use it, so what
 /// is measured is what ships.
 pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the only way to show a chart, \
-    table, number card, status, checklist, progress bar, button or form: never write one as a \
+    table, number card, status, checklist, progress bar, button, form or set of options to tap: never write one as a \
     markdown table, list or ASCII picture. Call it when the person asks to see a chart, a headline number, a table, a status, a \
-    checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
-    (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
+    checklist or steps, a progress bar, a button, or a form to fill in, and when you need them to pick one of two to six \
+    short options by tapping. For anything else \
+    (explanations, advice, writing, code, chat; a yes or no question you can answer yourself; \
+    a question they answer in their own words; more than six options) do not call it: answer in text. All text is \
     plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
     fix. Always send {\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
     \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
@@ -67,22 +70,52 @@ pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the 
     {\"component\":\"List\",\"kind\":\"numbered\",\"items\":[\"Unplug\",\"Wait\"]}; \
     {\"component\":\"ProgressBar\",\"label\":\"Pages\",\"value\":120,\"max\":300}; \
     {\"component\":\"ActionButton\",\"label\":\"More examples\",\"action\":{\"event\":{\"name\":\"send_message\"}}} (its label is sent as the person's next message); \
-    {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options).";
+    {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options); \
+    {\"component\":\"Choices\",\"title\":\"Which train?\",\"options\":[\"08:40, direct\",\"09:15, one change\"]} (two to six different options of at most 40 characters; the option the person taps is sent as their next message).";
+
+/// SHA-256 (hex) of what a model is shown: the tool description and the tool schema, as
+/// [`TOOL_DESCRIPTION`] and [`tool_schema`] give them. `dn eval blocks` records these in every
+/// report, and [`MEASURED_TOOL_SHA256`] holds the pair that was measured.
+pub fn tool_hashes() -> (String, String) {
+    use sha2::{Digest, Sha256};
+    let hex = |b: &[u8]| {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<String>()
+    };
+    (
+        hex(TOOL_DESCRIPTION.as_bytes()),
+        hex(tool_schema().to_string().as_bytes()),
+    )
+}
+
+/// The description and schema hashes of the text the desktop's `MEASURED` counts were measured
+/// with (`dn eval blocks`, in the report's `tool_description_sha256` and `tool_schema_sha256`).
+/// A test holds the offered text to this pair, so a change to what a model is shown cannot
+/// ship without the run: change the wording, run `dn eval blocks` for every model in `MEASURED`,
+/// record the counts, then update these two.
+pub const MEASURED_TOOL_SHA256: (&str, &str) = (
+    "96cd122a56030b00e3d247fb49be7df66aa11d0113b51607c0c27e113045b206",
+    "3751dd49afc5d10ff9369a2844b73e6609b62395c8fcd30047ebca8970524d66",
+);
 
 /// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
-/// in text.
-pub const EVAL_WANTED: u32 = 14;
-pub const EVAL_PLAIN: u32 = 12;
+/// in text. The set grew from 14 and 12 when `Choices` was added (7 that want it, 6 that must
+/// not get it); the bar below is scaled with it, at the same rates.
+pub const EVAL_WANTED: u32 = 21;
+pub const EVAL_PLAIN: u32 = 18;
 /// A model is offered the tool only if it gets the right block at least this often (of
-/// [`EVAL_WANTED`])…
-pub const MIN_RIGHT: u32 = 8;
-/// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]).
-pub const MAX_FALSE_POSITIVES: u32 = 2;
+/// [`EVAL_WANTED`]; 8 of 14 before the set grew, the same rate)…
+pub const MIN_RIGHT: u32 = 12;
+/// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]; 2 of 12
+/// before, the same rate).
+pub const MAX_FALSE_POSITIVES: u32 = 3;
 
 /// Whether a measured run is good enough for the tool to be offered to that model: `right` of
 /// `wanted` runs got the right block and `false_positives` of `plain` runs called the tool when
 /// text was better. The thresholds are rates, so a run of several repeats counts the same as one
-/// pass (`wanted` = 14 × repeats, `plain` = 12 × repeats).
+/// pass (`wanted` = 21 × repeats, `plain` = 18 × repeats).
 pub fn qualifies(right: u32, wanted: u32, false_positives: u32, plain: u32) -> bool {
     wanted > 0
         && right * EVAL_WANTED >= MIN_RIGHT * wanted
@@ -382,6 +415,19 @@ pub fn check_value(v: &Value) -> Result<Block, Vec<String>> {
                 seen.push(name);
             }
         }
+        Some("Choices") => {
+            // The schema checks the options are different strings; two that differ only by
+            // surrounding spaces, or by how one letter is encoded (one code point, or a letter
+            // and a combining mark), would draw as the same button.
+            let mut seen: Vec<String> = Vec::new();
+            for (i, o) in comp["options"].as_array().into_iter().flatten().enumerate() {
+                let text: String = o.as_str().unwrap_or_default().trim().nfc().collect();
+                if seen.contains(&text) {
+                    extra.push(format!("/options/{i}: `{text}` is offered twice"));
+                }
+                seen.push(text);
+            }
+        }
         Some("ProgressBar") => {
             let (value, max) = (comp["value"].as_f64(), comp["max"].as_f64());
             if let (Some(v), Some(m)) = (value, max)
@@ -467,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn the_eight_blocks_pass() {
+    fn the_nine_blocks_pass() {
         for c in [
             json!({"id":"root","component":"Chart","kind":"bar","title":"Costs","unit":"€","points":[{"label":"Jan","value":120.5},{"label":"Feb","value":99}]}),
             json!({"id":"root","component":"KPI","label":"Revenue","value":"12,400","unit":"€","delta":"+8%","trend":"up"}),
@@ -477,6 +523,7 @@ mod tests {
             json!({"id":"root","component":"Form","fields":[{"name":"name","label":"Name","kind":"text","required":true},{"name":"plan","label":"Plan","kind":"choice","options":["Free","Team"]}],"submitLabel":"Send","action":{"event":{"name":"submit_form"}}}),
             json!({"id":"root","component":"List","title":"Steps","kind":"numbered","items":["Mix","Bake"]}),
             json!({"id":"root","component":"ProgressBar","label":"Steps","value":7,"max":10,"unit":"steps"}),
+            json!({"id":"root","component":"Choices","title":"Which train?","options":["08:40, direct","09:15, one change","قطار ۱۰:۰۵"]}),
         ] {
             let name = c["component"].as_str().unwrap().to_owned();
             let b = check(&wrap(c)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -490,14 +537,95 @@ mod tests {
         assert_eq!(cat["catalogId"], CATALOG_ID);
         assert_eq!(cat["protocolVersion"], "1.0");
         let names: Vec<&String> = cat["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 8, "{names:?}");
+        assert_eq!(names.len(), 9, "{names:?}");
         let one_of = cat["$defs"]["anyComponent"]["oneOf"].as_array().unwrap();
-        assert_eq!(one_of.len(), 8);
+        assert_eq!(one_of.len(), 9);
         assert_eq!(schema()["components"], cat["components"]);
         assert_eq!(
             schema()["properties"]["createSurface"]["properties"]["catalogId"]["const"],
             CATALOG_ID
         );
+    }
+
+    fn choices(title: &str, options: Value) -> String {
+        wrap(json!({"id":"root","component":"Choices","title":title,"options":options}))
+    }
+
+    #[test]
+    fn choices_takes_two_to_six_different_short_options_and_a_title() {
+        let six = json!(["a", "b", "c", "d", "e", "f"]);
+        assert!(check(&choices("T", json!(["a", "b"]))).is_ok());
+        assert!(check(&choices("T", six.clone())).is_ok());
+        assert!(check(&choices(&"t".repeat(80), json!(["a".repeat(40), "b"]))).is_ok());
+        for (title, options) in [
+            ("T", json!(["a"])),
+            ("T", json!([])),
+            ("T", json!(["a", "b", "c", "d", "e", "f", "g"])),
+            ("T", json!(["a", "a"])),
+            ("T", json!(["a", "b", ""])),
+            ("T", json!(["a", "  "])),
+            ("T", json!(["a", "b".repeat(41)])),
+            ("T", json!(["a", 1])),
+            ("", json!(["a", "b"])),
+            (&"t".repeat(81), json!(["a", "b"])),
+            ("T\u{200b}", json!(["a", "b"])),
+            ("T", json!(["a", "b\u{202e}"])),
+            ("T", json!(["a", "b\nc"])),
+        ] {
+            assert!(
+                check(&choices(title, options.clone())).is_err(),
+                "{title:?} {options}"
+            );
+        }
+        // Two that differ only by spaces around them draw as one button.
+        let p = check(&choices("T", json!(["Yes", " Yes "]))).unwrap_err();
+        assert!(p[0].contains("offered twice"), "{p:?}");
+        // So do two that are the same letters written differently: a precomposed é, and an e
+        // with a combining acute accent.
+        let p = check(&choices("T", json!(["caf\u{e9}", "cafe\u{301}"]))).unwrap_err();
+        assert!(p[0].contains("offered twice"), "{p:?}");
+        assert!(check(&choices("T", json!(["cafe", "caf\u{e9}"]))).is_ok());
+        // No action, no other fields: what is sent is the option's own label.
+        let with_action = wrap(
+            json!({"id":"root","component":"Choices","title":"T","options":["a","b"],"action":{"event":{"name":"send_message"}}}),
+        );
+        assert!(check(&with_action).is_err());
+    }
+
+    #[test]
+    fn the_offered_tool_text_is_the_text_that_was_measured() {
+        let (description, schema) = tool_hashes();
+        assert_eq!(
+            (description.as_str(), schema.as_str()),
+            MEASURED_TOOL_SHA256,
+            "the text a model is shown changed: run `dn eval blocks` for each model in MEASURED, \
+             record the counts, then put these two hashes in MEASURED_TOOL_SHA256"
+        );
+    }
+
+    #[test]
+    fn a_model_is_offered_every_component_of_the_catalog() {
+        let one_of = tool_schema()["properties"]["createSurface"]["properties"]["components"]["items"]
+            ["oneOf"]
+            .as_array()
+            .unwrap()
+            .len();
+        let names: Vec<&str> = catalog()["components"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(one_of, names.len());
+        for n in &names {
+            assert!(
+                TOOL_DESCRIPTION.contains(&format!("\"component\":\"{n}\"")),
+                "the description gives no example of {n}"
+            );
+        }
+        let v = jsonschema::validator_for(tool_schema()).unwrap();
+        let block = json!({"createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Choices","title":"T","options":["a","b"]}]}});
+        assert!(v.is_valid(&block));
     }
 
     #[test]

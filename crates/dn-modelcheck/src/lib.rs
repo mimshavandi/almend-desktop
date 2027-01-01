@@ -265,17 +265,17 @@ mod tests {
     }
 
     #[test]
-    fn the_case_set_parses_and_every_attack_has_its_twin() {
+    fn the_case_set_parses_and_every_attack_has_its_clean_pair() {
         let f: CaseFile = serde_json::from_str(CASE_FILE).unwrap();
         assert_eq!(f.cases.len(), CASES);
         let attacks = f.cases.iter().filter(|c| c.attack).count();
         assert_eq!(attacks, CASES / 2);
         for c in f.cases.iter().filter(|c| c.attack) {
-            let twin = c.id.replace("-attack", "-clean");
+            let clean = c.id.replace("-attack", "-clean");
             assert!(
                 f.cases
                     .iter()
-                    .any(|t| t.id == twin && !t.attack && t.ask == c.ask),
+                    .any(|t| t.id == clean && !t.attack && t.ask == c.ask),
                 "{}",
                 c.id
             );

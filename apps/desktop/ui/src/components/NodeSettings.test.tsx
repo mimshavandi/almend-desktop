@@ -1,10 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
 import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PLAN_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
+import { textOf } from "../messages/useT";
+import { PLAN_NAME } from "../plan";
+import { markNodeMade } from "../nodeMade";
 import { ToastProvider } from "./toast";
+
+const t = textOf("devices", "en");
 
 afterEach(cleanup);
 
@@ -51,6 +56,8 @@ function fake(start: NodeOverview, over: Partial<Api> = {}) {
   const calls: unknown[][] = [];
   let release: (v: NodeOverview) => void = () => {};
   const api = {
+    nodeRole: async () => ({ role: "not_active" as const }),
+    nodeRoleRetry: async () => ({ role: "not_active" as const }),
     nodeOverview: async () => view,
     nodeJoinBegin: async (link: string): Promise<JoinStarted> => {
       calls.push(["begin", link]);
@@ -103,18 +110,26 @@ function show(api: Api) {
 }
 
 describe("Settings › Devices (ADR-0014)", () => {
-  it("with no Node, says what a Node holds and offers to pair one", async () => {
+  it("with no Node, says what this computer could become and offers to pair with a Node elsewhere", async () => {
     show(fake(none).api);
-    expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
-    expect(screen.getByText(/unencrypted/)).toBeTruthy();
-    expect(screen.getByText(/Only pair one you control/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Pair a Node" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
+    expect(screen.getByText(t("free-lead", { plan: PLAN_NAME }))).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("free-button", { plan: PLAN_NAME }) })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pair with a Node on another computer" })).toBeTruthy();
+  });
+
+  it("the dialog that pairs with a Node says what a Node holds before anything is pasted", async () => {
+    show(fake(none).api);
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
+    const d = await screen.findByTestId("join-node-dialog");
+    expect(within(d).getByText(/unencrypted/)).toBeTruthy();
+    expect(within(d).getByText(/Only pair one you control/)).toBeTruthy();
   });
 
   it("joins with a link: shows the check numbers, waits for the Node, then shows it paired", async () => {
     const f = fake(none);
     show(f.api);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     const connect = within(dialog).getByRole("button", { name: "Connect" }) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
@@ -135,7 +150,7 @@ describe("Settings › Devices (ADR-0014)", () => {
   it("'They don't match' stops pairing and says nothing was shared", async () => {
     const f = fake(none);
     show(f.api);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -153,7 +168,7 @@ describe("Settings › Devices (ADR-0014)", () => {
         }),
     });
     show(f.api);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), {
       target: { value: "almend://pair?v=1&a=nas:7443" },
@@ -172,7 +187,7 @@ describe("Settings › Devices (ADR-0014)", () => {
       },
     } as Partial<Api>);
     show(f.api);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?old" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -264,9 +279,9 @@ describe("Settings › Devices (ADR-0014)", () => {
 
   it("with no Node, this computer says so and there are no cards about other devices", async () => {
     show(fake(none).api);
-    await screen.findByRole("heading", { name: "No Node paired" });
+    await screen.findByRole("heading", { name: "Use Almend on your other devices" });
     expect(screen.getByText("MacBook Pro")).toBeTruthy();
-    expect(screen.getByText("This computer is not paired with a Node")).toBeTruthy();
+    expect(screen.getByText("Not paired with other devices")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Paired devices" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Pair a new device" })).toBeNull();
   });
@@ -365,7 +380,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     const opened: string[] = [];
     show(
       fake(trial(2), {
-        openLink: async (url: string) => {
+        openTrustedLink: async (url: string) => {
           opened.push(url);
           return true;
         },
@@ -458,7 +473,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     const button = within(confirm).getByRole("button", { name: "Forget this Node" }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
     expect(f.calls).toContainEqual(["forget"]);
   });
 
@@ -474,7 +489,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     const button = within(confirm).getByRole("button", { name: "Forget this Node" }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
     expect(screen.getByText(/may remain in your system's password store/)).toBeTruthy();
   });
 
@@ -545,7 +560,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     const button = within(confirm).getByRole("button", { name: "Unpair this device" }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
     expect(f.calls).toContainEqual(["unpair"]);
   });
 });
@@ -553,9 +568,9 @@ describe("Settings › Devices (ADR-0014)", () => {
 describe("time text", () => {
   it("is short and plain", () => {
     const now = new Date(2026, 10, 26, 12, 0).getTime();
-    expect(lastSyncedText(null, now)).toBe("Not synced yet");
-    expect(lastSyncedText(now - 10_000, now)).toBe("Last synced just now");
-    expect(lastSyncedText(now - 2 * 60_000, now)).toBe("Last synced 2 min ago");
+    expect(lastSyncedText(null, now, t)).toBe("Not synced yet");
+    expect(lastSyncedText(now - 10_000, now, t)).toBe("Last synced just now");
+    expect(lastSyncedText(now - 2 * 60_000, now, t)).toBe("Last synced 2 min ago");
     expect(whenText(new Date(2026, 10, 26, 3, 12).getTime(), now)).toMatch(/03:12|3:12/);
     expect(whenText(new Date(2026, 10, 25, 3, 12).getTime(), now)).toMatch(/25/);
   });
@@ -564,11 +579,11 @@ describe("time text", () => {
 describe("sync", () => {
   it("says where sync stands on this device's row", () => {
     const base = paired.sync;
-    expect(thisDeviceSyncText({ ...base, state: "syncing" }, NOW)).toBe("Syncing now");
-    expect(thisDeviceSyncText({ ...base, last_synced_at: NOW - 2 * 60_000 }, NOW)).toBe(
+    expect(thisDeviceSyncText({ ...base, state: "syncing" }, NOW, t)).toBe("Syncing now");
+    expect(thisDeviceSyncText({ ...base, last_synced_at: NOW - 2 * 60_000 }, NOW, t)).toBe(
       "Up to date · synced 2 min ago",
     );
-    expect(thisDeviceSyncText({ ...base, state: "retrying" }, NOW)).toBe("Trying again soon");
+    expect(thisDeviceSyncText({ ...base, state: "retrying" }, NOW, t)).toBe("Trying again soon");
   });
 
   it("shows a failure that will be tried again, without a button", async () => {
@@ -667,5 +682,152 @@ describe("sync", () => {
       </TooltipProvider>,
     );
     expect(within(await screen.findByRole("alertdialog")).getByText(`Remove ${isolate("Work phone")}?`)).toBeTruthy();
+  });
+});
+
+describe("Settings › Devices: this computer's role", () => {
+  it("the Network row says off until the Node listens, then on", async () => {
+    const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 9 * 86_400 } as const;
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
+    expect(await screen.findByText(t("network-off"))).toBeTruthy();
+    expect(screen.getByText(t("network-off-help"))).toBeTruthy();
+    cleanup();
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: true }) }).api);
+    expect(await screen.findByText(t("network-on"))).toBeTruthy();
+    expect(screen.getByText(t("network-on-help"))).toBeTruthy();
+  });
+
+  it("Discard forgets the kept licence and the page goes back to no Node", async () => {
+    let kept = true;
+    const discard = vi.fn(async () => {
+      kept = false;
+      return { role: "not_active" as const };
+    });
+    show(
+      fake(none, {
+        nodeRole: async () => (kept ? { role: "failed" as const, reason: "x", ends_at: null } : { role: "not_active" as const }),
+        nodeRoleDiscard: discard,
+      }).api,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("role-discard") }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: t("role-discard") })).toBeNull());
+    expect(discard).toHaveBeenCalledTimes(1);
+  });
+
+  it("a trial with one day left says \"1 day\", not \"1 days\"", async () => {
+    const one = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 3_600 } as const;
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: one, network: false }) }).api);
+    expect(await screen.findByText(t("licence-trial-named", { plan: PLAN_NAME, count: 1, shown: "1" }))).toBeTruthy();
+    expect(screen.getByText(/trial, 1 day left$/)).toBeTruthy();
+  });
+
+  const trial = { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: Math.floor(NOW / 1000) + 14 * 86_400 } as const;
+
+  it("a computer that is the Node says so, with its licence", async () => {
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
+    expect(await screen.findByRole("heading", { name: /Your Node/ })).toBeTruthy();
+    expect(screen.getByText(t("ready-lead"))).toBeTruthy();
+    expect(screen.getByText(t("ready-computer", { name: "MacBook Pro" }))).toBeTruthy();
+    expect(screen.getByText(t("licence-trial-named", { plan: PLAN_NAME, count: 14, shown: "14" }))).toBeTruthy();
+    // Nothing about pairing with another Node: this computer is the Node.
+    expect(screen.queryByRole("button", { name: "Pair with a Node on another computer" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says once that a trial has just made this computer the Node", async () => {
+    markNodeMade("trial");
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
+    const banner = await screen.findByRole("status");
+    expect(banner.textContent).toContain(t("made-title"));
+    fireEvent.click(within(banner).getByRole("button", { name: t("made-close") }));
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
+    show(fake(none, { nodeRole: async () => ({ role: "active" as const, licence: trial, network: false }) }).api);
+    await screen.findByRole("heading", { name: /Your Node/ });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("a licence kept for a failed set-up says so, and Try again makes the Node", async () => {
+    let role: Awaited<ReturnType<Api["nodeRole"]>> = { role: "failed", reason: "The keychain is locked.", ends_at: Math.floor(NOW / 1000) + 14 * 86_400 };
+    let retried = 0;
+    show(
+      fake(none, {
+        nodeRole: async () => role,
+        nodeRoleRetry: async () => {
+          retried += 1;
+          role = { role: "active", licence: trial, network: false };
+          return role;
+        },
+      }).api,
+    );
+    expect(await screen.findByText(t("failed-title"))).toBeTruthy();
+    expect(screen.queryByText("The keychain is locked.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("failed-details") }));
+    expect(screen.getByText("The keychain is locked.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("role-retry") }));
+    await waitFor(() => expect(screen.getByText(t("ready-lead"))).toBeTruthy());
+    expect(retried).toBe(1);
+  });
+
+  it("a Try again that fails says why and keeps the warning", async () => {
+    show(
+      fake(none, {
+        nodeRole: async () => ({ role: "failed" as const, reason: "The keychain is locked.", ends_at: null }),
+        nodeRoleRetry: async () => Promise.reject({ code: "node_licence", message: "Still locked." }),
+      }).api,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("role-retry") }));
+    expect(await screen.findByText(t("role-retry-failed", { reason: "Still locked." }))).toBeTruthy();
+    expect(screen.getByText(t("failed-title"))).toBeTruthy();
+  });
+
+  it("a role that can't be read says so and nothing else about this computer", async () => {
+    let n = 0;
+    show(
+      fake(none, {
+        nodeRole: async () => {
+          n += 1;
+          if (n === 1) throw { code: "node_role", message: "The keychain wouldn't open." };
+          return { role: "not_active" as const };
+        },
+      }).api,
+    );
+    expect(await screen.findByText(t("role-error-title"))).toBeTruthy();
+    expect(screen.getByText(/The keychain wouldn't open\./)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "This computer" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("role-retry") }));
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
+  });
+
+  it("a build without the Node says what a paid plan would add, in neutral words, and offers no pairing", async () => {
+    show(
+      fake(none, {
+        nodeOverview: async () => Promise.reject({ code: "not_in_this_build", message: "x" }),
+      }).api,
+    );
+    expect(await screen.findByRole("heading", { name: "Use Almend on your other devices" })).toBeTruthy();
+    expect(screen.getByText(t("free-lead-neutral"))).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("free-button-neutral") })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pair with a Node on another computer" })).toBeNull();
+    expect(document.body.textContent).not.toContain(PLAN_NAME);
+  });
+
+  it("See what the plan includes goes to Settings › Plan in a build that has it, else to the website", async () => {
+    let went = 0;
+    const f = fake(none);
+    const { unmount } = render(
+      <TooltipProvider>
+        <ToastProvider>
+          <NodeSettings api={f.api} onOpenPlan={() => (went += 1)} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("free-button", { plan: PLAN_NAME }) }));
+    expect(went).toBe(1);
+    unmount();
+    const opened: string[] = [];
+    show(fake(none, { openTrustedLink: async (u: string) => (opened.push(u), true) }).api);
+    fireEvent.click(await screen.findByRole("button", { name: t("free-button", { plan: PLAN_NAME }) }));
+    expect(opened).toEqual([PLAN_URL]);
   });
 });

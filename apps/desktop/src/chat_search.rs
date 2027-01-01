@@ -199,7 +199,7 @@ mod offer_tests {
         let db = st.db().unwrap();
         let c = store::create_conversation_with(&db, title, None, incognito).unwrap();
         store::add_message(&db, c.id, NewMessage::user_text(text)).unwrap();
-        chats::index_chat(&db, c.id, None).unwrap();
+        chats::index_chat(&db, c.id, None, &|_| false).unwrap();
         c.id
     }
 
@@ -209,6 +209,119 @@ mod offer_tests {
             model_id: "local:test".into(),
             values: vec![1.0, 0.0],
         }))
+    }
+
+    /// Whether a search from `asking` finds chat `c` with `query`, after indexing `c` again.
+    fn finds(st: &AppState, asking: Id, c: Id, query: &str) -> bool {
+        let db = st.db().unwrap();
+        chats::index_chat(&db, c, None, &|_| false).unwrap();
+        let asking = store::get_conversation(&db, asking).unwrap();
+        let v = standin(st, query).unwrap();
+        chats::search(&db, &asking, query, v.as_ref())
+            .unwrap()
+            .iter()
+            .any(|f| f.conversation_id == c.to_string())
+    }
+
+    fn answer(db: &rusqlite::Connection, c: Id, text: &str) -> store::StoredMessage {
+        let a = store::add_message(db, c, NewMessage::assistant_placeholder(None)).unwrap();
+        store::finish_message(
+            db,
+            a.id,
+            store::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text { text: text.into() }],
+                tool_calls: vec![],
+                status: store::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        store::get_message(db, a.id).unwrap()
+    }
+
+    /// #1738, with versions on: what an edit or Regenerate hid isn't found once the chat is
+    /// indexed again, and what replaced it is.
+    #[test]
+    fn with_versions_on_a_hidden_version_leaves_the_index_and_its_replacement_joins() {
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let (c, q, a) = {
+            let db = st.db().unwrap();
+            store::set_versions_on(&db, true).unwrap();
+            let c = store::create_conversation(&db, "Travel").unwrap().id;
+            let q = store::add_message(&db, c, NewMessage::user_text("I live in Lisbon.")).unwrap();
+            let a = answer(&db, c, "Noted: your dentist is on Friday.");
+            (c, q, a)
+        };
+        assert!(finds(&st, asking, c, "Lisbon") && finds(&st, asking, c, "dentist"));
+        // Regenerate: a new version of the answer.
+        {
+            let db = st.db().unwrap();
+            let again =
+                store::edit_message(&db, c, a.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message(
+                &db,
+                again.id,
+                store::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Noted: your physio is on Monday.".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: store::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
+                },
+            )
+            .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "dentist"));
+        assert!(finds(&st, asking, c, "physio"));
+        // An edit: a new version of the question.
+        {
+            let db = st.db().unwrap();
+            store::edit_message(&db, c, q.id, NewMessage::user_text("I live in Porto.")).unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Lisbon"));
+        assert!(finds(&st, asking, c, "Porto"));
+        // Back to the first version: found again.
+        {
+            let db = st.db().unwrap();
+            store::choose_version(&db, c, q.id).unwrap();
+        }
+        assert!(finds(&st, asking, c, "Lisbon"));
+    }
+
+    #[test]
+    fn a_redacted_message_stays_out_of_the_index() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = state(true);
+        let asking = chat(&st, "Today", false, "hi");
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let c = {
+            let db = st.db().unwrap();
+            let c = store::create_conversation(&db, "Mail").unwrap().id;
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            store::add_message(
+                &db,
+                c,
+                NewMessage::user_text("The flight leaves from Hamburg.")
+                    .with_origins(Origins::one(gmail.clone(), stamp)),
+            )
+            .unwrap();
+            c
+        };
+        assert!(finds(&st, asking, c, "Hamburg"));
+        {
+            let mut db = st.db().unwrap();
+            dn_store::retention::revoke_and_remove(&mut db, &gmail, crate::origins::REMOVERS)
+                .unwrap();
+        }
+        assert!(!finds(&st, asking, c, "Hamburg"));
     }
 
     fn call(query: &str) -> ToolCall {
@@ -246,14 +359,21 @@ mod offer_tests {
     }
 
     #[test]
-    fn the_shipped_assistant_doesnt_offer_it_yet() {
+    fn the_shipped_assistant_offers_it_but_not_in_an_incognito_chat() {
         let st = state(false);
+        assert!(st.agent.manifest.allows_tool(CAPABILITY_ID));
         let conv = chat(&st, "a", false, "x");
-        let t = ChatSearch {
-            state: st,
-            conversation_id: conv,
+        let secret = chat(&st, "b", true, "y");
+        let offered = |conversation_id| {
+            ChatSearch {
+                state: Arc::clone(&st),
+                conversation_id,
+            }
+            .specs()
+            .len()
         };
-        assert!(t.specs().is_empty(), "turned on with the Memory page");
+        assert_eq!(offered(conv), 1);
+        assert_eq!(offered(secret), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -329,7 +449,7 @@ mod offer_tests {
                 &Origins::one(gmail.clone(), stamp),
             )
             .unwrap();
-            chats::index_chat(&db, c.id, None).unwrap();
+            chats::index_chat(&db, c.id, None, &|_| false).unwrap();
             c.id
         };
         let asking = chat(&st, "Today", false, "hi");

@@ -128,10 +128,14 @@ pub const ARTIFACT_LIBRARIES: [&str; 14] = [
 
 const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
     next to the chat (web page, React component, SVG, Mermaid diagram, Markdown document or code \
-    file). Use it when the person asks you to make something (\"can you make me X?\" is a \
-    request), or for substantial content they may reuse or iterate on; not for short answers, \
-    and not for a general question about what you can do, which gets a plain answer and an \
-    offer. Never name this tool to the person, and do not link the artifact after its card. \
+    file). Use it only when the person asks you to make something to keep or use: a page, an app, a \
+    document, a drawing (\"can you make me a timer?\" is that request). So is asking you to \
+    write, draft or jot down a note, letter, report or plan to keep or send. A question gets an \
+    answer in text, and no artifact: \"can you build small apps?\" or \"what can you make?\" asks \
+    what you can do, so say yes and offer; \"what is...\", \"how do I...\" and \"give me a list \
+    of...\" are answered in the reply, unless the person asks for it as a document. \
+    Never name this tool to the person. After it succeeds the page is already shown to them: \
+    reply in one or two sentences, and do not repeat its content or link to it. \
     When the person asks for a file to download (a CSV, an Excel file), use file_create when it \
     is offered, never a page that builds the file. \
     You cannot make images or photos: say so, and offer a drawing (svg) only where one fits. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
@@ -1085,6 +1089,11 @@ pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
         .collect()
 }
 
+/// Said with every successful write: the person already has the page, so the reply stays short
+/// and neither repeats it nor links it (a link to an artifact id points at nothing).
+const SHOWN: &str = "The page is already shown to the person. Reply in one or two sentences: \
+    say what you made or changed. Do not repeat its content, and do not link to it.";
+
 /// JSON to send back to the model as the tool result. A version that asks for a capability and
 /// never uses it carries a `notes` list: fixed text and capability names only, never anything
 /// from the page.
@@ -1095,12 +1104,14 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
             "id": a.artifact_id.to_string(),
             "title": a.title,
             "version": a.version.n,
+            "shown": SHOWN,
         }),
         Ok(a) => json!({
             "ok": true,
             "id": a.artifact_id.to_string(),
             "title": a.title,
             "version": a.version.n,
+            "shown": SHOWN,
             "files": a.version.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         }),
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -1154,6 +1165,44 @@ mod tests {
             name: name.into(),
             arguments: args,
         }
+    }
+
+    #[test]
+    fn a_successful_write_tells_the_model_the_page_is_already_shown() {
+        let conn = db();
+        let store = crate::store::ArtifactStore::new(&conn);
+        let conv = dn_core::Id::new();
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "markdown", "title": "Notes", "content": "# Notes\n\nHello."}),
+            ),
+            &crate::store::OpContext::model(None),
+        );
+        let out = tool_result(&r);
+        assert_eq!(out["ok"], true, "{out}");
+        let shown = out["shown"].as_str().unwrap();
+        assert!(shown.contains("already shown") && shown.contains("do not link"));
+        // A failure has no such line: nothing was shown.
+        let failed = tool_result(&Err(crate::error::ArtifactError::NotFound {
+            id: dn_core::Id::new(),
+        }));
+        assert!(failed.get("shown").is_none());
+    }
+
+    #[test]
+    fn the_description_sends_questions_to_a_text_answer() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == TOOL_CREATE)
+            .unwrap();
+        let d = &spec.description;
+        assert!(d.contains("A question gets an answer in text"));
+        assert!(d.contains("can you build small apps?"));
+        assert!(d.contains("give me a list"));
+        assert!(d.contains("write, draft or jot down a note, letter, report or plan"));
     }
 
     #[test]
@@ -2410,7 +2459,8 @@ mod view_and_gate_tests {
             &ctx,
         );
         let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
-        let rewrite = call(TOOL_REWRITE, json!({"id": id, "content": "<p>new</p>"}));
+        let smaller: String = (1..=150).map(|i| format!("<p>new {i}</p>\n")).collect();
+        let rewrite = call(TOOL_REWRITE, json!({"id": id, "content": smaller}));
         let err = execute_tool_call_in_run(&store, conv, &rewrite, &ctx, 0).unwrap_err();
         assert!(
             matches!(err, ArtifactError::RewriteTooLarge { .. }),
