@@ -58,16 +58,16 @@ impl Embedded {
         if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("the Node's data is being deleted".into());
         }
-        if let Some(running) = slot.as_ref() {
-            if !running.task.is_finished() {
-                return Ok(());
-            }
+        if let Some(running) = slot.as_ref()
+            && !running.task.is_finished()
+        {
+            return Ok(());
         }
         // A Node that ended by itself: say why once, then make a new one.
-        if let Some(done) = slot.take() {
-            if let Ok(Err(reason)) = done.task.await {
-                eprintln!("dn node: the Node stopped: {reason}");
-            }
+        if let Some(done) = slot.take()
+            && let Ok(Err(reason)) = done.task.await
+        {
+            eprintln!("dn node: the Node stopped: {reason}");
         }
         let node = Node::start_with_models(data_dir, vars, env, addons, models).await?;
         let stop = Arc::new(Notify::new());
