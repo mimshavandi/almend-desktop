@@ -369,3 +369,35 @@ fn the_default_base_url_is_moonshots_international_api() {
         Some("https://api.moonshot.ai/v1")
     );
 }
+
+/// The key never shows in an error, even when Moonshot's error body repeats it.
+#[tokio::test]
+async fn the_key_never_appears_in_an_error() {
+    let echo = |status: u16, kind: &str| {
+        Reply::inline(
+            status,
+            "application/json",
+            &format!(r#"{{"error":{{"message":"bad key test-key-not-real","type":"{kind}"}}}}"#),
+        )
+    };
+    let srv = serve(vec![
+        echo(401, "invalid_authentication_error"),
+        echo(400, "invalid_request_error"),
+        echo(401, "incorrect_api_key_error"),
+    ])
+    .await;
+    let chat_401 = run(&srv.base, request("kimi-k3")).await.unwrap_err();
+    let chat_400 = run(&srv.base, request("kimi-k3")).await.unwrap_err();
+    let list_401 = build(cfg(&srv.base))
+        .unwrap()
+        .list_models()
+        .await
+        .unwrap_err();
+    let paths: Vec<String> = srv.requests().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(paths, ["/chat/completions", "/chat/completions", "/models"]);
+    for err in [chat_401, chat_400, list_401] {
+        for text in [format!("{err}"), format!("{err:?}")] {
+            assert!(!text.contains("test-key-not-real"), "{text}");
+        }
+    }
+}

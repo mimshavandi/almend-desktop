@@ -101,7 +101,7 @@ Using a provider's model costs whatever that provider charges your account.
 
 ### Moonshot (Kimi)
 
-A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi models your account can use.
+A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi models your account can use. Almend uses Moonshot's international API (api.moonshot.ai), so create the key on platform.kimi.ai. Moonshot's China platform has its own API (api.moonshot.cn), and Almend doesn't connect to it.
 
 - **Kimi K3** always thinks. Its thinking level sets how much: Low, High or Max (the most expensive). With the level on Auto, Almend asks for High. Where Almend would otherwise turn thinking off (for example, for a chat's title), K3 thinks at Low, its minimum.
 - **Kimi K2.6** thinks unless you set its thinking level to Off (its instant mode).
@@ -109,7 +109,7 @@ A key from Moonshot's developer platform (platform.kimi.ai) lists the Kimi model
 
 While a Kimi model works through tool calls in one answer, Almend sends its reasoning back with each step, as Moonshot asks. Reasoning from earlier answers isn't kept, so it isn't sent again.
 
-Moonshot's developer terms say it may use what you send to improve its services. Read them before you add a key.
+By default, Moonshot's developer terms let it use what you send to improve its services. Read them before you add a key.
 
 ### Let a model search the web
 

@@ -185,6 +185,8 @@ fn effort_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<
         Some(e) => (e.as_str()?, false),
         None => (get_path(body, "reasoning_effort")?.as_str()?, true),
     };
+    // Moonshot documents no error code for a refused effort: its 400s carry only
+    // `invalid_request_error` and a message, so the message naming it is all there is.
     if !error_text.to_ascii_lowercase().contains("reasoning") {
         return None;
     }
