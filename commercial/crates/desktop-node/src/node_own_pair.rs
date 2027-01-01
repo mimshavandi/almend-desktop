@@ -20,14 +20,42 @@ use std::time::Duration;
 /// How long to wait for the Node to answer one step.
 const STEP: Duration = Duration::from_secs(10);
 
+/// How long a closed pairing waits for a device being added to finish. The Node puts no limit
+/// on that step once the person has said yes (it is a few messages to a device on the local
+/// network), so this only bounds a device that has gone silent: past it the Node is left
+/// running, never stopped in the middle of the add, and the next pairing to end stops it.
+const ADD_CAP: Duration = Duration::from_secs(5 * 60);
+
 /// The pairing this computer's Node has open, if one.
 #[derive(Default)]
 pub struct Own {
     open: tokio::sync::Mutex<Option<Open>>,
     attempts: AtomicU64,
-    /// How many times a pairing has been ended (and the Node stopped unless paired).
+    /// The task finishing a closed pairing whose device was still being added.
+    finishing: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// How many times a pairing has been ended, and how many of those asked the Node to stop
+    /// (unless a device is paired).
     #[cfg(test)]
     ends: AtomicU64,
+    #[cfg(test)]
+    stops: AtomicU64,
+}
+
+impl Own {
+    /// Abandons the task finishing a closed pairing, if one: its device's add carries on in
+    /// the Node, which this no longer waits for. Whether it was still waiting.
+    fn abandon_finishing(&self) -> bool {
+        let handle = self
+            .finishing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        handle.is_some_and(|h| {
+            let pending = !h.is_finished();
+            h.abort();
+            pending
+        })
+    }
 }
 
 struct Open {
@@ -108,13 +136,18 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     // Node under a new pairing.
     let own = &state.node().own_pair;
     let mut slot = own.open.lock().await;
+    // A new pairing takes over from one being finished: the add carries on in the Node.
+    let adding_before = own.abandon_finishing();
     crate::node_run::start(state).await?;
     match open(state, &mut slot).await {
         Ok(offer) => Ok(offer),
         Err(Refused {
-            error,
+            mut error,
             held_elsewhere,
         }) => {
+            if held_elsewhere && adding_before {
+                error = unavailable("The last device is still being added. Try again in a moment.");
+            }
             if !held_elsewhere {
                 end(state, &mut slot).await;
             }
@@ -283,10 +316,11 @@ pub async fn answer(
 /// The one exception is a device being added right now: the person said the numbers match and
 /// the Node hasn't reported that it's done. Ending then would stop the Node in the middle of
 /// the add (a device listed but not in the group), so that pairing is handed to a task that
-/// gives the Node up to [`STEP`] to finish and only then ends it. The dialog isn't held up,
-/// and neither is anything else waiting for the pairing.
+/// waits for the Node to finish (see [`ADD_CAP`]) and only then ends it. The dialog isn't
+/// held up, and neither is anything else waiting for the pairing. A new pairing, Delete all
+/// and the app closing abandon that task; the add carries on in the Node.
 pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
-    cancel_within(state, STEP).await;
+    cancel_within(state, ADD_CAP).await;
     Ok(())
 }
 
@@ -295,8 +329,8 @@ pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
 enum Closed {
     /// The pairing is over, and the Node is stopped unless a device is paired.
     Ended,
-    /// A device is still being added: a task ends the pairing once the Node is done, or
-    /// after `wait`.
+    /// A device is still being added: a task ends the pairing once the Node is done (or
+    /// leaves the Node running after `wait`).
     Finishing,
 }
 
@@ -312,10 +346,16 @@ async fn cancel_within(state: &Arc<AppState>, wait: Duration) -> Closed {
             && let Some(open) = slot.take()
         {
             drop(slot);
-            tracing::info!(
-                "closing the pairing dialog while a device is being added; the Node finishes first"
-            );
-            tokio::spawn(finish(state.clone(), open, wait));
+            tracing::info!("pairing closed while a device is being added; waiting for the Node");
+            let task = tokio::spawn(finish(state.clone(), open, wait));
+            let old = own
+                .finishing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(task);
+            if let Some(old) = old {
+                old.abort();
+            }
             return Closed::Finishing;
         }
     }
@@ -331,22 +371,34 @@ fn adding(open: &Open) -> bool {
     )
 }
 
-/// Waits for the Node to finish adding the device (up to `wait`; a Node that went away ends
-/// it sooner), then ends the pairing, unless a new one was opened in the meantime: that one
-/// is the Node's now.
+/// Waits for the Node to finish adding the device, then ends the pairing (which stops a Node
+/// nobody is paired with), unless a new one was opened in the meantime: that one is the
+/// Node's now. Never cuts the Node off mid-add: if the add hasn't finished after `wait`
+/// (the device went silent), the Node is left running for the next pairing's end to stop.
 async fn finish(state: Arc<AppState>, mut open: Open, wait: Duration) {
     let own = &state.node().own_pair;
     let deadline = tokio::time::Instant::now() + wait;
     while adding(&open) {
         match tokio::time::timeout_at(deadline, open.session.events.recv()).await {
             Ok(Some(event)) => apply(own, &mut open.progress, event),
-            // The Node closed the session, or it took too long.
-            Ok(None) | Err(_) => break,
+            Ok(None) => {
+                tracing::info!("the Node closed the pairing session; ending the pairing");
+                break;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "a device was still being added after {wait:?}; the Node is left running"
+                );
+                return;
+            }
         }
     }
     let mut slot = own.open.lock().await;
     if slot.is_none() {
+        tracing::info!("the device's add is over; ending the pairing");
         end(&state, &mut slot).await;
+    } else {
+        tracing::info!("a new pairing is open; leaving the Node to it");
     }
 }
 
@@ -361,11 +413,15 @@ async fn end(state: &Arc<AppState>, slot: &mut Option<Open>) {
     let Some(dir) = state.data_dir().map(|d| d.join("node")) else {
         return;
     };
+    #[cfg(test)]
+    state.node().own_pair.stops.fetch_add(1, Ordering::SeqCst);
     state.node().run.stop_unless_paired(&dir).await;
 }
 
 /// Stops anything open (Delete all, the Node going away).
 pub async fn close(state: &AppState) {
+    // First, so it can't end a pairing (and stop the Node) after this.
+    state.node().own_pair.abandon_finishing();
     *state.node().own_pair.open.lock().await = None;
 }
 
@@ -477,12 +533,11 @@ mod tests {
         });
     }
 
-    /// An app state with a pairing open on `dir`'s fake Node, the numbers shown (attempt "0")
-    /// and, when `answered`, the person's yes sent.
+    /// The pairing the test state has open on `dir`'s fake Node: the numbers shown (attempt
+    /// "0") and, when `answered`, the person's yes sent.
     #[cfg(unix)]
-    async fn state_joining(dir: &std::path::Path, answered: bool) -> Arc<AppState> {
-        let state = crate::test_host::in_memory();
-        *state.node().own_pair.open.lock().await = Some(Open {
+    fn joining(dir: &std::path::Path, answered: bool) -> Open {
+        Open {
             session: dn_node::control::pair_session(dir, "192.168.1.2:7443".into()),
             progress: PairProgress::Joining {
                 name: "Phone".into(),
@@ -491,16 +546,32 @@ mod tests {
                 attempt: "0".into(),
             },
             answered: answered.then(|| "0".to_owned()),
-        });
+        }
+    }
+
+    /// An app state (its data folder `base`) with a pairing open on `base/node`'s fake Node.
+    #[cfg(unix)]
+    async fn state_joining(base: &std::path::Path, answered: bool) -> Arc<AppState> {
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        *state.node().own_pair.open.lock().await = Some(joining(&base.join("node"), answered));
         state
     }
 
-    /// Waits until the pairing has been ended `n` times, or fails after `within`.
     #[cfg(unix)]
-    async fn ended(state: &Arc<AppState>, n: u64, within: Duration) -> bool {
+    fn counts(state: &Arc<AppState>) -> (u64, u64) {
+        let own = &state.node().own_pair;
+        (
+            own.ends.load(Ordering::SeqCst),
+            own.stops.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Waits until the pairing has been ended once, or fails after `within`.
+    #[cfg(unix)]
+    async fn ended(state: &Arc<AppState>, within: Duration) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < within {
-            if state.node().own_pair.ends.load(Ordering::SeqCst) >= n {
+            if counts(state).0 >= 1 {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -508,110 +579,167 @@ mod tests {
         false
     }
 
+    /// A folder with a fake Node in `node`.
     #[cfg(unix)]
-    fn ends(state: &Arc<AppState>) -> u64 {
-        state.node().own_pair.ends.load(Ordering::SeqCst)
+    async fn with_node(
+        tag: &str,
+        after: Duration,
+        lines: Vec<&'static str>,
+        keep: Duration,
+    ) -> std::path::PathBuf {
+        let base = short_folder(tag);
+        scripted_node(&base.join("node"), after, lines, keep).await;
+        base
     }
 
-    /// Closing while a device the person accepted is being added hands the pairing to a task
-    /// and returns at once; the task ends it when the Node is done, when it goes away, or
-    /// after the wait. Any other close ends at once.
+    const PAIRED: &str = r#"{"type":"paired","name":"Phone"}"#;
+
+    /// Not accepted yet, or nothing open: nothing is being added, so closing ends the pairing
+    /// and asks the Node to stop (unless a device is paired) at once.
     #[cfg(unix)]
     #[tokio::test]
-    async fn closing_while_a_device_is_being_added_lets_the_node_finish() {
-        let quick = Duration::from_millis(400);
-        let at = std::time::Instant::now;
-
-        // Not accepted yet: nothing is being added, so it ends at once.
-        let base = short_folder("add1");
-        let dir = base.join("node");
-        scripted_node(&dir, Duration::from_secs(60), vec![], Duration::ZERO).await;
-        let state = state_joining(&dir, false).await;
-        let t = at();
-        assert_eq!(cancel_within(&state, quick).await, Closed::Ended);
-        assert!(t.elapsed() < Duration::from_millis(300));
-        assert_eq!(ends(&state), 1);
-        drop(state);
-        let _ = std::fs::remove_dir_all(&base);
-
-        // Nothing open: ends at once.
-        let state = crate::test_host::in_memory();
-        assert_eq!(cancel_within(&state, quick).await, Closed::Ended);
-        assert_eq!(ends(&state), 1);
-
-        // Accepted and the Node is slow: closing returns at once without ending; the task
-        // ends it after the wait, not before.
-        let base = short_folder("add2");
-        let dir = base.join("node");
-        scripted_node(&dir, Duration::from_secs(60), vec![], Duration::ZERO).await;
-        let state = state_joining(&dir, true).await;
-        let t = at();
-        assert_eq!(cancel_within(&state, quick).await, Closed::Finishing);
-        assert!(t.elapsed() < Duration::from_millis(300), "closing waited");
+    async fn closing_when_nothing_is_being_added_ends_the_pairing() {
+        let base = with_node("c1", Duration::from_secs(60), vec![], Duration::ZERO).await;
+        let state = state_joining(&base, false).await;
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Ended);
+        assert_eq!(counts(&state), (1, 1));
         assert!(state.node().own_pair.open.lock().await.is_none());
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(ends(&state), 0, "ended before the wait was over");
-        assert!(ended(&state, 1, Duration::from_secs(3)).await);
-        assert!(t.elapsed() >= quick, "ended before the wait was over");
+
+        let state2 = crate::test_host::open_for_tests(&base.join("app2.db"));
+        assert_eq!(cancel_within(&state2, ADD_CAP).await, Closed::Ended);
+        assert_eq!(counts(&state2), (1, 1));
+        drop((state, state2));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An accepted device still being added: closing returns with the pairing not ended (the
+    /// Node isn't stopped mid-add). A Node that never finishes is left running when the cap
+    /// is up: logged, nothing ended, nothing stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_that_never_finishes_leaves_the_node_running() {
+        let base = with_node("c2", Duration::from_secs(60), vec![], Duration::ZERO).await;
+        let state = state_joining(&base, true).await;
+        let cap = Duration::from_millis(600);
+        assert_eq!(cancel_within(&state, cap).await, Closed::Finishing);
+        assert!(state.node().own_pair.open.lock().await.is_none());
+        assert_eq!(counts(&state), (0, 0));
+        let handle = state
+            .node()
+            .own_pair
+            .finishing
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), handle)
+            .await
+            .expect("the task ends at the cap")
+            .unwrap();
+        assert_eq!(counts(&state), (0, 0), "the Node was stopped mid-add");
         drop(state);
         let _ = std::fs::remove_dir_all(&base);
+    }
 
-        // Accepted and the Node finishes within the wait: ended then, not at the deadline.
-        let base = short_folder("add3");
-        let dir = base.join("node");
-        scripted_node(
-            &dir,
-            Duration::from_millis(100),
-            vec![r#"{"type":"paired","name":"Phone"}"#],
-            Duration::from_secs(5),
-        )
-        .await;
-        let state = state_joining(&dir, true).await;
-        let t = at();
-        assert_eq!(
-            cancel_within(&state, Duration::from_secs(8)).await,
-            Closed::Finishing
-        );
-        assert!(ended(&state, 1, Duration::from_secs(4)).await);
-        assert!(t.elapsed() < Duration::from_secs(4));
-        drop(state);
-        let _ = std::fs::remove_dir_all(&base);
+    /// The Node finishes the add, or goes away: only then is the pairing ended and the Node
+    /// stopped (unless a device is paired).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_pairing_ends_when_the_node_is_done_or_gone() {
+        let done = Duration::from_millis(150);
+        for (tag, lines, keep) in [
+            ("c3", vec![PAIRED], Duration::from_secs(5)),
+            (
+                "c4",
+                vec![r#"{"type":"error","message":"couldn't add the device"}"#],
+                Duration::from_secs(5),
+            ),
+            ("c5", vec![], Duration::ZERO),
+        ] {
+            let base = with_node(tag, done, lines, keep).await;
+            let state = state_joining(&base, true).await;
+            assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+            assert_eq!(counts(&state), (0, 0), "{tag}: ended at once");
+            assert!(ended(&state, Duration::from_secs(20)).await, "{tag}");
+            assert_eq!(counts(&state), (1, 1), "{tag}");
+            drop(state);
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
 
-        // Accepted and the Node closes the session: ended then, not at the deadline.
-        let base = short_folder("add4");
-        let dir = base.join("node");
-        scripted_node(&dir, Duration::from_millis(100), vec![], Duration::ZERO).await;
-        let state = state_joining(&dir, true).await;
-        let t = at();
-        assert_eq!(
-            cancel_within(&state, Duration::from_secs(8)).await,
-            Closed::Finishing
-        );
-        assert!(ended(&state, 1, Duration::from_secs(4)).await);
-        assert!(t.elapsed() < Duration::from_secs(4));
-        drop(state);
-        let _ = std::fs::remove_dir_all(&base);
-
-        // Several events already queued: the later ones count, not just the first, so the
-        // add that the Node has already finished ends at once.
-        let base = short_folder("add5");
-        let dir = base.join("node");
-        scripted_node(
-            &dir,
+    /// Everything the Node already said counts, not just the first event.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn events_already_queued_are_all_read_before_deciding() {
+        let base = with_node(
+            "c6",
             Duration::ZERO,
             vec![
                 r#"{"type":"joining","name":"Tablet","kind":"tablet","numbers":"56 78"}"#,
-                r#"{"type":"paired","name":"Tablet"}"#,
+                PAIRED,
             ],
             Duration::from_secs(5),
         )
         .await;
-        let state = state_joining(&dir, true).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(cancel_within(&state, quick).await, Closed::Ended);
-        assert_eq!(ends(&state), 1);
+        let state = state_joining(&base, true).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Ended);
+        assert_eq!(counts(&state), (1, 1));
         drop(state);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A pairing opened while the task waits is the Node's now: when the add is over the task
+    /// neither ends it nor stops the Node.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pairing_opened_meanwhile_is_left_alone() {
+        let base = with_node(
+            "c7",
+            Duration::from_millis(100),
+            vec![PAIRED],
+            Duration::from_secs(5),
+        )
+        .await;
+        let state = crate::test_host::open_for_tests(&base.join("app.db"));
+        let other = with_node("c7b", Duration::from_secs(60), vec![], Duration::ZERO).await;
+        *state.node().own_pair.open.lock().await = Some(joining(&other.join("node"), false));
+        finish(state.clone(), joining(&base.join("node"), true), ADD_CAP).await;
+        assert_eq!(counts(&state), (0, 0));
+        assert!(state.node().own_pair.open.lock().await.is_some());
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// A new pairing, and Delete all, abandon the task: it doesn't end anything afterwards.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_pairing_or_delete_all_abandons_the_task() {
+        for via_close in [false, true] {
+            let tag = if via_close { "c8" } else { "c9" };
+            // The Node would finish in half a second; the task is abandoned before that.
+            let base = with_node(
+                tag,
+                Duration::from_millis(500),
+                vec![PAIRED],
+                Duration::from_secs(5),
+            )
+            .await;
+            let state = state_joining(&base, true).await;
+            assert_eq!(cancel_within(&state, ADD_CAP).await, Closed::Finishing);
+            if via_close {
+                close(&state).await;
+            } else {
+                assert!(state.node().own_pair.abandon_finishing(), "pending");
+            }
+            assert!(state.node().own_pair.finishing.lock().unwrap().is_none());
+            assert!(!state.node().own_pair.abandon_finishing());
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(counts(&state), (0, 0), "{tag}: the abandoned task ended it");
+            drop(state);
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[cfg(unix)]
