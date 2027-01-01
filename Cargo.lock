@@ -175,6 +175,7 @@ dependencies = [
  "dn-core",
  "dn-ipc",
  "dn-jobs",
+ "dn-licence",
  "dn-node",
  "dn-plugin-api",
  "dn-relay",
@@ -1730,6 +1731,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "dn-app-install"
+version = "0.2.1"
+dependencies = [
+ "dn-artifacts",
+ "dn-core",
+ "rusqlite",
+ "serde",
+ "thiserror 2.0.21",
+ "unicode-general-category",
+ "unicode-normalization",
+ "unicode-security",
 ]
 
 [[package]]
