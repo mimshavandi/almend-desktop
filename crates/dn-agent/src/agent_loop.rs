@@ -24,6 +24,10 @@ use dn_core::run::{ContextUse, Dropped, RunMeter, RunResult, StopReason};
 use dn_core::{CoreError, RecoveryAction};
 use tracing::Instrument;
 
+/// The tool that ended a streak of failed calls: its name, the streak length, whether every
+/// call was an own tool, and the tool and reason of a refusal of input (when the streak was one).
+type StreakHit = (String, u32, bool, Option<(String, String)>);
+
 /// Settings for one run, usually built from an `AgentManifest` + the resolved model.
 #[derive(Clone, Debug)]
 pub struct LoopConfig {
@@ -870,7 +874,7 @@ async fn run(
         let runnable = stop.as_ref().map_or(calls.len(), |s| s.0);
         // The first call whose failure made the streak reach its cap: (its name, the streak,
         // whether every failure so far was the app's own tool).
-        let mut streak_hit: Option<(String, u32, bool, Option<(String, String)>)> = None;
+        let mut streak_hit: Option<StreakHit> = None;
         let mut i = 0;
         while i < runnable {
             if time_up() {
