@@ -43,7 +43,7 @@ pub mod web;
 
 pub use approval::{
     ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, PausedChoice,
-    ReadKind, ReadSource,
+    ReadKind, ReadSource, SecretIn,
 };
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};

@@ -36,7 +36,13 @@ pub async fn search_messages(
         // The question's embedding, made without holding the database.
         let vector = crate::knowledge::query_vector(s, &query);
         answer(vector, |qv| {
-            find::search(&*s.db()?, &query, qv).map_err(failed)
+            find::search(
+                &*s.db()?,
+                &query,
+                qv,
+                &crate::knowledge::message_holds_secret,
+            )
+            .map_err(failed)
         })
     })
     .await

@@ -68,11 +68,13 @@ pub struct Found {
 }
 
 /// Searches every live, non-incognito chat's messages and every live project's files for
-/// `query`, best first. `query_vector` is the question's embedding (`None`: words only).
+/// `query`, best first. `query_vector` is the question's embedding (`None`: words only). A message for which
+/// `hold` is true is never returned.
 pub fn search(
     conn: &Connection,
     query: &str,
     query_vector: Option<&QueryVector>,
+    hold: &dyn Fn(&str) -> bool,
 ) -> crate::chats::Result<Found> {
     let words = fold_words(query);
     if words.is_empty() {
@@ -116,6 +118,9 @@ pub fn search(
         let in_chunk: Vec<&Entry> = all
             .iter()
             .filter(|e| e.end_line >= h.start_line && e.start_line <= h.end_line)
+            // A message that holds a key, token or password is never chosen or quoted: the
+            // index left it out, and its neighbour's chunk must not bring it back (#1244).
+            .filter(|e| !hold(&e.text))
             .collect();
         // The messages of the chunk that hold the words. With none, a chunk found by its meaning
         // alone (there is a vector) gives the message that begins in it, if it is still the
@@ -502,8 +507,8 @@ mod tests {
         );
         let hit = say(&c, a, &long);
         say(&c, a, "Great, and how big a pot?");
-        chats::index_chat(&c, a, None).unwrap();
-        let found = search(&c, "Tomato", None).unwrap();
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        let found = search(&c, "Tomato", None, &|_| false).unwrap();
         assert_eq!(found.messages.len(), 1);
         let m = &found.messages[0];
         assert_eq!((m.conversation_id, m.message_id), (a, hit));
@@ -528,10 +533,20 @@ mod tests {
         let c = db();
         let a = chat(&c, "Hello", None, false);
         say(&c, a, "hello there");
-        chats::index_chat(&c, a, None).unwrap();
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
         // The index holds "Person: hello there"; no message says "person" or "almend".
-        assert!(search(&c, "person", None).unwrap().messages.is_empty());
-        assert!(search(&c, "almend", None).unwrap().messages.is_empty());
+        assert!(
+            search(&c, "person", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(
+            search(&c, "almend", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     }
 
     #[test]
@@ -540,8 +555,8 @@ mod tests {
         let a = chat(&c, "Words", None, false);
         say(&c, a, "a party on Friday");
         let art = say(&c, a, "the art of the deal");
-        chats::index_chat(&c, a, None).unwrap();
-        let found = search(&c, "art", None).unwrap();
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        let found = search(&c, "art", None, &|_| false).unwrap();
         assert_eq!(found.messages.len(), 1);
         assert_eq!(found.messages[0].message_id, art);
     }
@@ -551,8 +566,8 @@ mod tests {
         let c = db();
         let a = chat(&c, "Names", None, false);
         let m = say(&c, a, "call foo bar later");
-        chats::index_chat(&c, a, None).unwrap();
-        let found = search(&c, "foo_bar", None).unwrap();
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        let found = search(&c, "foo_bar", None, &|_| false).unwrap();
         assert_eq!(found.messages.len(), 1);
         assert_eq!(found.messages[0].message_id, m);
     }
@@ -562,8 +577,11 @@ mod tests {
         let c = db();
         let a = chat(&c, "Trip", None, false);
         say(&c, a, "Un café à Lisbonne");
-        chats::index_chat(&c, a, None).unwrap();
-        assert_eq!(search(&c, "CAFE", None).unwrap().messages.len(), 1);
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        assert_eq!(
+            search(&c, "CAFE", None, &|_| false).unwrap().messages.len(),
+            1
+        );
     }
 
     #[test]
@@ -572,8 +590,13 @@ mod tests {
         let inc = chat(&c, "Secret", None, true);
         say(&c, inc, "the surprise party is on Friday");
         // Not indexed at all…
-        chats::index_chat(&c, inc, None).unwrap();
-        assert!(search(&c, "surprise", None).unwrap().messages.is_empty());
+        chats::index_chat(&c, inc, None, &|_| false).unwrap();
+        assert!(
+            search(&c, "surprise", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
         // …and not shown even when an entry exists: put its text in the index directly.
         Index::new(&c)
             .sync_source(
@@ -586,7 +609,12 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(search(&c, "surprise", None).unwrap().messages.is_empty());
+        assert!(
+            search(&c, "surprise", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     }
 
     #[test]
@@ -594,13 +622,48 @@ mod tests {
         let c = db();
         let a = chat(&c, "Dentist", None, false);
         say(&c, a, "I need a dentist in Lisbon");
-        chats::index_chat(&c, a, None).unwrap();
-        assert_eq!(search(&c, "dentist", None).unwrap().messages.len(), 1);
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        assert_eq!(
+            search(&c, "dentist", None, &|_| false)
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
         chat_store::delete_conversation(&c, a).unwrap();
         // The index still holds it until the background worker catches up.
-        assert!(search(&c, "dentist", None).unwrap().messages.is_empty());
-        chats::index_chat(&c, a, None).unwrap();
-        assert!(search(&c, "dentist", None).unwrap().messages.is_empty());
+        assert!(
+            search(&c, "dentist", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        assert!(
+            search(&c, "dentist", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_held_message_next_to_a_match_is_never_chosen_or_quoted() {
+        let c = db();
+        let a = chat(&c, "Site", None, false);
+        say(&c, a, "how do I deploy the site?");
+        say(&c, a, "deploy with CANARYSECRET please");
+        let hold = |t: &str| t.contains("CANARYSECRET");
+        chats::index_chat(&c, a, None, &hold).unwrap();
+        let found = search(&c, "deploy", None, &hold).unwrap();
+        assert_eq!(found.messages.len(), 1);
+        assert!(!found.messages[0].snippet.contains("CANARYSECRET"));
+        assert!(
+            search(&c, "CANARYSECRET", None, &hold)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     }
 
     #[test]
@@ -614,8 +677,13 @@ mod tests {
             NewMessage::tool_result("call1", "Mail from Bob: the password is hunter2"),
         )
         .unwrap();
-        chats::index_chat(&c, a, None).unwrap();
-        assert!(search(&c, "hunter2", None).unwrap().messages.is_empty());
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        assert!(
+            search(&c, "hunter2", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     }
 
     #[test]
@@ -626,8 +694,8 @@ mod tests {
         let proj = chat(&c, "Project chat", Some(p.id), false);
         say(&c, acct, "remember the lighthouse");
         say(&c, proj, "the lighthouse is in Porto");
-        chats::index_chat(&c, acct, None).unwrap();
-        chats::index_chat(&c, proj, None).unwrap();
+        chats::index_chat(&c, acct, None, &|_| false).unwrap();
+        chats::index_chat(&c, proj, None, &|_| false).unwrap();
         crate::set_settings(
             &c,
             &Scope::Account,
@@ -646,7 +714,7 @@ mod tests {
             },
         )
         .unwrap();
-        let found = search(&c, "lighthouse", None).unwrap();
+        let found = search(&c, "lighthouse", None, &|_| false).unwrap();
         assert_eq!(found.messages.len(), 2);
         let in_project = found
             .messages
@@ -672,12 +740,17 @@ mod tests {
                 None,
             )
             .unwrap();
-        let found = search(&c, "basil", None).unwrap();
+        let found = search(&c, "basil", None, &|_| false).unwrap();
         assert_eq!(found.files.len(), 1);
         assert_eq!(found.files[0].project, "Garden");
         assert_eq!(found.files[0].file_name, "seed-list.md");
         project_store::delete_project(&c, p.id).unwrap();
-        assert!(search(&c, "basil", None).unwrap().files.is_empty());
+        assert!(
+            search(&c, "basil", None, &|_| false)
+                .unwrap()
+                .files
+                .is_empty()
+        );
     }
 
     fn project_file(c: &Connection, project: Id, name: &str) -> dn_store::project::ProjectFile {
@@ -728,11 +801,14 @@ mod tests {
             n
         };
         assert_eq!(
-            names(&search(&c, "basil", None).unwrap()),
+            names(&search(&c, "basil", None, &|_| false).unwrap()),
             ["gone.md", "keep.md"]
         );
         project_store::delete_file(&c, p.id, gone.id).unwrap();
-        assert_eq!(names(&search(&c, "basil", None).unwrap()), ["keep.md"]);
+        assert_eq!(
+            names(&search(&c, "basil", None, &|_| false).unwrap()),
+            ["keep.md"]
+        );
     }
 
     #[test]
@@ -741,12 +817,17 @@ mod tests {
         let p = project_store::create_project(&c, "Garden").unwrap();
         let a = chat(&c, "Beds", Some(p.id), false);
         say(&c, a, "the basil needs more sun");
-        chats::index_chat(&c, a, None).unwrap();
-        let found = search(&c, "basil", None).unwrap();
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
+        let found = search(&c, "basil", None, &|_| false).unwrap();
         assert_eq!(found.messages.len(), 1);
         assert_eq!(found.messages[0].project.as_deref(), Some("Garden"));
         project_store::delete_project(&c, p.id).unwrap();
-        assert!(search(&c, "basil", None).unwrap().messages.is_empty());
+        assert!(
+            search(&c, "basil", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     }
 
     #[test]
@@ -768,8 +849,13 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(search(&c, "surprise", None).unwrap().messages.is_empty());
-        chats::index_chat(&c, a, None).unwrap();
+        assert!(
+            search(&c, "surprise", None, &|_| false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        chats::index_chat(&c, a, None, &|_| false).unwrap();
         let held: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM knowledge_files WHERE source_id = ?1",
@@ -824,11 +910,11 @@ mod tests {
                 a,
                 &format!("My flight {n} leaves at 07:40 from gate B12"),
             );
-            chats::index_chat(&c, a, Some(&Topic)).unwrap();
+            chats::index_chat(&c, a, Some(&Topic), &|_| false).unwrap();
         }
         let q = "when does the plane depart";
-        assert!(search(&c, q, None).unwrap().messages.is_empty());
-        let found = search(&c, q, Some(&flight_question())).unwrap();
+        assert!(search(&c, q, None, &|_| false).unwrap().messages.is_empty());
+        let found = search(&c, q, Some(&flight_question()), &|_| false).unwrap();
         assert_eq!(found.messages.len(), MEANING_ONLY_MAX);
         assert!(found.messages.iter().all(|m| m.snippet.contains("flight")));
     }
@@ -852,15 +938,15 @@ mod tests {
             .unwrap();
         let q = "when does the plane depart";
         assert!(
-            search(&c, q, Some(&flight_question()))
+            search(&c, q, Some(&flight_question()), &|_| false)
                 .unwrap()
                 .messages
                 .is_empty()
         );
         // Indexed again, it is the message and is found.
-        chats::index_chat(&c, a, Some(&Topic)).unwrap();
+        chats::index_chat(&c, a, Some(&Topic), &|_| false).unwrap();
         assert_eq!(
-            search(&c, q, Some(&flight_question()))
+            search(&c, q, Some(&flight_question()), &|_| false)
                 .unwrap()
                 .messages
                 .len(),
@@ -871,7 +957,13 @@ mod tests {
     #[test]
     fn an_empty_question_finds_nothing() {
         let c = db();
-        assert_eq!(search(&c, "  ", None).unwrap(), Found::default());
-        assert_eq!(search(&c, "?!", None).unwrap(), Found::default());
+        assert_eq!(
+            search(&c, "  ", None, &|_| false).unwrap(),
+            Found::default()
+        );
+        assert_eq!(
+            search(&c, "?!", None, &|_| false).unwrap(),
+            Found::default()
+        );
     }
 }
