@@ -60,6 +60,7 @@ const CONVERTED: Record<string, Names> = {
   "components/AddonTools.tsx": { t: "addons" },
   "components/AddonView.tsx": { t: "addons" },
   "components/addonText.ts": { t: "addons" },
+  "components/SettingsView.tsx": { t: "settings" },
 };
 
 const SOURCES = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
