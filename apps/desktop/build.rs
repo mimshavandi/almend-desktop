@@ -319,6 +319,7 @@ const COMMANDS: &[&str] = &[
     "voice_transcribe",
     // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
+    "list_unsearchable_files",
     "knowledge_download",
     "knowledge_skip_setup",
     // Search over message text and project files (#1718).

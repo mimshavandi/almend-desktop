@@ -3,7 +3,7 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Eye, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Eye, KeyRound, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, ToolFailure, UnknownOutcome } from "../ipc/types";
 import { useT, type T } from "../messages/useT";
@@ -360,7 +360,9 @@ export function ApprovalCard({
   // doing (⌘↵ in the composer, a double-click on the previous card); it never decides.
   const mountedAt = useRef(Date.now());
   // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
-  const mustAsk = prompt.approval_required === true;
+  // A key, token or password was found in the arguments or the result (#1244).
+  const secret = prompt.secret ?? null;
+  const mustAsk = prompt.approval_required === true || secret !== null;
   // The chat read from outside: this call asks again, and a standing choice is paused
   // (ADR-0033 §3.5). A tool that always asks keeps its own line.
   const read = prompt.read ?? [];
@@ -413,6 +415,7 @@ export function ApprovalCard({
   };
 
   const { server, tool } = toolLabel(prompt.capability_id.replace(/^mcp\.([^.]+)\./, "mcp__$1__"));
+  const what = server !== null ? t("tool-name-with-server", { server, label: tool }) : prompt.capability_id;
   return (
     <div
       ref={ref}
@@ -429,19 +432,27 @@ export function ApprovalCard({
         <RiskBadge risk={prompt.risk} />
       </div>
       {prompt.description !== "" && <p className="dn-help">{prompt.description}</p>}
-      <div className="tool-label">
-        {t("approval-receive", {
-          what: server !== null ? t("tool-name-with-server", { server, label: tool }) : prompt.capability_id,
-        })}
-      </div>
-      <Args value={prompt.arguments} />
-      {mustAsk && (
+      {secret === "result" ? (
+        <div className="tool-label">{t("approval-result-of", { what })}</div>
+      ) : (
+        <>
+          <div className="tool-label">{t("approval-receive", { what })}</div>
+          <Args value={prompt.arguments} />
+        </>
+      )}
+      {secret !== null && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <KeyRound {...SMALL} aria-hidden="true" />{" "}
+          {secret === "arguments" ? t("approval-secret-arguments") : t("approval-secret-result")}
+        </p>
+      )}
+      {mustAsk && secret === null && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Lock {...SMALL} aria-hidden="true" /> {t("approval-always-asks")}
           {afterRead && ` ${t("approval-also-read")}`}
         </p>
       )}
-      {!mustAsk && afterRead && (
+      {!mustAsk && secret === null && afterRead && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Eye {...SMALL} aria-hidden="true" /> {t("approval-read-first")}
           {prompt.paused === "chat_grant" && ` ${t("approval-paused-grant")}`}
@@ -473,7 +484,7 @@ export function ApprovalCard({
           onClick={() => void decide("approve")}
           aria-keyshortcuts={`${isMac ? "Meta" : "Control"}+Enter`}
         >
-          {t("approval-allow-once")} <kbd className="on-accent">{mod}↵</kbd>
+          {secret === "result" ? t("approval-let-through") : t("approval-allow-once")} <kbd className="on-accent">{mod}↵</kbd>
         </Button>
         {canRemember && (
           <Button

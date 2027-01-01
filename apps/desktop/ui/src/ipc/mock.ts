@@ -1473,6 +1473,7 @@ export function createMockApi(): Api {
       console.info("mock: would export memories");
       return "/Users/you/almend-memories.json";
     },
+    listUnsearchableFiles: async () => [],
     listProjectFiles: async (pid) => {
       liveProject(pid);
       return projectFiles.filter((f) => f.project_id === pid && !f.deleted).map(({ deleted: _d, ...f }) => f);
