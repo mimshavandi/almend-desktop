@@ -886,6 +886,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             voice::voice_cancel,
             voice::voice_transcribe,
             knowledge::knowledge_status,
+            knowledge::list_unsearchable_files,
             knowledge::knowledge_download,
             knowledge::knowledge_skip_setup,
             message_search::search_messages,
