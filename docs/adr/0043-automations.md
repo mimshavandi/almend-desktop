@@ -1,6 +1,6 @@
 # ADR-0043: Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat
 
-**Status:** Accepted (2026-12-27); [Amendment A](#amendment-a-proposed-2027-01-01-reliability-of-runs) (reliability of runs) is proposed · **Date:** 2026-12-27 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md) §2 and §9 (jobs, held calls), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0028](0028-browser-control.md) §5.2 and §8 (untrusted-input runs, unattended runs) · **Related:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0010](0010-design-system.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0032](0032-inference-queue.md), [ADR-0033](0033-roles.md), [ADR-0034](0034-inline-blocks-a2ui.md), [ADR-0035](0035-shared-spaces.md) · **Issue:** #848
+**Status:** Accepted (2026-12-27); [Amendment A](#amendment-a-accepted-2027-01-01-reliability-of-runs) (reliability of runs) is accepted (2027-01-01) · **Date:** 2026-12-27 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md) §2 and §9 (jobs, held calls), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0028](0028-browser-control.md) §5.2 and §8 (untrusted-input runs, unattended runs) · **Related:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0010](0010-design-system.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0032](0032-inference-queue.md), [ADR-0033](0033-roles.md), [ADR-0034](0034-inline-blocks-a2ui.md), [ADR-0035](0035-shared-spaces.md) · **Issue:** #848
 
 ## Context
 
@@ -254,7 +254,7 @@ Nothing in a draft is taken from content that a tool read (a mail, a page, an is
 11. Drafts from a chat, an artifact and an Activity row, built from the tool-action record (§10.1–10.2); a flow's own thread; versions and restore (#1714).
 12. The delegate's read access, its examples in Memory, "Let the delegate decide" with its limits and take-back, and the threat model's tests (#1715).
 
-## Amendment A (proposed, 2027-01-01): reliability of runs
+## Amendment A (accepted, 2027-01-01): reliability of runs
 
 This amendment adds nine rules for what happens to a run that is interrupted, repeated, crowded, slow or waiting. It changes nothing about what a flow may do: fixed destinations, approvals, the untrusted-input rule, the ledger, the lease with its fencing number and quiet hours all hold as written above. Every rule here can only make a run stop, wait or skip. None of them lets a run do something §5 would refuse.
 
@@ -266,7 +266,7 @@ Durable-execution workflow engines use the same ideas (stored step results, retr
 - §2 lets a `wait` last at most 7 days, and the first version leaves out waits longer than a day. Both stay. A6 adds that all the waits of one run together are at most 7 days.
 - §5 says non-repeatable steps become `unknown` after a crash. That stays. A1 says only what happens to the rest of the run.
 
-All numbers below are proposed defaults. The maintainers confirm them before the first build, and a measurement (as in phase 0) replaces any that turns out wrong.
+All numbers below are accepted defaults. A measurement (as in phase 0) replaces any that turns out wrong.
 
 ### A1. Durable resume
 
@@ -378,9 +378,9 @@ The policy is applied after the idempotency check (A4) and the rate limit (§3).
 
 ### Open questions
 
-1. **The numbers.** The retry count and waits, the limits of 60 calls a minute and 1,000 an hour, the queue depth of 10, the parked limit of 20, the step timeouts and the 7-day keep for run state are proposed starting values. The maintainers confirm them, or a measurement replaces them.
+1. **The numbers (settled, 2027-01-01).** The retry count and waits, the limits of 60 calls a minute and 1,000 an hour, the queue depth of 10, the parked limit of 20, the step timeouts and the 7-day keep for run state are accepted as written. A measurement may replace one later.
 2. **Stored outputs and §7.** A1 keeps full typed outputs, for a short time, where §7 keeps only short summaries. The maintainers decide whether 7 days is right, and whether a flow can mark a step's output as "never keep" (then a run can't resume or re-run across that step).
-3. **A flow on another device (A8).** The person reviews and allows the flow there once. Whether a single "allow on these devices" screen can do it without a second review, and what it must show, is for the Design System review.
+3. **A flow on another device (A8) (settled, 2027-01-01).** The person reviews and allows the flow on each device that may run a step of it. There is no shortcut that allows it on several devices at once. The Design System review draws what the second device's review shows.
 
 ### Action items (to be filed as issues)
 
