@@ -69,7 +69,8 @@ test("the manifest is filled, escaped and declares only the agreed capabilities"
   const xml = renderManifest(template, { ...values, DISPLAY_NAME: "A & B <x>" });
   assert.match(xml, /Name="12345MahdiShavandi\.AlmendDesktop"/);
   assert.match(xml, /Publisher="CN=1A2B3C4D-1111-2222-3333-444455556666"/);
-  assert.match(xml, /Version="0\.1\.0\.0"/);
+  // The app's own version, as four numbers: it moves with every release.
+  assert.ok(xml.includes(`Version="${msixVersion(conf.version)}"`), xml.slice(0, 1200));
   assert.match(xml, /Executable="almend-desktop\.exe"/);
   assert.match(xml, /<DisplayName>A &amp; B &lt;x&gt;<\/DisplayName>/);
   assert.match(xml, /EntryPoint="Windows\.FullTrustApplication"/);
