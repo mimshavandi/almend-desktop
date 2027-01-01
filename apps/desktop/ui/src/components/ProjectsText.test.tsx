@@ -209,6 +209,7 @@ const file = (n: number, over: Partial<ProjectFile> = {}): ProjectFile => ({
 function settingsApi(over: Record<string, unknown> = {}) {
   return {
     listProjectFiles: vi.fn(async () => [file(1)]),
+    listUnsearchableFiles: vi.fn(async () => []),
     addProjectFiles: vi.fn(async () => ({ cancelled: false, added: [file(2)], skipped: [] })),
     removeProjectFile: vi.fn(async () => null),
     restoreProjectFile: vi.fn(async () => null),

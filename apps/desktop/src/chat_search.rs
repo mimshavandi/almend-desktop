@@ -199,7 +199,7 @@ mod offer_tests {
         let db = st.db().unwrap();
         let c = store::create_conversation_with(&db, title, None, incognito).unwrap();
         store::add_message(&db, c.id, NewMessage::user_text(text)).unwrap();
-        chats::index_chat(&db, c.id, None).unwrap();
+        chats::index_chat(&db, c.id, None, &|_| false).unwrap();
         c.id
     }
 
@@ -214,7 +214,7 @@ mod offer_tests {
     /// Whether a search from `asking` finds chat `c` with `query`, after indexing `c` again.
     fn finds(st: &AppState, asking: Id, c: Id, query: &str) -> bool {
         let db = st.db().unwrap();
-        chats::index_chat(&db, c, None).unwrap();
+        chats::index_chat(&db, c, None, &|_| false).unwrap();
         let asking = store::get_conversation(&db, asking).unwrap();
         let v = standin(st, query).unwrap();
         chats::search(&db, &asking, query, v.as_ref())
@@ -449,7 +449,7 @@ mod offer_tests {
                 &Origins::one(gmail.clone(), stamp),
             )
             .unwrap();
-            chats::index_chat(&db, c.id, None).unwrap();
+            chats::index_chat(&db, c.id, None, &|_| false).unwrap();
             c.id
         };
         let asking = chat(&st, "Today", false, "hi");
