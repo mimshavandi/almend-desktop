@@ -1592,6 +1592,7 @@ export function createMockApi(): Api {
     },
     // A drop "brings" what the picker does.
     addDroppedFiles: async (_token, cid, projectId, model, onProgress) => api.addChatFiles(cid, projectId, model, onProgress),
+    releaseDroppedFiles: async () => null,
     removeChatFile: async (cid, fid) => {
       const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
       if (f !== undefined) f.deleted = true;

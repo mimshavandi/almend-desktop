@@ -17,6 +17,7 @@ export function FileDropOverlay({
   target,
   blocked,
   onDrop,
+  onRelease,
 }: {
   watch: Api["watchFileDrags"];
   /** The chat pane: a drop inside it attaches. */
@@ -24,12 +25,14 @@ export function FileDropOverlay({
   /** Why the chat can't take files now (incognito, no model, files being added); null if it can. */
   blocked: string | null;
   onDrop: (token: number) => void;
+  /** A drop that won't be attached: its paths are let go at once. */
+  onRelease: (token: number) => void;
 }) {
   const t = useT("chat");
   const [over, setOver] = useState<"chat" | "elsewhere" | null>(null);
   // Read by the subscription, which outlives renders.
-  const now = useRef({ blocked, onDrop });
-  now.current = { blocked, onDrop };
+  const now = useRef({ blocked, onDrop, onRelease });
+  now.current = { blocked, onDrop, onRelease };
 
   useEffect(() => {
     let live = true;
@@ -44,6 +47,7 @@ export function FileDropOverlay({
       } else if (d.kind === "drop") {
         setOver(null);
         if (onChat(d.x, d.y) && now.current.blocked === null) now.current.onDrop(d.token);
+        else now.current.onRelease(d.token);
       } else {
         setOver(onChat(d.x, d.y) ? "chat" : "elsewhere");
       }
