@@ -442,6 +442,10 @@ async fn run(
         std::collections::HashMap::new();
     let mut near_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
+    // The calls that came back as an error, by the same key as `call_counts`: a repeat of one of
+    // them is told to change what the error names, not to use a result it doesn't have.
+    let mut failed_calls: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     let mut error_streak = 0u32;
     // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
     // as it is added to the run. Not inferred from prompt growth, which a trimmed context
@@ -884,7 +888,15 @@ async fn run(
                 let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
                 messages.push(tool_message(
                     &calls[i],
-                    &ToolOutput::text(repeat_steer(&calls[i].name, can_view)),
+                    &ToolOutput::text(
+                        if failed_calls
+                            .contains(&(calls[i].name.clone(), canonical(&calls[i].arguments)))
+                        {
+                            failed_repeat_steer()
+                        } else {
+                            repeat_steer(&calls[i].name, can_view)
+                        },
+                    ),
                 ));
                 i += 1;
                 continue;
@@ -1053,6 +1065,7 @@ async fn run(
                 messages.push(msg);
                 let failed = output.is_error;
                 if failed {
+                    failed_calls.insert((call.name.clone(), canonical(&call.arguments)));
                     if error_streak == 0 {
                         streak_own = true;
                     }
@@ -1175,6 +1188,12 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
 /// What a repeated call gets back instead of running (the result of the first one is
 /// unchanged): steers the model to something different. An artifact tool points at reading
 /// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
+fn failed_repeat_steer() -> String {
+    "Not run: an identical call already failed, and the error above says what to change. Don't \
+     send it again: change the arguments as the error says, or look up the tool's guide first."
+        .into()
+}
+
 fn repeat_steer(tool: &str, can_view: bool) -> String {
     if tool == "artifact_view" {
         "Not run: an identical call was already made, and its text is above and unchanged. \

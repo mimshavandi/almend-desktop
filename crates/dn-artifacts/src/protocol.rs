@@ -53,7 +53,7 @@ pub const SLIDES_GUIDE: &str = r#"A `slides` artifact is a slide deck (a pitch, 
 
 {"schema":"almend.slides/1","lang":"en","title":"…","theme":"paper","slides":[…]}
 
-`theme`: paper, ink, editorial, forest, signal, mist, ledger, bloom, midnight, terminal, clear (large type) or plum. Each slide has an `id` (letters, digits, - or _), a `layout`, optional `notes` (what is said aloud) and only its layout's fields:
+`theme`: paper, ink, editorial, forest, signal, mist, ledger, bloom, midnight, terminal, clear (large type) or plum. Each slide has a `layout` (without one the first slide is read as `title`, the rest as `content`), an optional `id` (letters, digits, - or _), optional `notes` (what is said aloud) and only its layout's fields; there is no `body`:
 - title, section, closing: title, subtitle?
 - content: title and bullets, or a table, or a chart, or bullets with a chart
 - two-columns: title, left and right {"heading"?, "bullets"}; comparison: the same with both headings
@@ -62,6 +62,8 @@ pub const SLIDES_GUIDE: &str = r#"A `slides` artifact is a slide deck (a pitch, 
 - quote: quote, by?
 - agenda: title, items (up to 8)
 - title-only: title?
+Example: "slides":[{"layout":"title","title":"How LLMs work"},{"layout":"content","title":"They predict the next word","bullets":["They read a great deal of text","They learn which words follow which"]}]
+
 A bullet is text or {"text","sub":[1 to 3 texts]}. A table: {"header_rows":1,"rows":[["…"]]} (up to 8 rows, 6 columns). A chart: {"type":"bar"|"line"|"pie","title"?,"alt","categories":[…],"series":[{"name","values":[numbers]}]}; scatter has "points":[[x,y]] and no categories; a pie has one series.
 
 Write well: one idea per slide; a title that makes the point ("Revenue grows 3× a year", not "Revenue"); at most 6 bullets (4 beside a chart) and about 40 words; a chart rather than a table of numbers; details in notes. Text is plain, never HTML or Markdown. The host refuses a deck that breaks a rule and names the slide, field and rule, never your text; fix it and send the whole deck again."#;
@@ -195,7 +197,7 @@ const ARTIFACT_ID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
-const DECK_DESCRIPTION: &str = "The slide deck, as JSON of schema `almend.slides/1`. Call artifact_guide(\"artifact-slides\") for the shape. The host checks it and refuses a deck that breaks a rule, naming the slide, the field and the rule.";
+const DECK_DESCRIPTION: &str = "The slide deck, as JSON of schema `almend.slides/1`. Each slide is {\"layout\": \"title\"|\"section\"|\"content\"|\"two-columns\"|\"comparison\"|\"big-number\"|\"quote\"|\"agenda\"|\"closing\"|\"title-only\", \"title\", \"bullets\": [..]} with only that layout's fields (there is no `body`). Call artifact_guide(\"artifact-slides\") for the fields of each layout. The host checks it and refuses a deck that breaks a rule, naming the slide, the field and the rule.";
 
 fn capabilities_schema(description: &str) -> Value {
     json!({

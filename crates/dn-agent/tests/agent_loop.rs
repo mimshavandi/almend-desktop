@@ -946,6 +946,45 @@ async fn the_second_identical_call_gets_a_steer_and_the_third_stops_the_run() {
 }
 
 #[tokio::test]
+async fn a_repeat_of_a_call_that_failed_is_told_to_change_what_the_error_names() {
+    let step = || {
+        vec![
+            call("c", "read", json!({"path": "/notes/missing.md"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step(), step()]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let results: Vec<String> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(last_text)
+        .collect();
+    assert!(results[0].contains("no such file"), "{}", results[0]);
+    assert!(
+        results[1].contains("already failed") && results[1].contains("error above"),
+        "{}",
+        results[1]
+    );
+    assert!(
+        !results[1].contains("its result is unchanged"),
+        "{}",
+        results[1]
+    );
+}
+
+#[tokio::test]
 async fn a_model_that_changes_course_after_the_steer_finishes_normally() {
     let model = ScriptedModel::new(vec![
         vec![

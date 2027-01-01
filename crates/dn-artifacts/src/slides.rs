@@ -14,6 +14,7 @@
 use crate::doc::{is_format_char, is_override_char, shape_hint, valid_asset, valid_lang};
 use dn_core::artifact::Author;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -486,11 +487,13 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
     if bytes.len() > MAX_JSON_BYTES {
         return Err(refuse(Rule::TooLarge));
     }
+    let (filled, assumed) = fill_in(bytes);
+    let bytes: &[u8] = &filled;
     // serde's error text can quote deck text, so it is never shown as it is.
     let deck: Deck = match serde_json::from_slice(bytes) {
         Ok(d) => d,
         Err(e) if e.is_syntax() || e.is_eof() => return Err(refuse(Rule::NotJson)),
-        Err(e) => return Err(wrong_shape(bytes, &e)),
+        Err(e) => return Err(wrong_shape(bytes, &e, &assumed)),
     };
     let mut cx = Cx {
         author,
@@ -507,10 +510,57 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
     })
 }
 
+/// A model often leaves out a slide's `id` and `layout`, which are bookkeeping: a slide without
+/// an `id` gets the first free `s<number>`, and one without a `layout` is read as `title` when it
+/// is the first slide and `content` after it. The stored deck always has both. Returns the deck
+/// as it is to be parsed and the slides whose layout was assumed, which a refusal says.
+fn fill_in(bytes: &[u8]) -> (Cow<'_, [u8]>, Vec<usize>) {
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return (Cow::Borrowed(bytes), Vec::new());
+    };
+    let Some(slides) = v.get_mut("slides").and_then(|s| s.as_array_mut()) else {
+        return (Cow::Borrowed(bytes), Vec::new());
+    };
+    let mut taken: std::collections::HashSet<String> = slides
+        .iter()
+        .filter_map(|s| s.get("id").and_then(|i| i.as_str()).map(str::to_owned))
+        .collect();
+    let mut assumed = Vec::new();
+    let mut changed = false;
+    for (i, slide) in slides.iter_mut().enumerate() {
+        let Some(o) = slide.as_object_mut() else {
+            continue;
+        };
+        if !o.contains_key("id") {
+            let mut n = i + 1;
+            while taken.contains(&format!("s{n}")) {
+                n += 1;
+            }
+            let id = format!("s{n}");
+            taken.insert(id.clone());
+            o.insert("id".into(), serde_json::Value::String(id));
+            changed = true;
+        }
+        if !o.contains_key("layout") {
+            let layout = if i == 0 { "title" } else { "content" };
+            o.insert("layout".into(), serde_json::Value::String(layout.into()));
+            assumed.push(i);
+            changed = true;
+        }
+    }
+    if !changed {
+        return (Cow::Borrowed(bytes), assumed);
+    }
+    match serde_json::to_vec(&v) {
+        Ok(b) => (Cow::Owned(b), assumed),
+        Err(_) => (Cow::Borrowed(bytes), Vec::new()),
+    }
+}
+
 /// The finding for a deck the parser refused: the first slide that doesn't parse, by its place
 /// and its layout when that is one of ours, with the parser's hint (which, for an unknown field,
 /// lists the fields that layout takes).
-fn wrong_shape(bytes: &[u8], whole: &serde_json::Error) -> Refused {
+fn wrong_shape(bytes: &[u8], whole: &serde_json::Error, assumed: &[usize]) -> Refused {
     let mut path = String::new();
     let mut hint = shape_hint(&whole.to_string());
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes)
@@ -529,6 +579,20 @@ fn wrong_shape(bytes: &[u8], whole: &serde_json::Error) -> Refused {
                 Some(h) => format!("a `{l}` slide: {h}"),
                 None => format!("a `{l}` slide"),
             });
+            if assumed.contains(&i) {
+                hint = Some(format!(
+                    "no `layout` was given, so it was read as `{l}`; give one of {}; {}",
+                    layout_list(),
+                    hint.unwrap_or_default()
+                ));
+            }
+        } else {
+            // A layout that isn't one of ours: name the ones that are.
+            hint = Some(format!(
+                "`layout` must be one of {}{}",
+                layout_list(),
+                hint.map(|h| format!("; {h}")).unwrap_or_default()
+            ));
         }
     }
     Refused {
@@ -538,6 +602,15 @@ fn wrong_shape(bytes: &[u8], whole: &serde_json::Error) -> Refused {
             hint,
         }],
     }
+}
+
+/// The layouts, as backticked names for an error.
+fn layout_list() -> String {
+    LAYOUTS
+        .iter()
+        .map(|l| format!("`{l}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 struct Cx {
@@ -1101,6 +1174,89 @@ mod tests {
             codes(check(&vec![b' '; MAX_JSON_BYTES + 1], Author::User)),
             ["too_large"]
         );
+    }
+
+    /// What a model wrote for "a presentation to explain an LLM to normal people": a title and a
+    /// `body` on each slide, no `id`, no `layout`.
+    fn titles_and_bodies() -> Value {
+        json!({"schema": SCHEMA, "lang": "en", "title": "LLMs for everyone", "theme": "paper", "slides": [
+            {"title": "What is an LLM?", "body": CANARY},
+            {"title": "How it learns", "body": CANARY}]})
+    }
+
+    #[test]
+    fn a_deck_of_titles_and_bodies_is_refused_with_what_to_change() {
+        let e = run(&titles_and_bodies(), Author::Model).unwrap_err();
+        let msg = e.to_string();
+        assert_eq!(e.errors[0].rule, Rule::WrongShape);
+        // Where, what was assumed for the missing `layout`, the layouts to choose from, and what
+        // that layout takes instead of `body`.
+        assert!(msg.contains("slides[0]"), "{msg}");
+        assert!(
+            msg.contains("no `layout` was given, so it was read as `title`"),
+            "{msg}"
+        );
+        for l in LAYOUTS {
+            assert!(msg.contains(&format!("`{l}`")), "{l}: {msg}");
+        }
+        assert!(
+            msg.contains("an unknown field; expected one of `id`, `title`, `subtitle`, `notes`"),
+            "{msg}"
+        );
+        assert!(!msg.contains(CANARY), "{msg}");
+    }
+
+    #[test]
+    fn that_deck_with_its_text_in_fields_the_layouts_take_is_accepted() {
+        let mut d = titles_and_bodies();
+        d["slides"] = json!([
+            {"title": "What is an LLM?", "subtitle": "A short guide"},
+            {"title": "How it learns", "bullets": ["It reads a great deal of text", "It learns which words follow which"]}]);
+        let ok = run(&d, Author::Model).unwrap();
+        assert_eq!(ok.deck.slides.len(), 2);
+        let stored: Value = serde_json::from_str(&ok.to_json()).unwrap();
+        assert_eq!(stored["slides"][0]["layout"], "title");
+        assert_eq!(stored["slides"][0]["id"], "s1");
+        assert_eq!(stored["slides"][1]["layout"], "content");
+        assert_eq!(stored["slides"][1]["id"], "s2");
+    }
+
+    #[test]
+    fn a_missing_id_gets_the_first_free_one_and_a_given_id_is_kept() {
+        let mut d = deck();
+        d["slides"] = json!([
+            {"id": "s2", "layout": "section", "title": "One"},
+            {"layout": "section", "title": "Two"},
+            {"layout": "section", "title": "Three"}]);
+        let ok = run(&d, Author::Model).unwrap();
+        let ids: Vec<String> = ok
+            .deck
+            .slides
+            .iter()
+            .map(|s| {
+                serde_json::to_value(s).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(ids, ["s2", "s3", "s4"]);
+    }
+
+    #[test]
+    fn an_unknown_layout_names_the_layouts() {
+        let e = run(
+            &with(json!({"id": "s1", "layout": "hero", "title": CANARY})),
+            Author::Model,
+        )
+        .unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("`layout` must be one of"), "{msg}");
+        assert!(
+            msg.contains("`title-only`") && msg.contains("`big-number`"),
+            "{msg}"
+        );
+        assert!(!msg.contains(CANARY), "{msg}");
     }
 
     #[test]
