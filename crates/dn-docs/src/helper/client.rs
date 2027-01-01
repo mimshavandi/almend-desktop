@@ -75,6 +75,10 @@ impl Default for Limits {
 /// How often the app looks at a running helper.
 const POLL: Duration = Duration::from_millis(50);
 
+/// How long a helper may be missing from the process list before its exit is collected: one
+/// that is ending leaves the list a moment before its exit can be (#2071).
+const UNSEEN: Duration = Duration::from_millis(500);
+
 /// The helper next to this program's executable (macOS `Contents/MacOS`, the .deb's
 /// `/usr/bin`, the Windows install folder; the `target/<profile>` folder in development).
 pub fn helper_path() -> Option<PathBuf> {
@@ -247,7 +251,19 @@ impl Client {
                 .and_then(|()| read_frame(&mut stdout, MAX_REPLY));
             let _ = tx.send(reply);
         });
-        let answer = self.wait_for(&mut child.0, &rx, start);
+        let answer = {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+            let pid = Pid::from_u32(child.0.id());
+            let mut sys = System::new();
+            self.wait_for(&mut child.0, &rx, start, || {
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&[pid]),
+                    true,
+                    ProcessRefreshKind::nothing().with_memory(),
+                );
+                sys.process(pid).map(sysinfo::Process::memory)
+            })
+        };
         // A helper the OS refused memory ends without a reply: that was the limit.
         #[cfg(windows)]
         let answer = match answer {
@@ -282,16 +298,16 @@ impl Client {
             .map_err(|_| unlimited())
     }
 
-    /// Polls the helper until it answers or passes a limit (then kills it).
+    /// Polls the helper until it answers or passes a limit (then kills it). `memory` is the
+    /// helper's resident memory, or `None` when it isn't in the process list.
     fn wait_for(
         &self,
         child: &mut Child,
         reply: &std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
         start: Instant,
+        mut memory: impl FnMut() -> Option<u64>,
     ) -> Result<Extracted, DocError> {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let pid = Pid::from_u32(child.id());
-        let mut sys = System::new();
+        let mut unseen_since: Option<Instant> = None;
         loop {
             match reply.recv_timeout(POLL) {
                 Ok(frame) => return parse(frame),
@@ -308,12 +324,7 @@ impl Client {
                 }
                 continue;
             }
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&[pid]),
-                true,
-                ProcessRefreshKind::nothing().with_memory(),
-            );
-            let Some(process) = sys.process(pid) else {
+            let Some(memory) = memory() else {
                 // An answer that arrived while this looked wins.
                 if let Ok(frame) = reply.try_recv() {
                     return parse(frame);
@@ -323,6 +334,11 @@ impl Client {
                 if child.try_wait().ok().flatten().is_some() {
                     continue;
                 }
+                // One that is ending can leave the list before its exit can be collected: that
+                // is looked at again, for a little while.
+                if unseen_since.get_or_insert_with(Instant::now).elapsed() < UNSEEN {
+                    continue;
+                }
                 // Memory that can't be watched can't be limited: not 0 bytes.
                 let _ = child.kill();
                 let _ = child.wait();
@@ -330,7 +346,7 @@ impl Client {
                     "it couldn't be watched while it was read".into(),
                 ));
             };
-            let memory = process.memory();
+            unseen_since = None;
             let over = if start.elapsed() > self.limits.wall {
                 Some(DocError::TooSlow)
             } else if memory > self.limits.memory {
@@ -393,5 +409,49 @@ fn parse(frame: io::Result<Vec<u8>>) -> Result<Extracted, DocError> {
                 ))
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn running() -> Child {
+        Command::new("sleep").arg("5").spawn().unwrap()
+    }
+
+    /// A helper that has left the process list, but whose exit can't be collected yet, is
+    /// given a moment: its answer, on its way, is the result (#2071).
+    #[test]
+    fn a_helper_missing_from_the_list_for_a_moment_is_still_read() {
+        let mut child = running();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(POLL * 3);
+            let _ = tx.send(Ok(br#"{"kind":"failed","error":"TooMuchData"}"#.to_vec()));
+        });
+        let got = Client::new(None).wait_for(&mut child, &rx, Instant::now(), || None);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(got, Err(DocError::TooMuchData));
+    }
+
+    /// One still missing after that can't be watched: it is stopped and said so, in bounded
+    /// time.
+    #[test]
+    fn a_helper_missing_from_the_list_for_longer_is_stopped() {
+        let mut child = running();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        let got = Client::new(None).wait_for(&mut child, &rx, start, || None);
+        assert_eq!(
+            got,
+            Err(DocError::Unreadable(
+                "it couldn't be watched while it was read".into()
+            ))
+        );
+        assert!(start.elapsed() >= UNSEEN, "{:?}", start.elapsed());
+        assert!(start.elapsed() < UNSEEN * 4, "{:?}", start.elapsed());
+        assert!(child.try_wait().unwrap().is_some(), "still running");
     }
 }
