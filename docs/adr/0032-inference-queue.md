@@ -1,8 +1,8 @@
 # ADR-0032: The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs
 
-**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0013](0013-plugin-api.md) (§2, jobs), [ADR-0014](0014-almend-node.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0031](0031-audio-artifacts.md)
+**Status:** Accepted (2026-12-18) · **Date:** 2026-12-17 · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0013](0013-plugin-api.md) (§2, jobs), [ADR-0014](0014-almend-node.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0031](0031-audio-artifacts.md)
 
-This is a design. No product code changes with it. The owner decided O1 to O3 on 2026-12-18 (Decisions for the owner). The Activity panel and the long-job question go to the Design System before any code.
+This is a design. No product code changes with it. Decided: O1 to O3 on 2026-12-18 (Decisions). The Activity panel and the long-job question go to the Design System before any code.
 
 ## Context
 
@@ -125,7 +125,7 @@ Metadata only: no prompts, audio or results. The Node's queue reaches a desktop 
 
 ## Decisions for the owner
 
-Decided by the owner on 2026-12-18:
+Decided on 2026-12-18:
 
 - **O1. Tier order (§3):** the order in §3 is the default, and the person can change it in Settings. This is a setting, not only per-app raising.
 - **O2. Long jobs (§6):** before any long job starts, the person is always asked: now, tonight, or when the computer is idle, even when the queue is empty. Nothing long runs in the background unasked. OML §5.4's `long_jobs_window` describes an app's allowed window, not a choice per job, and OML has no paused reason for a job waiting for the person's answer; both gaps are raised on the specification.
@@ -133,7 +133,7 @@ Decided by the owner on 2026-12-18:
 
 ## Action items
 
-1. ~~Owner decisions O1 to O3~~ (decided 2026-12-18).
+1. ~~Decisions O1 to O3~~ (decided 2026-12-18).
 2. Work items, tiers, round robin and the tier-order setting in `dn-queue`, with tests for starvation and fairness (#1130).
 3. Memory-aware admission and grouping by model, using the fit estimator and `dn-inference`'s loaded models (#1131).
 4. Persisted long jobs and segments, resume after restart, pause and cancel (#1132).

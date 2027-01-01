@@ -1,6 +1,6 @@
 # ADR-0034: Inline blocks in chat as data: A2UI v1.0 with our own catalog
 
-**Status:** Accepted 2026-12-18 (all six owner decisions of §9 are settled; the implementation PR waits for the design review, §9.3) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md) (which planned inline blocks and never built them) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md), [ADR-0020](0020-agent-runtime.md), [ADR-0024](0024-artifacts-target-architecture.md)
+**Status:** Accepted 2026-12-18 (all six decisions of §9 are settled; the implementation PR waits for the design review, §9.3) · **Date:** 2026-12-17 · **Extends:** [ADR-0004](0004-artifacts-runtime.md) (which planned inline blocks and never built them) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md), [ADR-0020](0020-agent-runtime.md), [ADR-0024](0024-artifacts-target-architecture.md)
 
 This is a design with a spike. The spike is a separate draft pull request (see Spike); the owner has decided the dependency question (our own renderer, §9.1), so the spike is a reference for the implementation PR, not a pull request to merge. The blocks go to the Design System for review before the implementation PR (§9.3).
 
@@ -121,9 +121,9 @@ The spike has the first six blocks and the `a2ui` fence; the two new blocks and 
 
 The A2UI choice does not depend on any of the others being worse in general; it is the one whose unit is *data a small local model can write under a grammar*.
 
-## 9. Owner decisions
+## 9. Decisions
 
-Answered by the owner on 2026-12-18. The table in 1 is kept as the record of what was weighed.
+Answered on 2026-12-18. The table in 1 is kept as the record of what was weighed.
 
 1. **The renderer dependency. Decided: our own drawing code, no new npm packages.** We read the manifests of `@a2ui/react` 0.17.1 and `@a2ui/web_core` 0.18.0 and resolved them with scripts disabled:
 
