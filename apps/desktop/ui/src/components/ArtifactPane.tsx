@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
 import { autoRepairs, liveVersions } from "../autoRepair";
+import { ArtifactResultLine, type TestResult } from "./ArtifactResultLine";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
@@ -728,11 +729,14 @@ export function ArtifactCard({
   title,
   type,
   version,
+  test,
   onOpen,
 }: {
   title: string;
   type: ArtifactType;
   version: number;
+  /** The last test of this version; none means it was not tested. */
+  test?: TestResult | undefined;
   onOpen: () => void;
 }) {
   return (
@@ -745,6 +749,7 @@ export function ArtifactCard({
         <span className="artifact-card-meta">
           {typeLabel(type)} · v{version}
         </span>
+        <ArtifactResultLine type={type} test={test} />
       </span>
       <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" data-tour="open-artifact" aria-label={`Open ${title}`}>
         Open

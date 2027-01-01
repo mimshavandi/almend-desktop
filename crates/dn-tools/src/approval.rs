@@ -82,6 +82,16 @@ pub enum PausedChoice {
     RunWithoutAsking,
 }
 
+/// Where a secret was found that makes a call ask (#1244).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretIn {
+    /// In the arguments the model wants to send to the tool.
+    Arguments,
+    /// In what the tool returned: asked before it goes to the model or is stored.
+    Result,
+}
+
 /// How many distinct sources a chat's record keeps; the rest still count as read.
 const MAX_READ_SOURCES: usize = 20;
 /// The longest server or tool name kept for a source.
@@ -118,12 +128,17 @@ pub struct ApprovalPrompt {
     /// The standing choice that was paused for this call because of `read`. The card names it.
     #[serde(default)]
     pub paused: Option<PausedChoice>,
+    /// A key, token or password was found in the arguments, or in the result (then this is
+    /// the question "let this result through?"). The call always asks, whatever its policy,
+    /// risk and grants say (#1244).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretIn>,
 }
 
 impl ApprovalPrompt {
     /// The call asks again whatever the policy and grants say.
     pub fn asks_fresh(&self) -> bool {
-        self.approval_required || !self.read.is_empty()
+        self.approval_required || self.secret.is_some() || !self.read.is_empty()
     }
 }
 
@@ -288,15 +303,6 @@ impl ApprovalGate {
     pub fn forget_all_reads(&self) {
         if let Ok(mut r) = self.reads.lock() {
             r.clear();
-        }
-    }
-
-    /// Takes back one source whose record couldn't be saved, so the next read tries again.
-    pub fn unnote_read(&self, scope: &str, source: &ReadSource) {
-        if let Ok(mut r) = self.reads.lock()
-            && let Some(list) = r.get_mut(scope)
-        {
-            list.retain(|s| s != source);
         }
     }
 
@@ -559,6 +565,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             paused: None,
+            secret: None,
         }
     }
 

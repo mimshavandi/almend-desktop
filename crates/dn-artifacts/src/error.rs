@@ -18,6 +18,12 @@ pub enum ArtifactError {
     )]
     BrowserStorage { api: &'static str },
 
+    /// A change would give a page the wrong shape (#2048): only JavaScript as an `html` page, a
+    /// whole HTML page as a `react` component, no default export, or most of the lines gone.
+    /// Written for the model.
+    #[error("{0}")]
+    ShapeRefused(String),
+
     /// The id a model gave is not one of this chat's artifacts. Written for the model: it names
     /// the ids that exist, so the next call can use one.
     #[error("there is no artifact {id} in this chat. {}", known_ids(.known))]

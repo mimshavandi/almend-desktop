@@ -921,6 +921,9 @@ impl<'c> ArtifactStore<'c> {
         }
         let before_fence = content.clone();
         let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
+        if ctx.author == Author::Model && is_entry(&ty, path) {
+            crate::shape::check_page_shape(&ty, text, &content)?;
+        }
         // A removed opening fence line moves every line number up by one.
         let first_line = if content != before_fence && before_fence.trim_start().starts_with("```")
         {
@@ -1097,6 +1100,9 @@ impl<'c> ArtifactStore<'c> {
         let latest_n = latest.n;
         let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
         let content = unfence(&ty, content, &mut notes);
+        if ctx.author == Author::Model && is_entry(&ty, path) {
+            crate::shape::check_page_shape(&ty, target.text(&latest)?, &content)?;
+        }
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -1794,6 +1800,11 @@ fn checked_typed(
         }
     }
     Ok(json)
+}
+
+/// Whether a write to `path` (none: the page) is a write to the artifact's entry file.
+fn is_entry(ty: &ArtifactType, path: Option<&str>) -> bool {
+    path.is_none_or(|p| Some(p) == entry_name(ty))
 }
 
 /// The file name an artifact of one file would have, from its type; `None` when the type has no
@@ -3466,6 +3477,44 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// The Snake game of #2048: v1 is a page whose script throws; the "fix" saved plain
+    /// JavaScript as the page. The store refuses it, by update and by rewrite, and keeps v1.
+    #[test]
+    fn a_fix_that_turns_the_page_into_bare_javascript_is_refused_and_v1_stays() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        let v1 = "<!doctype html>\n<html><body><canvas id=\"c\"></canvas>\n<script>\nctx.nothere.x = 1;\n</script></body></html>\n";
+        let a = make(&s, conv, &ArtifactType::Html, v1, &m).unwrap();
+        let id = a.artifact_id;
+        let bare =
+            "const ctx = document.getElementById('c').getContext('2d');\nsetInterval(tick, 100);\n";
+        let err = s.rewrite(conv, id, None, bare, None, &m).unwrap_err();
+        assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
+        assert!(err.to_string().contains("<script> tag"), "{err}");
+        // An update that swaps the whole page for the code is the same refusal.
+        let err = s
+            .update(conv, id, None, v1.trim_end(), bare.trim_end(), &m)
+            .unwrap_err();
+        assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
+        assert_eq!(s.latest(id).unwrap().n, 1);
+        // The honest fix, a change inside the script, is saved.
+        s.update(
+            conv,
+            id,
+            None,
+            "ctx.nothere.x = 1;",
+            "const ctx = document.getElementById('c').getContext('2d');",
+            &m,
+        )
+        .unwrap();
+        assert_eq!(s.latest(id).unwrap().n, 2);
+        // A person's own edit is not checked.
+        s.rewrite(conv, id, None, bare, None, &OpContext::user())
+            .unwrap();
+    }
+
     #[test]
     fn rewrite_update_and_files_are_checked_too() {
         let c = db();
@@ -4139,6 +4188,41 @@ mod multi_file_tests {
 
     fn body<'v>(v: &'v ArtifactVersion, path: &str) -> &'v FileBody {
         &v.files.iter().find(|f| f.path == path).unwrap().body
+    }
+
+    /// The shape check is for the page (the entry file); another file of the artifact is not held
+    /// to it.
+    #[test]
+    fn the_shape_check_applies_to_the_entry_file_and_not_to_the_others() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let a = s
+            .create(conv, &ArtifactType::React, "App", "", &app(), &[], &ctx)
+            .unwrap();
+        let id = a.artifact_id;
+        // chart.tsx is a helper: losing its default export is not the page losing its own.
+        s.update(
+            conv,
+            id,
+            Some("chart.tsx"),
+            "export default () => <p>v1</p>;",
+            "export const Chart = () => <p>v2</p>;",
+            &ctx,
+        )
+        .unwrap();
+        let err = s
+            .update(
+                conv,
+                id,
+                Some("index.tsx"),
+                "export default () => <Chart />;",
+                "export const Page = () => <Chart />;",
+                &ctx,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ArtifactError::ShapeRefused(_)), "{err:?}");
     }
 
     #[test]
