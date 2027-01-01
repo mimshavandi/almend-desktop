@@ -44,6 +44,12 @@ shell-report-problem = Report a problem
 # Banner shown when the instructions the assistant needs could not be loaded, so no chat can start. { $reason } is what went wrong, written by the system; it is shown in brackets.
 shell-agent-error = Almend couldn't load its assistant instructions, so chats can't start. Reinstall Almend, or report a problem. ({ $reason })
 
+# Banner above the chat when a message with pictures was sent to a model that can't read pictures.
+shell-error-no-vision = This model can't read pictures. Choose a model that can, or remove the pictures.
+
+# Banner above the chat when the chat already has pictures and the chosen model can't read pictures.
+shell-error-no-vision-chat = This chat has pictures, and this model can't read them. Choose a model that can, or start a new chat.
+
 # Banner above the chat when the list of models could not be loaded. { $reason } is the cause, written by the system.
 shell-models-load-failed = Couldn't load your models. { $reason }
 

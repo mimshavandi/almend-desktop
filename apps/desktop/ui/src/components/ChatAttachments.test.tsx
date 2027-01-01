@@ -38,6 +38,16 @@ describe("ChatAttachments", () => {
     expect(all.lines?.[5]).toBe("and 3 more");
   });
 
+  it("a picture too large for any model is refused in the window's own words, not the engine's (#2079)", () => {
+    const big = { name: "scan.png", reason: "the engine's words", code: "picture_too_large" };
+    expect(notAttached([big], 1, t)).toEqual({
+      title: "scan.png wasn't attached: even made smaller, it's over 3.75 MB, the most a model can be sent.",
+    });
+    expect(notAttached([big], 2, t).lines).toEqual([
+      "scan.png: even made smaller, it's over 3.75 MB, the most a model can be sent.",
+    ]);
+  });
+
   it("a focused chip scrolls the row as little as it can to show it whole, clear of the fade", () => {
     // A 300 px row scrolled to 100, with a 32 px fade.
     expect(scrollToShow(100, 300, 150, 80, 32)).toBe(100);

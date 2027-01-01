@@ -403,6 +403,29 @@ pub fn document_texts(
 pub struct SkippedFile {
     pub name: String,
     pub reason: String,
+    /// Set for a refusal the window words itself (#2079); the others show `reason` until the
+    /// app's messages are localised (#2075).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+}
+
+/// Why a file wasn't kept: plain words, and the code of a refusal the window words itself.
+#[derive(Debug, PartialEq)]
+struct Refused {
+    reason: String,
+    code: Option<&'static str>,
+}
+
+impl From<String> for Refused {
+    fn from(reason: String) -> Self {
+        Self { reason, code: None }
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
 }
 
 /// Something to know about an attached document: what was left out of its text.
@@ -557,6 +580,7 @@ pub(crate) fn add_items(
             out.skipped.push(SkippedFile {
                 name,
                 reason: "a folder can't be attached. Drop the files inside it.".into(),
+                code: None,
             });
             continue;
         }
@@ -568,13 +592,18 @@ pub(crate) fn add_items(
             } else {
                 UNSUPPORTED.to_string()
             };
-            out.skipped.push(SkippedFile { name, reason });
+            out.skipped.push(SkippedFile {
+                name,
+                reason,
+                code: None,
+            });
             continue;
         }
         if picture && !reads_pictures {
             out.skipped.push(SkippedFile {
                 name,
                 reason: NO_VISION.into(),
+                code: None,
             });
             continue;
         }
@@ -586,6 +615,7 @@ pub(crate) fn add_items(
         let skip = |reason: &str| SkippedFile {
             name: name.clone(),
             reason: reason.into(),
+            code: None,
         };
         // One file per name, so the data tools never have to pick between two silently.
         if taken(&name) {
@@ -628,14 +658,20 @@ pub(crate) fn add_items(
                 (id, size, sha256, media_type.to_string(), Vec::new())
             })
         } else {
-            keep_file(state, &dir, &name, p, document).map(|(id, size, sha256, notes)| {
-                (id, size, sha256, media_type(&name).into(), notes)
-            })
+            keep_file(state, &dir, &name, p, document)
+                .map(|(id, size, sha256, notes)| {
+                    (id, size, sha256, media_type(&name).into(), notes)
+                })
+                .map_err(Refused::from)
         };
         let (id, size, sha256, media_type, doc_notes) = match kept {
             Ok(k) => k,
-            Err(reason) => {
-                out.skipped.push(skip(&reason));
+            Err(Refused { reason, code }) => {
+                out.skipped.push(SkippedFile {
+                    name: name.clone(),
+                    reason,
+                    code,
+                });
                 continue;
             }
         };
@@ -767,7 +803,7 @@ fn keep_file(
 /// Reads a picture (at most [`MAX_PICTURE_BYTES`]), re-encodes it through the image pipeline
 /// (downscaled to 2,560 px, metadata dropped, the original never kept) and keeps that with a
 /// thumbnail: its id, size, SHA-256 and media type. The reason is plain words.
-fn keep_picture(dir: &Path, src: &Path) -> Result<(Id, u64, String, &'static str), String> {
+fn keep_picture(dir: &Path, src: &Path) -> Result<(Id, u64, String, &'static str), Refused> {
     use dn_artifacts::assets::{self, AssetError, StoredFormat};
     use std::io::Read as _;
     let mut input = std::fs::File::open(src).map_err(|_| "it couldn't be read.".to_string())?;
@@ -1473,9 +1509,12 @@ impl dn_providers::ImageSource for Pictures {
 
 /// A kept picture must fit what a model can be sent ([`dn_providers::MAX_PICTURE_BYTES`]), so
 /// it's refused when attached rather than when the message goes.
-fn fits_a_request(kept_bytes: u64) -> Result<(), String> {
+fn fits_a_request(kept_bytes: u64) -> Result<(), Refused> {
     if kept_bytes > dn_providers::MAX_PICTURE_BYTES {
-        return Err("even made smaller, it's over 3.75 MB, the most a model can be sent.".into());
+        return Err(Refused {
+            reason: "even made smaller, it's over 3.75 MB, the most a model can be sent.".into(),
+            code: Some("picture_too_large"),
+        });
     }
     Ok(())
 }
@@ -2556,7 +2595,11 @@ pub(crate) mod tests {
         assert!(fits_a_request(dn_providers::MAX_PICTURE_BYTES).is_ok());
         assert_eq!(
             fits_a_request(dn_providers::MAX_PICTURE_BYTES + 1).unwrap_err(),
-            "even made smaller, it's over 3.75 MB, the most a model can be sent."
+            Refused {
+                reason: "even made smaller, it's over 3.75 MB, the most a model can be sent."
+                    .into(),
+                code: Some("picture_too_large"),
+            }
         );
     }
 }

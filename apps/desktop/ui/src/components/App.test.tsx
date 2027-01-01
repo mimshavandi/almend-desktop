@@ -2454,6 +2454,26 @@ describe("App", () => {
     expect(screen.getByTestId("message-assistant").getAttribute("data-status")).toBe("streaming");
   });
 
+  it("a send refused for pictures the model can't read shows the window's own words, not the engine's (#2079)", async () => {
+    const { api } = fakeApi();
+    let code = "no_vision_chat";
+    api.sendMessage = async () => {
+      throw { code, message: "the engine's words" };
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByText(
+      "This chat has pictures, and this model can't read them. Choose a model that can, or start a new chat.",
+    );
+    code = "no_vision";
+    fireEvent.change(box, { target: { value: "hi again" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByText("This model can't read pictures. Choose a model that can, or remove the pictures.");
+    expect(screen.queryByText("the engine's words")).toBeNull();
+  });
+
   it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {
     const { api, emit, msgs } = fakeApi();
     // Another window started an answer for this chat meanwhile.
