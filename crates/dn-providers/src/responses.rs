@@ -7,6 +7,7 @@
 use crate::adapter::ProviderKind;
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
+use crate::pictures::{self, Format, Pictures, has_picture, user_parts};
 use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
 use crate::thinking::{self, level_name};
 use crate::util::Emit;
@@ -24,11 +25,11 @@ const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 /// The fewest output tokens the Responses API accepts.
 const MIN_OUTPUT_TOKENS: u32 = 16;
 
-pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
+pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest, pics: &Pictures) -> Value {
     let reasoning = is_reasoning_model(model);
     let mut b = json!({
         "model": model,
-        "input": req.messages.iter().flat_map(items).collect::<Vec<_>>(),
+        "input": req.messages.iter().flat_map(|m| items(m, pics)).collect::<Vec<_>>(),
         "stream": true,
         "store": false,
     });
@@ -92,10 +93,12 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
 
 /// A message as Responses input items: an assistant turn's tool calls and a tool's result
 /// are items of their own.
-fn items(m: &ChatMessage) -> Vec<Value> {
+fn items(m: &ChatMessage, pics: &Pictures) -> Vec<Value> {
     let text = text_of(&m.content);
     match m.role {
         Role::System => vec![json!({"role": "system", "content": text})],
+        Role::User if has_picture(&m.content) => vec![json!({"role": "user",
+            "content": user_parts(&m.content, pics, Format::Responses)})],
         Role::User => vec![json!({"role": "user", "content": text})],
         Role::Assistant => {
             let mut v = Vec::new();
@@ -136,7 +139,8 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::OpenAi, &id, &model, &req)?;
-        let sent = body(&model, &inner, &req);
+        let pics = pictures::load(&inner, &req).await?;
+        let sent = body(&model, &inner, &req, &pics);
         let level = thinking::responses_sent(&sent);
         let mut headers = vec![("accept", "text/event-stream".to_string())];
         if let Some(k) = inner.key() {

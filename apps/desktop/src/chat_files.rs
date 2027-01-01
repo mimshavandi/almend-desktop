@@ -801,6 +801,61 @@ pub async fn restore_chat_file(
     .await
 }
 
+/// Reads a picture's copy for a provider model, Base64, by the file id its message's `Image`
+/// part carries (#2053). Both ids are checked to be ids, so the path stays inside the chat's
+/// folder. A picture whose copy is gone is a clear error, never sent without it.
+pub fn picture_base64(
+    conn: &Connection,
+    root: &Path,
+    attachment_id: &str,
+) -> Result<String, dn_core::CoreError> {
+    use base64::Engine as _;
+    let gone = |detail: String| dn_core::CoreError::ModelUnavailable {
+        user_message: "A picture in this chat can't be read any more. Edit the message \
+                       without it, or start a new chat."
+            .into(),
+        developer_message: detail,
+        recovery: vec![],
+    };
+    let id = parse_id(attachment_id.to_owned()).map_err(|e| gone(format!("picture id: {e}")))?;
+    let conv: String = conn
+        .query_row(
+            "SELECT conversation_id FROM app_chat_files WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(|e| gone(format!("picture {id}: {e}")))?;
+    let conv = parse_id(conv).map_err(|e| gone(format!("picture {id} chat: {e}")))?;
+    let bytes = std::fs::read(chat_dir(root, conv).join(id.to_string()))
+        .map_err(|e| gone(format!("picture {id} copy: {e}")))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// The pictures provider models read ([`picture_base64`]), through the app's state. Weak, so
+/// the model registry inside the state doesn't keep it alive.
+#[derive(Debug)]
+pub struct Pictures(pub std::sync::Weak<AppState>);
+
+impl dn_providers::ImageSource for Pictures {
+    fn base64(&self, attachment_id: &str) -> Result<String, dn_core::CoreError> {
+        let closed = || dn_core::CoreError::ModelUnavailable {
+            user_message: "Pictures can't be read while Almend is closing.".into(),
+            developer_message: "app state gone or without a chat-files folder".into(),
+            recovery: vec![],
+        };
+        let state = self.0.upgrade().ok_or_else(closed)?;
+        let root = state.chat_files_root().ok_or_else(closed)?;
+        let db = state
+            .db()
+            .map_err(|e| dn_core::CoreError::ModelUnavailable {
+                user_message: e.message.clone(),
+                developer_message: format!("pictures: {}", e.message),
+                recovery: vec![],
+            })?;
+        picture_base64(&db, root, attachment_id)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1373,6 +1428,38 @@ pub(crate) mod tests {
             files.iter().map(|f| f.missing).collect::<Vec<_>>(),
             [true, false]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sent_picture_is_read_by_its_id_and_nothing_outside_the_chat_folder_is() {
+        use dn_providers::ImageSource as _;
+        let (st, dir) = state();
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let conv = st.create_conversation().unwrap();
+        let id = Id::new();
+        std::fs::create_dir_all(chat_dir(&root, conv.id)).unwrap();
+        std::fs::write(chat_dir(&root, conv.id).join(id.to_string()), b"\x89PNG").unwrap();
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'kitchen.png', 'image/png', 4, 'x', 0)",
+                params![id.to_string(), conv.id.to_string()],
+            )
+            .unwrap();
+        let pictures = Pictures(std::sync::Arc::downgrade(&st));
+        let gone = |r: Result<String, dn_core::CoreError>| {
+            matches!(r, Err(dn_core::CoreError::ModelUnavailable { ref user_message, .. })
+                if user_message.starts_with("A picture in this chat can't be read any more."))
+        };
+        assert_eq!(pictures.base64(&id.to_string()).unwrap(), "iVBORw==");
+        // Not an id, an id with no row, a row whose copy is gone: each a clear error.
+        for bad in ["../../db.sqlite3".to_string(), Id::new().to_string()] {
+            assert!(gone(pictures.base64(&bad)), "{bad}");
+        }
+        std::fs::remove_file(chat_dir(&root, conv.id).join(id.to_string())).unwrap();
+        assert!(gone(pictures.base64(&id.to_string())));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

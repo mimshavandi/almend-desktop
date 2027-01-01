@@ -3,6 +3,7 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, ServerFamily, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
+use crate::pictures::{self, Format, Pictures, has_picture, user_parts};
 use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, new_call_id, send_done};
@@ -47,11 +48,11 @@ impl OpenAi {
     }
 }
 
-pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
+pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Pictures) -> Value {
     let reasoning = is_reasoning_model(model);
     let mut b = json!({
         "model": model,
-        "messages": req.messages.iter().map(|m| message(inner, model, m)).collect::<Vec<_>>(),
+        "messages": req.messages.iter().map(|m| message(inner, model, m, pics)).collect::<Vec<_>>(),
         "stream": true,
         "stream_options": {"include_usage": true},
     });
@@ -124,9 +125,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     b
 }
 
-fn message(inner: &Inner, model: &str, m: &ChatMessage) -> Value {
+fn message(inner: &Inner, model: &str, m: &ChatMessage, pics: &Pictures) -> Value {
     match m.role {
         Role::System => json!({"role": "system", "content": text_of(&m.content)}),
+        Role::User if has_picture(&m.content) => json!({"role": "user",
+            "content": user_parts(&m.content, pics, Format::ChatCompletions)}),
         Role::User => json!({"role": "user", "content": text_of(&m.content)}),
         Role::Assistant => {
             let text = text_of(&m.content);
@@ -173,7 +176,8 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         }
         let model = inner.model_id(&req)?;
         crate::thinking::chosen(inner.cfg.kind, &id, &model, &req)?;
-        let body = body(&inner, &model, &req);
+        let pics = pictures::load(&inner, &req).await?;
+        let body = body(&inner, &model, &req, &pics);
         let moonshot = inner.cfg.kind == ProviderKind::Moonshot;
         let level = if moonshot {
             crate::moonshot::sent(&body)
