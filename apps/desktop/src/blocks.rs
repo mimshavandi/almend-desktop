@@ -58,24 +58,25 @@ use dn_blocks::{EVAL_PLAIN as PLAIN, EVAL_WANTED as WANTED};
 /// The models that qualify. A model that was not measured does not get the tool, and neither
 /// does one that was measured and fell short: a block shown for every request makes chats
 /// worse. Not listed because they fell short: Llama 3.2 3B Q4_K_M (10 of 14 right, 12 of 12
-/// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right). The two below were measured with
-/// `dn eval blocks --repeats 3` through Anthropic's OpenAI-compatible endpoint, and once more
-/// through the app's own Anthropic adapter (`--provider anthropic`, #1203), with the same result
+/// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right), both on the first 26-request set.
+/// The two below were measured with the show_block text that names `Choices` (nine blocks),
+/// `dn eval blocks --provider anthropic --repeats 3` on the 39-request set (the app's own
+/// Anthropic adapter, #1203), and `dn_blocks::MEASURED_TOOL_SHA256` pins that text
 /// (`evals/inline-blocks`).
 pub const MEASURED: &[Measured] = &[
     Measured {
         model: "byok:anthropic:claude-haiku-5-5",
-        right: 37,
-        wanted: 42,
+        right: 63,
+        wanted: 63,
         false_positives: 0,
-        plain: 36,
+        plain: 54,
     },
     Measured {
         model: "byok:anthropic:claude-sonnet-5-5",
-        right: 42,
-        wanted: 42,
+        right: 63,
+        wanted: 63,
         false_positives: 0,
-        plain: 36,
+        plain: 54,
     },
 ];
 

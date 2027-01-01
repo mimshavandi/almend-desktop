@@ -1772,7 +1772,9 @@ version = "0.2.1"
 dependencies = [
  "jsonschema",
  "serde_json",
+ "sha2 0.11.1",
  "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]
