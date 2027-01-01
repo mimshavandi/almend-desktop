@@ -176,6 +176,13 @@ export interface AddedFiles {
 }
 
 /** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A picture sent with a message (#2053): its name, and its thumbnail as a `data:` URL
+ *  (`null` when it can't be read any more). */
+export interface SentPicture {
+  name: string;
+  thumbnail: string | null;
+}
+
 export interface ChatFile {
   id: Id;
   conversation_id: Id;

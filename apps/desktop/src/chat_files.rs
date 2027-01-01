@@ -122,18 +122,32 @@ pub fn waiting_pictures(conn: &Connection, conversation_id: Id) -> dn_store::Res
         .collect())
 }
 
-/// Marks `pictures` as sent with `message_id`: they leave the composer's row.
+/// Marks `pictures` as sent with `message_id`, all or none: they leave the composer's row.
 pub fn picture_sent(
     conn: &Connection,
     pictures: &[ChatFile],
     message_id: Id,
 ) -> dn_store::Result<()> {
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
     for f in pictures {
-        conn.execute(
+        tx.execute(
             "UPDATE app_chat_files SET message_id = ?1 WHERE id = ?2",
             params![message_id.to_string(), f.id.to_string()],
         )?;
     }
+    tx.commit()?;
+    Ok(())
+}
+
+/// The pictures sent with message `from` now belong to message `to` (an edit's new text).
+pub fn move_pictures(conn: &Connection, from: Id, to: Id) -> dn_store::Result<()> {
+    conn.execute(
+        "UPDATE app_chat_files SET message_id = ?1 WHERE message_id = ?2",
+        params![to.to_string(), from.to_string()],
+    )?;
     Ok(())
 }
 
@@ -220,7 +234,40 @@ pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Res
             }
         }
     }
+    forget_stale_pastes(root, std::time::Duration::from_secs(STALE_PASTE_SECS));
     forget_orphan_pictures(conn, Some(root))
+}
+
+/// A pasted file's bytes left this long (a paste cut short by a crash) are deleted.
+const STALE_PASTE_SECS: u64 = 600;
+
+/// Deletes pasted bytes (`*.paste`) older than `age` in every chat's folder: a paste that was
+/// cut short can hold a picture's camera data and place, and nothing else reads them.
+fn forget_stale_pastes(root: &Path, age: std::time::Duration) {
+    let Ok(chats) = std::fs::read_dir(root) else {
+        return;
+    };
+    for chat in chats.flatten() {
+        let Ok(files) = std::fs::read_dir(chat.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let path = f.path();
+            let old = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|e| e >= age);
+            if path.extension().is_some_and(|e| e == "paste")
+                && old
+                && let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("could not delete pasted bytes left behind: {e}");
+            }
+        }
+    }
 }
 
 /// Forgets the pictures sent with a message that is gone (an edit that replaced it, a deleted
@@ -1153,30 +1200,35 @@ fn add_paste(state: &std::sync::Arc<AppState>, paste: Paste, body: &[u8]) -> Ipc
             "Files can't be attached in an incognito chat.",
         ));
     }
+    // Decided before any byte is written: a picture the model can't read never touches disk.
+    let pictures = crate::models::chat_reads_pictures(state, c)?;
     let dir = chat_dir(&root, c);
     crate::projects::private_dir(&dir)
         .map_err(|_| IpcError::new("chat_files", "The pasted files couldn't be saved."))?;
     let mut items = Vec::new();
     let mut at = 0;
     let written = paste.files.iter().try_for_each(|f| {
+        let bytes = &body[at..at + f.size];
+        at += f.size;
+        // Only the last part of the name: a pasted name is never a path.
+        let name = display_name(Path::new(&f.name));
         let path = dir.join(format!("{}.paste", Id::new()));
-        // In the list first, so the clean-up below removes a half-written one too.
+        let refused = is_picture(&name) && !pictures;
+        // In the list first, so the clean-up below removes a half-written one too. A refused
+        // picture is listed unwritten: `add_items` refuses it before reading its path.
         items.push(Incoming {
-            // Only the last part of the name: a pasted name is never a path.
-            name: display_name(Path::new(&f.name)),
+            name,
             path: path.clone(),
             pasted: true,
         });
-        let mut out = crate::projects::create_private_file(&path)?;
-        std::io::Write::write_all(&mut out, &body[at..at + f.size])?;
-        at += f.size;
+        if !refused {
+            let mut out = crate::projects::create_private_file(&path)?;
+            std::io::Write::write_all(&mut out, bytes)?;
+        }
         Ok::<_, std::io::Error>(())
     });
     let result = match written {
-        Ok(()) => {
-            let pictures = crate::models::chat_reads_pictures(state, c)?;
-            add_items(state, c, &items, pictures, &|_| {})
-        }
+        Ok(()) => add_items(state, c, &items, pictures, &|_| {}),
         Err(e) => {
             tracing::warn!("could not keep a pasted file: {e}");
             Err(IpcError::new(
@@ -1191,14 +1243,21 @@ fn add_paste(state: &std::sync::Arc<AppState>, paste: Paste, body: &[u8]) -> Ipc
     result
 }
 
-/// The thumbnail of a picture sent with a message in this chat, as a `data:` URL; `None` when
-/// it can't be read any more.
+/// A picture sent with a message: its name, and its thumbnail as a `data:` URL (`None` when it
+/// can't be read any more).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct SentPicture {
+    pub name: String,
+    pub thumbnail: Option<String>,
+}
+
+/// A picture sent with a message in this chat; `None` when it is no longer kept.
 #[tauri::command]
 pub async fn chat_picture(
     state: AppStateRef<'_>,
     conversation_id: Id,
     file_id: Id,
-) -> IpcResult<Option<String>> {
+) -> IpcResult<Option<SentPicture>> {
     crate::commands::blocking(&state, move |s| {
         picture_thumbnail(s, conversation_id, file_id)
     })
@@ -1209,13 +1268,16 @@ fn picture_thumbnail(
     state: &AppState,
     conversation_id: Id,
     file_id: Id,
-) -> IpcResult<Option<String>> {
+) -> IpcResult<Option<SentPicture>> {
     let root = root(state)?;
     // Among the chat's own files only, so another chat's picture is never read.
     let found = select(&*state.db()?, conversation_id, "1 = 1", None)?
         .into_iter()
         .find(|f| f.id == file_id && is_picture(&f.name));
-    Ok(found.and_then(|f| thumbnail_of(&root, &f)))
+    Ok(found.map(|f| SentPicture {
+        thumbnail: thumbnail_of(&root, &f),
+        name: f.name,
+    }))
 }
 
 /// Lets a drop go without attaching it: it landed off the chat, or the chat can't take files.
@@ -1387,7 +1449,13 @@ pub(crate) mod tests {
         assert!(list(&db, conv.id).unwrap().is_empty());
         assert!(waiting_pictures(&db, conv.id).unwrap().is_empty());
         drop(db);
-        assert_eq!(picture_thumbnail(&st, conv.id, f.id).unwrap(), f.thumbnail);
+        assert_eq!(
+            picture_thumbnail(&st, conv.id, f.id).unwrap(),
+            Some(SentPicture {
+                name: f.name.clone(),
+                thumbnail: f.thumbnail.clone()
+            })
+        );
         // Never through another chat.
         let other = st.create_conversation().unwrap();
         assert_eq!(picture_thumbnail(&st, other.id, f.id).unwrap(), None);
@@ -1541,6 +1609,57 @@ pub(crate) mod tests {
             third.skipped[0].reason,
             "a file with this name is already attached. Remove it first, or rename the new one."
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pasted_picture_the_model_cant_read_is_refused_without_being_written() {
+        use base64::Engine as _;
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let png = tiny_png();
+        let h = base64::engine::general_purpose::STANDARD.encode(
+            serde_json::json!({
+                "files": [{ "name": "image.png", "size": png.len() }, { "name": "a.csv", "size": 4 }],
+                "conversation_id": conv.id
+            })
+            .to_string(),
+        );
+        let body = [png.as_slice(), b"a,b\n"].concat();
+        let r = add_paste(&st, read_paste(&h, body.len()).unwrap(), &body).unwrap();
+        assert_eq!(r.added.len(), 1, "the data file is attached");
+        assert_eq!(r.skipped[0].reason, NO_VISION);
+        let left: Vec<String> = std::fs::read_dir(chat_dir(st.chat_files_root().unwrap(), conv.id))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 1, "only the data file's copy: {left:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pasted_bytes_left_behind_by_a_cut_short_paste_are_swept() {
+        let dir = std::env::temp_dir().join(format!("dn-pastes-{}", Id::new()));
+        let chat = dir.join(Id::new().to_string());
+        std::fs::create_dir_all(&chat).unwrap();
+        let old = chat.join("a.paste");
+        let fresh = chat.join("b.paste");
+        let kept = chat.join("c");
+        for p in [&old, &fresh, &kept] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        forget_stale_pastes(&dir, std::time::Duration::from_secs(STALE_PASTE_SECS));
+        assert!(!old.exists(), "an old paste is deleted");
+        assert!(fresh.exists(), "a paste that may still be running stays");
+        assert!(kept.exists(), "a kept copy is never touched");
         let _ = std::fs::remove_dir_all(dir);
     }
 

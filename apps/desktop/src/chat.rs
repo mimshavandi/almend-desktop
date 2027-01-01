@@ -539,7 +539,23 @@ fn send_turn(
     } else {
         Vec::new()
     };
-    if !pictures.is_empty() && !crate::models::reads_pictures(&state.models, &model) {
+    // An edit keeps the pictures the message was sent with: the new text goes with them.
+    let carried: Vec<ContentPart> = match edit {
+        // A message that isn't this chat's is refused below, with the edit's own reason.
+        Some(of) => match store::get_message(&*state.db()?, of) {
+            Ok(m) if m.conversation_id == conversation_id => m
+                .content
+                .into_iter()
+                .filter(|p| matches!(p, ContentPart::Image { .. }))
+                .collect(),
+            Ok(_) | Err(dn_store::StoreError::NotFound(_)) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        },
+        None => Vec::new(),
+    };
+    if (!pictures.is_empty() || !carried.is_empty())
+        && !crate::models::reads_pictures(&state.models, &model)
+    {
         return Err(IpcError::new(
             "no_vision",
             "This model can't read pictures. Choose a model that can, or remove the pictures.",
@@ -596,7 +612,12 @@ fn send_turn(
                                 mime_type: f.media_type.clone(),
                             }));
                         let user = store::add_message(&db, conversation_id, message)?;
-                        crate::chat_files::picture_sent(&db, &pictures, user.id)?;
+                        // Marked sent, or the message is taken back: pictures that stayed
+                        // waiting would go again with the next message.
+                        if let Err(e) = crate::chat_files::picture_sent(&db, &pictures, user.id) {
+                            store::truncate_from(&db, conversation_id, user.id)?;
+                            return Err(e.into());
+                        }
                         user
                     }
                     Some((send, origins)) => dn_store::block_send::add_message(
@@ -608,18 +629,24 @@ fn send_turn(
                 },
                 None,
             ),
-            Some(of) if store::versions_on(&db)? => (
-                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?,
-                Some(EditOutcome::Version),
-            ),
+            Some(of) if store::versions_on(&db)? => {
+                let mut message = NewMessage::user_text(text);
+                message.content.extend(carried);
+                let user = store::edit_message(&db, conversation_id, of, message)?;
+                // The newest version holds the pictures; the older one still shows them.
+                crate::chat_files::move_pictures(&db, of, user.id)?;
+                (user, Some(EditOutcome::Version))
+            }
             Some(of) => {
                 store::truncate_from(&db, conversation_id, of)?;
-                // The pictures that went with a dropped message go with it.
+                let mut message = NewMessage::user_text(text);
+                message.content.extend(carried);
+                let user = store::add_message(&db, conversation_id, message)?;
+                // The edited message's pictures go with its replacement; those of later
+                // messages that were dropped go with them.
+                crate::chat_files::move_pictures(&db, of, user.id)?;
                 crate::chat_files::forget_orphan_pictures(&db, state.chat_files_root())?;
-                (
-                    store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
-                    Some(EditOutcome::Replaced),
-                )
+                (user, Some(EditOutcome::Replaced))
             }
         };
         let assistant = store::add_message(
@@ -3799,6 +3826,89 @@ mod tests {
             1,
             "the picture still waits in the composer"
         );
+    }
+
+    /// A chat whose model reads pictures, with one message sent with a picture.
+    async fn chat_with_a_sent_picture(versions: bool) -> (Arc<AppState>, Id, Id, Id) {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register_reading_pictures(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::from_millis(0),
+            }),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+        store::set_versions_on(&st.db().unwrap(), versions).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let picture = Id::new();
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'floorplan.png', 'image/png', 1, 'x', 0)",
+                rusqlite::params![picture.to_string(), conv.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "What's in it?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let first = store::list_messages(&st.db().unwrap(), conv.id).unwrap()[0].id;
+        (st, conv.id, first, picture)
+    }
+
+    fn pictures_of(st: &AppState, message: Id) -> (Vec<String>, Vec<String>) {
+        let db = st.db().unwrap();
+        let parts = store::get_message(&db, message)
+            .unwrap()
+            .content
+            .into_iter()
+            .filter_map(|p| match p {
+                ContentPart::Image { attachment_id, .. } => Some(attachment_id),
+                _ => None,
+            })
+            .collect();
+        let mut stmt = db
+            .prepare("SELECT id FROM app_chat_files WHERE message_id = ?1")
+            .unwrap();
+        let rows = stmt
+            .query_map([message.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (parts, rows)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_keeps_the_pictures_its_message_was_sent_with() {
+        for versions in [false, true] {
+            let (st, conv, first, picture) = chat_with_a_sent_picture(versions).await;
+            assert_eq!(
+                pictures_of(&st, first),
+                (vec![picture.to_string()], vec![picture.to_string()]),
+                "sent with the message"
+            );
+            let (_e, s2) = sink();
+            edit(&st, conv, first, "And the kitchen?".into(), s2).unwrap();
+            wait_idle(&st, conv).await;
+            let edited = store::list_messages(&st.db().unwrap(), conv)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.role == Role::User && m.id != first)
+                .expect("the edited message")
+                .id;
+            assert_eq!(
+                pictures_of(&st, edited),
+                (vec![picture.to_string()], vec![picture.to_string()]),
+                "versions on: {versions}: the new text goes with the pictures"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

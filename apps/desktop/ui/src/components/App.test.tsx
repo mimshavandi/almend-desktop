@@ -15,6 +15,7 @@ import type {
   ModelCatalog,
   Project,
   ChatFile,
+  SentPicture,
   FileDrag,
   ProjectFile,
   Settings,
@@ -200,7 +201,7 @@ function fakeApi() {
     /** The names of each paste (⌘V) sent to the engine. */
     pasted: [] as string[][],
     /** Sent pictures' thumbnails, by file id. */
-    pictures: new Map<string, string>(),
+    pictures: new Map<string, SentPicture>(),
   };
   const project = {
     failList: false,
@@ -3918,7 +3919,7 @@ describe("Pictures and pasted files (#2053)", () => {
     const f = fakeApi();
     const c = await f.api.createConversation(null);
     f.chat.files.push(picture(c.id, "kitchen.png"));
-    f.chat.pictures.set("pic-kitchen.png", "data:image/png;base64,BBBB");
+    f.chat.pictures.set("pic-kitchen.png", { name: "kitchen.png", thumbnail: "data:image/png;base64,BBBB" });
     render(<App api={f.api} />);
     fireEvent.click(await screen.findByRole("button", { name: c.title }));
     const chip = await screen.findByText("kitchen.png, goes with your next message");
@@ -3932,7 +3933,7 @@ describe("Pictures and pasted files (#2053)", () => {
     fireEvent.keyDown(box2, { key: "Enter" });
     // It leaves the row and shows under the message, drawn from the app's thumbnail.
     await waitFor(() => expect(screen.queryByText("kitchen.png, goes with your next message")).toBeNull());
-    const shown = await screen.findByRole("img", { name: "Picture" });
+    const shown = await screen.findByRole("img", { name: "kitchen.png" });
     expect(shown.getAttribute("src")).toBe("data:image/png;base64,BBBB");
     expect(screen.getByRole("list", { name: "1 picture" })).toBeTruthy();
   });

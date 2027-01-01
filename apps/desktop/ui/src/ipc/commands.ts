@@ -62,6 +62,7 @@ import type {
   AddedFiles,
   AddedChatFiles,
   ChatFile,
+  SentPicture,
   ChatFilesProgress,
   FileDrag,
   Project,
@@ -306,7 +307,7 @@ interface Commands {
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
-  chat_picture: { args: { conversationId: Id; fileId: Id }; ret: string | null };
+  chat_picture: { args: { conversationId: Id; fileId: Id }; ret: SentPicture | null };
   add_chat_files: {
     args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
@@ -535,6 +536,9 @@ function channel<T>(onEvent: (ev: T) => void): Channel<T> {
   ch.onmessage = onEvent;
   return ch;
 }
+
+/** The most one paste carries, as the app caps it (`chat_files::MAX_PASTE_BYTES`). */
+export const MAX_PASTE_BYTES = 100 * 1024 * 1024;
 
 export const api = {
   artifactChildOpen: (token: string, background: string | null, events: Channel<ChildEvent>) =>
@@ -787,6 +791,10 @@ export const api = {
     projectId: Id | null,
     model: string | null,
   ): Promise<AddedChatFiles> => {
+    // Checked before any file is read into memory; the app checks the bytes again.
+    if (files.reduce((n, f) => n + f.size, 0) > MAX_PASTE_BYTES) {
+      throw new Error("Those files are too large to paste. Attach them with + › Attach files… instead.");
+    }
     const parts = await Promise.all(files.map(async (f) => new Uint8Array(await f.arrayBuffer())));
     const body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let at = 0;

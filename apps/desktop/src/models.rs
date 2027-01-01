@@ -27,6 +27,8 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that read pictures (tests of what a send does with them).
+    fixed_pictures: std::collections::HashSet<String>,
     /// Fixed models that wait this long to "load" (the dev fake and tests, standing in for a
     /// local model's weights), so the chat's loading state can be seen and tested.
     load_wait: HashMap<String, LoadWait>,
@@ -122,6 +124,12 @@ impl ModelRegistry {
     pub fn register_without_tools(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
         self.no_tools.insert(model.to_string());
         self.fixed.insert(model.to_string(), backend);
+    }
+
+    /// Registers a fixed backend that supports tool calls and reads pictures (tests).
+    pub fn register_reading_pictures(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
+        self.fixed_pictures.insert(model.to_string());
+        self.register(model, backend);
     }
 
     /// Whether `model` can make tool calls (and so gets the `artifact_*` tools). Exactly
@@ -785,7 +793,11 @@ pub fn key_ids(settings: &Settings) -> Vec<String> {
 /// Whether `model` reads pictures (#2053), so a picture may go to it. None does yet: a provider's
 /// model is marked once its adapter sends pictures, and an on-device model once the engine
 /// takes them. Until then every picture is refused with the reason, never sent as a note.
-pub fn reads_pictures(_registry: &ModelRegistry, model: &ModelRef) -> bool {
+pub fn reads_pictures(registry: &ModelRegistry, model: &ModelRef) -> bool {
+    let key = model.to_string();
+    if registry.fixed.contains_key(&key) {
+        return registry.fixed_pictures.contains(&key);
+    }
     match model {
         ModelRef::Local { .. } | ModelRef::Byok { .. } | ModelRef::Remote { .. } => false,
     }
