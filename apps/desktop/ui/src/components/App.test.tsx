@@ -6961,6 +6961,116 @@ describe("the chat follows what is written (#2050)", () => {
     expect(view.at()).toBe(view.bottom());
   });
 
+  describe("Jump to latest", () => {
+    const jump = () => screen.queryByRole("button", { name: "Jump to latest" });
+
+    it("is not there while the reader is at the bottom, or within 80 px of it", async () => {
+      const { view, write } = await started();
+      write(600);
+      expect(jump()).toBeNull();
+      view.scrollTo(view.bottom() - 60);
+      expect(jump()).toBeNull();
+    });
+
+    it("shows when the reader is more than 80 px above the last line, and goes when they are near it again", async () => {
+      const { view, write } = await started();
+      write(600);
+      view.scrollTo(view.bottom() - 200);
+      expect(jump()).not.toBeNull();
+      write(300);
+      expect(jump()).not.toBeNull();
+      view.scrollTo(view.bottom() - 40);
+      expect(jump()).toBeNull();
+    });
+
+    it("shows in a finished chat opened away from its end", async () => {
+      const { view, write, finish } = await started();
+      write(900);
+      await finish();
+      view.scrollTo(0);
+      expect(jump()).not.toBeNull();
+    });
+
+    it("comes after the messages and before the message box, so Tab meets it in reading order", async () => {
+      const { view, write, box } = await started();
+      write(900);
+      view.scrollTo(0);
+      const button = jump()!;
+      expect(screen.getByTestId("messages").compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(button.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("does not take focus when it appears", async () => {
+      const { view, write, box } = await started();
+      write(900);
+      box.focus();
+      view.scrollTo(0);
+      expect(jump()).not.toBeNull();
+      expect(document.activeElement).toBe(box);
+    });
+
+    it("goes to the last line at once, follows again, and moves focus to the message box", async () => {
+      const { view, write } = await started();
+      write(900);
+      view.scrollTo(0);
+      const smooth = vi.fn();
+      screen.getByTestId("messages").scrollTo = smooth;
+      fireEvent.click(jump()!);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+      expect(smooth).not.toHaveBeenCalled();
+      expect(jump()).toBeNull();
+      expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+      write(600);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    });
+
+    it("is reached and used with the keyboard", async () => {
+      const { view, write } = await started();
+      write(900);
+      view.scrollTo(0);
+      const button = jump()!;
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      fireEvent.click(button);
+      expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+      expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+    });
+
+    it("is not shown in an empty chat (the first-run card is all there is)", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      await screen.findByLabelText("Message");
+      expect(jump()).toBeNull();
+    });
+  });
+
+  it("Jump to latest with no message box to use (no model chosen) keeps focus in the messages", async () => {
+    const { api, convs, msgs } = fakeApi();
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
+      return { ...c, models: [...c.models, other] };
+    };
+    const base = { tool_call_id: null, model: "local:dev-fake", status: "complete" as const, error: null, tool_calls: [], created_at: 1, updated_at: 1 };
+    convs.push(conv("c1", "Long chat", null, 30));
+    msgs.set("c1", [
+      { ...base, id: "u", conversation_id: "c1", role: "user" as const, content: [{ type: "text" as const, text: "question" }], finish_reason: null },
+      { ...base, id: "a", conversation_id: "c1", role: "assistant" as const, content: [{ type: "text" as const, text: "x".repeat(2000) }], finish_reason: "stop" as const },
+    ]);
+    render(<App api={api} />);
+    fireEvent.click((await screen.findAllByText("Long chat"))[0]!);
+    await screen.findAllByTestId("message-assistant");
+    const messages = screen.getByTestId("messages");
+    const view = layout(messages);
+    view.scrollTo(0);
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(view.at()).toBeGreaterThanOrEqual(view.bottom());
+    expect(document.activeElement).toBe(messages);
+  });
+
   it("follows a tool card that is added during the turn, unless the person has scrolled up", async () => {
     const { api, emit } = fakeApi();
     render(<App api={api} />);

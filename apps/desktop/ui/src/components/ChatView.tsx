@@ -1,4 +1,4 @@
-import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
@@ -453,6 +453,12 @@ export function ChatView(p: Props) {
   const following = useRef(true);
   /** Where the view was last seen: a smaller position is a move up. */
   const lastTop = useRef(0);
+  /** The reader is more than NEAR_BOTTOM_PX above the last line: "Jump to latest" is offered. */
+  const [away, setAway] = useState(false);
+  const syncAway = () => {
+    const el = listRef.current;
+    if (el !== null) setAway(!nearBottom(el));
+  };
   const pin = (el: HTMLElement) => {
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
@@ -481,17 +487,21 @@ export function ChatView(p: Props) {
   // loads, the message box growing a line) is caught by the size observer below, before paint.
   useLayoutEffect(() => {
     if (p.state.messages.length > 0) keepInView();
+    syncAway();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.state, p.loading, p.approvals, p.unknowns, p.artifactCards, p.error]);
   useEffect(() => {
     const list = listRef.current;
     const column = list?.firstElementChild;
     if (list == null || column == null || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(keepInView);
+    const watch = new ResizeObserver(() => {
+      keepInView();
+      syncAway();
+    });
     watch.observe(column);
     watch.observe(list);
     return () => watch.disconnect();
-    // keepInView only reads refs.
+    // keepInView and syncAway only read refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -592,6 +602,22 @@ export function ChatView(p: Props) {
     }
   }
 
+  /** "Jump to latest": the view goes to the last line at once and follows again; focus goes to the message box. */
+  const jumpToLatest = () => {
+    const el = listRef.current;
+    if (el === null) return;
+    pin(el);
+    following.current = true;
+    setAway(false);
+    const box = p.composerRef.current;
+    if (box !== null && !box.disabled) box.focus();
+    else {
+      // No message box to use (no model): the button is about to go, so focus stays in the messages.
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
+  };
+
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
@@ -607,6 +633,7 @@ export function ChatView(p: Props) {
           // A smaller position is the reader moving up, unless the list got shorter and the view
           // was pulled down to its end.
           following.current = movedUp ? atBottom(el) : nearBottom(el);
+          setAway(!nearBottom(el));
         }}
         onWheel={(e) => {
           // A wheel turned up that the list can follow: not one with nothing above to scroll to (scrollTop 0,
@@ -837,6 +864,14 @@ export function ChatView(p: Props) {
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
             </span>
+          </div>
+        )}
+        {away && !empty && !p.loading && (
+          <div className={`jump-latest-wrap${found !== null && foundShown ? " over-pill" : ""}`}>
+            <button type="button" className="dn-btn dn-btn-secondary dn-btn-sm jump-latest" onClick={jumpToLatest}>
+              <ArrowDown {...ICON} aria-hidden="true" />
+              {t("jump-latest")}
+            </button>
           </div>
         )}
       </div>

@@ -162,6 +162,9 @@ found-pill-search = Found by search: { $query }
 # Screen-reader name and tooltip of the pill's × button: removes the highlight.
 found-clear = Clear highlight
 
+# Button over the bottom of the messages, shown while the reader has scrolled up to read. Takes them to the newest line and back to following what is written; keep it short, it is on one line.
+jump-latest = Jump to latest
+
 ### The message box
 
 # Label of the message box, read to screen readers. Never shown.
