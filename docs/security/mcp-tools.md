@@ -155,6 +155,10 @@ an error message echoes a header.*
   the person typed that isn't in a known shape. A model that is steering the call can also
   avoid it (a paraphrase, a translation, base64, hex or ROT encoding), so it is a speed bump and the activity list is the
   backstop. Known gaps are tracked in #1558.
+  **Closed (#1244):** a key, token or password in a call's arguments always asks first, even
+  for a read (Allow once or Deny only), and the same in a result asks before it goes to the
+  model or is kept. The patterns are the activity list's (`dn_tools::redact`, ADR-0009
+  addendum); a value that can't be scanned counts as a hit.
 - The ledger stores write arguments and outputs in the app database (encrypted at rest once
   SQLCipher lands). Developer messages may include server stderr; they go to logs, not to
   other services.

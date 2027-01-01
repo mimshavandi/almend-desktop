@@ -2301,6 +2301,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             paused: None,
+            secret: None,
         };
         tokio::join!(gate.check(prompt), async {
             let req = rx.recv().await.unwrap();
