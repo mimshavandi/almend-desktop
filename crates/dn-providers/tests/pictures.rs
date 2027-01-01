@@ -6,20 +6,33 @@ mod common;
 use common::{Reply, serve};
 use dn_core::CoreError;
 use dn_core::chat::{ChatMessage, ChatRequest, ContentPart, Reasoning, Role, StreamEvent};
-use dn_providers::{ImageSource, ProviderConfig, ProviderKind, build, next_event};
+use dn_providers::{ImageSource, Picture, ProviderConfig, ProviderKind, build, next_event};
 use dn_secrets::Secret;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// Answers for two attachment ids, fails for any other.
+/// Answers for a few attachment ids, fails for any other.
 #[derive(Debug)]
 struct Stored;
 
+fn stored(name: &str, mime: &str, base64: String) -> Result<Picture, CoreError> {
+    Ok(Picture {
+        name: name.into(),
+        mime_type: mime.into(),
+        base64,
+    })
+}
+
 impl ImageSource for Stored {
-    fn base64(&self, attachment_id: &str) -> Result<String, CoreError> {
+    fn read(&self, attachment_id: &str) -> Result<Picture, CoreError> {
+        // Base64 just under the cap for one picture: four of them are over the cap together.
+        let near_cap = "A".repeat(4_900_000);
         match attachment_id {
-            "pic-1" => Ok("AAAA".into()),
-            "pic-2" => Ok("BBBB".into()),
+            "pic-1" => stored("kitchen.png", "image/png", "AAAA".into()),
+            "pic-2" => stored("garden.jpg", "image/jpeg", "BBBB".into()),
+            "svg" => stored("logo.svg", "image/svg+xml", "CCCC".into()),
+            "big" => stored("huge.png", "image/png", "A".repeat(5_000_004)),
+            id if id.starts_with("near-") => stored(id, "image/png", near_cap),
             other => Err(CoreError::ModelUnavailable {
                 user_message: "That picture is gone.".into(),
                 developer_message: other.into(),
@@ -239,6 +252,38 @@ async fn pictures_that_cant_go_fail_before_anything_is_sent() {
         .unwrap_err();
     assert_eq!(message(e), "Only your own messages can carry pictures.");
 
+    // The type is the stored copy's, checked whatever the message says.
+    let mut svg = request("byok:anthropic:claude-sonnet-5-5");
+    svg.messages.push(user(vec![picture("svg", "image/png")]));
+    let e = run(cfg("anthropic", ProviderKind::Anthropic, &srv.base), svg)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "“logo.svg” isn't a JPEG, PNG, GIF or WebP picture, so it can't be sent."
+    );
+
+    let mut big = request("byok:openai:gpt-4o-mini");
+    big.messages.push(user(vec![picture("big", "image/png")]));
+    let e = run(cfg("openai", ProviderKind::OpenAi, &srv.base), big)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "“huge.png” is too large to send (the most is 3.75 MB a picture)."
+    );
+
+    let mut together = request("byok:gemini:gemini-2.5-flash");
+    for i in 0..4 {
+        together
+            .messages
+            .push(user(vec![picture(&format!("near-{i}"), "image/png")]));
+    }
+    let e = run(cfg("gemini", ProviderKind::Gemini, &srv.base), together)
+        .await
+        .unwrap_err();
+    assert!(message(e).starts_with("The pictures in this chat are too large to send together"),);
+
     assert!(srv.requests().is_empty());
 }
 
@@ -258,4 +303,22 @@ async fn a_request_without_pictures_needs_no_source() {
     .unwrap();
     let m: &Value = &srv.requests()[0].body["messages"][0];
     assert_eq!(m["content"][0]["text"], "Say hello.");
+}
+
+/// A message that is only a picture sends no empty text block (Anthropic refuses one).
+#[tokio::test]
+async fn a_picture_alone_sends_no_empty_text() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let mut req = request("byok:anthropic:claude-sonnet-5-5");
+    req.messages = vec![user(vec![
+        ContentPart::Text { text: "".into() },
+        picture("pic-1", "image/png"),
+    ])];
+    run(cfg("anthropic", ProviderKind::Anthropic, &srv.base), req)
+        .await
+        .unwrap();
+    assert_eq!(
+        srv.requests()[0].body["messages"][0]["content"],
+        json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}])
+    );
 }

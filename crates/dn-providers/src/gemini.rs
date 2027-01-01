@@ -46,7 +46,12 @@ fn split_id(id: &str) -> (&str, Option<&str>) {
     }
 }
 
-pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Pictures) -> Value {
+pub(crate) fn body(
+    inner: &Inner,
+    model: &str,
+    req: &ChatRequest,
+    pics: &Pictures,
+) -> Result<Value, CoreError> {
     let mut system = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
     let mut names: HashMap<&str, &str> = HashMap::new();
@@ -64,7 +69,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
         match m.role {
             Role::System => system.push(text),
             Role::User if has_picture(&m.content) => {
-                push("user", user_parts(&m.content, pics, Format::Gemini))
+                push("user", user_parts(&m.content, pics, Format::Gemini)?)
             }
             Role::User => push("user", vec![json!({"text": text})]),
             Role::Assistant => {
@@ -139,7 +144,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
     if !gc.is_empty() {
         o.insert("generationConfig".into(), Value::Object(gc));
     }
-    b
+    Ok(b)
 }
 
 /// The pages a grounded answer cited, each with the first passage that cites it.
@@ -173,7 +178,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
         let pics = pictures::load(&inner, &req).await?;
-        let sent = body(&inner, &model, &req, &pics);
+        let sent = body(&inner, &model, &req, &pics)?;
         let level = thinking::gemini_sent(&model, &sent);
         let resp = http::send(Call {
             client: &inner.client,

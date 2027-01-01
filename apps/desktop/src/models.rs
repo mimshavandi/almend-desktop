@@ -1242,7 +1242,7 @@ mod tests {
         #[derive(Debug)]
         struct NoPictures;
         impl dn_providers::ImageSource for NoPictures {
-            fn base64(&self, _: &str) -> Result<String, CoreError> {
+            fn read(&self, _: &str) -> Result<dn_providers::Picture, CoreError> {
                 unreachable!()
             }
         }

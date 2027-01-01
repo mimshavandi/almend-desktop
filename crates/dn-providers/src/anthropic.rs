@@ -101,7 +101,12 @@ fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     h
 }
 
-pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Pictures) -> Value {
+pub(crate) fn body(
+    inner: &Inner,
+    model: &str,
+    req: &ChatRequest,
+    pics: &Pictures,
+) -> Result<Value, CoreError> {
     let mut system = Vec::new();
     let mut messages: Vec<Value> = Vec::new();
     // Anthropic wants alternating user/assistant turns; tool results are user content.
@@ -136,7 +141,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
             Role::User if has_picture(&m.content) => push(
                 &mut messages,
                 "user",
-                user_parts(&m.content, pics, Format::Anthropic),
+                user_parts(&m.content, pics, Format::Anthropic)?,
             ),
             Role::User => push(
                 &mut messages,
@@ -310,7 +315,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
     if temperature && let Some(t) = req.temperature {
         o.insert("temperature".into(), crate::f32_json(t));
     }
-    b
+    Ok(b)
 }
 
 /// The output limit sent when the caller sets none (Anthropic's models overview): the
@@ -440,7 +445,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         thinking::chosen(ProviderKind::Anthropic, &id, &model, &req)?;
         lost_thinking(&inner, &id, &model, &req)?;
         let pics = pictures::load(&inner, &req).await?;
-        let sent = body(&inner, &model, &req, &pics);
+        let sent = body(&inner, &model, &req, &pics)?;
         let level = thinking::anthropic_sent(&model, &sent, req.thinking);
         let thought = matches!(
             sent["thinking"]["type"].as_str(),

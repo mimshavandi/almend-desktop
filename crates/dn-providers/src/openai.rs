@@ -48,11 +48,16 @@ impl OpenAi {
     }
 }
 
-pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Pictures) -> Value {
+pub(crate) fn body(
+    inner: &Inner,
+    model: &str,
+    req: &ChatRequest,
+    pics: &Pictures,
+) -> Result<Value, CoreError> {
     let reasoning = is_reasoning_model(model);
     let mut b = json!({
         "model": model,
-        "messages": req.messages.iter().map(|m| message(inner, model, m, pics)).collect::<Vec<_>>(),
+        "messages": req.messages.iter().map(|m| message(inner, model, m, pics)).collect::<Result<Vec<_>, _>>()?,
         "stream": true,
         "stream_options": {"include_usage": true},
     });
@@ -82,7 +87,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
     }
     if inner.cfg.kind == ProviderKind::Moonshot {
         crate::moonshot::apply(inner, model, req, o);
-        return b;
+        return Ok(b);
     }
     // Local servers: each family has its own switch, driven by the same policy. These go
     // with every request (on or off), so the server's default never decides.
@@ -93,11 +98,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
                 "chat_template_kwargs".into(),
                 json!({"enable_thinking": on}),
             );
-            return b;
+            return Ok(b);
         }
         ServerFamily::Ollama => {
             o.insert("think".into(), json!(inner.cfg.reasoning.thinking(req)));
-            return b;
+            return Ok(b);
         }
         ServerFamily::LmStudio => {}
         // A custom server we don't recognise (#696) gets the same switch as a llama.cpp
@@ -122,14 +127,19 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest, pics: &Picture
         };
         o.insert("reasoning_effort".into(), json!(effort));
     }
-    b
+    Ok(b)
 }
 
-fn message(inner: &Inner, model: &str, m: &ChatMessage, pics: &Pictures) -> Value {
-    match m.role {
+fn message(
+    inner: &Inner,
+    model: &str,
+    m: &ChatMessage,
+    pics: &Pictures,
+) -> Result<Value, CoreError> {
+    Ok(match m.role {
         Role::System => json!({"role": "system", "content": text_of(&m.content)}),
         Role::User if has_picture(&m.content) => json!({"role": "user",
-            "content": user_parts(&m.content, pics, Format::ChatCompletions)}),
+            "content": user_parts(&m.content, pics, Format::ChatCompletions)?}),
         Role::User => json!({"role": "user", "content": text_of(&m.content)}),
         Role::Assistant => {
             let text = text_of(&m.content);
@@ -155,7 +165,7 @@ fn message(inner: &Inner, model: &str, m: &ChatMessage, pics: &Pictures) -> Valu
         Role::Tool => json!({"role": "tool",
             "tool_call_id": m.tool_call_id.clone().unwrap_or_default(),
             "content": text_of(&m.content)}),
-    }
+    })
 }
 
 #[derive(Default)]
@@ -177,7 +187,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let model = inner.model_id(&req)?;
         crate::thinking::chosen(inner.cfg.kind, &id, &model, &req)?;
         let pics = pictures::load(&inner, &req).await?;
-        let body = body(&inner, &model, &req, &pics);
+        let body = body(&inner, &model, &req, &pics)?;
         let moonshot = inner.cfg.kind == ProviderKind::Moonshot;
         let level = if moonshot {
             crate::moonshot::sent(&body)
