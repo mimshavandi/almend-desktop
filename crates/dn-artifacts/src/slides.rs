@@ -521,6 +521,11 @@ fn fill_in(bytes: &[u8]) -> (Cow<'_, [u8]>, Vec<usize>) {
     let Some(slides) = v.get_mut("slides").and_then(|s| s.as_array_mut()) else {
         return (Cow::Borrowed(bytes), Vec::new());
     };
+    // Too many slides is refused by the checker; nothing is filled in for it.
+    if slides.len() > MAX_SLIDES {
+        return (Cow::Borrowed(bytes), Vec::new());
+    }
+    let mut next = 1usize;
     let mut taken: std::collections::HashSet<String> = slides
         .iter()
         .filter_map(|s| s.get("id").and_then(|i| i.as_str()).map(str::to_owned))
@@ -532,20 +537,30 @@ fn fill_in(bytes: &[u8]) -> (Cow<'_, [u8]>, Vec<usize>) {
             continue;
         };
         if !o.contains_key("id") {
-            let mut n = i + 1;
-            while taken.contains(&format!("s{n}")) {
-                n += 1;
+            while taken.contains(&format!("s{next}")) {
+                next += 1;
             }
-            let id = format!("s{n}");
+            let id = format!("s{next}");
             taken.insert(id.clone());
             o.insert("id".into(), serde_json::Value::String(id));
             changed = true;
         }
-        if !o.contains_key("layout") {
-            let layout = if i == 0 { "title" } else { "content" };
-            o.insert("layout".into(), serde_json::Value::String(layout.into()));
-            assumed.push(i);
-            changed = true;
+        match o.get("layout").map(|l| l.as_str()) {
+            None => {
+                let layout = infer_layout(o, i);
+                o.insert("layout".into(), serde_json::Value::String(layout.into()));
+                assumed.push(i);
+                changed = true;
+            }
+            // A name that is a layout written another way ("Two Columns", "big_number") or
+            // what a model calls a slide of bullets ("bullets", "list", "text").
+            Some(Some(l)) if !LAYOUTS.contains(&l) => {
+                if let Some(known) = layout_alias(l) {
+                    o.insert("layout".into(), serde_json::Value::String(known.into()));
+                    changed = true;
+                }
+            }
+            Some(_) => {}
         }
     }
     if !changed {
@@ -555,6 +570,49 @@ fn fill_in(bytes: &[u8]) -> (Cow<'_, [u8]>, Vec<usize>) {
         Ok(b) => (Cow::Owned(b), assumed),
         Err(_) => (Cow::Borrowed(bytes), Vec::new()),
     }
+}
+
+/// The layout a slide without one is read as, from the fields it has.
+fn infer_layout(o: &serde_json::Map<String, serde_json::Value>, i: usize) -> &'static str {
+    let has = |k: &str| o.contains_key(k);
+    if has("bullets") || has("table") || has("chart") {
+        "content"
+    } else if has("left") && has("right") {
+        "two-columns"
+    } else if has("quote") {
+        "quote"
+    } else if has("value") {
+        "big-number"
+    } else if has("items") {
+        "agenda"
+    } else if i == 0 {
+        "title"
+    } else {
+        "content"
+    }
+}
+
+/// The layout a model's name for one means, or `None`.
+fn layout_alias(name: &str) -> Option<&'static str> {
+    let n: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c == '_' || c == ' ' { '-' } else { c })
+        .collect();
+    if let Some(l) = LAYOUTS.iter().find(|l| **l == n) {
+        return Some(l);
+    }
+    Some(match n.as_str() {
+        "bullets" | "bullet" | "bullet-points" | "bulleted" | "list" | "text" | "body"
+        | "paragraph" | "points" | "chart" | "table" | "default" | "slide" => "content",
+        "cover" | "intro" | "title-slide" | "opening" => "title",
+        "two-column" | "columns" | "2-columns" => "two-columns",
+        "number" | "stat" | "stats" | "big-stat" | "metric" => "big-number",
+        "end" | "thanks" | "thank-you" | "outro" | "final" => "closing",
+        "divider" | "chapter" => "section",
+        _ => return None,
+    })
 }
 
 /// The finding for a deck the parser refused: the first slide that doesn't parse, by its place
@@ -587,12 +645,17 @@ fn wrong_shape(bytes: &[u8], whole: &serde_json::Error, assumed: &[usize]) -> Re
                 ));
             }
         } else {
-            // A layout that isn't one of ours: name the ones that are.
-            hint = Some(format!(
-                "`layout` must be one of {}{}",
-                layout_list(),
-                hint.map(|h| format!("; {h}")).unwrap_or_default()
-            ));
+            // A layout that isn't one of ours: say which value, when it is a plain word, and
+            // name the ones that are.
+            let given = layout
+                .filter(|l| {
+                    l.len() <= 24
+                        && l.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                .map(|l| format!(" is `{l}`; use one of"))
+                .unwrap_or_else(|| " must be one of".into());
+            hint = Some(format!("`{path}.layout`{given} {}", layout_list()));
         }
     }
     Refused {
@@ -1240,23 +1303,84 @@ mod tests {
                     .to_owned()
             })
             .collect();
-        assert_eq!(ids, ["s2", "s3", "s4"]);
+        assert_eq!(ids, ["s2", "s1", "s3"]);
     }
 
     #[test]
-    fn an_unknown_layout_names_the_layouts() {
-        let e = run(
-            &with(json!({"id": "s1", "layout": "hero", "title": CANARY})),
-            Author::Model,
-        )
-        .unwrap_err();
-        let msg = e.to_string();
-        assert!(msg.contains("`layout` must be one of"), "{msg}");
+    fn a_title_slide_and_a_bullets_slide_with_a_model_s_own_layout_name_is_accepted() {
+        // The owner's later attempt: an id and a layout on the first slide, bullets on the second.
+        for second in [
+            json!({"id": "what", "bullets": ["It reads text", "It predicts words"], "title": "What it does"}),
+            json!({"id": "what", "layout": "bullets", "title": "What it does", "bullets": ["a"]}),
+            json!({"id": "what", "layout": "List", "title": "What it does", "bullets": ["a"]}),
+            json!({"id": "what", "layout": "text", "title": "What it does", "bullets": ["a"]}),
+            json!({"id": "what", "layout": "two_columns", "title": "T", "left": {"bullets": ["a"]}, "right": {"bullets": ["b"]}}),
+        ] {
+            let mut d = deck();
+            d["slides"] = json!([{"id": "intro", "layout": "title", "title": "LLMs", "subtitle": "A guide"}, second]);
+            let ok = run(&d, Author::Model).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(ok.deck.slides.len(), 2);
+        }
+        let mut d = deck();
+        d["slides"] = json!([{"layout": "title", "title": "LLMs"}, {"layout": "bullets", "title": "T", "bullets": ["a"]}]);
+        let stored: Value =
+            serde_json::from_str(&run(&d, Author::Model).unwrap().to_json()).unwrap();
+        assert_eq!(stored["slides"][1]["layout"], "content");
+    }
+
+    #[test]
+    fn a_layout_is_inferred_from_the_fields_present() {
+        let mut d = deck();
+        d["slides"] = json!([
+            {"title": "T", "left": {"bullets": ["a"]}, "right": {"bullets": ["b"]}},
+            {"quote": "Q"},
+            {"value": "4", "label": "L"},
+            {"title": "A", "items": ["x"]},
+            {"title": "C", "bullets": ["a"]}]);
+        let ok = run(&d, Author::Model).unwrap_or_else(|e| panic!("{e}"));
+        let l: Vec<String> = ok
+            .deck
+            .slides
+            .iter()
+            .map(|s| {
+                serde_json::to_value(s).unwrap()["layout"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            l,
+            ["two-columns", "quote", "big-number", "agenda", "content"]
+        );
+    }
+
+    #[test]
+    fn an_unknown_layout_is_named_and_the_layouts_listed() {
+        let v = with(json!({"id": "s1", "layout": "hero", "title": "T"}));
+        let msg = run(&v, Author::Model).unwrap_err().to_string();
         assert!(
-            msg.contains("`title-only`") && msg.contains("`big-number`"),
+            msg.contains("`slides[0].layout` is `hero`; use one of"),
             "{msg}"
         );
-        assert!(!msg.contains(CANARY), "{msg}");
+        assert!(
+            msg.contains("`title-only`") && !msg.contains("unknown type"),
+            "{msg}"
+        );
+        // A value that isn't a plain word is not repeated.
+        let v = with(json!({"id": "s1", "layout": "a secret sentence", "title": "T"}));
+        let msg = run(&v, Author::Model).unwrap_err().to_string();
+        assert!(
+            msg.contains("`slides[0].layout` must be one of") && !msg.contains(CANARY),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn too_many_slides_are_refused_without_filling_anything_in() {
+        let mut d = deck();
+        d["slides"] = Value::Array((0..=MAX_SLIDES).map(|_| json!({"title": "T"})).collect());
+        assert_eq!(codes(run(&d, Author::Model)), ["wrong_shape"]);
     }
 
     #[test]

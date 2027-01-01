@@ -199,6 +199,44 @@ const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond show
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
 const DECK_DESCRIPTION: &str = "The slide deck, as JSON of schema `almend.slides/1`. Each slide is {\"layout\": \"title\"|\"section\"|\"content\"|\"two-columns\"|\"comparison\"|\"big-number\"|\"quote\"|\"agenda\"|\"closing\"|\"title-only\", \"title\", \"bullets\": [..]} with only that layout's fields (there is no `body`). Call artifact_guide(\"artifact-slides\") for the fields of each layout. The host checks it and refuses a deck that breaks a rule, naming the slide, the field and the rule.";
 
+/// The schema of a `deck` argument: the layouts as an enum and the fields each takes, so a
+/// model that follows the schema writes a deck the host accepts. The host still checks every
+/// rule (lengths, counts), which a schema can't carry.
+fn deck_schema(description: &str) -> Value {
+    let text = json!({ "type": "string" });
+    let bullets = json!({ "type": "array", "items": { "anyOf": [
+        { "type": "string" },
+        { "type": "object", "properties": { "text": text, "sub": { "type": "array", "items": text } }, "required": ["text"] }
+    ] } });
+    let column = json!({ "type": "object", "properties": { "heading": text, "bullets": bullets }, "required": ["bullets"] });
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "schema": { "const": "almend.slides/1" },
+            "lang": text,
+            "title": text,
+            "theme": { "type": "string", "enum": crate::slides::THEMES },
+            "slides": { "type": "array", "items": {
+                "type": "object",
+                "description": "One slide: `layout` and only that layout's fields. title, section, closing: title, subtitle. content: title and one of bullets, table, chart. two-columns, comparison: title, left, right. big-number: value, label, source. quote: quote, by. agenda: title, items. title-only: title. There is no `body`.",
+                "properties": {
+                    "layout": { "type": "string", "enum": crate::slides::LAYOUTS },
+                    "id": text, "title": text, "subtitle": text, "notes": text,
+                    "bullets": bullets, "left": column, "right": column,
+                    "value": text, "label": text, "source": text,
+                    "quote": text, "by": text,
+                    "items": { "type": "array", "items": text },
+                    "table": { "type": "object", "properties": { "header_rows": { "type": "integer" }, "rows": { "type": "array", "items": { "type": "array", "items": text } } } },
+                    "chart": { "type": "object", "description": "{type: bar|line|pie|scatter, title?, alt, categories, series: [{name, values}]}" }
+                },
+                "required": ["layout"]
+            } }
+        },
+        "required": ["schema", "lang", "title", "theme", "slides"]
+    })
+}
+
 fn capabilities_schema(description: &str) -> Value {
     json!({
         "type": "array",
@@ -264,7 +302,7 @@ fn create_schema() -> Value {
             "title": title,
             "content": content,
             "doc": { "type": "object", "description": format!("For type `doc` instead of `content`: {DOC_DESCRIPTION}") },
-            "deck": { "type": "object", "description": format!("For type `slides` instead of `content`: {DECK_DESCRIPTION}") },
+            "deck": deck_schema(&format!("For type `slides` instead of `content`: {DECK_DESCRIPTION}")),
             "files": files_schema(),
             "language": language,
             "capabilities": caps()
@@ -303,7 +341,7 @@ fn create_schema() -> Value {
             {
                 "description": "A slide deck.",
                 "type": "object",
-                "properties": { "type": { "const": "slides" }, "title": title, "deck": { "type": "object", "description": DECK_DESCRIPTION }, "capabilities": caps() },
+                "properties": { "type": { "const": "slides" }, "title": title, "deck": deck_schema(DECK_DESCRIPTION), "capabilities": caps() },
                 "required": ["type", "title", "deck"],
                 "additionalProperties": false
             }
@@ -325,7 +363,7 @@ fn rewrite_schema() -> Value {
             "id": id,
             "content": content,
             "doc": { "type": "object", "description": format!("For a `doc` artifact instead of `content`: {DOC_DESCRIPTION}") },
-            "deck": { "type": "object", "description": format!("For a `slides` artifact instead of `content`: {DECK_DESCRIPTION}") },
+            "deck": deck_schema(&format!("For a `slides` artifact instead of `content`: {DECK_DESCRIPTION}")),
             "path": path,
             "capabilities": caps()
         },
@@ -346,7 +384,7 @@ fn rewrite_schema() -> Value {
             },
             {
                 "type": "object",
-                "properties": { "id": id, "deck": { "type": "object", "description": DECK_DESCRIPTION }, "capabilities": caps() },
+                "properties": { "id": id, "deck": deck_schema(DECK_DESCRIPTION), "capabilities": caps() },
                 "required": ["id", "deck"],
                 "additionalProperties": false
             }
