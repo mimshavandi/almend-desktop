@@ -27,6 +27,25 @@ pub const FILES_DIR: &str = "chat-files";
 pub const MAX_FILES: u64 = 20;
 /// How long a removed file can be brought back (the Undo toast's 10 seconds).
 pub const UNDO_MS: i64 = 10_000;
+/// Largest picture (#2053): the image pipeline's own cap, checked before it is read.
+pub const MAX_PICTURE_BYTES: u64 = dn_artifacts::assets::MAX_INPUT_BYTES as u64;
+/// Largest document, PDF or Word (#2053). Data files keep the copy's 50 MB.
+pub const MAX_DOCUMENT_BYTES: u64 = 25 * 1024 * 1024;
+/// A picture chip's thumbnail, in pixels on its longer side: the 32 px square at twice the size.
+const THUMB_SIDE: u32 = 64;
+
+/// Whether a file is a picture by its name: PNG, JPEG, WebP or GIF (#2053). Its bytes are
+/// checked when it is read, whatever the name says.
+pub fn is_picture(name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+    )
+}
 
 pub fn migrations() -> &'static [&'static str] {
     &[
@@ -42,6 +61,9 @@ pub fn migrations() -> &'static [&'static str] {
     CREATE INDEX app_chat_files_conversation ON app_chat_files (conversation_id);",
         // Deferred removal (Undo): set when removed; the copy is deleted after UNDO_MS.
         "ALTER TABLE app_chat_files ADD COLUMN removed_at INTEGER;",
+        // A picture goes with the next message (#2053): NULL while it waits in the composer,
+        // then the user message it went with. Only waiting files are listed as the chat's.
+        "ALTER TABLE app_chat_files ADD COLUMN message_id TEXT;",
     ]
 }
 
@@ -58,6 +80,9 @@ pub struct ChatFile {
     /// Its stored copy is gone, so it can't be read any more (rare). Set by
     /// `list_chat_files`; the chip shows a warning.
     pub missing: bool,
+    /// A picture's small PNG as a `data:` URL, for its chip; `None` for other files, or when
+    /// it can't be read (the chip then shows the picture icon).
+    pub thumbnail: Option<String>,
 }
 
 /// The chat's folder of copies.
@@ -76,9 +101,38 @@ fn parse_id(s: String) -> rusqlite::Result<Id> {
     })
 }
 
-/// The chat's files, oldest first (not removed ones).
+/// The chat's files, oldest first (not removed ones). A picture that went with a message is
+/// that message's, no longer the chat's.
 pub fn list(conn: &Connection, conversation_id: Id) -> dn_store::Result<Vec<ChatFile>> {
-    select(conn, conversation_id, "removed_at IS NULL", None)
+    select(
+        conn,
+        conversation_id,
+        "removed_at IS NULL AND message_id IS NULL",
+        None,
+    )
+}
+
+/// The pictures waiting to go with the next message, oldest first.
+pub fn waiting_pictures(conn: &Connection, conversation_id: Id) -> dn_store::Result<Vec<ChatFile>> {
+    Ok(list(conn, conversation_id)?
+        .into_iter()
+        .filter(|f| is_picture(&f.name))
+        .collect())
+}
+
+/// Marks `pictures` as sent with `message_id`: they leave the composer's row.
+pub fn picture_sent(
+    conn: &Connection,
+    pictures: &[ChatFile],
+    message_id: Id,
+) -> dn_store::Result<()> {
+    for f in pictures {
+        conn.execute(
+            "UPDATE app_chat_files SET message_id = ?1 WHERE id = ?2",
+            params![message_id.to_string(), f.id.to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 /// The files the data tools may read: the chat's files, and ones removed less than
@@ -127,6 +181,7 @@ fn select(
             sha256: r.get(5)?,
             created_at: r.get(6)?,
             missing: false,
+            thumbnail: None,
         })
     };
     let rows = match since {
@@ -151,7 +206,11 @@ pub fn expire_removed(conn: &Connection, root: &Path, now: i64) -> dn_store::Res
         .collect::<rusqlite::Result<_>>()?;
     for (id, conv) in old {
         let p = root.join(&conv).join(&id);
-        for path in [p.with_file_name(format!("{id}.txt")), p] {
+        for path in [
+            p.with_file_name(format!("{id}.txt")),
+            p.with_file_name(format!("{id}.thumb.png")),
+            p,
+        ] {
             if let Err(e) = std::fs::remove_file(&path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
@@ -182,6 +241,21 @@ pub fn document_names(conn: &Connection, conversation_id: Id) -> dn_store::Resul
 /// The extracted text of a document's copy.
 fn text_path(root: &Path, f: &ChatFile) -> PathBuf {
     file_path(root, f).with_file_name(format!("{}.txt", f.id))
+}
+
+/// A picture's thumbnail, next to its copy.
+fn thumb_path(root: &Path, f: &ChatFile) -> PathBuf {
+    file_path(root, f).with_file_name(format!("{}.thumb.png", f.id))
+}
+
+/// A picture's thumbnail as a `data:` URL, or `None` when it can't be read.
+fn thumbnail_of(root: &Path, f: &ChatFile) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = std::fs::read(thumb_path(root, f)).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// A document attached to a chat, with the text taken from it.
@@ -291,6 +365,9 @@ pub fn list_for_ui(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ChatF
             // A document is also missing when the text taken from it is gone.
             f.missing = !file_path(root, f).is_file()
                 || (dn_docs::kind_of(&f.name).is_some() && !text_path(root, f).is_file());
+            if is_picture(&f.name) {
+                f.thumbnail = thumbnail_of(root, f);
+            }
         }
     }
     Ok(files)
@@ -303,11 +380,45 @@ pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResul
 }
 
 /// [`add`], telling `on_progress` about each file as it goes: copying, then attached or
-/// skipped.
+/// skipped. Pictures are taken only when the chat's model reads them.
 pub fn add_with(
     state: &AppState,
     conversation_id: Id,
     paths: &[PathBuf],
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
+    let items: Vec<Incoming> = paths
+        .iter()
+        .map(|p| Incoming {
+            name: display_name(p),
+            path: p.clone(),
+            pasted: false,
+        })
+        .collect();
+    let pictures = crate::models::chat_reads_pictures(state, conversation_id)?;
+    add_items(state, conversation_id, &items, pictures, on_progress)
+}
+
+/// A file to attach: its name as the person sees it, and where its bytes are now.
+pub(crate) struct Incoming {
+    pub name: String,
+    pub path: PathBuf,
+    /// Pasted (⌘V): a name already in the chat gets a number rather than a refusal, since a
+    /// pasted screenshot always has the same name.
+    pub pasted: bool,
+}
+
+/// The reason a file of a kind the chat doesn't take is refused.
+const UNSUPPORTED: &str = "only PDF, Word, data files and pictures can be attached.";
+/// The reason a picture is refused while the chat's model can't read pictures.
+const NO_VISION: &str =
+    "this model can't read pictures. Choose a model that can, or attach a document.";
+
+pub(crate) fn add_items(
+    state: &AppState,
+    conversation_id: Id,
+    items: &[Incoming],
+    reads_pictures: bool,
     on_progress: &dyn Fn(Progress),
 ) -> IpcResult<AddedFiles> {
     let root = root(state)?;
@@ -342,33 +453,47 @@ pub fn add_with(
             });
         }
     };
-    for p in paths {
+    for item in items {
         settle(&mut current, &out);
-        let name = display_name(p);
+        let p = &item.path;
+        let mut name = item.name.clone();
+        // A dropped folder (the picker offers none): its files are dropped one by one.
+        if p.is_dir() {
+            out.skipped.push(SkippedFile {
+                name,
+                reason: "a folder can't be attached. Drop the files inside it.".into(),
+            });
+            continue;
+        }
+        let picture = is_picture(&name);
+        let document = dn_docs::kind_of(&name).is_some();
+        if !picture && !document && !dn_data::tool::reads(&name) {
+            let reason = if dn_docs::is_old_word(&name) {
+                dn_docs::DocError::OldWord.to_string()
+            } else {
+                UNSUPPORTED.to_string()
+            };
+            out.skipped.push(SkippedFile { name, reason });
+            continue;
+        }
+        if picture && !reads_pictures {
+            out.skipped.push(SkippedFile {
+                name,
+                reason: NO_VISION.into(),
+            });
+            continue;
+        }
+        let existing = list(&*state.db()?, conversation_id)?;
+        let taken = |n: &str| existing.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+        if taken(&name) && item.pasted {
+            name = free_name(&name, taken);
+        }
         let skip = |reason: &str| SkippedFile {
             name: name.clone(),
             reason: reason.into(),
         };
-        // A dropped folder (the picker offers none): its files are dropped one by one.
-        if p.is_dir() {
-            out.skipped.push(skip(
-                "a folder can't be attached. Drop the files inside it.",
-            ));
-            continue;
-        }
-        let document = dn_docs::kind_of(&name).is_some();
-        if !document && !dn_data::tool::reads(&name) {
-            let why = if dn_docs::is_old_word(&name) {
-                dn_docs::DocError::OldWord
-            } else {
-                dn_docs::DocError::Unsupported
-            };
-            out.skipped.push(skip(&why.to_string()));
-            continue;
-        }
-        let existing = list(&*state.db()?, conversation_id)?;
         // One file per name, so the data tools never have to pick between two silently.
-        if existing.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+        if taken(&name) {
             out.skipped.push(skip(
                 "a file with this name is already attached. Remove it first, or rename the new one.",
             ));
@@ -380,6 +505,20 @@ pub fn add_with(
                 .push(skip(&format!("a chat holds at most {MAX_FILES} files.")));
             continue;
         }
+        // The cap for the kind, checked on the size before anything is read.
+        let cap = if picture {
+            Some((MAX_PICTURE_BYTES, "it's larger than 20 MB."))
+        } else if document {
+            Some((MAX_DOCUMENT_BYTES, "it's larger than 25 MB."))
+        } else {
+            None
+        };
+        if let Some((cap, reason)) = cap
+            && std::fs::metadata(p).is_ok_and(|m| m.len() > cap)
+        {
+            out.skipped.push(skip(reason));
+            continue;
+        }
         let dir = chat_dir(&root, conversation_id);
         // Only a file that passed the checks above is reported, so a refused one never shows
         // as copying.
@@ -389,102 +528,205 @@ pub fn add_with(
             state: FileState::Copying,
         });
         current = Some((name.clone(), out.added.len()));
-        match copy_in(&dir, p) {
-            Ok((id, size, sha256)) => {
-                let copy = dir.join(id.to_string());
-                // Checked now, so a chip is never a file that gives nothing to read.
-                let mut doc_notes = Vec::new();
-                let check = if document {
-                    read_document(&state.docs, &name, &copy, &dir.join(format!("{id}.txt")))
-                        .map(|notes| doc_notes = notes)
-                } else {
-                    std::fs::read(&copy)
-                        .map_err(|_| "it couldn't be read.".to_string())
-                        .and_then(|b| {
-                            dn_data::read(&name, &b, &dn_data::Limits::default())
-                                .map(|_| ())
-                                .map_err(|e| match e {
-                                    dn_data::DataError::Empty => {
-                                        "it can't be read as a table (the file is empty)."
-                                            .to_string()
-                                    }
-                                    dn_data::DataError::TooLarge(_) => {
-                                        "it's larger than 50 MB.".to_string()
-                                    }
-                                    dn_data::DataError::Unreadable(why) => {
-                                        format!("it can't be read as a table ({why}).")
-                                    }
-                                    dn_data::DataError::Unsupported(_) => {
-                                        dn_docs::DocError::Unsupported.to_string()
-                                    }
-                                })
-                        })
-                };
-                if let Err(reason) = check {
-                    let _ = std::fs::remove_file(&copy);
-                    let _ = std::fs::remove_file(dir.join(format!("{id}.txt")));
-                    out.skipped.push(skip(&reason));
-                    continue;
-                }
-                // A document is third-party text: the chat counts as having read from outside,
-                // for good, before the file is listed (ADR-0033 §3.5).
-                if document && let Some(exec) = &state.executor {
-                    exec.note_document_read(&format!("conv:{conversation_id}"), &name);
-                }
-                let f = ChatFile {
-                    id,
-                    conversation_id,
-                    media_type: media_type(&name).into(),
+        let kept = if picture {
+            keep_picture(&dir, p).map(|(id, size, sha256, media_type)| {
+                (id, size, sha256, media_type.to_string(), Vec::new())
+            })
+        } else {
+            keep_file(state, &dir, &name, p, document).map(|(id, size, sha256, notes)| {
+                (id, size, sha256, media_type(&name).into(), notes)
+            })
+        };
+        let (id, size, sha256, media_type, doc_notes) = match kept {
+            Ok(k) => k,
+            Err(reason) => {
+                out.skipped.push(skip(&reason));
+                continue;
+            }
+        };
+        // A document is third-party text: the chat counts as having read from outside,
+        // for good, before the file is listed (ADR-0033 §3.5).
+        if document && let Some(exec) = &state.executor {
+            exec.note_document_read(&format!("conv:{conversation_id}"), &name);
+        }
+        let mut f = ChatFile {
+            id,
+            conversation_id,
+            media_type,
+            name: name.clone(),
+            size,
+            sha256,
+            created_at: dn_store::now_ms(),
+            missing: false,
+            thumbnail: None,
+        };
+        let stored = state.db()?.execute(
+            "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                f.id.to_string(),
+                f.conversation_id.to_string(),
+                f.name,
+                f.media_type,
+                i64::try_from(f.size).unwrap_or(i64::MAX),
+                f.sha256,
+                f.created_at
+            ],
+        );
+        match stored {
+            Ok(_) => {
+                out.notes.extend(doc_notes.into_iter().map(|note| FileNote {
                     name: name.clone(),
-                    size,
-                    sha256,
-                    created_at: dn_store::now_ms(),
-                    missing: false,
-                };
-                let stored = state.db()?.execute(
-                    "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        f.id.to_string(),
-                        f.conversation_id.to_string(),
-                        f.name,
-                        f.media_type,
-                        i64::try_from(f.size).unwrap_or(i64::MAX),
-                        f.sha256,
-                        f.created_at
-                    ],
-                );
-                match stored {
-                    Ok(_) => {
-                        out.notes.extend(doc_notes.into_iter().map(|note| FileNote {
-                            name: name.clone(),
-                            note,
-                        }));
-                        out.added.push(f);
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_file(file_path(&root, &f));
-                        let _ = std::fs::remove_file(text_path(&root, &f));
-                        tracing::warn!("could not record a chat file: {e}");
-                        out.skipped.push(skip("it couldn't be saved."));
-                    }
+                    note,
+                }));
+                if picture {
+                    f.thumbnail = thumbnail_of(&root, &f);
                 }
+                out.added.push(f);
             }
             Err(e) => {
-                if let ImportError::Unreadable(io) = &e {
-                    tracing::warn!("could not add a chat file: {io}");
+                for path in [
+                    file_path(&root, &f),
+                    text_path(&root, &f),
+                    thumb_path(&root, &f),
+                ] {
+                    let _ = std::fs::remove_file(path);
                 }
-                out.skipped.push(skip(match e {
-                    ImportError::NotAFile => "it isn't a file.",
-                    ImportError::TooLarge => "it's larger than 50 MB.",
-                    ImportError::Unreadable(_) => "it couldn't be read.",
-                    ImportError::Store(_) => "it couldn't be saved.",
-                }));
+                tracing::warn!("could not record a chat file: {e}");
+                out.skipped.push(skip("it couldn't be saved."));
             }
         }
     }
     settle(&mut current, &out);
     Ok(out)
+}
+
+/// `name` with the first number that makes it free: "image 2.png", "image 3.png"…
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = path.extension().and_then(|e| e.to_str());
+    (2..)
+        .map(|n| match ext {
+            Some(e) => format!("{stem} {n}.{e}"),
+            None => format!("{stem} {n}"),
+        })
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// Copies a document or data file in and checks it gives something to read: its id, size,
+/// SHA-256 and the notes about what its text left out. The reason is plain words.
+fn keep_file(
+    state: &AppState,
+    dir: &Path,
+    name: &str,
+    src: &Path,
+    document: bool,
+) -> Result<(Id, u64, String, Vec<String>), String> {
+    let (id, size, sha256) = copy_in(dir, src).map_err(|e| {
+        if let ImportError::Unreadable(io) = &e {
+            tracing::warn!("could not add a chat file: {io}");
+        }
+        match e {
+            ImportError::NotAFile => "it isn't a file.",
+            ImportError::TooLarge => "it's larger than 50 MB.",
+            ImportError::Unreadable(_) => "it couldn't be read.",
+            ImportError::Store(_) => "it couldn't be saved.",
+        }
+        .to_string()
+    })?;
+    let copy = dir.join(id.to_string());
+    let text = dir.join(format!("{id}.txt"));
+    // Checked now, so a chip is never a file that gives nothing to read.
+    let check = if document {
+        read_document(&state.docs, name, &copy, &text)
+    } else {
+        std::fs::read(&copy)
+            .map_err(|_| "it couldn't be read.".to_string())
+            .and_then(|b| {
+                dn_data::read(name, &b, &dn_data::Limits::default())
+                    .map(|_| Vec::new())
+                    .map_err(|e| match e {
+                        dn_data::DataError::Empty => {
+                            "it can't be read as a table (the file is empty).".to_string()
+                        }
+                        dn_data::DataError::TooLarge(_) => "it's larger than 50 MB.".to_string(),
+                        dn_data::DataError::Unreadable(why) => {
+                            format!("it can't be read as a table ({why}).")
+                        }
+                        dn_data::DataError::Unsupported(_) => UNSUPPORTED.to_string(),
+                    })
+            })
+    };
+    match check {
+        Ok(notes) => Ok((id, size, sha256, notes)),
+        Err(reason) => {
+            let _ = std::fs::remove_file(&copy);
+            let _ = std::fs::remove_file(&text);
+            Err(reason)
+        }
+    }
+}
+
+/// Reads a picture (at most [`MAX_PICTURE_BYTES`]), re-encodes it through the image pipeline
+/// (downscaled to 2,560 px, metadata dropped, the original never kept) and keeps that with a
+/// thumbnail: its id, size, SHA-256 and media type. The reason is plain words.
+fn keep_picture(dir: &Path, src: &Path) -> Result<(Id, u64, String, &'static str), String> {
+    use dn_artifacts::assets::{self, AssetError, StoredFormat};
+    use std::io::Read as _;
+    let mut input = std::fs::File::open(src).map_err(|_| "it couldn't be read.".to_string())?;
+    // The opened handle's size, so the file can't be swapped in between.
+    let meta = input
+        .metadata()
+        .map_err(|_| "it couldn't be read.".to_string())?;
+    if !meta.is_file() {
+        return Err("it isn't a file.".into());
+    }
+    let mut bytes = Vec::new();
+    // One byte past the cap: the file may have grown since the check.
+    (&mut input)
+        .take(MAX_PICTURE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "it couldn't be read.".to_string())?;
+    let processed =
+        assets::process_with_timeout(bytes, assets::DECODE_TIMEOUT).map_err(|e| match e {
+            AssetError::TooLarge => "it's larger than 20 MB.".to_string(),
+            AssetError::UnsupportedFormat => {
+                "it isn't a PNG, JPEG, WebP or GIF picture.".to_string()
+            }
+            AssetError::TooBig => "it's over 40 megapixels or 16,000 pixels on a side.".to_string(),
+            AssetError::TimedOut => "reading it took too long.".to_string(),
+            _ => "it can't be read as a picture.".to_string(),
+        })?;
+    let thumb = processed
+        .thumbnail(THUMB_SIDE)
+        .map_err(|_| "it can't be read as a picture.".to_string())?;
+    crate::projects::private_dir(dir).map_err(|_| "it couldn't be saved.".to_string())?;
+    let id = Id::new();
+    let copy = dir.join(id.to_string());
+    let thumb_at = dir.join(format!("{id}.thumb.png"));
+    let write = |path: &Path, data: &[u8]| -> std::io::Result<()> {
+        let mut f = crate::projects::create_private_file(path)?;
+        std::io::Write::write_all(&mut f, data)?;
+        f.sync_all()
+    };
+    if let Err(e) = write(&copy, processed.bytes()).and_then(|()| write(&thumb_at, &thumb)) {
+        tracing::warn!("could not keep a picture: {e}");
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&thumb_at);
+        return Err("it couldn't be saved.".into());
+    }
+    let media_type = match processed.format() {
+        StoredFormat::Png => "image/png",
+        StoredFormat::Jpeg => "image/jpeg",
+    };
+    Ok((
+        id,
+        processed.bytes().len() as u64,
+        processed.hash().to_string(),
+        media_type,
+    ))
 }
 
 /// Takes the text out of a document's copy and keeps it at `text`; the notes about what was
@@ -708,9 +950,10 @@ pub async fn add_chat_files(
             .file()
             .set_parent(&window)
             .add_filter(
-                "Documents and data files",
+                "Documents, data files and pictures",
                 &[
                     "pdf", "docx", "csv", "tsv", "txt", "xlsx", "xlsm", "xlsb", "xls", "ods",
+                    "png", "jpg", "jpeg", "webp", "gif",
                 ],
             )
             .pick_files(move |picked| {
@@ -777,6 +1020,155 @@ pub async fn add_dropped_files(
         )
     })
     .await
+}
+
+/// Most bytes one paste may carry, all files together: a data file's 50 MB, twice.
+pub const MAX_PASTE_BYTES: usize = 2 * crate::projects::MAX_FILE_BYTES as usize;
+
+/// One pasted file as the page describes it, in the order of the body.
+#[derive(Debug, serde::Deserialize)]
+struct PastedFile {
+    name: String,
+    size: usize,
+}
+
+/// Attaches the files pasted into the message box (⌘V, #2053) through the same checks as
+/// `add_chat_files`. The body is the files' bytes one after another; the `x-almend-paste`
+/// header is base64 JSON: `{ "files": [{ "name", "size" }], "conversation_id", "project_id",
+/// "model" }`. The page has the bytes, never a path: each file is written to a private file in
+/// the chat's folder, attached by the name given, and that file removed.
+#[tauri::command]
+pub async fn add_pasted_files(
+    request: tauri::ipc::Request<'_>,
+    state: AppStateRef<'_>,
+) -> IpcResult<AddedFiles> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(IpcError::invalid("The pasted files must be sent as bytes."));
+    };
+    let header = request
+        .headers()
+        .get("x-almend-paste")
+        .and_then(|h| h.to_str().ok())
+        .ok_or_else(|| IpcError::invalid("The pasted files aren't described."))?;
+    let paste = read_paste(header, body.len())?;
+    let body = body.clone();
+    crate::commands::blocking(&state, move |s| add_paste(s, paste, &body)).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Paste {
+    files: Vec<PastedFile>,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<String>,
+}
+
+/// The paste's description, checked against the body's length.
+fn read_paste(header: &str, body_len: usize) -> IpcResult<Paste> {
+    use base64::Engine as _;
+    let bad = || IpcError::invalid("The pasted files aren't described.");
+    let json = base64::engine::general_purpose::STANDARD
+        .decode(header)
+        .map_err(|_| bad())?;
+    let paste: Paste = serde_json::from_slice(&json).map_err(|_| bad())?;
+    if body_len > MAX_PASTE_BYTES {
+        return Err(IpcError::new(
+            "too_large",
+            "Those files are too large to paste. Attach them with + › Attach files… instead.",
+        ));
+    }
+    let total = paste
+        .files
+        .iter()
+        .try_fold(0usize, |t, f| t.checked_add(f.size))
+        .ok_or_else(bad)?;
+    if total != body_len || paste.files.is_empty() {
+        return Err(bad());
+    }
+    Ok(paste)
+}
+
+/// [`add_pasted_files`] without the window.
+fn add_paste(state: &std::sync::Arc<AppState>, paste: Paste, body: &[u8]) -> IpcResult<AddedFiles> {
+    let root = root(state)?;
+    match (paste.conversation_id, paste.model.as_deref()) {
+        (Some(c), _) => {
+            dn_store::chat::get_conversation(&*state.db()?, c)?;
+        }
+        (None, Some(m)) => {
+            crate::chat::check_new_chat_model(state, m)?;
+        }
+        (None, None) => {}
+    }
+    let c = match paste.conversation_id {
+        Some(c) => c,
+        None => {
+            crate::chat::create_chat(state, paste.project_id, false, paste.model.as_deref())?.id
+        }
+    };
+    let dir = chat_dir(&root, c);
+    crate::projects::private_dir(&dir)
+        .map_err(|_| IpcError::new("chat_files", "The pasted files couldn't be saved."))?;
+    let mut items = Vec::new();
+    let mut at = 0;
+    let written = paste.files.iter().try_for_each(|f| {
+        let path = dir.join(format!("{}.paste", Id::new()));
+        // In the list first, so the clean-up below removes a half-written one too.
+        items.push(Incoming {
+            // Only the last part of the name: a pasted name is never a path.
+            name: display_name(Path::new(&f.name)),
+            path: path.clone(),
+            pasted: true,
+        });
+        let mut out = crate::projects::create_private_file(&path)?;
+        std::io::Write::write_all(&mut out, &body[at..at + f.size])?;
+        at += f.size;
+        Ok::<_, std::io::Error>(())
+    });
+    let result = match written {
+        Ok(()) => {
+            let pictures = crate::models::chat_reads_pictures(state, c)?;
+            add_items(state, c, &items, pictures, &|_| {})
+        }
+        Err(e) => {
+            tracing::warn!("could not keep a pasted file: {e}");
+            Err(IpcError::new(
+                "chat_files",
+                "The pasted files couldn't be saved.",
+            ))
+        }
+    };
+    for i in &items {
+        let _ = std::fs::remove_file(&i.path);
+    }
+    result
+}
+
+/// The thumbnail of a picture sent with a message in this chat, as a `data:` URL; `None` when
+/// it can't be read any more.
+#[tauri::command]
+pub async fn chat_picture(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    file_id: Id,
+) -> IpcResult<Option<String>> {
+    crate::commands::blocking(&state, move |s| {
+        picture_thumbnail(s, conversation_id, file_id)
+    })
+    .await
+}
+
+fn picture_thumbnail(
+    state: &AppState,
+    conversation_id: Id,
+    file_id: Id,
+) -> IpcResult<Option<String>> {
+    let root = root(state)?;
+    // Among the chat's own files only, so another chat's picture is never read.
+    let found = select(&*state.db()?, conversation_id, "1 = 1", None)?
+        .into_iter()
+        .find(|f| f.id == file_id && is_picture(&f.name));
+    Ok(found.and_then(|f| thumbnail_of(&root, &f)))
 }
 
 /// Lets a drop go without attaching it: it landed off the chat, or the chat can't take files.
@@ -893,6 +1285,177 @@ pub(crate) mod tests {
         )
     }
 
+    /// A 1×1 PNG.
+    pub(crate) fn tiny_png() -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap()
+    }
+
+    fn pictures_in(st: &AppState, conv: Id, paths: &[PathBuf], pasted: bool) -> AddedFiles {
+        let items: Vec<Incoming> = paths
+            .iter()
+            .map(|p| Incoming {
+                name: display_name(p),
+                path: p.clone(),
+                pasted,
+            })
+            .collect();
+        add_items(st, conv, &items, true, &|_| {}).unwrap()
+    }
+
+    #[test]
+    fn a_picture_is_kept_re_encoded_with_a_thumbnail_and_waits_for_the_next_message() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let p = src(&dir, "Photo.PNG", &tiny_png());
+        let r = pictures_in(&st, conv.id, &[p], false);
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let f = &r.added[0];
+        assert_eq!(
+            (f.name.as_str(), f.media_type.as_str()),
+            ("Photo.PNG", "image/png")
+        );
+        assert!(
+            f.thumbnail
+                .as_deref()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let root = st.chat_files_root().unwrap();
+        let kept = std::fs::read(file_path(root, f)).unwrap();
+        // What is kept is the pipeline's re-encoding (named by its hash), not the original.
+        assert_eq!(f.size, kept.len() as u64);
+        assert_ne!(kept, tiny_png());
+        assert_eq!(f.sha256.len(), 64);
+        // Listed with its thumbnail, and waiting for the next message.
+        let listed = list_for_ui(&st, conv.id).unwrap();
+        assert_eq!(listed[0].thumbnail, f.thumbnail);
+        let db = st.db().unwrap();
+        let waiting = waiting_pictures(&db, conv.id).unwrap();
+        assert_eq!(waiting.len(), 1);
+        // Sent: it is the message's now, and leaves the chat's files; its thumbnail still reads.
+        picture_sent(&db, &waiting, Id::new()).unwrap();
+        assert!(list(&db, conv.id).unwrap().is_empty());
+        assert!(waiting_pictures(&db, conv.id).unwrap().is_empty());
+        drop(db);
+        assert_eq!(picture_thumbnail(&st, conv.id, f.id).unwrap(), f.thumbnail);
+        // Never through another chat.
+        let other = st.create_conversation().unwrap();
+        assert_eq!(picture_thumbnail(&st, other.id, f.id).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_picture_that_is_not_one_or_is_too_large_is_refused_with_its_reason() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let fake = src(&dir, "fake.png", b"%PDF-1.7 not a picture");
+        let big = src(&dir, "big.jpg", b"");
+        std::fs::File::options()
+            .write(true)
+            .open(&big)
+            .unwrap()
+            .set_len(MAX_PICTURE_BYTES + 1)
+            .unwrap();
+        let doc = src(&dir, "big.pdf", b"");
+        std::fs::File::options()
+            .write(true)
+            .open(&doc)
+            .unwrap()
+            .set_len(MAX_DOCUMENT_BYTES + 1)
+            .unwrap();
+        let r = pictures_in(&st, conv.id, &[fake, big, doc], false);
+        assert!(r.added.is_empty());
+        let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "it isn't a PNG, JPEG, WebP or GIF picture.",
+                "it's larger than 20 MB.",
+                "it's larger than 25 MB.",
+            ]
+        );
+        // Nothing left behind.
+        let root = st.chat_files_root().unwrap();
+        let left = std::fs::read_dir(chat_dir(root, conv.id))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pasted_file_with_a_name_already_in_the_chat_gets_a_number() {
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let a = src(&dir, "image.png", &tiny_png());
+        let first = pictures_in(&st, conv.id, std::slice::from_ref(&a), true);
+        let second = pictures_in(&st, conv.id, std::slice::from_ref(&a), true);
+        assert_eq!(first.added[0].name, "image.png");
+        assert_eq!(second.added[0].name, "image 2.png");
+        // Dropped or picked, the same name is still refused.
+        let third = pictures_in(&st, conv.id, &[a], false);
+        assert_eq!(
+            third.skipped[0].reason,
+            "a file with this name is already attached. Remove it first, or rename the new one."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_paste_is_attached_by_the_names_given_and_its_bytes_checked_against_its_list() {
+        use base64::Engine as _;
+        let (st, dir) = state();
+        let conv = st.create_conversation().unwrap();
+        let header = |files: serde_json::Value| {
+            base64::engine::general_purpose::STANDARD.encode(
+                serde_json::json!({ "files": files, "conversation_id": conv.id }).to_string(),
+            )
+        };
+        let body = b"a,b\n1,2\nc,d\n3,4\n";
+        // A name is only ever a name: the last part of a path given as one.
+        let h = header(serde_json::json!([
+            { "name": "../../sales.csv", "size": 8 },
+            { "name": "sales.csv", "size": 8 }
+        ]));
+        let paste = read_paste(&h, body.len()).unwrap();
+        let r = add_paste(&st, paste, body).unwrap();
+        let names: Vec<&str> = r.added.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["sales.csv", "sales 2.csv"]);
+        // The written files are gone; only the copies stay.
+        let root = st.chat_files_root().unwrap();
+        let left: Vec<String> = std::fs::read_dir(chat_dir(root, conv.id))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(left.iter().all(|n| !n.ends_with(".paste")), "{left:?}");
+        assert_eq!(left.len(), 2);
+        // Sizes that don't add up to the body, no files, or a body past the cap: refused.
+        let wrong = header(serde_json::json!([{ "name": "a.csv", "size": 3 }]));
+        assert_eq!(
+            read_paste(&wrong, body.len()).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            read_paste(&header(serde_json::json!([])), 0)
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+        assert_eq!(
+            read_paste("not base64!", 1).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            read_paste(&h, MAX_PASTE_BYTES + 1).unwrap_err().code,
+            "too_large"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn src(dir: &Path, name: &str, content: &[u8]) -> PathBuf {
         let s = dir.join("src");
         std::fs::create_dir_all(&s).unwrap();
@@ -984,15 +1547,20 @@ pub(crate) mod tests {
         let (st, dir) = state();
         let conv = st.create_conversation().unwrap();
         let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
-        let png = src(&dir, "notes.png", b"\x89PNG");
-        let r = add(&st, conv.id, &[csv, png]).unwrap();
+        let pages = src(&dir, "notes.pages", b"PK");
+        let png = src(&dir, "photo.png", &tiny_png());
+        let r = add(&st, conv.id, &[csv, pages, png]).unwrap();
         assert_eq!(r.added.len(), 1);
         assert_eq!(r.added[0].name, "sales.csv");
         assert_eq!(r.added[0].size, 8);
-        assert_eq!(r.skipped.len(), 1);
+        let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
         assert_eq!(
-            r.skipped[0].reason,
-            "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."
+            reasons,
+            [
+                "only PDF, Word, data files and pictures can be attached.",
+                // No model reads pictures yet: refused, never attached to go unread.
+                "this model can't read pictures. Choose a model that can, or attach a document.",
+            ]
         );
         let root = st.chat_files_root().unwrap();
         assert_eq!(
@@ -1329,7 +1897,7 @@ pub(crate) mod tests {
             &[
                 src(&dir, "export.csv", b""),
                 src(&dir, "broken.xlsx", b"not a workbook"),
-                src(&dir, "notes.png", b"\x89PNG"),
+                src(&dir, "notes.pages", b"PK"),
             ],
         )
         .unwrap();
@@ -1346,7 +1914,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             reasons[2],
-            "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."
+            "only PDF, Word, data files and pictures can be attached."
         );
         // Nothing left behind for the refused files.
         let root = st.chat_files_root().unwrap();

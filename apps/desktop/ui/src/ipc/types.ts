@@ -187,6 +187,8 @@ export interface ChatFile {
   created_at: number;
   /** The stored copy is gone: the chip warns, and the file can only be removed. */
   missing: boolean;
+  /** A picture's small PNG as a `data:` URL (#2053); `null` for other files or when it can't be read. */
+  thumbnail: string | null;
 }
 
 /**

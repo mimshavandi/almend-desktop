@@ -306,6 +306,7 @@ interface Commands {
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
+  chat_picture: { args: { conversationId: Id; fileId: Id }; ret: string | null };
   add_chat_files: {
     args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
@@ -775,6 +776,36 @@ export const api = {
   ) => call("add_dropped_files", { token, conversationId, projectId, model, onProgress: channel(onProgress) }),
   /** Lets a drop go without attaching it: it landed off the chat, or the chat can't take files. */
   releaseDroppedFiles: (token: number) => call("release_dropped_files", { token }),
+  /**
+   * Attaches files pasted into the message box (⌘V, #2053), as `addChatFiles` does with picked
+   * ones. The page has their bytes, never a path: they go as the body, one after another, with
+   * their names and sizes in a header.
+   */
+  addPastedFiles: async (
+    files: File[],
+    conversationId: Id | null,
+    projectId: Id | null,
+    model: string | null,
+  ): Promise<AddedChatFiles> => {
+    const parts = await Promise.all(files.map(async (f) => new Uint8Array(await f.arrayBuffer())));
+    const body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      body.set(p, at);
+      at += p.length;
+    }
+    const about = JSON.stringify({
+      files: files.map((f, i) => ({ name: f.name, size: parts[i]?.length ?? 0 })),
+      conversation_id: conversationId,
+      project_id: projectId,
+      model,
+    });
+    // Base64 of the UTF-8 JSON: a header carries only ASCII, and names needn't be.
+    const header = btoa(Array.from(new TextEncoder().encode(about), (b) => String.fromCharCode(b)).join(""));
+    return invoke<AddedChatFiles>("add_pasted_files", body, { headers: { "x-almend-paste": header } });
+  },
+  /** The thumbnail of a picture sent with a message in this chat, as a `data:` URL. */
+  chatPicture: (conversationId: Id, fileId: Id) => call("chat_picture", { conversationId, fileId }),
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),

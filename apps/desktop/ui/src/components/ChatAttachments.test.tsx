@@ -19,6 +19,7 @@ const file = {
   sha256: "0".repeat(64),
   created_at: 0,
   missing: false,
+  thumbnail: null,
 };
 
 describe("ChatAttachments", () => {
@@ -97,6 +98,20 @@ describe("ChatAttachments", () => {
     chips("Anthropic");
     expect(screen.getByText(new RegExp(providerHelp("Anthropic", [file], t).slice(0, 40)))).toBeTruthy();
     expect(screen.getByText(/A narrow question can show single entries\./)).toBeTruthy();
+  });
+
+  it("a picture whose thumbnail can't be drawn shows the picture icon, still marked for the next message", () => {
+    const pic = { ...file, id: "p", name: "scan.png", media_type: "image/png", thumbnail: null };
+    const { container } = render(
+      <TooltipProvider>
+        <FileChips files={[pic]} copying={[]} provider={null} onRemove={() => {}} removeRef={() => {}} />
+      </TooltipProvider>,
+    );
+    expect(container.querySelector(".chat-file-thumb img")).toBeNull();
+    expect(container.querySelector(".chat-file-thumb svg.lucide-image")).not.toBeNull();
+    expect(container.querySelector(".chat-file-next")).not.toBeNull();
+    expect(screen.getByTitle("scan.png, goes with your next message")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove scan.png" })).toBeTruthy();
   });
 
   it("a file whose copy is gone warns, and can still be removed", () => {

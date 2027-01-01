@@ -746,6 +746,18 @@ attach-provider-help = { $kinds ->
    *[both] { $provider } gets what the data tools compute from the tables to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries. { $provider } gets the passages of the documents that match each question, as text, or the whole text of a short document.
   }
 
+# Screen-reader name of a picture a message was sent with.
+message-picture = Picture
+
+# Screen-reader name of the list of pictures a message was sent with. { $count } is how many.
+message-pictures = { $count ->
+    [one] { $count } picture
+   *[other] { $count } pictures
+}
+
+# Tooltip and screen-reader name of an attached picture, which is sent with the next message and then leaves the list. { $name } is the file name.
+attach-next-message = { $name }, goes with your next message
+
 # Name of the button that removes an attached file, read out by screen readers. { $name } is the file name.
 attach-remove = Remove { $name }
 

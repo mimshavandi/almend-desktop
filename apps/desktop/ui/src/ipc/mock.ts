@@ -1558,7 +1558,7 @@ export function createMockApi(): Api {
         const refused = x.name.endsWith(".png") || here.some((f) => f.name === x.name);
         onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
         if (x.name.endsWith(".png")) {
-          skipped.push({ name: x.name, reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." });
+          skipped.push({ name: x.name, reason: "this model can't read pictures. Choose a model that can, or attach a document." });
         } else if (here.some((f) => f.name === x.name)) {
           skipped.push({
             name: x.name,
@@ -1578,6 +1578,7 @@ export function createMockApi(): Api {
             sha256: "0".repeat(64),
             created_at: now(),
             missing: false,
+            thumbnail: null,
           };
           chatFiles.push({ ...f, deleted: false });
           added.push(f);
@@ -1594,6 +1595,20 @@ export function createMockApi(): Api {
     // A drop "brings" what the picker does.
     addDroppedFiles: async (_token, cid, projectId, model, onProgress) => api.addChatFiles(cid, projectId, model, onProgress),
     releaseDroppedFiles: async () => null,
+    // A paste: no model reads pictures yet, so pictures are refused; other files attach by name.
+    addPastedFiles: async (files, cid) => ({
+      cancelled: false,
+      added: [],
+      skipped: files.map((f) => ({
+        name: f.name,
+        reason: /\.(png|jpe?g|webp|gif)$/i.test(f.name)
+          ? "this model can't read pictures. Choose a model that can, or attach a document."
+          : "only PDF, Word, data files and pictures can be attached.",
+      })),
+      notes: [],
+      conversation_id: cid,
+    }),
+    chatPicture: async () => null,
     removeChatFile: async (cid, fid) => {
       const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
       if (f !== undefined) f.deleted = true;

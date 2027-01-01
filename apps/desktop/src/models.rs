@@ -782,6 +782,27 @@ pub fn key_ids(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
+/// Whether `model` reads pictures (#2053), so a picture may go to it. None does yet: a provider's
+/// model is marked once its adapter sends pictures, and an on-device model once the engine
+/// takes them. Until then every picture is refused with the reason, never sent as a note.
+pub fn reads_pictures(_registry: &ModelRegistry, model: &ModelRef) -> bool {
+    match model {
+        ModelRef::Local { .. } | ModelRef::Byok { .. } | ModelRef::Remote { .. } => false,
+    }
+}
+
+/// Whether the chat's model, or the Chat task's while the chat has none, reads pictures.
+pub fn chat_reads_pictures(
+    state: &crate::state::AppState,
+    conversation_id: dn_core::Id,
+) -> crate::error::IpcResult<bool> {
+    let model = match crate::chat::chat_model(state, conversation_id)? {
+        Some(m) => Some(m),
+        None => state.settings()?.slot("chat"),
+    };
+    Ok(model.is_some_and(|m| reads_pictures(&state.models, &m)))
+}
+
 pub fn catalog(
     registry: &ModelRegistry,
     key_store: &str,

@@ -531,6 +531,20 @@ fn send_turn(
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id, None)?;
+    // The pictures waiting in the composer go with a new message of the person's own (#2053),
+    // and only to a model that reads them: refused before anything is written, never sent as
+    // a note in their place.
+    let pictures = if edit.is_none() && from_block.is_none() && !repair {
+        crate::chat_files::waiting_pictures(&*state.db()?, conversation_id)?
+    } else {
+        Vec::new()
+    };
+    if !pictures.is_empty() && !crate::models::reads_pictures(&state.models, &model) {
+        return Err(IpcError::new(
+            "no_vision",
+            "This model can't read pictures. Choose a model that can, or remove the pictures.",
+        ));
+    }
     let mode = if repair {
         ArtifactMode::Repair
     } else {
@@ -573,7 +587,18 @@ fn send_turn(
                         conversation_id,
                         NewMessage::user_text(text),
                     )?,
-                    None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+                    None => {
+                        let mut message = NewMessage::user_text(text);
+                        message
+                            .content
+                            .extend(pictures.iter().map(|f| ContentPart::Image {
+                                attachment_id: f.id.to_string(),
+                                mime_type: f.media_type.clone(),
+                            }));
+                        let user = store::add_message(&db, conversation_id, message)?;
+                        crate::chat_files::picture_sent(&db, &pictures, user.id)?;
+                        user
+                    }
                     Some((send, origins)) => dn_store::block_send::add_message(
                         &db,
                         conversation_id,
@@ -3737,6 +3762,39 @@ mod tests {
         assert_eq!(err.code, "model_unavailable");
         let db = st.db().unwrap();
         assert!(store::list_messages(&db, conv.id).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_picture_waiting_for_a_model_that_cant_read_pictures_stops_the_send_before_any_write()
+    {
+        let st = state(0);
+        let conv = st.create_conversation().unwrap();
+        // A picture waiting in the composer (the in-memory state keeps no copies; only the
+        // row is read before the send is refused).
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'floorplan.png', 'image/png', 1, 'x', 0)",
+                rusqlite::params![Id::new().to_string(), conv.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s1) = sink();
+        let err = send(&st, conv.id, "What's in it?".into(), s1).unwrap_err();
+        assert_eq!(err.code, "no_vision");
+        assert_eq!(
+            err.message,
+            "This model can't read pictures. Choose a model that can, or remove the pictures."
+        );
+        assert_eq!(count(&st, conv.id), 0, "nothing written");
+        let db = st.db().unwrap();
+        assert_eq!(
+            crate::chat_files::waiting_pictures(&db, conv.id)
+                .unwrap()
+                .len(),
+            1,
+            "the picture still waits in the composer"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

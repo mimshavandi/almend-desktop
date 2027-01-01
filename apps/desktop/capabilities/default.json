@@ -305,6 +305,8 @@
     "allow-restore-chat-file",
     "allow-watch-file-drags",
     "allow-add-dropped-files",
+    "allow-add-pasted-files",
+    "allow-chat-picture",
     "allow-release-dropped-files",
     "allow-knowledge-status",
     "allow-knowledge-download",
