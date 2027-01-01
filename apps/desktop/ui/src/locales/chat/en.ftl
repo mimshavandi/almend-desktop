@@ -758,8 +758,23 @@ attach-file-line = { $name }: { $text }
 # Notice when one file was not attached. { $name } is the file name, { $reason } the app's reason, in English for now.
 attach-skipped-one = { $name } wasn't attached: { $reason }
 
-# Lead-in of a notice when several files were not attached; a list of "name: reason" lines follows.
-attach-skipped-many = These files weren't attached:
+# Lead-in of a notice when none of several files were attached; a list of "name: reason" lines follows. { $count } is the number of files, { $shown } the same number as text.
+attach-skipped-all = { $count ->
+    [one] { $shown } file wasn't attached:
+   *[other] { $shown } files weren't attached:
+  }
+
+# Lead-in of a notice when some files were attached and others weren't; a list of "name: reason" lines follows. { $count } is the number not attached, { $shown } the same number as text, { $total } the number of files in the attempt as text.
+attach-skipped-some = { $count ->
+    [one] { $shown } of { $total } files wasn't attached:
+   *[other] { $shown } of { $total } files weren't attached:
+  }
+
+# Last line of that list when it is cut short. { $count } is how many more files weren't attached, { $shown } the same number as text.
+attach-skipped-more = and { $shown } more
+
+# Name of the ⓘ button at the end of the attached files, and the title of the text it shows: what Almend keeps and what a provider gets.
+attach-about = About attached files
 
 ### Blocks the model draws in a chat (charts, tables, buttons, forms)
 

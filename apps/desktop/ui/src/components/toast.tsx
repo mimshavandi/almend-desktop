@@ -2,7 +2,7 @@
 // auto-dismiss after 5 s except errors, optional Undo, at most 3 stacked.
 
 import * as RToast from "@radix-ui/react-toast";
-import { X } from "lucide-react";
+import { TriangleAlert, X } from "lucide-react";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT } from "../messages/useT";
 import { ICON } from "./primitives";
@@ -10,6 +10,8 @@ import { ICON } from "./primitives";
 export interface ToastSpec {
   tone: "info" | "success" | "warning" | "error";
   title: string;
+  /** Short lines under the title, such as "name: reason" for each file that wasn't attached. */
+  lines?: string[];
   /** Visible duration in ms; default 5000, errors stay until dismissed. */
   duration?: number;
   action?: { label: string; onAction: () => void };
@@ -86,7 +88,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               if (!open) close(t.id);
             }}
           >
-            <RToast.Title className="dn-toast-title">{t.title}</RToast.Title>
+            {t.tone === "warning" && <TriangleAlert {...ICON} className="dn-toast-icon" aria-hidden="true" />}
+            <div className="dn-toast-text">
+              <RToast.Title className="dn-toast-title">{t.title}</RToast.Title>
+              {t.lines !== undefined && t.lines.length > 0 && (
+                <RToast.Description asChild>
+                  <ul className="dn-toast-lines">
+                    {t.lines.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </RToast.Description>
+              )}
+            </div>
             {t.action !== undefined && (
               <RToast.Action asChild altText={t.action.label}>
                 <button

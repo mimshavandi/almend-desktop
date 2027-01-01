@@ -32,7 +32,7 @@ import { stopView } from "../stopNoteText";
 import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips } from "./ChatAttachments";
 import { FileDropOverlay } from "./FileDrop";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
@@ -183,8 +183,6 @@ interface Props {
 /** What the composer shows for a chat's data files (design: ChatAttachments). */
 export interface Attachments {
   files: ChatFile[];
-  /** Files the last attach turned away, with the engine's reasons. */
-  skipped: { name: string; reason: string }[];
   /** What was left out of an attached document's text. */
   notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
@@ -200,7 +198,6 @@ export interface Attachments {
   watchDrags: Api["watchFileDrags"];
   onDrop: (token: number) => void;
   onRemove: (f: ChatFile) => void;
-  onDismissSkipped: () => void;
   onDismissNotes: () => void;
 }
 
@@ -342,6 +339,8 @@ export function ChatView(p: Props) {
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useComposerClearance(formRef);
   // The "+" (design ComposerPlus): focus lands here after the last file or the skill chip goes.
   const plusRef = useRef<HTMLButtonElement>(null);
   const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -782,6 +781,7 @@ export function ChatView(p: Props) {
 
       <div ref={setVoicePanel} className="dictation-panel" />
       <form
+        ref={formRef}
         className={`composer${p.ready ? "" : " is-disabled"}`}
         onSubmit={(e) => {
           e.preventDefault();
@@ -882,9 +882,6 @@ export function ChatView(p: Props) {
         )}
       </form>
       {p.attachments !== undefined && (
-        <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
-      )}
-      {p.attachments !== undefined && (
         <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
       )}
       <p id="composer-disclosure" className="composer-disclosure">
@@ -892,6 +889,30 @@ export function ChatView(p: Props) {
       </p>
     </section>
   );
+}
+
+/**
+ * Keeps toasts clear of the composer (#2053): `--dn-composer-clearance` on the page is how far the composer's top
+ * edge is from the window's bottom edge, and the toast stack sits above it (styles.css `.dn-toast-viewport`).
+ */
+function useComposerClearance(form: RefObject<HTMLFormElement | null>) {
+  useEffect(() => {
+    const el = form.current;
+    if (el === null) return;
+    const root = document.documentElement;
+    const measure = () => {
+      root.style.setProperty("--dn-composer-clearance", `${Math.max(0, window.innerHeight - el.getBoundingClientRect().top)}px`);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const seen = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    seen?.observe(el);
+    return () => {
+      window.removeEventListener("resize", measure);
+      seen?.disconnect();
+      root.style.removeProperty("--dn-composer-clearance");
+    };
+  }, [form]);
 }
 
 /** The skill choices: No skill, then each skill with what it does. */

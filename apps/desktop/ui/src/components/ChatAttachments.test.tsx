@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { textOf } from "../messages/useT";
-import { AttachNotes, FileChips, fileSize, middleCut, providerHelp } from "./ChatAttachments";
+import { AttachNotes, FileChips, fileSize, middleCut, notAttached, providerHelp } from "./ChatAttachments";
 import { TooltipProvider } from "./primitives";
 
 afterEach(cleanup);
@@ -22,6 +22,46 @@ const file = {
 };
 
 describe("ChatAttachments", () => {
+  it("a refusal notice is one sentence for one file, else a lead-in and at most five lines (#2053)", () => {
+    const why = (name: string) => ({ name, reason: "it's larger than 50 MB." });
+    expect(notAttached([why("a.csv")], 1, t)).toEqual({ title: "a.csv wasn't attached: it's larger than 50 MB." });
+    expect(notAttached([why("a.csv")], 3, t)).toEqual({
+      title: "1 of 3 files wasn't attached:",
+      lines: ["a.csv: it's larger than 50 MB."],
+    });
+    const eight = ["1", "2", "3", "4", "5", "6", "7", "8"].map((n) => why(`${n}.csv`));
+    const all = notAttached(eight, 8, t);
+    expect(all.title).toBe("8 files weren't attached:");
+    expect(all.lines).toHaveLength(6);
+    expect(all.lines?.[4]).toBe("5.csv: it's larger than 50 MB.");
+    expect(all.lines?.[5]).toBe("and 3 more");
+  });
+
+  it("the chips sit in one row: ←/→, Home and End move between them, and the copy text is behind the ⓘ (#2053)", () => {
+    const files = ["a.csv", "b.csv", "c.csv"].map((name, i) => ({ ...file, id: `f${i}`, name }));
+    render(
+      <TooltipProvider>
+        <FileChips files={files} copying={[]} provider={null} onRemove={() => {}} removeRef={() => {}} />
+      </TooltipProvider>,
+    );
+    const remove = (name: string) => screen.getByRole("button", { name: `Remove ${name}` });
+    remove("a.csv").focus();
+    fireEvent.keyDown(remove("a.csv"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(remove("b.csv"));
+    fireEvent.keyDown(remove("b.csv"), { key: "End" });
+    expect(document.activeElement).toBe(remove("c.csv"));
+    fireEvent.keyDown(remove("c.csv"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(remove("c.csv"));
+    fireEvent.keyDown(remove("c.csv"), { key: "Home" });
+    expect(document.activeElement).toBe(remove("a.csv"));
+    fireEvent.keyDown(remove("a.csv"), { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(remove("a.csv"));
+    // The label is for screen readers; the copy text describes the ⓘ at the end of the row.
+    expect(screen.getByText("Files in this chat").className).toBe("sr-only");
+    const about = screen.getByRole("button", { name: "About attached files" });
+    expect(document.getElementById(about.getAttribute("aria-describedby") ?? "")?.textContent).toBe(COPY_HELP);
+  });
+
   it("sizes and long names read as designed", () => {
     expect(fileSize(676, t)).toBe("676 B");
     expect(fileSize(2_458, t)).toBe("2.5 KB");
