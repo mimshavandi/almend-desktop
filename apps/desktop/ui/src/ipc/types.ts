@@ -1609,7 +1609,7 @@ export interface ArtifactDetail {
 // ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
 
 /** The type kinds the library filters by. */
-export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides";
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc" | "slides" | "sheet";
 export type LibrarySort = "recent" | "name" | "created";
 
 /** What a page asks for; every field may be left out. */
