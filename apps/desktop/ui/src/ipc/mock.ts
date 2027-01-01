@@ -1851,6 +1851,9 @@ export function createMockApi(): Api {
     checkKeys: async () => catalog(),
     nodeOverview: async () => nodeView,
     planView: async () => planView,
+    nodeRole: async () => planView.node,
+    nodeRoleRetry: async () => planView.node,
+    nodeRoleDiscard: async () => planView.node,
     planSendCode: async () => {
       await new Promise((r) => setTimeout(r, 300));
       return null;

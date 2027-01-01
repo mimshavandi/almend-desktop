@@ -243,6 +243,7 @@ const paired: NodeOverview = {
 
 function devices(view: NodeOverview) {
   const api = {
+    nodeRole: async () => ({ role: "not_active" as const }),
     nodeOverview: async () => view,
     nodeJoinBegin: async (): Promise<JoinStarted> => ({ numbers: ["4821", "0937", "5512"], address: "192.168.1.20:7443" }),
     nodeJoinWait: () => new Promise<NodeOverview>(() => {}),
@@ -254,7 +255,7 @@ function devices(view: NodeOverview) {
 describe("Settings › Devices: the words of pairing with a Node", () => {
   it("asks for the link and says where it comes from and how long it works", async () => {
     devices(none);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const d = await screen.findByTestId("join-node-dialog");
     expect(within(d).getByRole("heading", { level: 2 }).textContent).toBe("Pair a Node");
     expect(text(d.querySelector("label"))).toBe("Pairing link");
@@ -265,7 +266,7 @@ describe("Settings › Devices: the words of pairing with a Node", () => {
 
   it("the check numbers: what matching means, where to confirm, and the two ways to stop", async () => {
     devices(none);
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const d = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(d).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(d).getByRole("button", { name: "Connect" }));

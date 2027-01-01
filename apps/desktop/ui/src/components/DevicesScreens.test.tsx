@@ -17,7 +17,8 @@ import { ConnectOnNode, type NodeState } from "./ConnectOnNode";
 import { NodeSettings } from "./NodeSettings";
 import { PairDeviceDialog } from "./PairDeviceDialog";
 import { TooltipProvider } from "./primitives";
-import { PLAN_NAME } from "../plan";
+import { PLAN_NAME, PLAN_SHORT } from "../plan";
+import { markNodeMade, type HowNodeMade } from "../nodeMade";
 import { ToastProvider } from "./toast";
 
 // What the Devices screens say in each state, pinned as it reads today: the words a person
@@ -71,6 +72,8 @@ function shown(root: Element = document.body): string {
   return lines
     .join("\n")
     .replaceAll(PLAN_NAME, "<plan>")
+    // The short name, but not in the fixture computer's own name.
+    .replace(new RegExp(`(?<!MacBook )\\b${PLAN_SHORT}\\b`, "g"), "<plan-short>")
     .replace(/\b\d{1,2}:\d{2}(?:\s?[AP]M)?/gi, "<time>");
 }
 
@@ -125,6 +128,7 @@ const held: BehindDevice = { id: "d2", name: "Studio Mac", removable: true } as 
 
 function devices(view: NodeOverview | Error, over: Partial<Record<keyof Api, unknown>> = {}) {
   const api = {
+    nodeRole: async () => ({ role: "not_active" as const }),
     nodeOverview: async () => {
       if (view instanceof Error) throw { code: "x", message: view.message };
       return view;
@@ -174,11 +178,14 @@ describe("Settings › Devices: the page in each state", () => {
     expect(shown()).toMatchInlineSnapshot(`
       "This computer
       MacBook Pro
-      This computer is not paired with a Node
-      [aria-label] Your Node
-      No Node paired
-      A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.
-      Pair a Node
+      Not paired with other devices
+      Use Almend on your other devices
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what <plan> includes
+      Have a Node on another computer?
+      Pair this computer with it instead. You need that Node's pairing code.
+      Pair with a Node on another computer
       [aria-label] Notifications (F8)"
     `);
   });
@@ -186,14 +193,17 @@ describe("Settings › Devices: the page in each state", () => {
   it("no Node paired, with a warning from the last attempt", async () => {
     await page({ ...none, problem: "The last Node was forgotten, but some keys may remain." });
     expect(shown()).toMatchInlineSnapshot(`
-      "This computer
+      "The last Node was forgotten, but some keys may remain.
+      This computer
       MacBook Pro
-      This computer is not paired with a Node
-      [aria-label] Your Node
-      The last Node was forgotten, but some keys may remain.
-      No Node paired
-      A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.
-      Pair a Node
+      Not paired with other devices
+      Use Almend on your other devices
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what <plan> includes
+      Have a Node on another computer?
+      Pair this computer with it instead. You need that Node's pairing code.
+      Pair with a Node on another computer
       [aria-label] Notifications (F8)"
     `);
   });
@@ -1564,7 +1574,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
           release = resolve;
         }),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -1585,7 +1595,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
 
   it("a pairing dialog that is connecting says so", async () => {
     devices(none, { nodeJoinBegin: () => new Promise<JoinStarted>(() => {}) });
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -1593,6 +1603,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
     expect(shown(dialog)).toMatchInlineSnapshot(`
       "Pair a Node
       [aria-label] Close
+      A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.
       Pairing link
       [placeholder] almend://pair?…
       On the Node, run . It shows a link that works for 10 minutes.
@@ -1605,7 +1616,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
 
   it("a link that can't be used shows the reason in the dialog", async () => {
     devices(none, { nodeJoinBegin: async () => Promise.reject({ code: "x", message: "That link has expired." }) });
-    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pair with a Node on another computer" }));
     const dialog = await screen.findByTestId("join-node-dialog");
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -1613,6 +1624,7 @@ describe("Settings › Devices: notices and what a failed answer says", () => {
     expect(shown(dialog)).toMatchInlineSnapshot(`
       "Pair a Node
       [aria-label] Close
+      A Node is Almend running on a machine you own, such as a home PC, a Mac mini or a server. It runs your jobs while this app is closed. It keeps your chats, keys and memory on that machine, unencrypted, so it can work while this app is closed. Only pair one you control.
       Pairing link
       [placeholder] almend://pair?…
       On the Node, run . It shows a link that works for 10 minutes.
@@ -1983,5 +1995,197 @@ describe("A service on the Node: each state", () => {
     await waitFor(() => expect(go.disabled).toBe(false));
     fireEvent.click(go);
     await within(dialog).findByText("Home server is offline. Try again when Home server is back.");
+  });
+});
+
+// ─── This computer's own role ────────────────────────────────────────────────────────────────
+
+describe("Settings › Devices: this computer's role", () => {
+  const licence = (kind: "trial" | "pro", days: number | null) =>
+    ({
+      state: "valid",
+      kind,
+      licensee: "Jo Rivera",
+      expires_at: days === null ? null : Math.floor((NOW + days * 86_400_000 - 3_600_000) / 1000),
+    }) as const;
+  const active = (l: ReturnType<typeof licence>) => ({ role: "active" as const, licence: l });
+  const seen2: Record<string, string> = {};
+
+  it.each<[string, HowNodeMade | null, ReturnType<typeof licence>]>([
+    ["a trial just started here", "trial", licence("trial", 14)],
+    ["a licence just added here", "licence", licence("pro", null)],
+    ["a purchase just restored here", "restore", licence("pro", 365)],
+    ["a trial, later", null, licence("trial", 9)],
+    ["a paid licence, later", null, licence("pro", 365)],
+  ])("the Node: %s", async (name, how, l) => {
+    if (how !== null) markNodeMade(how);
+    await page(none, { nodeRole: async () => active(l) });
+    seen2[name] = shown();
+    expect(seen2[name]).not.toBe("");
+  });
+
+  it("the Node: every state, as written", () => {
+    expect(seen2).toMatchInlineSnapshot(`
+      {
+        "a licence just added here": "Your licence was added here, so this computer became your Node and your licence is linked to it.
+      This computer is now your Node.
+      Close
+      Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> licence
+      Licensed to Jo Rivera
+      Your data
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)",
+        "a paid licence, later": "Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> licence until 31 Dec 2027
+      Licensed to Jo Rivera
+      Your data
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)",
+        "a purchase just restored here": "Your purchase was restored here, so this computer became your Node and your licence is linked to it.
+      This computer is now your Node.
+      Close
+      Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> licence until 31 Dec 2027
+      Licensed to Jo Rivera
+      Your data
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)",
+        "a trial just started here": "Your <plan-short> trial started here, so this computer became your Node and your licence is linked to it.
+      This computer is now your Node.
+      Close
+      Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> trial, 14 days left
+      Your data
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)",
+        "a trial, later": "Your Node
+      Ready
+      This computer is your Node.
+      Computer
+      MacBook Pro (this computer)
+      Licence
+      <plan> trial, 9 days left
+      Your data
+      Synced chats and memory are sealed on this computer
+      Their key is in the system keychain.
+      [aria-label] Notifications (F8)",
+      }
+    `);
+  });
+
+  it("a licence kept for a failed set-up, with and without an end, and its details", async () => {
+    const out: Record<string, string> = {};
+    await page(none, { nodeRole: async () => ({ role: "failed", reason: "The keychain is locked.", ends_at: Math.floor((NOW + 14 * 86_400_000) / 1000) }) });
+    out.ends = shown();
+    fireEvent.click(screen.getByRole("button", { name: "See the details" }));
+    out.details = shown();
+    cleanup();
+    await page(none, { nodeRole: async () => ({ role: "failed", reason: "The keychain is locked.", ends_at: null }) });
+    out.open = shown();
+    expect(out).toMatchInlineSnapshot(`
+      {
+        "details": "Almend couldn't set up the Node, so it set up nothing. Your licence is kept and runs until 14 Jan 2027. Nothing else on this computer changed.
+      Your licence is kept, but this computer isn't your Node yet.
+      The keychain is locked.
+      Try again
+      Discard
+      See the details
+      This computer
+      MacBook Pro
+      Not paired with other devices
+      Use Almend on your other devices
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what <plan> includes
+      Have a Node on another computer?
+      Pair this computer with it instead. You need that Node's pairing code.
+      Pair with a Node on another computer
+      [aria-label] Notifications (F8)",
+        "ends": "Almend couldn't set up the Node, so it set up nothing. Your licence is kept and runs until 14 Jan 2027. Nothing else on this computer changed.
+      Your licence is kept, but this computer isn't your Node yet.
+      Try again
+      Discard
+      See the details
+      This computer
+      MacBook Pro
+      Not paired with other devices
+      Use Almend on your other devices
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what <plan> includes
+      Have a Node on another computer?
+      Pair this computer with it instead. You need that Node's pairing code.
+      Pair with a Node on another computer
+      [aria-label] Notifications (F8)",
+        "open": "Almend couldn't set up the Node, so it set up nothing. Nothing else on this computer changed.
+      Your licence is kept, but this computer isn't your Node yet.
+      Try again
+      Discard
+      See the details
+      This computer
+      MacBook Pro
+      Not paired with other devices
+      Use Almend on your other devices
+      With <plan>, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what <plan> includes
+      Have a Node on another computer?
+      Pair this computer with it instead. You need that Node's pairing code.
+      Pair with a Node on another computer
+      [aria-label] Notifications (F8)",
+      }
+    `);
+  });
+
+  it("a role that can't be read", async () => {
+    devices(none, { nodeRole: async () => Promise.reject({ code: "node_role", message: "The keychain wouldn't open." }) });
+    await screen.findByText("Couldn't read this computer's Node.");
+    expect(shown()).toMatchInlineSnapshot(`
+      "Your Node
+      The keychain wouldn't open. Nothing was changed.
+      Couldn't read this computer's Node.
+      Try again
+      Your chats and files on this computer are not affected. Pairing and sync wait until this is fixed.
+      [aria-label] Notifications (F8)"
+    `);
+  });
+
+  it("a build without the Node", async () => {
+    await page(none, { nodeOverview: async () => Promise.reject({ code: "not_in_this_build", message: "x" }) });
+    expect(shown()).toMatchInlineSnapshot(`
+      "This computer
+      This computer
+      Not paired with other devices
+      Use Almend on your other devices
+      With a paid plan, this computer becomes your Node: it keeps your chats and memory in step with your other devices and runs your scheduled jobs while Almend is open here.
+      Almend works as it does now without it. Nothing on this computer changes until you start a trial or add a licence.
+      See what a paid plan includes
+      [aria-label] Notifications (F8)"
+    `);
   });
 });

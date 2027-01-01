@@ -786,6 +786,9 @@ function fakeApi() {
     },
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
+    nodeRole: async () => ({ role: "not_active" as const }),
+    nodeRoleRetry: async () => ({ role: "not_active" as const }),
+    nodeRoleDiscard: async () => ({ role: "not_active" as const }),
     nodeOverview: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinBegin: async () => ({ numbers: ["0000", "0000", "0000"], address: "nas:7443" }),
     nodeJoinWait: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
@@ -5655,7 +5658,7 @@ describe("Settings sections (#174)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
   });
 
-  it("leaves out Devices and Plan in a build without the paid features", async () => {
+  it("leaves out Plan, and keeps Devices, in a build without the paid features", async () => {
     const { api } = fakeApi();
     api.buildFeatures = async () => ({ paid: false });
     render(<App api={api} />);
@@ -5671,6 +5674,7 @@ describe("Settings sections (#174)", () => {
         "Performance",
         "Skills",
         "Memory",
+        "Devices",
         "About",
       ]),
     );

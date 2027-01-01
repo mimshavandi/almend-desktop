@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-role-discard"
+description = "Enables the node_role_discard command without any pre-configured scope."
+commands.allow = ["node_role_discard"]
+
+[[permission]]
+identifier = "deny-node-role-discard"
+description = "Denies the node_role_discard command without any pre-configured scope."
+commands.deny = ["node_role_discard"]

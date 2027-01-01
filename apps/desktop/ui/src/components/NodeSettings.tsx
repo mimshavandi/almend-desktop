@@ -14,21 +14,25 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Api } from "../ipc/commands";
+import { notInThisBuild } from "../buildFeatures";
+import { takeNodeMade, type HowNodeMade } from "../nodeMade";
 import {
   errorMessage,
   type JoinStarted,
   type NodeDevice,
   type NodeLicence,
   type NodeOverview,
+  type RoleView,
   type SyncStatus,
 } from "../ipc/types";
 import { Coded, COMMAND_HERE } from "./Coded";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isolate } from "./isolate";
+import { DevicesLoading, FreeDevices, RoleError, ThisNode } from "./NodeRole";
 import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
-import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
+import { Badge, Button, ICON, InlineMessage, TextField } from "./primitives";
 import { PLAN_NAME } from "../plan";
 import { useT, type T } from "../messages/useT";
 import { useToast } from "./toast";
@@ -173,7 +177,12 @@ function LicenceFact({ licence, onSeePlan, t }: { licence: NodeLicence; onSeePla
   return <dd>{licence.state === "missing" ? t("licence-none") : t("licence-unusable")}</dd>;
 }
 
-type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; view: NodeOverview };
+type Load =
+  | { kind: "loading" }
+  /** `role`: it was this computer's role that couldn't be read, not the paired Node. */
+  | { kind: "error"; message: string; role: boolean }
+  /** `view` is null in a build without the Node. */
+  | { kind: "ready"; view: NodeOverview | null; role: RoleView };
 
 /**
  * Settings › Devices (ADR-0014; design: Devices page): four cards, each answering one
@@ -186,10 +195,25 @@ type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
  * - Who can connect (#308): the Node's own network by default, or a warning when it was set
  *   up to be reachable from outside. An older Node doesn't say, and the row isn't shown.
  */
-export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
+export function NodeSettings({
+  api,
+  remove,
+  onOpenPlan,
+}: {
+  api: Api;
+  remove?: string | undefined;
+  /** Opens Settings › Plan. Given only by a build that has the paid features. */
+  onOpenPlan?: (() => void) | undefined;
+}) {
   const toast = useToast();
   const t = useT("devices");
   const [load, setLoad] = useState<Load>({ kind: "loading" });
+  // What made this computer the Node a moment ago (a trial, a licence, a restore): said once.
+  const [made, setMade] = useState<HowNodeMade | null>(() => takeNodeMade());
+  const [retrying, setRetrying] = useState(false);
+  /** Shows a newer view of the paired Node, keeping what is known about this computer's role. */
+  const show = (view: NodeOverview) =>
+    setLoad((l) => ({ kind: "ready", view, role: l.kind === "ready" ? l.role : { role: "not_active" } }));
   // The website opens at once (a trusted address, links.rs); nothing is sent by Almend.
   const openPlan = async () => {
     try {
@@ -227,12 +251,43 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
 
   const refresh = useCallback(async () => {
     setLoad({ kind: "loading" });
-    try {
-      setLoad({ kind: "ready", view: await api.nodeOverview() });
-    } catch (e) {
-      setLoad({ kind: "error", message: errorMessage(e) });
+    const [role, overview] = await Promise.allSettled([api.nodeRole(), api.nodeOverview()]);
+    if (role.status === "rejected") {
+      setLoad({ kind: "error", message: errorMessage(role.reason), role: true });
+    } else if (overview.status === "fulfilled") {
+      setLoad({ kind: "ready", view: overview.value, role: role.value });
+    } else if (notInThisBuild(overview.reason)) {
+      setLoad({ kind: "ready", view: null, role: role.value });
+    } else {
+      setLoad({ kind: "error", message: errorMessage(overview.reason), role: false });
     }
   }, [api]);
+
+  // The licence arrived but the Node couldn't be set up: try again with the licence kept.
+  const retryRole = async () => {
+    setRetrying(true);
+    try {
+      await api.nodeRoleRetry();
+    } catch (e) {
+      toast({ tone: "error", title: t("role-retry-failed", { reason: errorMessage(e) }) });
+    } finally {
+      setRetrying(false);
+    }
+    await refresh();
+  };
+
+  // The person gives up on the kept licence.
+  const discardRole = async () => {
+    setRetrying(true);
+    try {
+      await api.nodeRoleDiscard();
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    } finally {
+      setRetrying(false);
+    }
+    await refresh();
+  };
 
   useEffect(() => {
     void refresh();
@@ -241,19 +296,17 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
   // Opened from a chat's "Remove Work laptop…": the confirmation opens once the list is in.
   const asked = useRef(false);
   useEffect(() => {
-    if (remove === undefined || asked.current || load.kind !== "ready") return;
+    if (remove === undefined || asked.current || load.kind !== "ready" || load.view === null) return;
     asked.current = true;
     const d = load.view.devices.find((x) => x.id === remove && !x.this_device);
     if (d !== undefined) setRemoving(d);
   }, [remove, load]);
 
   if (load.kind === "loading") {
-    return (
-      <section className="card" aria-busy="true" aria-label={t("devices-label")}>
-        <Skeleton />
-        <Skeleton />
-      </section>
-    );
+    return <DevicesLoading t={t} />;
+  }
+  if (load.kind === "error" && load.role) {
+    return <RoleError t={t} reason={load.message} onRetry={() => void refresh()} />;
   }
   if (load.kind === "error") {
     return (
@@ -262,7 +315,68 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
       </InlineMessage>
     );
   }
+  const { role } = load;
   const view = load.view;
+
+  // No Node on this computer: what it would become, and how to pair with one elsewhere. The
+  // pairing dialog is part of it, so it is made here for both a build with a Node and without.
+  const noNode = (computer: string | null, problem: string | null) => (
+    <>
+      <FreeDevices
+        t={t}
+        computer={computer}
+        paid={view !== null}
+        onSeePlan={() => (onOpenPlan !== undefined ? onOpenPlan() : void openPlan())}
+        onPair={() => setJoining(true)}
+        pairRef={pairRef}
+        failed={
+          role.role === "failed"
+            ? { reason: role.reason, endsAt: role.ends_at, busy: retrying, onRetry: () => void retryRole(), onDiscard: () => void discardRole(), dateOf: dateText }
+            : null
+        }
+      >
+        {problem !== null && <InlineMessage tone="warning">{problem}</InlineMessage>}
+      </FreeDevices>
+      <JoinNodeDialog
+        api={api}
+        open={joining}
+        onOpenChange={setJoining}
+        returnFocusTo={pairRef}
+        onJoined={(next) => {
+          show(next);
+          setJoining(false);
+          toast({
+            tone: "success",
+            title: next.paired === null ? t("joined-toast-unnamed") : t("joined-toast", { name: next.paired.name }),
+          });
+        }}
+      />
+    </>
+  );
+
+  if (role.role === "active") {
+    const licence = role.licence;
+    const trialLeft =
+      licence.state === "valid" && licence.kind === "trial" && licence.expires_at !== null
+        ? daysLeft(licence.expires_at)
+        : null;
+    return (
+      <ThisNode
+        t={t}
+        computer={view?.this_computer ?? ""}
+        made={made}
+        onCloseMade={() => setMade(null)}
+        licence={
+          trialLeft !== null ? (
+            <dd>{t("licence-trial-named", { plan: PLAN_NAME, count: trialLeft, shown: t.num(trialLeft) })}</dd>
+          ) : (
+            <LicenceFact licence={licence} onSeePlan={() => void openPlan()} t={t} />
+          )
+        }
+      />
+    );
+  }
+  if (view === null) return noNode(null, null);
 
   const confirmRemove = async () => {
     if (removing === null) return;
@@ -271,7 +385,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
     setError(null);
     try {
       const next = removing.this_device ? await api.nodeUnpair() : await api.nodeRemoveDevice(removing.id);
-      setLoad({ kind: "ready", view: next });
+      show(next);
       toast({
         tone: "success",
         title: removing.this_device
@@ -292,7 +406,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
     setBusy(true);
     setError(null);
     try {
-      setLoad({ kind: "ready", view: await api.nodeSyncNow() });
+      show(await api.nodeSyncNow());
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -304,7 +418,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
     setBusy(true);
     setError(null);
     try {
-      setLoad({ kind: "ready", view: await api.nodeForget() });
+      show(await api.nodeForget());
       toast({ tone: "success", title: t("forgot-toast") });
       setForgetting(false);
     } catch (e) {
@@ -330,7 +444,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           </span>
           <div className="dn-help">
             {view.paired === null
-              ? t("this-not-paired")
+              ? t("this-alone")
               : unreadable
                 ? t("this-paired-unreadable")
                 : t("this-paired-with", { name: isolate(view.paired.name) })}
@@ -343,40 +457,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
     </section>
   );
 
-  if (view.paired === null) {
-    return (
-      <>
-        {thisComputer}
-        <section className="card" aria-label={t("node-label")}>
-          {view.problem !== null && <InlineMessage tone="warning">{view.problem}</InlineMessage>}
-          <EmptyState
-            title={t("none-title")}
-            action={
-              <Button ref={pairRef} variant="primary" onClick={() => setJoining(true)}>
-                {t("none-pair")}
-              </Button>
-            }
-          >
-            {t("none-explain")}
-          </EmptyState>
-        </section>
-        <JoinNodeDialog
-          api={api}
-          open={joining}
-          onOpenChange={setJoining}
-          returnFocusTo={pairRef}
-          onJoined={(next) => {
-            setLoad({ kind: "ready", view: next });
-            setJoining(false);
-            toast({
-              tone: "success",
-              title: next.paired === null ? t("joined-toast-unnamed") : t("joined-toast", { name: next.paired.name }),
-            });
-          }}
-        />
-      </>
-    );
-  }
+  if (view.paired === null) return noNode(view.this_computer, view.problem);
 
   const paired = view.paired;
   const status = view.status;
@@ -793,6 +874,7 @@ export function JoinNodeDialog({
             void connect();
           }}
         >
+          <p className="dn-help">{t("join-explain")}</p>
           <TextField
             label={t("join-link-label")}
             placeholder={JOIN_PLACEHOLDER}

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { Api } from "../ipc/commands";
 import { errorCode, errorMessage, type NodeLicence, type NodeOverview, type PlanView } from "../ipc/types";
 import { Dialog } from "./Dialog";
+import { markNodeMade } from "../nodeMade";
 import { dateText, daysLeft } from "./NodeSettings";
 import { Badge, Button, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
 import { BUY_OPEN, PLAN_NAME, PLAN_SHORT } from "../plan";
@@ -35,6 +36,9 @@ type Checkout = "idle" | "waiting" | "slow" | "offline" | "done";
 
 /** The licence service's refusals that end a purchase for this Node (ADR-0041 §4.7). */
 const REFUSED = new Set(["plan_already_paid", "plan_other_node"]);
+
+/** Whether this computer was already the Node before what has just finished. */
+const wasActive = (load: Load): boolean => load.kind === "ready" && load.view.node.role === "active";
 
 /** The checks Plan runs by itself (on open, back from the subscription page): at most once a
  * minute, across the whole app (#2034). Check now isn't limited. */
@@ -126,7 +130,7 @@ export function PlanSettings({ api }: { api: Api }) {
     try {
       const view = await api.planView();
       // A paired device's plan is its Node's: asked of the Node, and missing when it's away.
-      const overview = view.node.role === "not_active" ? await api.nodeOverview().catch(() => null) : null;
+      const overview = view.node.role !== "active" ? await api.nodeOverview().catch(() => null) : null;
       setLoad({ kind: "ready", view, overview });
       setReadAt(Date.now());
       return view;
@@ -512,6 +516,7 @@ export function PlanSettings({ api }: { api: Api }) {
           mode={codeDialog}
           onClose={() => setCodeDialog(null)}
           onDone={(next, message) => {
+            if (next.node.role === "active" && !wasActive(load)) markNodeMade(codeDialog);
             setCodeDialog(null);
             setLoad((l) => (l.kind === "ready" ? { ...l, view: next } : l));
             setAnnounce(message);
@@ -525,6 +530,7 @@ export function PlanSettings({ api }: { api: Api }) {
           api={api}
           onClose={() => setEntering(false)}
           onDone={(next) => {
+            if (next.node.role === "active" && !wasActive(load)) markNodeMade("licence");
             setEntering(false);
             setLoad((l) => (l.kind === "ready" ? { ...l, view: next } : l));
           }}
@@ -553,7 +559,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
   const free = <Badge tone="neutral">Free</Badge>;
   const meshBadge = <Badge tone="success">{PLAN_NAME}</Badge>;
 
-  if (view.node.role === "not_active") {
+  if (view.node.role !== "active") {
     if (overview?.paired) {
       // State 16: the plan lives on the Node (ADR-0025).
       const licence = overview.status?.licence;
