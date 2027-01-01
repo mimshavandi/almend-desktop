@@ -1390,6 +1390,86 @@ pub async fn restore_chat_file(
     .await
 }
 
+/// Reads a picture's copy for a provider model, by the file id its message's `Image` part
+/// carries (#2053). Both ids are checked to be ids, so the path stays inside the chat's
+/// folder. The size is checked before the copy is read ([`dn_providers::MAX_PICTURE_BYTES`]);
+/// the type comes from the copy's bytes and must match the type it was saved as. A picture
+/// whose copy is gone, too large, or not a picture type the providers read is a clear error,
+/// never sent without it.
+pub fn picture(
+    conn: &Connection,
+    root: &Path,
+    attachment_id: &str,
+) -> Result<dn_providers::Picture, dn_core::CoreError> {
+    use base64::Engine as _;
+    let refused = |user: String, detail: String| dn_core::CoreError::ModelUnavailable {
+        user_message: user,
+        developer_message: detail,
+        recovery: vec![],
+    };
+    let gone = |detail: String| {
+        refused(
+            "A picture in this chat can't be read any more. Edit the message without it, or \
+             start a new chat."
+                .into(),
+            detail,
+        )
+    };
+    let id = parse_id(attachment_id.to_owned()).map_err(|e| gone(format!("picture id: {e}")))?;
+    let (conv, name, saved_as): (String, String, String) = conn
+        .query_row(
+            "SELECT conversation_id, name, media_type FROM app_chat_files WHERE id = ?1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| gone(format!("picture {id}: {e}")))?;
+    let conv = parse_id(conv).map_err(|e| gone(format!("picture {id} chat: {e}")))?;
+    let path = chat_dir(root, conv).join(id.to_string());
+    let len = std::fs::metadata(&path)
+        .map_err(|e| gone(format!("picture {id} copy: {e}")))?
+        .len();
+    if len > dn_providers::MAX_PICTURE_BYTES {
+        return Err(dn_providers::too_large(&name, &id.to_string()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| gone(format!("picture {id} copy: {e}")))?;
+    let Some(mime_type) = dn_providers::picture_type(&bytes).filter(|t| *t == saved_as) else {
+        return Err(refused(
+            format!("“{name}” isn't a JPEG, PNG, GIF or WebP picture, so it can't be sent."),
+            format!("picture {id}: saved as {saved_as}, bytes don't match a supported type"),
+        ));
+    };
+    Ok(dn_providers::Picture {
+        name,
+        mime_type: mime_type.into(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+/// The pictures provider models read ([`picture`]), through the app's state. Weak, so
+/// the model registry inside the state doesn't keep it alive.
+#[derive(Debug)]
+pub struct Pictures(pub std::sync::Weak<AppState>);
+
+impl dn_providers::ImageSource for Pictures {
+    fn read(&self, attachment_id: &str) -> Result<dn_providers::Picture, dn_core::CoreError> {
+        let closed = || dn_core::CoreError::ModelUnavailable {
+            user_message: "Pictures can't be read while Almend is closing.".into(),
+            developer_message: "app state gone or without a chat-files folder".into(),
+            recovery: vec![],
+        };
+        let state = self.0.upgrade().ok_or_else(closed)?;
+        let root = state.chat_files_root().ok_or_else(closed)?;
+        let db = state
+            .db()
+            .map_err(|e| dn_core::CoreError::ModelUnavailable {
+                user_message: e.message.clone(),
+                developer_message: format!("pictures: {}", e.message),
+                recovery: vec![],
+            })?;
+        picture(&db, root, attachment_id)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -2385,6 +2465,78 @@ pub(crate) mod tests {
         assert_eq!(
             files.iter().map(|f| f.missing).collect::<Vec<_>>(),
             [true, false]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sent_picture_is_read_by_its_id_and_nothing_outside_the_chat_folder_is() {
+        use dn_providers::ImageSource as _;
+        let (st, dir) = state();
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let conv = st.create_conversation().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n";
+        let save = |name: &str, saved_as: &str, bytes: &[u8]| {
+            let id = Id::new();
+            std::fs::create_dir_all(chat_dir(&root, conv.id)).unwrap();
+            std::fs::write(chat_dir(&root, conv.id).join(id.to_string()), bytes).unwrap();
+            st.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 8, 'x', 0)",
+                    params![id.to_string(), conv.id.to_string(), name, saved_as],
+                )
+                .unwrap();
+            id.to_string()
+        };
+        let pictures = Pictures(std::sync::Arc::downgrade(&st));
+        let said = |r: Result<dn_providers::Picture, dn_core::CoreError>| match r {
+            Err(dn_core::CoreError::ModelUnavailable { user_message, .. }) => user_message,
+            other => panic!("not refused: {other:?}"),
+        };
+        let kitchen = save("kitchen.png", "image/png", png);
+        assert_eq!(
+            pictures.read(&kitchen).unwrap(),
+            dn_providers::Picture {
+                name: "kitchen.png".into(),
+                mime_type: "image/png".into(),
+                base64: "iVBORw0KGgo=".into(),
+            }
+        );
+        // Not an id, an id with no row, a row whose copy is gone: each a clear error.
+        for bad in ["../../db.sqlite3".to_string(), Id::new().to_string()] {
+            assert!(
+                said(pictures.read(&bad))
+                    .starts_with("A picture in this chat can't be read any more."),
+                "{bad}"
+            );
+        }
+        // The type comes from the bytes and must match the type it was saved as.
+        let svg = save(
+            "logo.png",
+            "image/png",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        );
+        let jpeg_as_png = save("photo.png", "image/png", &[0xFF, 0xD8, 0xFF, 0xE0]);
+        for wrong in [svg, jpeg_as_png] {
+            assert!(
+                said(pictures.read(&wrong))
+                    .ends_with("isn't a JPEG, PNG, GIF or WebP picture, so it can't be sent.")
+            );
+        }
+        // Too large is refused by its size, before the copy is read, and names the picture.
+        let mut huge = png.to_vec();
+        huge.resize(dn_providers::MAX_PICTURE_BYTES as usize + 1, 0);
+        let huge = save("huge.png", "image/png", &huge);
+        assert_eq!(
+            said(pictures.read(&huge)),
+            "“huge.png” is too large to send (the most is 3.75 MB a picture)."
+        );
+        std::fs::remove_file(chat_dir(&root, conv.id).join(&kitchen)).unwrap();
+        assert!(
+            said(pictures.read(&kitchen))
+                .starts_with("A picture in this chat can't be read any more.")
         );
         let _ = std::fs::remove_dir_all(dir);
     }
