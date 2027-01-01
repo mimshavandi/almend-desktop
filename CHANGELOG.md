@@ -14,6 +14,10 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 - **Models list:** Nomic Embed Text v1.5 and v2 (8-bit) are no longer offered for download; nothing in Almend used them. A copy you already downloaded stays listed and can be removed ([#1966](https://github.com/mimshavandi/almend-desktop/issues/1966)).
 - **Provider models can be turned off:** in Settings → Models → a provider's models, each model now has its own switch, on by default. A model you turn off isn't offered in the chat's model menu, for new chats, for background jobs or by add-ons. Turning off a model that's in use asks first and says what happens; Almend never puts another model in its place. "Search the web" is now a smaller setting shown only for a model that's on. The list has a search field and Turn all on / Turn all off. Dated versions, such as `gpt-4.1-2025-04-14`, are grouped under their model (here `gpt-4.1`); newly listed dated versions start off, and models you already had stay on ([#1964](https://github.com/mimshavandi/almend-desktop/issues/1964)).
 
+### Fixed
+
+- **The chat follows what is written:** the view now stays on the last line while an answer is written, including long paragraphs, tool cards, artifact cards and approvals, and it goes to the end when you send a message. Before, it stopped following at the first long step and stayed where it was when you sent a message. Scroll up, even a little, and it stops so you can read; going back to the end, or sending, starts it again. A chat you open starts at its last line. When you are more than a few lines above the end, a **Jump to latest** button takes you there ([#2052](https://github.com/mimshavandi/almend-desktop/pull/2052), [#2054](https://github.com/mimshavandi/almend-desktop/pull/2054)).
+
 ## [0.2.1] - 2026-12-30
 
 Almend Desktop 0.2.1 replaces 0.2.0, which was never published: its macOS release build stopped at two release checks. 0.2.1 has everything listed under 0.2.0 below.
