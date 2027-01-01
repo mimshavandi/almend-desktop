@@ -27,6 +27,8 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that read pictures (tests of what a send does with them).
+    fixed_pictures: std::collections::HashSet<String>,
     /// Fixed models that wait this long to "load" (the dev fake and tests, standing in for a
     /// local model's weights), so the chat's loading state can be seen and tested.
     load_wait: HashMap<String, LoadWait>,
@@ -47,6 +49,9 @@ pub struct ModelRegistry {
     listing_started: Mutex<std::collections::HashSet<String>>,
     /// Catalogue models on this device (llama.cpp); `None` in tests that don't need them.
     pub local: Option<Arc<crate::local::LocalModels>>,
+    /// Where provider models read a message's pictures (#2053); set once at start
+    /// ([`Self::set_images`]). Unset, a request with a picture fails clearly.
+    images: std::sync::OnceLock<Arc<dyn dn_providers::ImageSource>>,
 }
 
 /// Cached adapters plus a generation per provider: a key change bumps it, so an adapter
@@ -122,6 +127,13 @@ impl ModelRegistry {
     pub fn register_without_tools(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
         self.no_tools.insert(model.to_string());
         self.fixed.insert(model.to_string(), backend);
+    }
+
+    /// Registers a fixed backend that supports tool calls and reads pictures (tests).
+    #[cfg(test)]
+    pub fn register_reading_pictures(&mut self, model: ModelRef, backend: Arc<dyn ChatModel>) {
+        self.fixed_pictures.insert(model.to_string());
+        self.register(model, backend);
     }
 
     /// Whether `model` can make tool calls (and so gets the `artifact_*` tools). Exactly
@@ -298,6 +310,20 @@ impl ModelRegistry {
         lock(&self.remotes).iter().find(|r| r.id == id).cloned()
     }
 
+    /// Sets where provider models read pictures, before any adapter is built. A second call
+    /// changes nothing.
+    pub fn set_images(&self, images: Arc<dyn dn_providers::ImageSource>) {
+        let _ = self.images.set(images);
+    }
+
+    /// `cfg` with the picture source, if one is set.
+    fn with_images(&self, cfg: ProviderConfig) -> ProviderConfig {
+        match self.images.get() {
+            Some(i) => cfg.with_images(Arc::clone(i)),
+            None => cfg,
+        }
+    }
+
     pub fn contains_fixed(&self, model: &str) -> bool {
         self.fixed.contains_key(model)
     }
@@ -388,7 +414,8 @@ impl ModelRegistry {
                     vec![RecoveryAction::AddProviderKey],
                 )
             })?;
-        let adapter = build(ProviderConfig::new(provider_id, def.kind).with_key(key))?;
+        let adapter =
+            build(self.with_images(ProviderConfig::new(provider_id, def.kind).with_key(key)))?;
         self.cache_if_current(provider_id, generation, &adapter);
         let a: Arc<dyn ChatModel> = adapter;
         Ok(a)
@@ -417,7 +444,7 @@ impl ModelRegistry {
             }
             p.generation.get(&cache_id).copied().unwrap_or(0)
         };
-        let adapter = build(remote_config(&server, keys)?)?;
+        let adapter = build(self.with_images(remote_config(&server, keys)?))?;
         self.cache_if_current(&cache_id, generation, &adapter);
         let a: Arc<dyn ChatModel> = adapter;
         Ok(a)
@@ -635,6 +662,12 @@ pub const PROVIDERS: &[ProviderDef] = &[
         terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
     },
+    ProviderDef {
+        id: "moonshot",
+        name: "Moonshot (Kimi)",
+        terms_url: "https://platform.kimi.ai/docs/agreement/modeluse",
+        kind: ProviderKind::Moonshot,
+    },
 ];
 
 /// The thinking levels a chat on `model` can pick: the same lists the model list shows. Empty: the
@@ -780,6 +813,38 @@ pub fn key_ids(settings: &Settings) -> Vec<String> {
         .map(|p| p.id.to_string())
         .chain(settings.remote_servers.iter().map(|r| r.key_id()))
         .collect()
+}
+
+/// Whether `model` reads pictures (#2053), so a picture may go to it: a provider's model by
+/// its vision capability ([`dn_providers::reads_pictures`]), an OpenAI-compatible server's the
+/// same way. An on-device model doesn't yet (#2063): its engine takes no pictures.
+pub fn reads_pictures(registry: &ModelRegistry, model: &ModelRef) -> bool {
+    let key = model.to_string();
+    if registry.fixed.contains_key(&key) {
+        return registry.fixed_pictures.contains(&key);
+    }
+    match model {
+        ModelRef::Local { .. } => false,
+        ModelRef::Byok {
+            provider_id,
+            model_id,
+        } => provider(provider_id).is_some_and(|d| dn_providers::reads_pictures(d.kind, model_id)),
+        ModelRef::Remote { model_id, .. } => {
+            dn_providers::reads_pictures(ProviderKind::OpenAiCompatible, model_id)
+        }
+    }
+}
+
+/// Whether the chat's model, or the Chat task's while the chat has none, reads pictures.
+pub fn chat_reads_pictures(
+    state: &crate::state::AppState,
+    conversation_id: dn_core::Id,
+) -> crate::error::IpcResult<bool> {
+    let model = match crate::chat::chat_model(state, conversation_id)? {
+        Some(m) => Some(m),
+        None => state.settings()?.slot("chat"),
+    };
+    Ok(model.is_some_and(|m| reads_pictures(&state.models, &m)))
 }
 
 pub fn catalog(
@@ -1210,6 +1275,53 @@ mod tests {
         assert!(!reg.cached("anthropic"));
         reg.get(&m, &keys).unwrap();
         assert!(reg.cached("anthropic"));
+    }
+
+    /// Provider and server models read pictures by their vision capability; on-device ones
+    /// don't yet (#2053).
+    #[test]
+    fn models_read_pictures_by_their_vision_capability() {
+        let reg = ModelRegistry::default();
+        let reads = |m: &str| reads_pictures(&reg, &m.parse().unwrap());
+        assert!(reads("byok:anthropic:claude-sonnet-5-5"));
+        assert!(reads("byok:openai:gpt-4o-mini"));
+        assert!(reads("byok:gemini:gemini-2.5-flash"));
+        assert!(
+            !reads("byok:moonshot:kimi-k2"),
+            "pictures aren't sent to Kimi"
+        );
+        assert!(!reads("byok:openai:text-embedding-3-small"));
+        assert!(reads("remote:home:llava:13b"));
+        assert!(!reads("remote:home:llama3:8b"));
+        assert!(!reads("local:qwen3-8b"));
+    }
+
+    /// Provider adapters are built with the picture source once it's set (#2053).
+    #[test]
+    fn provider_adapters_get_the_picture_source() {
+        #[derive(Debug)]
+        struct NoPictures;
+        impl dn_providers::ImageSource for NoPictures {
+            fn read(&self, _: &str) -> Result<dn_providers::Picture, CoreError> {
+                unreachable!()
+            }
+        }
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("k")).unwrap();
+        let m: ModelRef = "byok:anthropic:claude-sonnet-5-5".parse().unwrap();
+        let built_with = |reg: &ModelRegistry| {
+            let mut has = None;
+            reg.get_with(&m, &keys, &AtomicBool::new(false), |cfg| {
+                has = Some(cfg.images.is_some());
+                dn_providers::build(cfg)
+            })
+            .unwrap();
+            has.unwrap()
+        };
+        assert!(!built_with(&ModelRegistry::default()));
+        let reg = ModelRegistry::default();
+        reg.set_images(Arc::new(NoPictures));
+        assert!(built_with(&reg));
     }
 
     fn remote(id: &str, base_url: &str, models: Vec<crate::settings::RemoteModel>) -> RemoteServer {

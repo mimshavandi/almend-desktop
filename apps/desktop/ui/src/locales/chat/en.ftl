@@ -162,6 +162,9 @@ found-pill-search = Found by search: { $query }
 # Screen-reader name and tooltip of the pill's × button: removes the highlight.
 found-clear = Clear highlight
 
+# Button over the bottom of the messages, shown while the reader has scrolled up to read. Takes them to the newest line and back to following what is written; keep it short, it is on one line.
+jump-latest = Jump to latest
+
 ### The message box
 
 # Label of the message box, read to screen readers. Never shown.
@@ -196,6 +199,21 @@ attach-files = Attach files…
 
 # Reason the attach entry is switched off while files are being copied.
 attach-busy = Adding files…
+
+# Shown over the chat while files are dragged over it (#2053).
+drop-title = Drop files to attach
+
+# Under drop-title: what can be attached. 20 is the most files a chat holds.
+drop-kinds = Documents and data files. Up to 20 in a chat.
+
+# Shown over the chat while files are dragged over another part of the window, where a drop does nothing.
+drop-elsewhere = Drop on the chat to attach
+
+# Shown over an incognito chat while files are dragged over the window.
+drop-incognito = Files can't be attached in an incognito chat.
+
+# Shown over the chat while files are dragged and no model is connected.
+drop-no-model = Connect a model to attach files.
 
 # Error toast when attaching files failed.
 attach-failed = Couldn't attach the files
@@ -731,6 +749,18 @@ attach-provider-help = { $kinds ->
    *[both] { $provider } gets what the data tools compute from the tables to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries. { $provider } gets the passages of the documents that match each question, as text, or the whole text of a short document.
   }
 
+# Screen-reader name of a picture a message was sent with, while its file name isn't known (it is no longer kept).
+message-picture = Picture
+
+# Screen-reader name of the list of pictures a message was sent with. { $count } is how many.
+message-pictures = { $count ->
+    [one] { $count } picture
+   *[other] { $count } pictures
+}
+
+# Tooltip and screen-reader name of an attached picture, which is sent with the next message and then leaves the list. { $name } is the file name.
+attach-next-message = { $name }, goes with your next message
+
 # Name of the button that removes an attached file, read out by screen readers. { $name } is the file name.
 attach-remove = Remove { $name }
 
@@ -743,8 +773,23 @@ attach-file-line = { $name }: { $text }
 # Notice when one file was not attached. { $name } is the file name, { $reason } the app's reason, in English for now.
 attach-skipped-one = { $name } wasn't attached: { $reason }
 
-# Lead-in of a notice when several files were not attached; a list of "name: reason" lines follows.
-attach-skipped-many = These files weren't attached:
+# Lead-in of a notice when none of several files were attached; a list of "name: reason" lines follows. { $count } is the number of files, { $shown } the same number as text.
+attach-skipped-all = { $count ->
+    [one] { $shown } file wasn't attached:
+   *[other] { $shown } files weren't attached:
+  }
+
+# Lead-in of a notice when some files were attached and others weren't; a list of "name: reason" lines follows. { $count } is the number not attached, { $shown } the same number as text, { $total } the number of files in the attempt as text.
+attach-skipped-some = { $count ->
+    [one] { $shown } of { $total } files wasn't attached:
+   *[other] { $shown } of { $total } files weren't attached:
+  }
+
+# Last line of that list when it is cut short. { $count } is how many more files weren't attached, { $shown } the same number as text.
+attach-skipped-more = and { $shown } more
+
+# Name of the ⓘ button at the end of the attached files, and the title of the text it shows: what Almend keeps and what a provider gets.
+attach-about = About attached files
 
 ### Blocks the model draws in a chat (charts, tables, buttons, forms)
 
@@ -793,6 +838,21 @@ block-form-default = Form
 # Note under a form's fields: sending the form sends the answers to the chat's model.
 block-form-note = This goes to the chat’s model.
 
+# Line under a block of options after one was chosen: its words were sent as the person's message.
+block-choices-sent = Sent as your message
+
+# Read out by a screen reader before "Sent as your message". { $option } is the words of the option that was chosen.
+block-choices-chose = You chose: { $option }.
+
+# Name of the option that was chosen, in a block of options that was answered, read out by a screen reader (the other options are named by their words alone). { $option } is the words of the option.
+block-choices-yours = { $option } (your choice)
+
+# Line under a block of options that was answered when which option was chosen is no longer known (the message that was sent was removed).
+block-choices-answered = Already answered.
+
+# Shown under a block of options when sending the chosen option did not work. The options can be used again.
+block-choices-failed = Couldn’t send your choice. Try again.
+
 ### Retrying an answer
 
 # Name of the arrow beside Retry that opens the list of models to retry with.
@@ -809,3 +869,18 @@ retry-replaces = Replaces the answer. This chat switches to the model you choose
 
 # Mark beside the model that made this answer, in that list. It starts with a "·" that separates it from the model's name.
 retry-this-model = · This answer's model
+
+## The notices that say the answers come from an AI model (EU AI Act, Art. 50). A translation of either must be read and approved by a person who reads that language before it is used.
+
+# The line under the message box that is always there. It tells the person that the answers come from the AI model they chose and can be wrong. It is also read out with the message box.
+ai-disclosure = Answers come from the AI model you chose and can be wrong. Check important facts.
+
+# The notice shown once, the first time Almend starts, until the person dismisses it. "AI models you choose" means a model running on this computer or one from a provider the person adds a key for. The same sentence begins the first line of the tour (the message start-help of the tour catalogue): keep the two the same.
+ai-first-run-notice = Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.
+
+# The line under the card of an artifact that runs code, written by the app from the result of testing the latest version.
+artifact-result-passed = Tested: runs without errors.
+# { $first } is the first error in one line, without its final full stop.
+artifact-result-failed = Not working yet: { $first }.
+# Also what shows where the test tool is off.
+artifact-result-untested = Not tested.

@@ -40,6 +40,7 @@ pub use dn_ipc as error;
 pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
+pub mod file_drop;
 pub mod file_out;
 #[cfg(not(feature = "commercial"))]
 mod free_build;
@@ -59,7 +60,7 @@ pub mod models;
 #[cfg(feature = "commercial")]
 pub use almend_desktop_node::{
     node, node_activity, node_activity_run, node_addons, node_connect, node_pair, node_role,
-    node_sync,
+    node_run, node_sync,
 };
 #[cfg(feature = "commercial")]
 pub mod node_commands;
@@ -371,6 +372,12 @@ fn finish_start(
     addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
+    // Provider models read a message's pictures from the chat's copies (#2053).
+    state
+        .models
+        .set_images(std::sync::Arc::new(chat_files::Pictures(
+            std::sync::Arc::downgrade(state),
+        )));
     // The page's first commands need these, so they come before the window.
     app.manage(state.clone());
     app.manage(artifact_child::ChildState::default());
@@ -579,7 +586,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
         .manage(menu::CloseRequests::default())
-        .on_window_event(window_state::on_event)
+        .manage(file_drop::FileDrops::default())
+        .on_window_event(|window, event| {
+            window_state::on_event(window, event);
+            file_drop::on_window_event(window, event);
+        })
         .manage(start::Start::default())
         .setup(move |app| {
             use tauri::Manager;
@@ -644,6 +655,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::performance_unload,
             commands::report_problem,
             commands::open_link,
+            commands::open_trusted_link,
             commands::list_mcp_servers,
             sandbox_permission::commands::sandbox_permission_status,
             sandbox_permission::commands::sandbox_permission_allow,
@@ -802,6 +814,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_tour,
             node_commands::node_role,
             node_commands::node_role_activate,
+            node_commands::node_role_retry,
+            node_commands::node_role_discard,
             node_commands::plan_view,
             node_commands::plan_send_code,
             node_commands::plan_start_trial,
@@ -811,7 +825,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             node_commands::plan_enter_licence,
             node_commands::plan_restore,
             node_commands::plan_refresh,
-            node_commands::plan_subscription_page,
+            node_commands::plan_open_subscription_page,
             node_commands::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
@@ -871,12 +885,18 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             chat_files::add_chat_files,
             chat_files::remove_chat_file,
             chat_files::restore_chat_file,
+            chat_files::watch_file_drags,
+            chat_files::add_dropped_files,
+            chat_files::add_pasted_files,
+            chat_files::chat_picture,
+            chat_files::release_dropped_files,
             voice::voice_status,
             voice::voice_set_settings,
             voice::voice_download,
             voice::voice_cancel,
             voice::voice_transcribe,
             knowledge::knowledge_status,
+            knowledge::list_unsearchable_files,
             knowledge::knowledge_download,
             knowledge::knowledge_skip_setup,
             message_search::search_messages,
@@ -920,6 +940,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 // next start).
                 if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
                     state.discard_incognito_at_exit();
+                }
+                // This computer's own Node (if one runs) stops with the app.
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    node_host::stop_at_exit(&state);
                 }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app

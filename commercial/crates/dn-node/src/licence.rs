@@ -359,6 +359,17 @@ fn in_use(
         .then_some(licence)
 }
 
+/// When a signed licence ends, if it checks out and has an end. For showing a licence that
+/// isn't kept yet; whether it may be used is decided by [`add`], not here.
+pub fn expires_at(text: &str) -> Option<i64> {
+    let keys = trusted();
+    let withdrawals = read_withdrawals(&dn_secrets::MemoryStore::new(), keys).ok()?;
+    dn_licence::verify_with(text.as_bytes(), keys, &withdrawals)
+        .ok()?
+        .payload
+        .expires_at
+}
+
 /// Keeps the token that fetches renewals. It is 32 bytes in hex, from the licence service.
 pub fn keep_refresh_token(store: &dyn SecretStore, token: &str) -> Result<(), String> {
     let token = token.trim();
@@ -384,8 +395,10 @@ pub enum SubscriptionState {
 /// What the licence service answers to a refresh.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RefreshAnswer {
-    /// The newest licence file for the subscription.
-    pub licence: String,
+    /// The newest licence file for the subscription. None for a refunded or withdrawn licence
+    /// that hasn't ended: the service doesn't hand those out again.
+    #[serde(default)]
+    pub licence: Option<String>,
     /// The withdrawal list, as JSON.
     pub withdrawals: serde_json::Value,
     pub state: SubscriptionState,
@@ -486,6 +499,16 @@ fn keep_refresh(
     store
         .set(&withdrawn_id(), &Secret::new(merged))
         .map_err(|e| format!("couldn't keep the withdrawal list in the secret store: {e}"))?;
+    // Only a refunded or withdrawn licence comes without a file, and it has ended. Anything
+    // else is refused before the state is kept, so the Plan screen never shows a state the
+    // service didn't pair with a file, and the next refresh isn't put off.
+    if answer.licence.is_none() && answer.state != SubscriptionState::Ended {
+        return Err(
+            "The list of withdrawn licences was updated, but the licence service sent no \
+             licence for a subscription that hasn't ended."
+                .into(),
+        );
+    }
     let facts = Subscription {
         state: answer.state,
         renews_at: answer.renews_at,
@@ -497,20 +520,34 @@ fn keep_refresh(
     store
         .set(&subscription_id(), &Secret::new(facts))
         .map_err(|e| format!("couldn't keep the subscription's state in the secret store: {e}"))?;
+    let Some(licence) = answer.licence.as_deref() else {
+        return Ok(
+            "The list of withdrawn licences and the subscription's state were updated. The \
+             licence service sent no licence."
+                .into(),
+        );
+    };
     let current = store
         .get(&licence_id())
         .map_err(|e| format!("the secret store couldn't be read ({e})"))?;
-    if current.as_ref().map(|t| t.expose().trim()) == Some(answer.licence.trim()) {
+    if current.as_ref().map(|t| t.expose().trim()) == Some(licence.trim()) {
         // The licence service answered, so its signed `issued_at` is a floor: this is how a
         // Node that lost its record of the latest time seen gets one back.
-        let issued = dn_licence::verify(answer.licence.as_bytes(), keys)
+        let issued = dn_licence::verify(licence.as_bytes(), keys)
             .map_err(|e| format!("the licence service's licence can't be used ({e})"))?
             .payload
             .issued_at;
         record_seen(store, now.max(issued))?;
+        if answer.state == SubscriptionState::Ended {
+            return Ok(
+                "The list of withdrawn licences was updated. The subscription has ended, so \
+                 there's no newer licence."
+                    .into(),
+            );
+        }
         return Ok("The licence is up to date.".into());
     }
-    keep_checked(store, keys, &answer.licence, now, recorded).map_err(|e| {
+    keep_checked(store, keys, licence, now, recorded).map_err(|e| {
         format!("The list of withdrawn licences and the subscription's state were updated. {e}")
     })
 }
@@ -1210,7 +1247,7 @@ mod tests {
 
     fn answer(licence: &str, withdrawn: &[&str]) -> RefreshAnswer {
         RefreshAnswer {
-            licence: licence.to_owned(),
+            licence: Some(licence.to_owned()),
             withdrawals: test_key::withdrawals(withdrawn, T0),
             state: SubscriptionState::Active,
             renews_at: Some(T0 + 300 * DAY),
@@ -1228,6 +1265,79 @@ mod tests {
         let err = add(&store, test_key::keys(), &trial, T0, None).unwrap_err();
         assert!(err.contains("before the licence in use"), "{err}");
         assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), year);
+    }
+
+    /// A refund answered with no file: the list still arrives, and the licence in use stops.
+    #[test]
+    fn a_refresh_without_a_licence_still_brings_the_withdrawals() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        let ended = RefreshAnswer {
+            licence: None,
+            state: SubscriptionState::Ended,
+            renews_at: None,
+            ..answer(&file, &["P-1"])
+        };
+        let parsed: RefreshAnswer = serde_json::from_value(serde_json::json!({
+            "withdrawals": ended.withdrawals, "state": "ended"
+        }))
+        .unwrap();
+        assert_eq!(parsed, ended);
+        let said = apply_refresh(&store, test_key::keys(), &parsed, T0 + DAY, None).unwrap();
+        assert!(said.ends_with("sent no licence."), "{said}");
+        assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), file);
+        let status = check(&store, test_key::keys(), T0 + DAY, None);
+        assert!(
+            matches!(&status, Status::Unusable { reason } if reason.contains("withdrawn")),
+            "{status:?}"
+        );
+        assert_eq!(
+            subscription(&store).unwrap().unwrap().state,
+            SubscriptionState::Ended
+        );
+        // No file for a subscription that hasn't ended is an error, not a refresh.
+        let odd = RefreshAnswer {
+            licence: None,
+            ..answer(&file, &[])
+        };
+        let before = subscription(&store).unwrap();
+        let err = apply_refresh(&store, test_key::keys(), &odd, T0 + 2 * DAY, None).unwrap_err();
+        assert!(err.contains("sent no licence"), "{err}");
+        // The state it came with isn't kept, so the last kept state and its time stand.
+        assert_eq!(subscription(&store).unwrap(), before);
+    }
+
+    /// An ended subscription whose refresh brings back the licence already kept says so, not
+    /// "up to date".
+    #[test]
+    fn an_ended_refresh_with_the_same_licence_says_it_ended() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        let ended = RefreshAnswer {
+            state: SubscriptionState::Ended,
+            renews_at: None,
+            ends_at: Some(T0 + 365 * DAY),
+            ..answer(&file, &[])
+        };
+        let said = apply_refresh(&store, test_key::keys(), &ended, T0 + DAY, None).unwrap();
+        assert!(
+            said.ends_with("The subscription has ended, so there's no newer licence."),
+            "{said}"
+        );
+        assert!(check(&store, test_key::keys(), T0 + DAY, None).allows_use());
+        // The same words when the list now withdraws it: they make no claim about using it.
+        let refunded = RefreshAnswer {
+            withdrawals: test_key::withdrawals(&["P-1"], T0),
+            ..ended
+        };
+        let said = apply_refresh(&store, test_key::keys(), &refunded, T0 + DAY, None).unwrap();
+        assert!(
+            said.ends_with("The subscription has ended, so there's no newer licence."),
+            "{said}"
+        );
+        assert!(!check(&store, test_key::keys(), T0 + DAY, None).allows_use());
     }
 
     #[test]

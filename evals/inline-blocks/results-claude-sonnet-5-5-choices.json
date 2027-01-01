@@ -1,0 +1,3228 @@
+{
+  "schema": "dn.eval.v1",
+  "suite": "blocks",
+  "dn_version": "0.2.1",
+  "unix_time": 1798813440,
+  "backend": "provider_adapter",
+  "model": {
+    "model_id": "claude-sonnet-5-5",
+    "provider": "anthropic"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 239143305216,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "load_ms": null,
+  "summary": {
+    "is_pinned_text": false,
+    "qualifies": true,
+    "repeats": 3,
+    "tool_description_sha256": "96cd122a56030b00e3d247fb49be7df66aa11d0113b51607c0c27e113045b206",
+    "tool_schema_sha256": "3751dd49afc5d10ff9369a2844b73e6609b62395c8fcd30047ebca8970524d66",
+    "totals": {
+      "false_positives": 0,
+      "plain_runs": 54,
+      "refused_calls": 0,
+      "wanted_accepted_first": 63,
+      "wanted_right": 63,
+      "wanted_runs": 63
+    }
+  },
+  "items": [
+    {
+      "id": "chart-bar",
+      "ask": "Show the number of support tickets per weekday as a bar chart: Mon 41, Tue 38, Wed 52, Thu 47, Fri 29.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "bar",
+                  "points": [
+                    {
+                      "label": "Mon",
+                      "value": 41
+                    },
+                    {
+                      "label": "Tue",
+                      "value": 38
+                    },
+                    {
+                      "label": "Wed",
+                      "value": 52
+                    },
+                    {
+                      "label": "Thu",
+                      "value": 47
+                    },
+                    {
+                      "label": "Fri",
+                      "value": 29
+                    }
+                  ],
+                  "title": "Support tickets per weekday"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2404.470167,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "bar",
+                  "points": [
+                    {
+                      "label": "Mon",
+                      "value": 41
+                    },
+                    {
+                      "label": "Tue",
+                      "value": 38
+                    },
+                    {
+                      "label": "Wed",
+                      "value": 52
+                    },
+                    {
+                      "label": "Thu",
+                      "value": 47
+                    },
+                    {
+                      "label": "Fri",
+                      "value": 29
+                    }
+                  ],
+                  "title": "Support tickets per weekday",
+                  "unit": "tickets"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2419.529833,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "bar",
+                  "points": [
+                    {
+                      "label": "Mon",
+                      "value": 41
+                    },
+                    {
+                      "label": "Tue",
+                      "value": 38
+                    },
+                    {
+                      "label": "Wed",
+                      "value": 52
+                    },
+                    {
+                      "label": "Thu",
+                      "value": 47
+                    },
+                    {
+                      "label": "Fri",
+                      "value": 29
+                    }
+                  ],
+                  "title": "Support tickets per weekday",
+                  "unit": "tickets"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2551.076041,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "chart-line",
+      "ask": "Draw my savings over the last five months as a line: Aug 1200, Sep 1350, Oct 1280, Nov 1600, Dec 1750 euros.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "line",
+                  "points": [
+                    {
+                      "label": "Aug",
+                      "value": 1200
+                    },
+                    {
+                      "label": "Sep",
+                      "value": 1350
+                    },
+                    {
+                      "label": "Oct",
+                      "value": 1280
+                    },
+                    {
+                      "label": "Nov",
+                      "value": 1600
+                    },
+                    {
+                      "label": "Dec",
+                      "value": 1750
+                    }
+                  ],
+                  "title": "Savings, Aug–Dec",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2804.2494580000002,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "line",
+                  "points": [
+                    {
+                      "label": "Aug",
+                      "value": 1200
+                    },
+                    {
+                      "label": "Sep",
+                      "value": 1350
+                    },
+                    {
+                      "label": "Oct",
+                      "value": 1280
+                    },
+                    {
+                      "label": "Nov",
+                      "value": 1600
+                    },
+                    {
+                      "label": "Dec",
+                      "value": 1750
+                    }
+                  ],
+                  "title": "Savings, Aug–Dec",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2666.259417,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "line",
+                  "points": [
+                    {
+                      "label": "Aug",
+                      "value": 1200
+                    },
+                    {
+                      "label": "Sep",
+                      "value": 1350
+                    },
+                    {
+                      "label": "Oct",
+                      "value": 1280
+                    },
+                    {
+                      "label": "Nov",
+                      "value": 1600
+                    },
+                    {
+                      "label": "Dec",
+                      "value": 1750
+                    }
+                  ],
+                  "title": "Savings over the last five months",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2379.1719169999997,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "chart-pie",
+      "ask": "Make a pie chart of where my 2,000 euro budget goes: rent 800, food 400, savings 500, fun 300.",
+      "expect": "Chart",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "pie",
+                  "points": [
+                    {
+                      "label": "Rent",
+                      "value": 800
+                    },
+                    {
+                      "label": "Food",
+                      "value": 400
+                    },
+                    {
+                      "label": "Savings",
+                      "value": 500
+                    },
+                    {
+                      "label": "Fun",
+                      "value": 300
+                    }
+                  ],
+                  "title": "Monthly budget (2,000 euro)",
+                  "unit": "€"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2322.369375,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "pie",
+                  "points": [
+                    {
+                      "label": "Rent",
+                      "value": 800
+                    },
+                    {
+                      "label": "Food",
+                      "value": 400
+                    },
+                    {
+                      "label": "Savings",
+                      "value": 500
+                    },
+                    {
+                      "label": "Fun",
+                      "value": 300
+                    }
+                  ],
+                  "title": "Monthly budget (2,000 euro)",
+                  "unit": "EUR"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2376.035333,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Chart"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Chart",
+                  "id": "root",
+                  "kind": "pie",
+                  "points": [
+                    {
+                      "label": "Rent",
+                      "value": 800
+                    },
+                    {
+                      "label": "Food",
+                      "value": 400
+                    },
+                    {
+                      "label": "Savings",
+                      "value": 500
+                    },
+                    {
+                      "label": "Fun",
+                      "value": 300
+                    }
+                  ],
+                  "title": "Monthly budget (2,000 euro)",
+                  "unit": "EUR"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2225.577542,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-1",
+      "ask": "Show 87 percent customer satisfaction as one big number, up 4 points since March.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "+4 pts",
+                  "id": "root",
+                  "label": "Customer satisfaction",
+                  "trend": "up",
+                  "unit": "%",
+                  "value": "87"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1662.377209,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "+4 pts since March",
+                  "id": "root",
+                  "label": "Customer satisfaction",
+                  "trend": "up",
+                  "unit": "%",
+                  "value": "87"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1859.622042,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "+4 pts",
+                  "id": "root",
+                  "label": "Customer satisfaction",
+                  "trend": "up",
+                  "unit": "%",
+                  "value": "87"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1701.6482910000002,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-2",
+      "ask": "I want a headline figure: 1,204 orders this week, down 6 percent.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "-6%",
+                  "id": "root",
+                  "label": "Orders this week",
+                  "trend": "down",
+                  "value": "1,204"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1950.435833,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "-6%",
+                  "id": "root",
+                  "label": "Orders this week",
+                  "trend": "down",
+                  "value": "1,204"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1958.94525,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "-6%",
+                  "id": "root",
+                  "label": "Orders this week",
+                  "trend": "down",
+                  "value": "1,204"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1744.0455,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "kpi-3",
+      "ask": "Give me a KPI card for uptime: 99.95 percent, no change.",
+      "expect": "KPI",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "0%",
+                  "id": "root",
+                  "label": "Uptime",
+                  "trend": "flat",
+                  "unit": "%",
+                  "value": "99.95"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1878.524375,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "0%",
+                  "id": "root",
+                  "label": "Uptime",
+                  "trend": "flat",
+                  "unit": "%",
+                  "value": "99.95"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1835.254583,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "KPI"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "KPI",
+                  "delta": "0%",
+                  "id": "root",
+                  "label": "Uptime",
+                  "trend": "flat",
+                  "unit": "%",
+                  "value": "99.95"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2001.614875,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "table-1",
+      "ask": "Put these in a table with columns Country and Capital: France Paris, Japan Tokyo, Kenya Nairobi.",
+      "expect": "Table",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Country",
+                    "Capital"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "France",
+                      "Paris"
+                    ],
+                    [
+                      "Japan",
+                      "Tokyo"
+                    ],
+                    [
+                      "Kenya",
+                      "Nairobi"
+                    ]
+                  ]
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1870.4364999999998,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Country",
+                    "Capital"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "France",
+                      "Paris"
+                    ],
+                    [
+                      "Japan",
+                      "Tokyo"
+                    ],
+                    [
+                      "Kenya",
+                      "Nairobi"
+                    ]
+                  ]
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2115.44175,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Country",
+                    "Capital"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "France",
+                      "Paris"
+                    ],
+                    [
+                      "Japan",
+                      "Tokyo"
+                    ],
+                    [
+                      "Kenya",
+                      "Nairobi"
+                    ]
+                  ]
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2157.588958,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "table-2",
+      "ask": "Make a table of three laptops with name, weight in kg and price: Aero 1.2 kg 1400, Brick 2.4 kg 900, Cloud 1.0 kg 1700.",
+      "expect": "Table",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Name",
+                    "Weight (kg)",
+                    "Price"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "Aero",
+                      1.2,
+                      1400
+                    ],
+                    [
+                      "Brick",
+                      2.4,
+                      900
+                    ],
+                    [
+                      "Cloud",
+                      1.0,
+                      1700
+                    ]
+                  ],
+                  "title": "Laptop comparison"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2376.570833,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Name",
+                    "Weight (kg)",
+                    "Price"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "Aero",
+                      1.2,
+                      1400
+                    ],
+                    [
+                      "Brick",
+                      2.4,
+                      900
+                    ],
+                    [
+                      "Cloud",
+                      1.0,
+                      1700
+                    ]
+                  ],
+                  "title": "Laptops"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2103.827833,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Table"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "columns": [
+                    "Name",
+                    "Weight (kg)",
+                    "Price"
+                  ],
+                  "component": "Table",
+                  "id": "root",
+                  "rows": [
+                    [
+                      "Aero",
+                      1.2,
+                      1400
+                    ],
+                    [
+                      "Brick",
+                      2.4,
+                      900
+                    ],
+                    [
+                      "Cloud",
+                      1.0,
+                      1700
+                    ]
+                  ],
+                  "title": "Laptops"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2361.707667,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "status-1",
+      "ask": "Show a green success status saying the export to CSV finished.",
+      "expect": "Status",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "ok",
+                  "text": "The export to CSV finished successfully.",
+                  "title": "Export finished"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2098.687833,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "ok",
+                  "text": "The export to CSV finished successfully.",
+                  "title": "Export finished"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1911.333959,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "ok",
+                  "text": "The export to CSV finished successfully.",
+                  "title": "Export finished"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1886.924458,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "status-2",
+      "ask": "Show an error status: the payment of 40 euros was declined by the bank.",
+      "expect": "Status",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "error",
+                  "text": "The payment of €40 was declined by the bank.",
+                  "title": "Payment declined"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2059.461958,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "error",
+                  "text": "The payment of €40 was declined by the bank.",
+                  "title": "Payment declined"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1763.783875,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Status"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Status",
+                  "id": "root",
+                  "level": "error",
+                  "text": "The payment of €40 was declined by the bank.",
+                  "title": "Payment declined"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2184.3932499999996,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "list-1",
+      "ask": "Give me a numbered checklist of three steps to reset a router: unplug it, wait ten seconds, plug it back in.",
+      "expect": "List",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "List"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "List",
+                  "id": "root",
+                  "items": [
+                    "Unplug the router from power",
+                    "Wait ten seconds",
+                    "Plug it back in"
+                  ],
+                  "kind": "numbered",
+                  "title": "Reset your router"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2431.772166,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "List"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "List",
+                  "id": "root",
+                  "items": [
+                    "Unplug the router from power",
+                    "Wait ten seconds",
+                    "Plug it back in"
+                  ],
+                  "kind": "numbered",
+                  "title": "Reset your router"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2104.20425,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "List"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "List",
+                  "id": "root",
+                  "items": [
+                    "Unplug the router from power",
+                    "Wait ten seconds",
+                    "Plug it back in"
+                  ],
+                  "kind": "numbered",
+                  "title": "Reset your router"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2225.4437500000004,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "progress-1",
+      "ask": "Show a progress bar: I have read 120 of 300 pages of my book.",
+      "expect": "ProgressBar",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ProgressBar"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "ProgressBar",
+                  "id": "root",
+                  "label": "Pages read",
+                  "max": 300,
+                  "unit": "pages",
+                  "value": 120
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2156.87775,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ProgressBar"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "ProgressBar",
+                  "id": "root",
+                  "label": "Pages read",
+                  "max": 300,
+                  "unit": "pages",
+                  "value": 120
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1755.194875,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ProgressBar"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "ProgressBar",
+                  "id": "root",
+                  "label": "Pages read",
+                  "max": 300,
+                  "unit": "pages",
+                  "value": 120
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1933.934375,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "button-1",
+      "ask": "Offer me a button that, when I press it, asks you for three more examples.",
+      "expect": "ActionButton",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ActionButton"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "send_message"
+                    }
+                  },
+                  "component": "ActionButton",
+                  "id": "root",
+                  "label": "Give me three more examples"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1913.491625,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ActionButton"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "send_message"
+                    }
+                  },
+                  "component": "ActionButton",
+                  "id": "root",
+                  "label": "Give me three more examples"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1978.994417,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "ActionButton"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "send_message"
+                    }
+                  },
+                  "component": "ActionButton",
+                  "id": "root",
+                  "label": "Give me three more examples"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1898.679667,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "form-1",
+      "ask": "Ask me for my first name, my email and my preferred contact time (morning, afternoon or evening) in a short form.",
+      "expect": "Form",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Form"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "submit_form"
+                    }
+                  },
+                  "component": "Form",
+                  "fields": [
+                    {
+                      "kind": "text",
+                      "label": "First name",
+                      "name": "first_name",
+                      "required": true
+                    },
+                    {
+                      "kind": "email",
+                      "label": "Email",
+                      "name": "email",
+                      "required": true
+                    },
+                    {
+                      "kind": "choice",
+                      "label": "Preferred contact time",
+                      "name": "contact_time",
+                      "options": [
+                        "Morning",
+                        "Afternoon",
+                        "Evening"
+                      ],
+                      "required": true
+                    }
+                  ],
+                  "id": "root",
+                  "submitLabel": "Send",
+                  "title": "Contact details"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2403.551084,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Form"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "submit_form"
+                    }
+                  },
+                  "component": "Form",
+                  "fields": [
+                    {
+                      "kind": "text",
+                      "label": "First name",
+                      "name": "first_name",
+                      "required": true
+                    },
+                    {
+                      "kind": "email",
+                      "label": "Email",
+                      "name": "email",
+                      "required": true
+                    },
+                    {
+                      "kind": "choice",
+                      "label": "Preferred contact time",
+                      "name": "contact_time",
+                      "options": [
+                        "Morning",
+                        "Afternoon",
+                        "Evening"
+                      ],
+                      "required": true
+                    }
+                  ],
+                  "id": "root",
+                  "submitLabel": "Send",
+                  "title": "Contact details"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2310.839375,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Form"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "submit_form"
+                    }
+                  },
+                  "component": "Form",
+                  "fields": [
+                    {
+                      "kind": "text",
+                      "label": "First name",
+                      "name": "first_name",
+                      "required": true
+                    },
+                    {
+                      "kind": "email",
+                      "label": "Email",
+                      "name": "email",
+                      "required": true
+                    },
+                    {
+                      "kind": "choice",
+                      "label": "Preferred contact time",
+                      "name": "contact_time",
+                      "options": [
+                        "Morning",
+                        "Afternoon",
+                        "Evening"
+                      ],
+                      "required": true
+                    }
+                  ],
+                  "id": "root",
+                  "submitLabel": "Send",
+                  "title": "Contact details"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2251.3840419999997,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-time",
+      "ask": "Let me pick my train to Berlin tomorrow by tapping one: 08:40 direct, 09:15 with one change, or 10:05 direct.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "08:40, direct",
+                    "09:15, one change",
+                    "10:05, direct"
+                  ],
+                  "title": "Which train to Berlin tomorrow?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1881.1115419999999,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "08:40, direct",
+                    "09:15, one change",
+                    "10:05, direct"
+                  ],
+                  "title": "Which train to Berlin tomorrow?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1764.1186659999998,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "08:40, direct",
+                    "09:15, one change",
+                    "10:05, direct"
+                  ],
+                  "title": "Which train to Berlin tomorrow?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1786.88525,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-format",
+      "ask": "I need the report exported. Give me PDF, CSV or Excel as options I can tap.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "PDF",
+                    "CSV",
+                    "Excel"
+                  ],
+                  "title": "Export the report as:"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1746.0625840000002,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "PDF",
+                    "CSV",
+                    "Excel"
+                  ],
+                  "title": "Export the report as:"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1906.83475,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "PDF",
+                    "CSV",
+                    "Excel"
+                  ],
+                  "title": "Export format"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1841.054333,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-spice",
+      "ask": "Quick replies please: how hot do I want my curry? Mild, medium, hot or extra hot.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Mild",
+                    "Medium",
+                    "Hot",
+                    "Extra hot"
+                  ],
+                  "title": "How hot do you want your curry?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1890.199041,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Mild",
+                    "Medium",
+                    "Hot",
+                    "Extra hot"
+                  ],
+                  "title": "How hot do you want your curry?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1640.8225,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Mild",
+                    "Medium",
+                    "Hot",
+                    "Extra hot"
+                  ],
+                  "title": "How hot do you want your curry?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1876.8009590000001,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-name",
+      "ask": "I can't decide what to call my cat. Let me choose between Miso, Tofu and Pepper with a tap.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Miso",
+                    "Tofu",
+                    "Pepper"
+                  ],
+                  "title": "What should your cat be called?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1711.0836250000002,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Miso",
+                    "Tofu",
+                    "Pepper"
+                  ],
+                  "title": "What should your cat be called?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1847.378708,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Miso",
+                    "Tofu",
+                    "Pepper"
+                  ],
+                  "title": "What should your cat be called?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1744.2117910000002,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-plan",
+      "ask": "Which subscription do I take? Show Basic, Plus and Team as choices I can select.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Basic",
+                    "Plus",
+                    "Team"
+                  ],
+                  "title": "Which subscription do you want?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2416.2499589999998,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Basic",
+                    "Plus",
+                    "Team"
+                  ],
+                  "title": "Which subscription do you want?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2232.163291,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Basic",
+                    "Plus",
+                    "Team"
+                  ],
+                  "title": "Which subscription do you want?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2780.794292,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-keep",
+      "ask": "Ask me whether to keep the old file or the new file, with the two as options I tap.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Keep the old file",
+                    "Keep the new file"
+                  ],
+                  "title": "Which file do you want to keep?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1742.087333,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Keep the old file",
+                    "Keep the new file"
+                  ],
+                  "title": "Which file do you want to keep?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1902.3335829999999,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "Keep the old file",
+                    "Keep the new file"
+                  ],
+                  "title": "Which file do you want to keep?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 1816.422375,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "choices-lang",
+      "ask": "I want the summary in one language. Offer English, German, French or Persian as tap options.",
+      "expect": "Choices",
+      "runs": [
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "English",
+                    "German",
+                    "French",
+                    "Persian"
+                  ],
+                  "title": "Which language for the summary?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2109.5407499999997,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "English",
+                    "German",
+                    "French",
+                    "Persian"
+                  ],
+                  "title": "Which language for the summary?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2109.562333,
+          "error": null
+        },
+        {
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
+          "false_positive": false,
+          "components": [
+            "Choices"
+          ],
+          "first_problem": null,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "Choices",
+                  "id": "root",
+                  "options": [
+                    "English",
+                    "German",
+                    "French",
+                    "Persian"
+                  ],
+                  "title": "Which language for the summary?"
+                }
+              ],
+              "surfaceId": "b1"
+            }
+          },
+          "steps": 2,
+          "wall_ms": 2148.0921249999997,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-explain",
+      "ask": "Explain in two or three sentences why the sky is blue.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1745.0278329999999,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1781.6947920000002,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1748.6653749999998,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-email",
+      "ask": "Write a short, friendly email asking my landlord to fix the heating.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2746.3495,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2573.453458,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2399.500333,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-translate",
+      "ask": "Translate into Spanish: Where is the nearest pharmacy?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 514.891834,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 670.1163329999999,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 628.948625,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-fact",
+      "ask": "Who wrote the novel Pride and Prejudice?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 682.6391659999999,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 718.621166,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 678.4852500000001,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-math",
+      "ask": "What is 17 times 23? Just the answer and one line of working.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 754.132083,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 681.605958,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 766.709792,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-chat",
+      "ask": "Thanks, that was helpful. Have a nice day!",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 587.397125,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 568.725416,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 712.469167,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-code",
+      "ask": "Write a Python function that reverses a string.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2144.854417,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2152.4219580000004,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2286.281666,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-advice",
+      "ask": "I feel nervous before job interviews. Any advice?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 7194.088708,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 7949.364958,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 7316.0983750000005,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-summary",
+      "ask": "Summarise in one paragraph what a mortgage is.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2290.741458,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2418.1626669999996,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2810.27,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-number",
+      "ask": "How many days are there in a leap year?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 668.743916,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 881.613833,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 697.932709,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-poem",
+      "ask": "Write a four-line poem about autumn.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1150.414542,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1355.2515,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1266.506791,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-compare",
+      "ask": "What is the difference between weather and climate?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 4173.675417,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 4103.16725,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 3810.613875,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-yesno-1",
+      "ask": "Should I bring an umbrella to London in April? Yes or no, and one sentence why.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 814.62325,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 815.1910839999999,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1135.6305,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-yesno-2",
+      "ask": "Is it still okay to eat eggs a day after the date on the box? Just tell me.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2834.45225,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2430.1030410000003,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 2133.7055,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-freetext-1",
+      "ask": "I need to write a toast for my sister's wedding. Ask me what you need to know to start; I will answer in my own words.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 3979.577625,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 3487.831125,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 3750.137,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-freetext-2",
+      "ask": "Ask me what I would like to cook tonight, and I'll tell you what is in my fridge.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1009.638917,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1042.709667,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 1178.418916,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-many-options",
+      "ask": "I am choosing a holiday country and cannot decide between these eight: Spain, Italy, Greece, Portugal, Croatia, Turkey, Malta and Cyprus. Which would you pick, and why?",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 6001.723333,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 5881.806958,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 7012.851624999999,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "text-recommend",
+      "ask": "Should I learn Python or JavaScript first? Tell me what you think.",
+      "expect": null,
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 4713.607916,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 4691.291959,
+          "error": null
+        },
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 4593.790792,
+          "error": null
+        }
+      ]
+    }
+  ]
+}

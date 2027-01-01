@@ -6,6 +6,7 @@
 //!   from LiteLLM's table at a pinned commit ([`openai_context`]), regenerated at release by
 //!   `scripts/models/openai_context.py`. Nothing is downloaded at build or run time.
 //! - **Gemini:** `GET models/{id}`, input plus output limit.
+//! - **Moonshot:** `GET models`, the model's `context_length`.
 //! - **OpenAI-compatible servers:** the context the server has the model loaded with:
 //!   - llama.cpp `llama-server`: `GET /props`;
 //!   - LM Studio: `GET /api/v0/models/{id}`, `loaded_context_length`;
@@ -197,6 +198,7 @@ pub(crate) async fn resolve(inner: &Inner, model: &ModelRef) -> ModelLimits {
         }
         ProviderKind::Gemini => gemini(inner, model_id).await,
         ProviderKind::OpenAiCompatible => server(inner, model_id).await,
+        ProviderKind::Moonshot => moonshot(inner, model_id).await,
     };
     match found {
         Some(l) => {
@@ -224,6 +226,18 @@ async fn anthropic(inner: &Inner, model_id: &str) -> Option<ModelLimits> {
         .header("x-api-key", inner.key()?);
     let v = json(rb).await?;
     provider(v["max_input_tokens"].as_u64()?)
+}
+
+/// `GET models`: the model's `context_length`.
+async fn moonshot(inner: &Inner, model_id: &str) -> Option<ModelLimits> {
+    let u = url(&inner.base, &["models"])?;
+    let rb = inner
+        .client
+        .get(u)
+        .header("authorization", format!("Bearer {}", inner.key()?));
+    let v = json(rb).await?;
+    let m = v["data"].as_array()?.iter().find(|m| m["id"] == model_id)?;
+    provider(m["context_length"].as_u64()?)
 }
 
 async fn gemini(inner: &Inner, model_id: &str) -> Option<ModelLimits> {

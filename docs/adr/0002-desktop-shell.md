@@ -1,6 +1,6 @@
 # ADR-0002: Desktop shell — Tauri 2
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** maintainers
 
 ## Context
 "Everything in Rust", desktop on macOS, Windows and Linux, a Claude-style chat UI, and **artifacts that render arbitrary model-generated HTML/React in a sandbox**. Rendering HTML is the hard requirement: a pure-Rust GUI cannot render web artifacts without embedding a webview anyway.

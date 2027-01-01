@@ -1,6 +1,6 @@
 # ADR-0014: Almend Node: the engine run headless on the user's own machine or server, with paired clients
 
-**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10); §7 amended (database encryption, [ADR-0038](0038-local-data-encryption.md), 2026-12-20) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #203
+**Status:** Accepted (2026-11-26), amended (§4a, 2026-11-26; §9a, 2026-11-27); §6a accepted (2026-12-10); §7 amended (database encryption, [ADR-0038](0038-local-data-encryption.md), 2026-12-20) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #203
 
 > **Note (2026-12-20):** a paired desktop can open a pairing from the app, as §2 says ("on an already paired device"). `PROTOCOL_MINOR` goes to 11 (10 is message versions); dn-sync `transport::Message` gains `PairStart`, `PairOffer`, `PairStatus`, `PairAnswer`, `PairCancel`, `PairProgress` and `PairRefused`. The Node runs the pairing with the same control session as `dn node pair`, so there is one pairing implementation. Only a desktop member can start one, only while the Node's licence can be used; the Node holds one pairing at a time (from the app or `dn node pair`); only the desktop that opened it sees its progress, answers the check numbers or closes it; the answer carries the attempt and the numbers it was shown, and the Node acts only on an answer for the attempt it waits on; numbers nobody answers are declined after five minutes. The text below stays as it was decided.
 
@@ -10,7 +10,7 @@ Everything in Almend runs inside the desktop app today. When the app is closed o
 - a phone has nothing to talk to;
 - work that should happen overnight, such as a daily summary, waits until the user opens the app.
 
-The owner decided that always-on work runs on a **Almend Node**: the same Rust engine, run headless as a service.
+It was decided that always-on work runs on a **Almend Node**: the same Rust engine, run headless as a service.
 - **For now, a Node runs only on hardware the user controls:** their own computer (a home PC, a Mac mini), a NAS, or a VPS they rent.
 - **A Node hosted by Almend is deferred.** It isn't part of this ADR.
 - **The desktop app, and later a phone app, are clients** that pair with the Node.
@@ -62,6 +62,12 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - **Deletes are tombstones,** so deleting a chat on one device deletes it everywhere. A purge also removes the data behind it on every runtime (§8).
   - Text that two devices change at once keeps both versions and shows a conflict. It never silently picks one.
   - The details (record format, clock, compaction) go into a `dn-sync` design note before implementation.
+  - **Amendment (accepted, 2027-01-01; [ADR-0007](0007-local-storage-and-secrets.md) Amendment A):** messages name their parent, so an edited message can keep its versions. The message record carries `parent_id` from **protocol minor 10**.
+    - **Versions switch on for a group only once every device in it is at minor 10** (2026-12-19). Until then, Edit replaces a message as today. A device below 10 orders messages by time, so it would show versions inline and give them to its model.
+    - From minor 10 the Node keeps each member's protocol minor. When every member is at 10 or later, it records the switch-on and reports it in `SyncState`. A device that never updates keeps versions off until it's removed.
+    - After the switch-on, the Node refuses sync and pairing for any device below minor 10 ("Update this device"), on every exchange.
+    - A message from an older peer has no stored parent. Every device derives it the same way from the chat's rows when the chat is read, which is today's order. A delete from one never brings a hidden version forward.
+    - Which version a device shows doesn't sync. Details, including the switch-on record and the minor 9 → 10 bump, are in `dn-sync.md` §6.3.
 
 ### 4. The Node never needs Almend servers
 - **Pairing, sync, models, tools and approvals all work with no Almend server.** Devices connect to the Node directly or through a Relay the user runs (§4a).
@@ -83,7 +89,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - **the cost is metadata:** the Relay sees when the Node is up. Settings › Node says so where it's turned on. Without a Relay the notice isn't available, and a device that reaches the Node directly sees its status anyway.
 
 ### 4a. Amendment (accepted, owner 2026-11-26): how devices reach the Node by default
-> **Status of this section: accepted (owner, 2026-11-26).** It replaces §4's earlier "How a client reaches the Node is the user's choice" with the defaults below. Everything else in §4 stays.
+> **Status of this section: accepted (2026-11-26).** It replaces §4's earlier "How a client reaches the Node is the user's choice" with the defaults below. Everything else in §4 stays.
 
 **Why:** the people who need a Node most are the least likely to set up port forwarding or a VPN. An always-on box with an open port is the most common way such boxes get attacked. So the default must reach the Node from anywhere without opening anything.
 
@@ -140,7 +146,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **Push (§4) is unchanged:** content-free and opt-in per device.
 
 ##### 9a. Amendment (accepted, owner 2026-11-27): the Node needs a licence
-> **Status of this section: accepted (owner, 2026-11-27).**
+> **Status of this section: accepted (2026-11-27).**
 
 Multi-device use needs a licence. The desktop app on one computer is free; the Node, sync between devices, the phone app, licensed add-ons such as the SearXNG search add-on, and the hosted Relay need a licence.
 
@@ -150,7 +156,7 @@ Multi-device use needs a licence. The desktop app on one computer is free; the N
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
 - **Existing Nodes** started before this change get the trial when they first update.
 - **Amendment (accepted 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §9):** with the Node runtime in every desktop, the Node is a **paid feature**. The desktop app without a paid licence (or a trial) has no Node and needs no licence. A lapsed licence pauses the Node's work and deletes nothing. The check above is unchanged. Where this section differs, ADR-0025 governs.
-- **Amendment (decided by the owner, 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** pairing another app with Almend through Open Model Link on the same network needs no licence. This exception covers same-network app pairing only; the rest of this section is unchanged.
+- **Amendment (decided 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** pairing another app with Almend through Open Model Link on the same network needs no licence. This exception covers same-network app pairing only; the rest of this section is unchanged.
 
 ## Options considered
 | Option | Away from home | Exposure | Setup | Notes |
@@ -192,7 +198,7 @@ The Node adds where the approval happens:
 - **Expiry is a refusal, never a run.** The user can set a time after which a held approval is dropped. It's shown as "expired, not run".
 
 ### 6a. Amendment: an add-on's consent on a Node comes from a paired desktop
-> **Status of this section: accepted** (lead, by the owner's delegation, 2026-12-10). The owner chose the direction on 2026-12-02: consent is given on the paired desktop, not at the Node's terminal. This section is the detail. Everything else in §6 stays.
+> **Status of this section: accepted** (2026-12-10). The direction was chosen on 2026-12-02: consent is given on the paired desktop, not at the Node's terminal. This section is the detail. Everything else in §6 stays.
 
 **Why:** ADR-0013 §3 has the person consent per permission, in plain words, when an add-on first starts and again when a new version asks for more. A Node has no window. Consent and settings don't sync yet (dn-sync §3.2), so the desktop's own consent can't simply reach the Node. Consent typed at the Node's terminal was considered and not chosen: it splits one decision across two places, and on a VPS the terminal is the hardest place for the person to reach.
 
@@ -496,7 +502,7 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 |---|---|---|---|---|
 | **A. Headless Node on the user's hardware (chosen)** | Yes, while their machine is on | Data on hardware they control; decrypted there | Medium | Same engine; no Almend servers needed |
 | B. Keep the desktop app running (no sleep, login item) | Only while the computer is awake and logged in | Same as today | Low | Doesn't cover a phone, or a laptop that closes |
-| C. Almend-hosted Node | Yes | Almend would hold decrypted data | High (operations, security, compliance) | Deferred by the owner |
+| C. Almend-hosted Node | Yes | Almend would hold decrypted data | High (operations, security, compliance) | Deferred |
 | D. Run jobs on the phone | No (OS background limits) | On the phone | High | Not reliable on iOS or Android |
 
 ### Pairing
@@ -539,7 +545,7 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 - **`dn-secrets`** gains server stores: TPM-sealed systemd credentials, DPAPI under a service account, an encrypted file with an external key, and a passphrase unlock. It also reports which one is in use.
 - **`dn-core`** gains a device identity, and a signed approval answer on held approvals. That's a contract change, and this ADR is its reference.
 - **The app** gains Settings › Node: pair, devices, the Node's status (version, secret store, how it's reached, push), logs, and the two "Delete all" choices.
-- **Dependencies** are added only with the lead's approval and recorded in `docs/dependencies.md`. Likely candidates are a QR encoder, mDNS, and an Ed25519/X25519 implementation if the existing tree doesn't already provide one.
+- **Dependencies** are added only with the maintainers' approval and recorded in `docs/dependencies.md`. Likely candidates are a QR encoder, mDNS, and an Ed25519/X25519 implementation if the existing tree doesn't already provide one.
 
 ## Action items (to be filed as issues)
 1. `dn-sync` design note: records, clock, tombstones, conflicts, group key and rotation.

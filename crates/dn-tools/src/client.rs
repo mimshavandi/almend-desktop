@@ -385,7 +385,7 @@ impl McpClient {
     /// set (1 GB unless changed). Starts as soon as the program does. When it stops the
     /// program, or can't measure it, it is said in the diagnostics and the server stays
     /// stopped until the person changes it: it isn't started again in a loop.
-    fn watch_memory(&self, pid: u32) -> AbortOnDrop {
+    fn watch_memory(&self, pid: u32, mut watch: dn_sandbox::MemoryWatch) -> AbortOnDrop {
         let limit = self.config.memory_limit_mb.saturating_mul(1024 * 1024);
         let (tail, stopped, mb) = (
             self.stderr_tail.clone(),
@@ -393,7 +393,6 @@ impl McpClient {
             self.config.memory_limit_mb,
         );
         let task = tokio::spawn(async move {
-            let mut watch = dn_sandbox::MemoryWatch::new(pid);
             loop {
                 let (back, checked) = tokio::task::spawn_blocking(move || {
                     let c = watch.check(limit);
@@ -803,7 +802,7 @@ impl McpClient {
                         "the program has no process id, so its memory limit can't be kept",
                     ));
                 };
-                let memory_watch = self.watch_memory(watched);
+                let memory_watch = self.watch_memory(watched, memory_watch_for(watched, sandbox));
                 let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
                     guard.terminate().await;
                     return Err(self.err(ToolErrorKind::Connection, "child stdio not piped"));
@@ -1197,6 +1196,17 @@ fn protocol_too_old(service: &Service) -> Option<String> {
 /// server that never ends a line makes the app's buffer grow until it runs out of memory.
 pub(crate) const MAX_STDIO_LINE: usize = 16 * 1024 * 1024;
 
+/// The memory watch for a program just started. A sandboxed server is the only process of its
+/// run and makes its own group a moment after it starts (its launcher calls `setsid`), so its
+/// group is not listed: a listing that came first would find nobody and stop a healthy server.
+/// Any other program is the leader of its own group from its first instruction.
+fn memory_watch_for(pid: u32, sandbox: &StdioSandbox) -> dn_sandbox::MemoryWatch {
+    match sandbox {
+        StdioSandbox::Sandboxed(_) => dn_sandbox::MemoryWatch::single_process(pid),
+        StdioSandbox::Missing | StdioSandbox::Unsandboxed => dn_sandbox::MemoryWatch::new(pid),
+    }
+}
+
 fn stdio_transport<R, W>(
     read: R,
     write: W,
@@ -1239,6 +1249,39 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sandboxed_server_is_watched_as_one_process_and_any_other_by_its_group() {
+        // Like a sandboxed server's launcher: it starts in this program's group and would make
+        // its own only when told to (it is not, here), so a listing of its group finds nobody.
+        let waiting = || {
+            std::process::Command::new("perl")
+                .args(["-e", "use POSIX; <STDIN>; POSIX::setsid(); sleep 30"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let sandboxed = StdioSandbox::Sandboxed(crate::config::SandboxSettings::default());
+        let mut child = waiting();
+        let mut watch = memory_watch_for(child.id(), &sandboxed);
+        assert_eq!(watch.check(u64::MAX), dn_sandbox::MemoryCheck::Within);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for other in [StdioSandbox::Unsandboxed, StdioSandbox::Missing] {
+            let mut child = waiting();
+            let mut by_group = memory_watch_for(child.id(), &other);
+            assert!(
+                matches!(
+                    by_group.check(u64::MAX),
+                    dn_sandbox::MemoryCheck::Unmeasurable(_)
+                ),
+                "{other:?} is watched by its group"
+            );
+            // Unmeasurable stops the program.
+            child.wait().unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn a_stdio_line_over_the_limit_is_dropped_and_the_next_message_still_arrives() {

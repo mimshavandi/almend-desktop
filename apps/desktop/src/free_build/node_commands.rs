@@ -94,6 +94,16 @@ pub async fn node_role_activate(_state: AppStateRef<'_>, _licence: String) -> Ip
 }
 
 #[tauri::command]
+pub async fn node_role_retry(_state: AppStateRef<'_>) -> IpcResult<RoleView> {
+    Err(not_in_this_build())
+}
+
+#[tauri::command]
+pub async fn node_role_discard(_state: AppStateRef<'_>) -> IpcResult<RoleView> {
+    Err(not_in_this_build())
+}
+
+#[tauri::command]
 pub async fn node_forget(_state: AppStateRef<'_>) -> IpcResult<NotInThisBuild> {
     Err(not_in_this_build())
 }
@@ -223,7 +233,10 @@ pub async fn plan_refresh(_state: AppStateRef<'_>) -> IpcResult<PlanView> {
 }
 
 #[tauri::command]
-pub async fn plan_subscription_page(_state: AppStateRef<'_>) -> IpcResult<String> {
+pub async fn plan_open_subscription_page(
+    _app: tauri::AppHandle,
+    _state: AppStateRef<'_>,
+) -> IpcResult<()> {
     Err(not_in_this_build())
 }
 

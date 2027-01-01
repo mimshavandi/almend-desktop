@@ -19,6 +19,7 @@ import type {
   JoinStarted,
   NodeOverview,
   PlanView,
+  RoleView,
   PairOffer,
   PairProgress,
   ConnectView,
@@ -62,7 +63,9 @@ import type {
   AddedFiles,
   AddedChatFiles,
   ChatFile,
+  SentPicture,
   ChatFilesProgress,
+  FileDrag,
   Project,
   ProjectFile,
   PinKind,
@@ -204,6 +207,7 @@ interface Commands {
   performance_unload: { args: { id: string }; ret: null };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
+  open_trusted_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
   sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
   sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
@@ -259,6 +263,7 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_unsearchable_files: { args: { projectId: Id }; ret: string[] };
   list_pins: { args: Record<string, never>; ret: Pins };
   set_pinned: { args: { kind: PinKind; id: Id; pinned: boolean }; ret: null };
   list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
@@ -303,10 +308,17 @@ interface Commands {
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
+  chat_picture: { args: { conversationId: Id; fileId: Id }; ret: SentPicture | null };
   add_chat_files: {
     args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
   };
+  watch_file_drags: { args: { onEvent: Channel<FileDrag> }; ret: null };
+  add_dropped_files: {
+    args: { token: number; conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
+    ret: AddedChatFiles;
+  };
+  release_dropped_files: { args: { token: number }; ret: null };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   voice_status: { args: Record<string, never>; ret: VoiceStatus };
@@ -371,6 +383,9 @@ interface Commands {
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
+  node_role: { args: Record<string, never>; ret: RoleView };
+  node_role_retry: { args: Record<string, never>; ret: RoleView };
+  node_role_discard: { args: Record<string, never>; ret: RoleView };
   node_join_begin: { args: { link: string }; ret: JoinStarted };
   node_join_wait: { args: Record<string, never>; ret: NodeOverview };
   node_join_cancel: { args: Record<string, never>; ret: null };
@@ -386,7 +401,7 @@ interface Commands {
   plan_enter_licence: { args: { licence: string }; ret: PlanView };
   plan_restore: { args: { email: string; code: string }; ret: PlanView };
   plan_refresh: { args: Record<string, never>; ret: PlanView };
-  plan_subscription_page: { args: Record<string, never>; ret: string };
+  plan_open_subscription_page: { args: Record<string, never>; ret: null };
   plan_reminder_shown: { args: { key: string }; ret: null };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   node_pair_start: { args: Record<string, never>; ret: PairOffer };
@@ -526,6 +541,9 @@ function channel<T>(onEvent: (ev: T) => void): Channel<T> {
   return ch;
 }
 
+/** The most one paste carries, as the app caps it (`chat_files::MAX_PASTE_BYTES`). */
+export const MAX_PASTE_BYTES = 100 * 1024 * 1024;
+
 export const api = {
   artifactChildOpen: (token: string, background: string | null, events: Channel<ChildEvent>) =>
     call("artifact_child_open", { token, background, events }),
@@ -663,8 +681,13 @@ export const api = {
    * backend reads the model from the database. No chat content is sent.
    */
   reportProblem: (kind: ReportKind, messageId: Id | null = null) => call("report_problem", { kind, messageId }),
-  /** Asks to open a link from an answer; the backend confirms with the full URL first. */
+  /** Asks to open a link from an answer or other outside content; the backend confirms with the site first. */
   openLink: (url: string) => call("open_link", { url }),
+  /**
+   * Opens an address from one of the app's own buttons: at once when the backend trusts its host
+   * (almend.ai), otherwise after the same confirmation.
+   */
+  openTrustedLink: (url: string) => call("open_trusted_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
   createConversation: (projectId: Id | null = null, model: string | null = null, incognito = false) =>
@@ -680,6 +703,8 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** Names of a project's files left out of search because they hold a key, token or password. */
+  listUnsearchableFiles: (projectId: Id) => call("list_unsearchable_files", { projectId }),
   listPins: () => call("list_pins", {}),
   /** Pins or unpins a project or a chat; a pin stays on this computer. */
   setPinned: (kind: PinKind, id: Id, pinned: boolean) => call("set_pinned", { kind, id, pinned }),
@@ -747,6 +772,52 @@ export const api = {
     model: string | null,
     onProgress: (p: ChatFilesProgress) => void,
   ) => call("add_chat_files", { conversationId, projectId, model, onProgress: channel(onProgress) }),
+  /** Files dragged onto the window (#2053): positions and counts, never paths. */
+  watchFileDrags: (onEvent: (d: FileDrag) => void) => call("watch_file_drags", { onEvent: channel(onEvent) }),
+  /** Attaches the files of a drop that landed on the chat, as `addChatFiles` does with picked ones. */
+  addDroppedFiles: (
+    token: number,
+    conversationId: Id | null,
+    projectId: Id | null,
+    model: string | null,
+    onProgress: (p: ChatFilesProgress) => void,
+  ) => call("add_dropped_files", { token, conversationId, projectId, model, onProgress: channel(onProgress) }),
+  /** Lets a drop go without attaching it: it landed off the chat, or the chat can't take files. */
+  releaseDroppedFiles: (token: number) => call("release_dropped_files", { token }),
+  /**
+   * Attaches files pasted into the message box (⌘V, #2053), as `addChatFiles` does with picked
+   * ones. The page has their bytes, never a path: they go as the body, one after another, with
+   * their names and sizes in a header.
+   */
+  addPastedFiles: async (
+    files: File[],
+    conversationId: Id | null,
+    projectId: Id | null,
+    model: string | null,
+  ): Promise<AddedChatFiles> => {
+    // Checked before any file is read into memory; the app checks the bytes again.
+    if (files.reduce((n, f) => n + f.size, 0) > MAX_PASTE_BYTES) {
+      throw new Error("Those files are too large to paste. Attach them with + › Attach files… instead.");
+    }
+    const parts = await Promise.all(files.map(async (f) => new Uint8Array(await f.arrayBuffer())));
+    const body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      body.set(p, at);
+      at += p.length;
+    }
+    const about = JSON.stringify({
+      files: files.map((f, i) => ({ name: f.name, size: parts[i]?.length ?? 0 })),
+      conversation_id: conversationId,
+      project_id: projectId,
+      model,
+    });
+    // Base64 of the UTF-8 JSON: a header carries only ASCII, and names needn't be.
+    const header = btoa(Array.from(new TextEncoder().encode(about), (b) => String.fromCharCode(b)).join(""));
+    return invoke<AddedChatFiles>("add_pasted_files", body, { headers: { "x-almend-paste": header } });
+  },
+  /** The thumbnail of a picture sent with a message in this chat, as a `data:` URL. */
+  chatPicture: (conversationId: Id, fileId: Id) => call("chat_picture", { conversationId, fileId }),
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
@@ -839,6 +910,11 @@ export const api = {
   checkKeys: () => call("check_keys", {}),
   /** The paired Node's status and devices, asked now. */
   nodeOverview: () => call("node_overview", {}),
+  /** Whether this computer is the Node, and its licence (a build without the Node answers "not active"). */
+  nodeRole: () => call("node_role", {}),
+  /** Tries again to make this computer the Node with the licence a failed activation kept. */
+  nodeRoleRetry: () => call("node_role_retry", {}),
+  nodeRoleDiscard: () => call("node_role_discard", {}),
   /** Settings › Plan: the plan's state on this computer. */
   planView: () => call("plan_view", {}),
   /** Sends a 6-digit code to the email, for a trial or a restore. */
@@ -852,8 +928,8 @@ export const api = {
   planEnterLicence: (licence: string) => call("plan_enter_licence", { licence }),
   planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
   planRefresh: () => call("plan_refresh", {}),
-  /** The payment provider's subscription page, to open in the browser. */
-  planSubscriptionPage: () => call("plan_subscription_page", {}),
+  /** Opens the subscription page in the browser; the backend gets its address and never returns it. */
+  planOpenSubscriptionPage: () => call("plan_open_subscription_page", {}),
   planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
   /** Starts joining the Node in a `dn node pair` link; returns the check numbers. */
   nodeJoinBegin: (link: string) => call("node_join_begin", { link }),

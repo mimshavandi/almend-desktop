@@ -76,6 +76,41 @@ pub fn activate(
     env: server::Env<'_>,
     now: i64,
 ) -> Result<String, String> {
+    activate_with(a, licence_text, None, env, now)
+}
+
+/// Whether `licence_text` is an Almend Pro or trial licence in force: the same check the Node makes,
+/// against a store nothing is kept in, so a licence that won't do leaves no folder and no file behind.
+pub fn check_licence(licence_text: &str, now: i64) -> Result<(), String> {
+    check_licence_with(licence::trusted(), licence_text, now)
+}
+
+/// [`check_licence`] against these issuing keys.
+fn check_licence_with(
+    keys: &[dn_licence::PublicKey],
+    licence_text: &str,
+    now: i64,
+) -> Result<(), String> {
+    licence::add(
+        &dn_secrets::MemoryStore::new(),
+        keys,
+        licence_text,
+        now,
+        None,
+    )
+    .map(|_| ())
+}
+
+/// [`activate`], also keeping the refresh token that came with the licence. It is one step: when
+/// the licence or the token can't be kept, nothing is left, neither the folder nor an entry in
+/// the secret store, so a failure never leaves a Node that has a licence but no way to renew it.
+pub fn activate_with(
+    a: &Activation<'_>,
+    licence_text: &str,
+    refresh_token: Option<&str>,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
     if NodeConfig::path(a.data_dir).exists() {
         return Err(
             "This computer already holds the Node role. To change its licence, add the new one \
@@ -83,15 +118,11 @@ pub fn activate(
                 .into(),
         );
     }
-    // The same check the Node makes, against a store nothing is kept in, so a licence that
-    // won't do leaves no folder and no file behind.
-    licence::add(
-        &dn_secrets::MemoryStore::new(),
-        licence::trusted(),
-        licence_text,
-        now,
-        None,
-    )?;
+    check_licence(licence_text, now)?;
+    // A refresh token that isn't one is refused before anything is made.
+    if let Some(token) = refresh_token {
+        licence::keep_refresh_token(&dn_secrets::MemoryStore::new(), token)?;
+    }
     let config = NodeConfig::new(
         a.name.clone(),
         a.listen,
@@ -102,7 +133,23 @@ pub fn activate(
     config.create(a.data_dir)?;
     let kept = server::open(&config.secrets.choice(), a.data_dir, env)
         .map_err(|e| format!("couldn't open the secret store: {e}"))
-        .and_then(|store| keep(&*store, licence_text, now));
+        .and_then(|store| {
+            let message = keep(&*store, licence_text, now)?;
+            if let Some(token) = refresh_token
+                && let Err(e) = licence::keep_refresh_token(&*store, token)
+            {
+                // The licence is in the store: take it back with the rest.
+                for id in [
+                    licence::licence_id(),
+                    licence::seen_id(),
+                    licence::refresh_id(),
+                ] {
+                    let _ = store.delete(&id);
+                }
+                return Err(e);
+            }
+            Ok(message)
+        });
     if kept.is_err() {
         // A Node folder with no licence kept is no role: take back what was made.
         let _ = std::fs::remove_file(NodeConfig::path(a.data_dir));
@@ -387,6 +434,41 @@ mod tests {
         assert_eq!(state(&dir.node(), &no_env, now()), Ok(RoleState::NotActive));
     }
 
+    /// The licence and its refresh token are kept in one step: both are there afterwards, and
+    /// a token that isn't one leaves nothing behind (no folder, no licence in the store).
+    #[test]
+    fn the_licence_and_its_refresh_token_are_kept_in_one_step() {
+        let holder = DeviceKeys::generate().unwrap().id();
+        let good = "ab".repeat(32);
+
+        let dir = Dir::new("withtoken");
+        let path = dir.node();
+        let a = activation(&path, holder);
+        activate_with(&a, &licence::test_key::pro(), Some(&good), &no_env, now()).unwrap();
+        let store = server::open(
+            &SecretsConfig::InsecurePlaintext.choice(),
+            &dir.node(),
+            &no_env,
+        )
+        .unwrap();
+        assert!(store.get(&licence::licence_id()).unwrap().is_some());
+        assert_eq!(
+            store.get(&licence::refresh_id()).unwrap().unwrap().expose(),
+            good
+        );
+
+        for bad in ["short", &"zz".repeat(32)] {
+            let dir = Dir::new("badtoken");
+            let path = dir.node();
+            let a = activation(&path, holder);
+            let err = activate_with(&a, &licence::test_key::pro(), Some(bad), &no_env, now())
+                .unwrap_err();
+            assert!(err.contains("refresh token"), "{err}");
+            assert!(!dir.node().exists(), "a folder was made for a bad token");
+            assert_eq!(state(&dir.node(), &no_env, now()), Ok(RoleState::NotActive));
+        }
+    }
+
     /// A lapse keeps the role, the keys, the paired devices and the data, and a new licence
     /// resumes it: no new pairing, nothing re-created.
     #[tokio::test]
@@ -604,5 +686,21 @@ mod tests {
             now(),
         )
         .unwrap();
+    }
+
+    /// A signed licence that has ended is refused with the reason, and one in force passes.
+    #[test]
+    fn a_signed_licence_that_has_ended_is_refused_and_one_in_force_passes() {
+        let keys = licence::test_key::keys();
+        let now = 2_000_000_000;
+        let ended = licence::test_key::file(
+            dn_licence::Kind::Pro,
+            &[dn_licence::NODE],
+            1_000_000_000,
+            Some(now - 86_400),
+        );
+        let err = check_licence_with(keys, &ended, now).unwrap_err();
+        assert!(!err.is_empty());
+        check_licence_with(keys, &licence::test_key::pro(), now).unwrap();
     }
 }

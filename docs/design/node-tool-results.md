@@ -1,6 +1,6 @@
 # Design note: tool results on a Node
 
-**Status:** Accepted (lead, by the owner's delegation, 2026-12-11): the grant, built now; delivery of results, not wanted yet (#786) · **Issue:** #783 · **Builds on:** [connect-on-node.md](connect-on-node.md) (§3), ADR-0022 Amendment A, ADR-0014 §6a
+**Status:** Accepted (2026-12-11): the grant, built now; delivery of results, not wanted yet (#786) · **Issue:** #783 · **Builds on:** [connect-on-node.md](connect-on-node.md) (§3), ADR-0022 Amendment A, ADR-0014 §6a
 
 ## Where things stand
 

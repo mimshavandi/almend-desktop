@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "performance_unload",
     "report_problem",
     "open_link",
+    "open_trusted_link",
     "list_mcp_servers",
     // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
     "sandbox_permission_status",
@@ -178,6 +179,8 @@ const COMMANDS: &[&str] = &[
     "set_tour",
     "node_role",
     "node_role_activate",
+    "node_role_retry",
+    "node_role_discard",
     "plan_view",
     "plan_send_code",
     "plan_start_trial",
@@ -187,7 +190,7 @@ const COMMANDS: &[&str] = &[
     "plan_enter_licence",
     "plan_restore",
     "plan_refresh",
-    "plan_subscription_page",
+    "plan_open_subscription_page",
     "plan_reminder_shown",
     "set_provider_key",
     "add_remote_server",
@@ -308,6 +311,12 @@ const COMMANDS: &[&str] = &[
     "add_chat_files",
     "remove_chat_file",
     "restore_chat_file",
+    // Files dragged onto the window (file_drop.rs, #2053).
+    "watch_file_drags",
+    "add_dropped_files",
+    "add_pasted_files",
+    "chat_picture",
+    "release_dropped_files",
     // Dictation (voice.rs, ADR-0026 stage 1).
     "voice_status",
     "voice_set_settings",
@@ -316,6 +325,7 @@ const COMMANDS: &[&str] = &[
     "voice_transcribe",
     // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
+    "list_unsearchable_files",
     "knowledge_download",
     "knowledge_skip_setup",
     // Search over message text and project files (#1718).

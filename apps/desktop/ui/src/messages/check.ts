@@ -41,13 +41,21 @@ const TAGS: Record<Area, ReadonlySet<string>> = {
   common: new Set(),
   dictation: new Set(),
   plan: new Set(),
+  limits: new Set(),
+  tools: new Set(),
+  sandbox: new Set(),
+  devices: new Set(),
+  projects: new Set(),
+  addons: new Set(),
+  shell: new Set(),
+  settings: new Set(),
 };
 
 /**
  * The areas whose English messages each carry a comment for the translator (who sees it, where, how
  * long it may be, what a placeholder is). The tour was written before this rule.
  */
-const COMMENTED: ReadonlySet<Area> = new Set<Area>(["sidebar", "chat", "common", "dictation", "plan"]);
+const COMMENTED: ReadonlySet<Area> = new Set<Area>(["sidebar", "chat", "common", "dictation", "plan", "limits", "tools", "sandbox", "devices", "projects", "addons", "shell", "settings"]);
 
 const CATEGORIES: ReadonlySet<string> = new Set(["zero", "one", "two", "few", "many", "other"]);
 const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"'{}]+/g;

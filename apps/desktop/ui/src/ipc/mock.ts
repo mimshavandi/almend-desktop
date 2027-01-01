@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  FileDrag,
   ActivityRow,
   PlanView,
   FreePlanPreset,
@@ -694,6 +695,7 @@ export function createMockApi(): Api {
       { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none", models_error: null, models_listing: false },
       { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none", models_error: null, models_listing: false },
       { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "moonshot", name: "Moonshot (Kimi)", key: keys.has("moonshot") ? "saved" : "none", models_error: null, models_listing: false },
     ],
     remote_servers: remotes,
     local_models: localRows.map((r) => ({ ...r })),
@@ -829,6 +831,7 @@ export function createMockApi(): Api {
     { component: "List", title: "Steps", kind: "numbered", items: ["Mix the dough", "Let it rest", "Bake"] },
     { component: "ProgressBar", label: "Reading", value: 7, max: 10, unit: "chapters" },
     { component: "ActionButton", label: "Summarise this chat", action: { event: { name: "send_message" } } },
+    { component: "Choices", title: "Which train do you want?", options: ["08:40, direct", "09:15, one change", "10:05, direct", "Show me later trains"] },
     { component: "Form", title: "About you", fields: [{ name: "name", label: "Name", kind: "text", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Team"] }], submitLabel: "Send", action: { event: { name: "submit_form" } } },
     { component: "Video", url: "https://example.com/x.mp4" },
   ];
@@ -971,7 +974,7 @@ export function createMockApi(): Api {
     // shape so the blocks can be drawn; the app never uses it.
     blockCheck: async (args: unknown) => {
       const c = (args as { createSurface?: { components?: { component?: string }[] } } | null)?.createSurface?.components?.[0];
-      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form"];
+      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form", "Choices"];
       if (c === undefined) return { component: null, problems: ["no component"] };
       if (!known.includes(String(c.component))) return { component: null, problems: [`/createSurface/components/0: \`${String(c.component)}\` is not in the catalog`] };
       return { component: c as never, problems: [] };
@@ -1010,6 +1013,10 @@ export function createMockApi(): Api {
     openLink: async (url) => {
       console.info("mock: would confirm and open", url);
       return false;
+    },
+    openTrustedLink: async (url) => {
+      console.info("mock: would open", url);
+      return true;
     },
     reportProblem: async (kind, messageId) => {
       console.info("mock: would open the report form", kind, messageId);
@@ -1469,6 +1476,7 @@ export function createMockApi(): Api {
       console.info("mock: would export memories");
       return "/Users/you/almend-memories.json";
     },
+    listUnsearchableFiles: async () => [],
     listProjectFiles: async (pid) => {
       liveProject(pid);
       return projectFiles.filter((f) => f.project_id === pid && !f.deleted).map(({ deleted: _d, ...f }) => f);
@@ -1552,7 +1560,7 @@ export function createMockApi(): Api {
         const refused = x.name.endsWith(".png") || here.some((f) => f.name === x.name);
         onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
         if (x.name.endsWith(".png")) {
-          skipped.push({ name: x.name, reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." });
+          skipped.push({ name: x.name, reason: "this model can't read pictures. Choose a model that can, or attach a document." });
         } else if (here.some((f) => f.name === x.name)) {
           skipped.push({
             name: x.name,
@@ -1572,6 +1580,7 @@ export function createMockApi(): Api {
             sha256: "0".repeat(64),
             created_at: now(),
             missing: false,
+            thumbnail: null,
           };
           chatFiles.push({ ...f, deleted: false });
           added.push(f);
@@ -1580,6 +1589,28 @@ export function createMockApi(): Api {
       const notes = added.filter((f) => f.name.endsWith(".pdf")).map((f) => ({ name: f.name, note: "Images in the file are not read." }));
       return { cancelled: false, added, skipped, notes, conversation_id: conversationId };
     },
+    // Browser preview: `window.almendMockFileDrag({ kind: "drop", token: 1, count: 2, x: 400, y: 300 })`.
+    watchFileDrags: async (onEvent) => {
+      (window as unknown as { almendMockFileDrag: (d: FileDrag) => void }).almendMockFileDrag = onEvent;
+      return null;
+    },
+    // A drop "brings" what the picker does.
+    addDroppedFiles: async (_token, cid, projectId, model, onProgress) => api.addChatFiles(cid, projectId, model, onProgress),
+    releaseDroppedFiles: async () => null,
+    // A paste: no model reads pictures yet, so pictures are refused; other files attach by name.
+    addPastedFiles: async (files, cid) => ({
+      cancelled: false,
+      added: [],
+      skipped: files.map((f) => ({
+        name: f.name,
+        reason: /\.(png|jpe?g|webp|gif)$/i.test(f.name)
+          ? "this model can't read pictures. Choose a model that can, or attach a document."
+          : "only PDF, Word, data files and pictures can be attached.",
+      })),
+      notes: [],
+      conversation_id: cid,
+    }),
+    chatPicture: async () => null,
     removeChatFile: async (cid, fid) => {
       const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
       if (f !== undefined) f.deleted = true;
@@ -1695,17 +1726,28 @@ export function createMockApi(): Api {
       const call = msgs.get(cid)?.find((m) => m.id === messageId)?.tool_calls.find((c) => c.id === callId);
       const comp = (call?.arguments as { createSurface?: { components?: Record<string, unknown>[] } } | undefined)?.createSurface?.components?.[0];
       if (comp === undefined) throw { code: "invalid_input", message: "That block isn't in this message." };
+      const picked =
+        action.kind === "pick" ? (comp["options"] as string[] | undefined)?.[action.index] : undefined;
+      if (action.kind === "pick" && picked === undefined) throw { code: "invalid_input", message: "That option isn't in this block." };
       const text =
         action.kind === "click"
           ? String(comp["label"])
-          : (comp["fields"] as { name: string; label: string }[])
-              .filter((f) => (action.values[f.name] ?? "").trim() !== "")
-              .map((f) => `${f.label}: ${action.values[f.name]}`)
-              .join("\n");
+          : action.kind === "pick"
+            ? String(picked)
+            : (comp["fields"] as { name: string; label: string }[])
+                .filter((f) => (action.values[f.name] ?? "").trim() !== "")
+                .map((f) => `${f.label}: ${action.values[f.name]}`)
+                .join("\n");
       if (sentBlocks.some((s) => s.holder_id === messageId && s.call_id === callId)) {
         throw { code: "invalid_input", message: "That block was already used." };
       }
-      sentBlocks.push({ cid, holder_id: messageId, call_id: callId, values: action.kind === "click" ? {} : { ...action.values } });
+      sentBlocks.push({
+        cid,
+        holder_id: messageId,
+        call_id: callId,
+        values: action.kind === "submit" ? { ...action.values } : {},
+        picked: action.kind === "submit" ? null : text,
+      });
       const u = message(cid, "user", text, "complete");
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
@@ -1824,6 +1866,9 @@ export function createMockApi(): Api {
     checkKeys: async () => catalog(),
     nodeOverview: async () => nodeView,
     planView: async () => planView,
+    nodeRole: async () => planView.node,
+    nodeRoleRetry: async () => planView.node,
+    nodeRoleDiscard: async () => planView.node,
     planSendCode: async () => {
       await new Promise((r) => setTimeout(r, 300));
       return null;
@@ -1832,7 +1877,7 @@ export function createMockApi(): Api {
       planCheckCode(code);
       if (email.trim() === "had@example.com")
         throw { code: "plan_already_had_trial", message: "This email has already had a trial." };
-      planView = { ...planView, node: { role: "active", licence: { state: "valid", kind: "trial", licensee: email.trim(), expires_at: planNow() + 14 * 86_400 } } };
+      planView = { ...planView, node: { role: "active", network: false, licence: { state: "valid", kind: "trial", licensee: email.trim(), expires_at: planNow() + 14 * 86_400 } } };
       return planView;
     },
     planBuy: async () => {
@@ -1845,7 +1890,7 @@ export function createMockApi(): Api {
         ...planView,
         waiting_for_payment: false,
         from_service: true,
-        node: { role: "active", licence: { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: planNow() + 379 * 86_400 } },
+        node: { role: "active", network: false, licence: { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: planNow() + 379 * 86_400 } },
         subscription: { state: "active", renews_at: planNow() + 365 * 86_400, checked_at: planNow() },
       };
       return true;
@@ -1865,7 +1910,10 @@ export function createMockApi(): Api {
       if (planView.subscription !== null) planView = { ...planView, subscription: { ...planView.subscription, checked_at: planNow() } };
       return planView;
     },
-    planSubscriptionPage: async () => "https://customer-portal.example/mock",
+    planOpenSubscriptionPage: async () => {
+      console.info("mock: would open the subscription page");
+      return null;
+    },
     planReminderShown: async (key) => {
       planView = { ...planView, reminders_shown: [...planView.reminders_shown, key] };
       return null;

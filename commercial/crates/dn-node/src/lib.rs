@@ -34,6 +34,7 @@ mod held_messages;
 pub mod control;
 #[cfg(unix)]
 pub mod delete;
+pub mod embedded;
 pub mod licence;
 pub mod licence_service;
 pub mod role;
@@ -568,6 +569,9 @@ impl Node {
             licence_stop.clone(),
         ));
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        // Every connection's handler, so stopping ends them: none keeps the database, the keys
+        // or the secret store after the Node stopped.
+        let mut handlers = tokio::task::JoinSet::new();
         let base = Arc::new(StatusBase {
             name: self.name,
             store: self.store,
@@ -606,6 +610,8 @@ impl Node {
             ))
         };
         loop {
+            // Handlers that finished are collected, so the set doesn't grow.
+            while handlers.try_join_next().is_some() {}
             let accepted = tokio::select! {
                 () = stop.notified() => break,
                 accepted = self.listener.accept() => accepted,
@@ -652,11 +658,13 @@ impl Node {
                 signins: self.signins.clone(),
                 tools: self.tools.clone(),
             };
-            tokio::spawn(async move {
+            handlers.spawn(async move {
                 handle(stream, peer, &shared).await;
                 drop(permit);
             });
         }
+        handlers.abort_all();
+        while handlers.join_next().await.is_some() {}
         #[cfg(unix)]
         control.abort();
         licence_stop.notify_one();
@@ -748,7 +756,9 @@ async fn licence_loop(
 ) -> Result<(), String> {
     type Jobs = (Arc<Notify>, tokio::task::JoinHandle<dn_jobs::Result<()>>);
     async fn stop_jobs(jobs: Jobs, scheduler: &Scheduler) -> Result<(), String> {
-        jobs.0.notify_waiters();
+        // One stored wake-up, not a wake-up for whoever waits now: a stop that arrives before the
+        // scheduler first waits (the app quits right after starting the Node) is not lost.
+        jobs.0.notify_one();
         scheduler.cancel_current();
         match jobs.1.await {
             Ok(Ok(())) => Ok(()),
@@ -3521,7 +3531,9 @@ mod tests {
         let exec = node.tools.executor();
         exec.add_plugin("brief", vec![echo_tool()]).unwrap();
         let (ctx, call) = job_call(dn_core::Id::new());
-        exec.execute(&ctx, &call).await.unwrap();
+        // A key in the arguments asks first (#1244); nobody answers on a Node, so it is
+        // declined, and that is recorded too.
+        assert!(exec.execute(&ctx, &call).await.is_err());
         assert!(exec.flush_activity(std::time::Duration::from_secs(5)));
         assert_eq!(exec.activity_unrecorded(), 0, "the call was recorded");
         let rows =

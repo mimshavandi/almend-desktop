@@ -106,6 +106,22 @@ impl Processed {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// A small PNG of the image, at most `side` pixels on its longer side, for a chip in the
+    /// composer (#2053). Made from this re-encoding, never from the original bytes.
+    pub fn thumbnail(&self, side: u32) -> Result<Vec<u8>, AssetError> {
+        let format = match self.format {
+            StoredFormat::Png => ImageFormat::Png,
+            StoredFormat::Jpeg => ImageFormat::Jpeg,
+        };
+        let img = image::load_from_memory_with_format(&self.bytes, format)
+            .map_err(|_| AssetError::Unreadable)?
+            .thumbnail(side, side);
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png)
+            .map_err(|_| AssetError::Unreadable)?;
+        Ok(out.into_inner())
+    }
 }
 
 /// Check, decode, downscale and re-encode an image. Blocking: run it with [`process_with_timeout`]
@@ -423,6 +439,23 @@ mod tests {
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, f).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn a_thumbnail_is_a_small_png_of_the_stored_picture() {
+        let p = process(&encode(
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                400,
+                200,
+                image::Rgb([200, 10, 10]),
+            )),
+            ImageFormat::Jpeg,
+        ))
+        .unwrap();
+        let t = p.thumbnail(64).unwrap();
+        assert_eq!(image::guess_format(&t).unwrap(), ImageFormat::Png);
+        let img = image::load_from_memory(&t).unwrap();
+        assert_eq!((img.width(), img.height()), (64, 32));
     }
 
     fn rgb(w: u32, h: u32) -> DynamicImage {

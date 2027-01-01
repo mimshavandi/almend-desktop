@@ -112,6 +112,18 @@ pub async fn node_role_activate(
     node_role::activate(&host(&state), licence).await
 }
 
+/// Tries again to make this computer the Node with the licence a failed activation kept.
+#[tauri::command]
+pub async fn node_role_retry(state: AppStateRef<'_>) -> IpcResult<node_role::RoleView> {
+    node_role::retry(&host(&state)).await
+}
+
+/// Forgets the licence a failed activation kept, when the person chooses to.
+#[tauri::command]
+pub async fn node_role_discard(state: AppStateRef<'_>) -> IpcResult<node_role::RoleView> {
+    node_role::discard(&host(&state)).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<node::NodeOverview> {
@@ -247,9 +259,23 @@ pub async fn plan_refresh(state: AppStateRef<'_>) -> IpcResult<plan::PlanView> {
     plan::plan_refresh(&host(&state)).await
 }
 
+/// Opens the subscription page in the browser at once. Its address comes from the licence
+/// service over https, never from the webview, so it is trusted by where it comes from; it
+/// carries a sign-in token, so it is never returned to the webview or logged (#2033).
 #[tauri::command]
-pub async fn plan_subscription_page(state: AppStateRef<'_>) -> IpcResult<String> {
-    plan::plan_subscription_page(&host(&state)).await
+pub async fn plan_open_subscription_page(
+    app: tauri::AppHandle,
+    state: AppStateRef<'_>,
+) -> IpcResult<()> {
+    let url = plan::plan_subscription_page(&host(&state)).await?;
+    let u = crate::links::check_link(&url).map_err(|r| crate::error::IpcError::new("plan", r.0))?;
+    if u.scheme() != "https" {
+        return Err(crate::error::IpcError::new(
+            "plan",
+            "The subscription page isn't an https address.",
+        ));
+    }
+    crate::commands::open_in_browser(&app, &u)
 }
 
 #[tauri::command]

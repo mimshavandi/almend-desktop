@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plan-open-subscription-page"
+description = "Enables the plan_open_subscription_page command without any pre-configured scope."
+commands.allow = ["plan_open_subscription_page"]
+
+[[permission]]
+identifier = "deny-plan-open-subscription-page"
+description = "Denies the plan_open_subscription_page command without any pre-configured scope."
+commands.deny = ["plan_open_subscription_page"]

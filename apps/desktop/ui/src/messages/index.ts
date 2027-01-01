@@ -16,7 +16,7 @@ import { FluentBundle, FluentResource, type FluentVariable, type Message } from 
 import { LANGS, type Lang } from "../i18n";
 
 /** The parts of the app whose text is in Fluent. The rest is still in the code. */
-export const AREAS = ["tour", "sidebar", "chat", "common", "dictation", "plan"] as const;
+export const AREAS = ["tour", "sidebar", "chat", "common", "dictation", "plan", "limits", "tools", "sandbox", "devices", "projects", "addons", "shell", "settings"] as const;
 export type Area = (typeof AREAS)[number];
 
 /**
@@ -32,6 +32,14 @@ export const AREA_LANGS: Record<Area, readonly Lang[]> = {
   common: ["en"],
   dictation: ["en"],
   plan: ["en"],
+  limits: ["en"],
+  tools: ["en"],
+  sandbox: ["en"],
+  devices: ["en"],
+  projects: ["en"],
+  addons: ["en"],
+  shell: ["en"],
+  settings: ["en"],
 };
 
 export type Args = Record<string, FluentVariable>;

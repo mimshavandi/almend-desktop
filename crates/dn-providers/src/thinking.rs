@@ -50,6 +50,7 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
                 vec![Off, Low, Medium, High]
             }
         }
+        ProviderKind::Moonshot => crate::moonshot::levels(&m).to_vec(),
         _ => vec![],
     }
 }
@@ -141,11 +142,12 @@ pub fn thinking_always_on(levels: &[ThinkingLevel]) -> bool {
 /// - Gemini: yes, thought summaries (`includeThoughts`).
 /// - OpenAI: no, only `reasoning_tokens`. Its summaries need an opt-in some accounts
 ///   can't use, so Almend doesn't ask for them.
+/// - Moonshot: yes, `reasoning_content`.
 /// - OpenAI-compatible servers: whatever the server sends (`reasoning_content`), so not
 ///   known in advance: `None`.
 pub fn sends_reasoning_text(kind: ProviderKind) -> Option<bool> {
     match kind {
-        ProviderKind::Anthropic | ProviderKind::Gemini => Some(true),
+        ProviderKind::Anthropic | ProviderKind::Gemini | ProviderKind::Moonshot => Some(true),
         ProviderKind::OpenAi => Some(false),
         ProviderKind::OpenAiCompatible => None,
     }

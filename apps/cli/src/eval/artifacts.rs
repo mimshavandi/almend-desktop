@@ -655,6 +655,7 @@ pub(super) fn proposal(conversation: Id, call: &ToolCall, hint: Option<bool>) ->
         approval_required: true,
         read: Vec::new(),
         paused: None,
+        secret: None,
     };
     format!(
         "Almend asks to run `{}` ({:?} risk) with exactly these arguments: {}. Allow once, or deny?",
@@ -1869,6 +1870,7 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
         T::Code { .. } => "code",
         T::Doc => "doc",
         T::Slides => "slides",
+        T::Sheet => "sheet",
     }
 }
 

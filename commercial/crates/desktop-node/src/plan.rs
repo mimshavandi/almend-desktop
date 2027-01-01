@@ -108,15 +108,7 @@ async fn store_licence(
         return stored;
     }
     if !crate::node_role::is_active(state) {
-        crate::node_role::activate(state, licence).await?;
-        if let Some(token) = refresh_token {
-            let dir = node_dir(state)?;
-            blocking(move || {
-                dn_node::role::keep_refresh_token(&dir, &token, &env)
-                    .map_err(|e| IpcError::new("plan", e))
-            })
-            .await?;
-        }
+        crate::node_role::activate_with(state, licence, refresh_token).await?;
         return Ok(());
     }
     let dir = node_dir(state)?;
