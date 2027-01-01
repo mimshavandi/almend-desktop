@@ -20,6 +20,7 @@ export function kindPhrase(kind: string): string {
     case "markdown":
     case "doc": return "a document";
     case "slides": return "a presentation";
+    case "sheet": return "a spreadsheet";
     default: return "code";
   }
 }

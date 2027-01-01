@@ -1,5 +1,5 @@
-import { ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowDown, ArrowUp, BookmarkCheck, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Search, Sparkles, Square, Wrench, X } from "lucide-react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   toolFailureOf,
@@ -326,6 +326,19 @@ interface ToolResult {
 
 const examples = (t: T) => [t("example-hash-map"), t("example-reply"), t("example-checklist")];
 
+/** How far from the last line the view may be and still count as "at the bottom" (CSS pixels). */
+const NEAR_BOTTOM_PX = 80;
+const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+/** `target` is in an element inside `list` that has its own scroll (a code block, a wide table). */
+const inNestedScroller = (target: EventTarget, list: HTMLElement) => {
+  for (let n = target instanceof Element ? target : null; n !== null && n !== list; n = n.parentElement) {
+    const overflowY = getComputedStyle(n).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && n.scrollHeight > n.clientHeight) return true;
+  }
+  return false;
+};
+const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+
 export function ChatView(p: Props) {
   const t = useT("chat");
   const connectRef = useRef<HTMLButtonElement>(null);
@@ -441,13 +454,69 @@ export function ChatView(p: Props) {
     };
   };
 
-  // Follow the stream while the reader is near the bottom.
-  useEffect(() => {
+  // Follow what is written: the view stays on the last line while the reader is at the bottom, so
+  // new text, tool cards and approvals are in sight. A chat that is opened or switched to starts
+  // there too. Whether the reader has left the bottom is read when they scroll (never after new
+  // content has made the list taller: a long piece arriving at once would look like "scrolled
+  // away"): any move up, even a few pixels, or a wheel turned up, stops it at once, so a slow
+  // scroll up is never pulled back by the next word; returning to the bottom, or sending a
+  // message, starts it again. Content that grows without a render (images, previews) is followed
+  // too. The position is set directly, never animated, so reduced motion needs nothing more, and
+  // focus stays where it is.
+  const following = useRef(true);
+  /** Where the view was last seen: a smaller position is a move up. */
+  const lastTop = useRef(0);
+  /** The reader is more than NEAR_BOTTOM_PX above the last line: "Jump to latest" is offered. */
+  const [away, setAway] = useState(false);
+  const syncAway = () => {
     const el = listRef.current;
-    if (el === null) return;
-    if (p.state.messages.length === 0) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
-  }, [p.state.messages]);
+    if (el !== null) setAway(!nearBottom(el));
+  };
+  const pin = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
+  /**
+   * Keeps the last line in view while following. A position above the last one seen, with the
+   * scroll event not delivered yet (a reader moving the view between two words), is the reader
+   * moving up: following stops and the view is left where they put it.
+   */
+  const keepInView = () => {
+    const el = listRef.current;
+    if (el === null || !following.current) return;
+    if (el.scrollTop < lastTop.current && !atBottom(el)) {
+      following.current = false;
+      lastTop.current = el.scrollTop;
+      return;
+    }
+    pin(el);
+  };
+  useLayoutEffect(() => {
+    following.current = true;
+    if (listRef.current !== null) lastTop.current = listRef.current.scrollTop;
+  }, [p.state.conversationId, p.loading]);
+  // Not on every render: typing in the message box renders this too, and reading the list's size
+  // each time forces a layout. What changes the list's height without changing these (a card that
+  // loads, the message box growing a line) is caught by the size observer below, before paint.
+  useLayoutEffect(() => {
+    if (p.state.messages.length > 0) keepInView();
+    syncAway();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.state, p.loading, p.approvals, p.unknowns, p.artifactCards, p.error]);
+  useEffect(() => {
+    const list = listRef.current;
+    const column = list?.firstElementChild;
+    if (list == null || column == null || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      keepInView();
+      syncAway();
+    });
+    watch.observe(column);
+    watch.observe(list);
+    return () => watch.disconnect();
+    // keepInView and syncAway only read refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Opened from Search at a message: scroll it a third of the way down with its neighbours
   // around it, highlight it and mark the words. It stays until the person clicks, scrolls, presses
@@ -467,6 +536,8 @@ export function ChatView(p: Props) {
     }
     const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTop = Math.max(0, top - list.clientHeight / 3);
+    lastTop.current = list.scrollTop;
+    following.current = nearBottom(list);
     const memory = found.from === "memory";
     el.setAttribute("data-found", memory ? "memory" : "true");
     const unmark = memory ? markPhrase(el, found.query) : markWords(el, textWords(found.query));
@@ -508,11 +579,17 @@ export function ChatView(p: Props) {
 
   // The first-run card is the first thing to read: show it from its top.
   useEffect(() => {
-    if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
+    if (!startCard || listRef.current === null) return;
+    listRef.current.scrollTop = 0;
+    lastTop.current = listRef.current.scrollTop;
+    following.current = nearBottom(listRef.current);
   }, [startCard]);
 
   const submit = async (text = draft.trim()) => {
     if (text === "" || streaming || sending || !p.ready) return;
+    // The message and the answer that follows are what the person wants to see.
+    following.current = true;
+    if (listRef.current !== null) lastTop.current = listRef.current.scrollTop;
     setSending(true);
     setDraft("");
     const ok = await p.onSend(text);
@@ -539,6 +616,22 @@ export function ChatView(p: Props) {
     }
   }
 
+  /** "Jump to latest": the view goes to the last line at once and follows again; focus goes to the message box. */
+  const jumpToLatest = () => {
+    const el = listRef.current;
+    if (el === null) return;
+    pin(el);
+    following.current = true;
+    setAway(false);
+    const box = p.composerRef.current;
+    if (box !== null && !box.disabled) box.focus();
+    else {
+      // No message box to use (no model): the button is about to go, so focus stays in the messages.
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
+  };
+
   const versionsOfFiles = fileVersions(p.state.messages, (id) => results.get(id)?.isError === false);
 
   return (
@@ -560,7 +653,25 @@ export function ChatView(p: Props) {
           onRelease={p.attachments.onRelease}
         />
       )}
-      <div className="messages" ref={listRef} data-testid="messages">
+      <div
+        className="messages"
+        ref={listRef}
+        data-testid="messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const movedUp = el.scrollTop < lastTop.current;
+          lastTop.current = el.scrollTop;
+          // A smaller position is the reader moving up, unless the list got shorter and the view
+          // was pulled down to its end.
+          following.current = movedUp ? atBottom(el) : nearBottom(el);
+          setAway(!nearBottom(el));
+        }}
+        onWheel={(e) => {
+          // A wheel turned up that the list can follow: not one with nothing above to scroll to (scrollTop 0,
+          // or no overflow yet early in a stream), and not one over a code block or table that scrolls by itself.
+          if (e.deltaY < 0 && e.currentTarget.scrollTop > 0 && !inNestedScroller(e.target, e.currentTarget)) following.current = false;
+        }}
+      >
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
@@ -784,6 +895,14 @@ export function ChatView(p: Props) {
                 <X {...ICON} aria-hidden="true" />
               </IconButton>
             </span>
+          </div>
+        )}
+        {away && !empty && !p.loading && (
+          <div className={`jump-latest-wrap${found !== null && foundShown ? " over-pill" : ""}`}>
+            <button type="button" className="dn-btn dn-btn-secondary dn-btn-sm jump-latest" onClick={jumpToLatest}>
+              <ArrowDown {...ICON} aria-hidden="true" />
+              {t("jump-latest")}
+            </button>
           </div>
         )}
       </div>

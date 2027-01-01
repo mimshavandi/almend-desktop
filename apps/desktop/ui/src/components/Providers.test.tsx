@@ -30,6 +30,12 @@ async function setup() {
 }
 
 describe("Providers", () => {
+  it("lists Moonshot (Kimi) as a provider a key can be added for", async () => {
+    await setup();
+    const row = (await screen.findAllByTestId("provider")).find((r) => r.textContent?.includes("Moonshot (Kimi)"));
+    expect(row).toBeTruthy();
+    expect(within(row!).getByText("No key")).toBeTruthy();
+  });
   it("lists each provider with its key state and icons; adding opens the free-plan chooser in a dialog", async () => {
     await setup();
     expect(screen.getAllByText("No key").length).toBeGreaterThan(0);

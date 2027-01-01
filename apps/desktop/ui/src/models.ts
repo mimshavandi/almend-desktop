@@ -192,6 +192,7 @@ const MAKER_ORGS: Record<string, string> = {
   deepseek: "DeepSeek",
   openai: "OpenAI",
   anthropic: "Anthropic",
+  moonshotai: "Moonshot",
 };
 
 /** A model name's first word, and its maker. */
@@ -210,6 +211,7 @@ const MAKER_WORDS: Record<string, string> = {
   phi: "Microsoft",
   deepseek: "DeepSeek",
   claude: "Anthropic",
+  kimi: "Moonshot",
 };
 
 /** Makers named by a name's first two words. */
@@ -225,7 +227,7 @@ export function nameWords(name: string): string[] {
 }
 
 /** Each provider whose key is saved makes the models it lists. */
-const PROVIDER_MAKERS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", gemini: "Google" };
+const PROVIDER_MAKERS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", gemini: "Google", moonshot: "Moonshot" };
 
 /** When a model's maker isn't known. */
 export const OTHER_MAKER = "Other models";
