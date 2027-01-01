@@ -1878,13 +1878,14 @@ async fn stop_note_after_three_failures(own: &'static [&'static str], names: [&s
 }
 
 #[tokio::test]
-async fn three_failed_calls_to_the_apps_own_tools_say_the_model_failed() {
+async fn three_failed_calls_to_the_apps_own_tools_say_the_tool_refused_with_its_reason() {
     let note = stop_note_after_three_failures(&["read"], ["read", "read", "read"]).await;
     assert_eq!(
         note,
-        "stop:model_failed?tries=3|This model couldn't finish after 3 tries in a row. A larger \
-         model may do better: choose another model and try again."
+        "stop:tool_refused?tries=3&tool=read&why=no%20such%20file|Stopped: “read” refused 3 calls in a row. \
+         Its reason: no such file. The request didn't fit what the tool expects. Try asking in another way."
     );
+    assert!(!note.contains("larger model"));
 }
 
 #[tokio::test]

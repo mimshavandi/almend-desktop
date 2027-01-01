@@ -867,7 +867,7 @@ async fn run(
         let runnable = stop.as_ref().map_or(calls.len(), |s| s.0);
         // The first call whose failure made the streak reach its cap: (its name, the streak,
         // whether every failure so far was the app's own tool).
-        let mut streak_hit: Option<(String, u32, bool)> = None;
+        let mut streak_hit: Option<(String, u32, bool, String)> = None;
         let mut i = 0;
         while i < runnable {
             if time_up() {
@@ -1062,7 +1062,16 @@ async fn run(
                     error_streak = 0;
                 }
                 if error_streak >= cfg.max_tool_error_streak && streak_hit.is_none() {
-                    streak_hit = Some((call.name.clone(), error_streak, streak_own));
+                    let said = output
+                        .content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    streak_hit = Some((call.name.clone(), error_streak, streak_own, said));
                 }
             }
             if timed_out {
@@ -1075,11 +1084,11 @@ async fn run(
                 o.stop_note = Some(time_note());
                 return Ok(o);
             }
-            if let Some((name, streak, own)) = streak_hit {
+            if let Some((name, streak, own, said)) = streak_hit {
                 not_run(&mut messages, &calls[k..], "Not run: the request stopped.");
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
-                o.stop_note = Some(if own {
-                    StopNote::ModelFailed { tries: streak }
+                o.stop_note = Some(if own && !said.trim().is_empty() {
+                    StopNote::tool_refused(streak, &name, &said)
                 } else {
                     StopNote::tool_errors(streak, &name)
                 });

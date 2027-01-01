@@ -12,6 +12,7 @@ const NOTES: StopNote[] = [
   { code: "repeated_create", tool: "artifact_create", times: 4 },
   { code: "model_failed", tries: 3 },
   { code: "tool_errors", tries: 3, tool: "read_file" },
+  { code: "tool_refused", tries: 3, tool: "artifact_create", why: "missing field `layout`" },
 ];
 
 describe("the stop notes in the app's languages (#1163)", () => {
