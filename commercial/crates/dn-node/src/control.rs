@@ -160,17 +160,37 @@ pub struct Records {
 /// Records and conflicts re-sealed per transaction, so devices aren't kept waiting long.
 pub const RESEAL_BATCH: usize = 500;
 
+/// Why a device wasn't added, when it is the licence's room or the licence itself: the
+/// person is told which, as a typed answer rather than a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The licence has no room for the device.
+    Full(crate::device_limits::Full),
+    /// Anything else, as a sentence (including a licence whose limits can't be read).
+    Other(String),
+}
+
+impl Failure {
+    /// What the person's screen gets.
+    pub fn reply(self) -> Reply {
+        match self {
+            Self::Full(full) => Reply::LimitReached(full),
+            Self::Other(message) => Reply::Error { message },
+        }
+    }
+}
+
 /// A device that proved it has the code, waiting for the person's answer.
 pub struct Joining {
     pub name: String,
     pub kind: DeviceKind,
     pub numbers: CheckNumbers,
     /// Set when the licence has no room for this device: the person is told, not asked.
-    pub refused: Option<crate::device_limits::Full>,
+    pub refused: Option<Failure>,
     /// The person's answer.
     pub answer: oneshot::Sender<bool>,
     /// How it ended: the device's name, or why it failed.
-    pub result: oneshot::Receiver<Result<String, String>>,
+    pub result: oneshot::Receiver<Result<String, Failure>>,
 }
 
 /// The pairing that is open, shared between the control session and device connections.
@@ -579,13 +599,12 @@ mod unix {
             }
         };
         let class = crate::device_limits::Class::of(join.request.kind);
-        let room = |ops: &dyn NodeOps| ops.pairing_room().map(|r| r.check(class));
-        let refusal = match room(ops) {
-            Ok(Ok(())) => None,
-            Ok(Err(full)) => Some(Reply::LimitReached(full)),
-            Err(message) => Some(Reply::Error { message }),
+        let room = |ops: &dyn NodeOps| match ops.pairing_room() {
+            Ok(room) => room.check(class).map_err(Failure::Full),
+            Err(message) => Err(Failure::Other(message)),
         };
-        if let Some(reply) = refusal {
+        if let Err(failure) = room(ops) {
+            let reply = failure.reply();
             // Nothing to compare: the device is told no, and the person why.
             let _ = offer
                 .finish_join(
@@ -615,7 +634,8 @@ mod unix {
         );
         // Checked again where the device is added: another pairing may have filled the room
         // while the person compared the numbers.
-        let accepted = accepted && matches!(room(ops), Ok(Ok(())));
+        let recheck = if accepted { room(ops).err() } else { None };
+        let accepted = accepted && recheck.is_none();
         let answer = if accepted {
             PersonAnswer::Confirmed { by: None }
         } else {
@@ -629,7 +649,7 @@ mod unix {
                 Ok(()) => Reply::Paired { name: device.name },
                 Err(message) => Reply::Error { message },
             },
-            Ok(None) => Reply::Declined,
+            Ok(None) => recheck.map_or(Reply::Declined, Failure::reply),
             Err(e) => {
                 // The device is added to the list before the answer is delivered. If the
                 // Relay failed meanwhile, the person was told the pairing failed, so the
@@ -706,10 +726,10 @@ mod unix {
                 return Ok(());
             }
         };
-        if let Some(full) = joining.refused {
+        if let Some(failure) = joining.refused {
             // Nothing to compare: the device is told no, and the person why.
             let _ = joining.answer.send(false);
-            return write_line(write, &Reply::LimitReached(full)).await;
+            return write_line(write, &failure.reply()).await;
         }
         write_line(
             write,
@@ -728,7 +748,7 @@ mod unix {
         let _ = joining.answer.send(accepted);
         let reply = match joining.result.await {
             Ok(Ok(name)) => Reply::Paired { name },
-            Ok(Err(e)) if accepted => Reply::Error { message: e },
+            Ok(Err(failure)) if accepted => failure.reply(),
             _ => Reply::Declined,
         };
         write_line(write, &reply).await

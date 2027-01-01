@@ -203,6 +203,15 @@ describe("Pair a device", () => {
     expect(screen.queryByText(/another phone/)).toBeNull();
   });
 
+  it("a licence with no phones says so instead of asking to remove a device", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "full", kind: "phone", computers: 1, max_computers: 2, phones: 0, max_phones: 0 });
+    expect(await screen.findByText(/doesn't include phones/, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByText(/Remove a device/)).toBeNull();
+  });
+
   it("a state from a newer Node says this device needs an update", async () => {
     const { api, set } = fake();
     show(api);

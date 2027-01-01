@@ -420,7 +420,13 @@ function next(current: Code, p: PairProgress, t: T): Code {
       return { kind: "ended", message: p.message };
     case "full": {
       const max = p.kind === "phone" ? p.max_phones : p.max_computers;
-      return { kind: "ended", message: t(p.kind === "phone" ? "pair-full-phone" : "pair-full-computer", { count: max, shown: t.num(max) }) };
+      const phone = p.kind === "phone";
+      // A licence with none of this kind: removing a device wouldn't help.
+      if (max === 0) return { kind: "ended", message: t(phone ? "pair-full-phone-none" : "pair-full-computer-none") };
+      return {
+        kind: "ended",
+        message: t(phone ? "pair-full-phone" : "pair-full-computer", { count: max, shown: t.num(max) }),
+      };
     }
     case "none":
       return { kind: "ended", message: t("pair-stopped") };

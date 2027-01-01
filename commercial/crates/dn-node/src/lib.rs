@@ -1185,9 +1185,20 @@ impl control::NodeOps for Shared {
     }
 
     fn pairing_room(&self) -> Result<device_limits::Room, String> {
+        // A licence that ended, or can't be used, has no room to offer.
+        if let Some(why) = self.base.licence.refusal() {
+            return Err(why);
+        }
         let members = DeviceList::members(&lock(&self.db))
             .map_err(|e| format!("couldn't read the device list: {e}"))?;
-        let limits = licence::limits(&*self.secrets, licence::trusted())
+        let node: String = self
+            .keys
+            .public()
+            .ed25519
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let limits = licence::limits(&*self.secrets, licence::trusted(), &node)
             .map_err(|e| format!("couldn't read the licence's device limits: {e}"))?;
         Ok(device_limits::Room {
             counts: device_limits::Counts::of(members.iter().map(|d| d.kind)),
@@ -1488,16 +1499,19 @@ async fn pair_device(
     // anything. A licence whose limits can't be read refuses too: the device isn't added.
     let class = device_limits::Class::of(request.kind);
     let room_now = match control::NodeOps::pairing_room(shared) {
-        Ok(room) => room,
-        Err(e) => {
-            eprintln!("dn node: pairing from {peer} refused: {e}");
-            return;
-        }
+        Ok(room) => Ok(room),
+        Err(e) => Err(control::Failure::Other(e)),
     };
-    let refused = room_now.check(class).err();
-    let recheck = || {
-        control::NodeOps::pairing_room(shared)
-            .and_then(|room| room.check(class).map_err(|full| full.message()))
+    let refused = match &room_now {
+        Ok(room) => room.check(class).err().map(control::Failure::Full),
+        Err(failure) => Some(failure.clone()),
+    };
+    if let Some(failure) = &refused {
+        eprintln!("dn node: pairing from {peer} refused: {failure:?}");
+    }
+    let recheck = || match control::NodeOps::pairing_room(shared) {
+        Ok(room) => room.check(class).map_err(control::Failure::Full),
+        Err(e) => Err(control::Failure::Other(e)),
     };
     let asked = joining_tx
         .send(control::Joining {
@@ -1516,7 +1530,7 @@ async fn pair_device(
     // the person compared the numbers.
     let mut not_added = None;
     if accepted && let Err(why) = recheck() {
-        eprintln!("dn node: pairing from {peer} refused: {why}");
+        eprintln!("dn node: pairing from {peer} refused: {why:?}");
         accepted = false;
         not_added = Some(why);
     }
@@ -1537,11 +1551,15 @@ async fn pair_device(
                     eprintln!("dn node: paired {} ({})", device.name, device.id);
                     Ok(device.name)
                 }
-                Err(e) => Err(e),
+                Err(e) => Err(control::Failure::Other(e)),
             }
         }
-        Ok(None) => Err(not_added.unwrap_or_else(|| "declined".to_owned())),
-        Err(e) => Err(format!("couldn't add the device: {e}")),
+        Ok(None) => {
+            Err(not_added.unwrap_or_else(|| control::Failure::Other("declined".to_owned())))
+        }
+        Err(e) => Err(control::Failure::Other(format!(
+            "couldn't add the device: {e}"
+        ))),
     };
     let _ = result_tx.send(outcome);
     let _ = channel.close().await;
@@ -4405,8 +4423,15 @@ mod tests {
         /// running Node's own secret store. Its own check of the licence ran at its start; the
         /// limits are read when a device pairs.
         fn bind_limits(node: &Node, computers: u32, phones: u32) {
+            let key: String = node
+                .keys
+                .public()
+                .ed25519
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             let text = licence::test_key::bound(
-                &"ab".repeat(32),
+                &key,
                 computers,
                 phones,
                 licence::test_key::CERT_FROM + 86_400,
@@ -4492,6 +4517,145 @@ mod tests {
             ));
             phone.await.unwrap().unwrap();
             assert_eq!(DeviceList::members(&lock(&db)).unwrap().len(), 3);
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// Puts a licence bound to a different Node in the running Node's store.
+        fn bind_to_another_node(node: &Node) {
+            let text = licence::test_key::bound(
+                &"cd".repeat(32),
+                5,
+                5,
+                licence::test_key::CERT_FROM + 86_400,
+                licence::test_key::CERT_FROM + 30 * 86_400,
+            );
+            node.secrets
+                .set(&licence::licence_id(), &dn_secrets::Secret::new(text))
+                .unwrap();
+        }
+
+        /// A licence bound to another Node gives none of its limits: a pairing is refused with
+        /// the reason, and no code is made.
+        #[tokio::test]
+        async fn a_licence_bound_to_another_node_refuses_a_pairing() {
+            let dir = TempDir::new("otherbound");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            bind_to_another_node(&node);
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let first = session.events.recv().await;
+            let Some(control::PairEvent::Ended { reason }) = first else {
+                panic!("expected the refusal, got {first:?}");
+            };
+            assert!(reason.contains("another Node"), "{reason}");
+            assert!(session.events.recv().await.is_none(), "no code was made");
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// The licence becomes unreadable for limits after the code is shown: the joining
+        /// device is refused at once and the person is told why, not left waiting for the
+        /// code to expire.
+        #[tokio::test]
+        async fn an_unreadable_licence_at_join_time_ends_the_pairing_with_the_reason() {
+            let dir = TempDir::new("unreadable");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            bind_limits(&node, 3, 1);
+            let secrets = node.secrets.clone();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Offer { link, .. }) = session.events.recv().await else {
+                panic!("no code");
+            };
+            // The licence now belongs to another Node.
+            let text = licence::test_key::bound(
+                &"cd".repeat(32),
+                5,
+                5,
+                licence::test_key::CERT_FROM + 86_400,
+                licence::test_key::CERT_FROM + 30 * 86_400,
+            );
+            secrets
+                .set(&licence::licence_id(), &dn_secrets::Secret::new(text))
+                .unwrap();
+            let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+            let device = tokio::spawn(async move {
+                let keys = DeviceKeys::generate().unwrap();
+                let stream = TcpStream::connect(addr).await.unwrap();
+                match transport::join(stream, &keys, &link, "Work PC", DeviceKind::Desktop).await {
+                    Ok(pending) => pending.answer().await.map(|_| ()),
+                    Err(e) => Err(e),
+                }
+            });
+            let event = tokio::time::timeout(Duration::from_secs(10), session.events.recv())
+                .await
+                .expect("the person is told at once, not when the code expires");
+            let Some(control::PairEvent::Ended { reason }) = event else {
+                panic!("expected the reason, got {event:?}");
+            };
+            assert!(reason.contains("another Node"), "{reason}");
+            assert!(device.await.unwrap().is_err(), "the device was told no");
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
+        /// The room fills while the person compares the numbers (another computer is added):
+        /// answering yes adds nothing, and the person is told the licence is full, typed, not
+        /// as a generic failure.
+        #[tokio::test]
+        async fn a_room_that_fills_after_the_numbers_are_shown_is_refused_as_full() {
+            let dir = TempDir::new("fills");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let db = node.db.clone();
+            // The Node and one more computer.
+            bind_limits(&node, 2, 1);
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Offer { link, .. }) = session.events.recv().await else {
+                panic!("no code");
+            };
+            let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+            let device = tokio::spawn(async move {
+                let keys = DeviceKeys::generate().unwrap();
+                let stream = TcpStream::connect(addr).await.unwrap();
+                match transport::join(stream, &keys, &link, "Work PC", DeviceKind::Desktop).await {
+                    Ok(pending) => pending.answer().await.map(|_| ()),
+                    Err(e) => Err(e),
+                }
+            });
+            let Some(control::PairEvent::Joining { .. }) = session.events.recv().await else {
+                panic!("the computer fits when the numbers are shown");
+            };
+            // Meanwhile another computer is paired.
+            let other = DeviceKeys::generate().unwrap();
+            DeviceList::add(
+                &lock(&db),
+                &other.public(),
+                "MacBook Air",
+                DeviceKind::Desktop,
+                None,
+                1,
+            )
+            .unwrap();
+            session.answer(true).await;
+            let event = session.events.recv().await;
+            let Some(control::PairEvent::Full(full)) = event else {
+                panic!("expected Full, got {event:?}");
+            };
+            assert_eq!(full.class, device_limits::Class::Computer);
+            assert_eq!((full.counts.computers, full.limits.computers), (2, 2));
+            assert!(device.await.unwrap().is_err(), "the device was told no");
+            assert_eq!(DeviceList::members(&lock(&db)).unwrap().len(), 2);
             stop.notify_one();
             serving.await.unwrap().unwrap();
         }

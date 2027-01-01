@@ -108,6 +108,12 @@ pair-full-computer =
        *[other] The licence allows { $shown }, and all are in use.
     } Remove a device, then try again.
 
+# The licence includes no computers, so none can be paired.
+pair-full-computer-none = This licence doesn't include computers.
+
+# The licence includes no phones, so none can be paired. Removing a device wouldn't help.
+pair-full-phone-none = This licence doesn't include phones.
+
 # The licence has no room for another phone. { $count } is how many phones it allows, and { $shown } is that number written for this language.
 pair-full-phone =
     There's no room for another phone. { $count ->

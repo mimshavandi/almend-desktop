@@ -117,6 +117,10 @@ impl Full {
             Class::Computer => ("computer", self.counts.computers, self.limits.computers),
             Class::Phone => ("phone", self.counts.phones, self.limits.phones),
         };
+        if max == 0 {
+            // Removing a device can't help: this licence has none of this kind.
+            return format!("This licence doesn't include {}.", plural(word, 0));
+        }
         format!(
             "This licence has room for {} {} and {} {}: {have} of {max} {} paired. Remove a \
              device with `dn node remove-device`, then pair again.",
@@ -221,5 +225,42 @@ mod tests {
             "This licence has room for 1 computer and 1 phone: 1 of 1 phone paired. Remove a \
              device with `dn node remove-device`, then pair again."
         );
+    }
+
+    /// When the licence has none of a kind, removing a device can't help: the words say so.
+    #[test]
+    fn a_kind_the_licence_doesnt_include_is_not_fixed_by_removing_a_device() {
+        let full = room(&[Node], Some((2, 0))).check(Class::Phone).unwrap_err();
+        assert_eq!(full.message(), "This licence doesn't include phones.");
+        assert!(!full.message().contains("Remove"));
+    }
+
+    /// What the Node sends for a refusal names the kind and the numbers, and is never the
+    /// catch-all a reader uses for a state it doesn't know.
+    #[test]
+    fn a_refusal_is_a_full_progress_never_unknown() {
+        for class in [Class::Computer, Class::Phone] {
+            let full = Full {
+                class,
+                counts: Counts {
+                    computers: 2,
+                    phones: 1,
+                },
+                limits: Limits {
+                    computers: 2,
+                    phones: 1,
+                },
+            };
+            let progress = full.progress();
+            assert_ne!(progress, PairProgress::Unknown);
+            let json = serde_json::to_value(&progress).unwrap();
+            assert_eq!(json["state"], "full");
+            assert_eq!(json["kind"], class.name());
+            // And it reads back as itself.
+            assert_eq!(
+                serde_json::from_value::<PairProgress>(json).unwrap(),
+                progress
+            );
+        }
     }
 }
