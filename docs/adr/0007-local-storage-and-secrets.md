@@ -19,8 +19,8 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 1. **Each message written from now on names the message before it on its path.** `store_messages` gets a `parent_id` column.
    - A message written at protocol minor 10 or later stores its parent: the end of the shown path (point 4), or `''` for a chat's first message.
    - **A child sorts after its parent, within limits.** Every new message gets `created_at = min(max(now, parent.created_at + 1), bound)`.
-     - `bound` is the same everywhere: this device's local HLC time (its physical part) + 10 minutes + 1 ms. It's used both here and for re-dating (`dn-sync.md` §6.3.1).
-     - The local HLC is at least the HLC of every change this device has applied, and a received message's `created_at` is clamped to its change's HLC + 10 minutes. So any parent here is at most `bound − 1`, and its reply is never capped below it. That holds even when the parent came from a clock up to 10 minutes ahead.
+     - `bound` is the same everywhere: `max(now, clock floor) + 10 min + 1 ms`, where the clock floor is the latest HLC this device has applied ([`dn-sync.md` §6.3.1](../design/dn-sync.md#631-the-message-tree-and-versions-protocol-minor-10)). It's used both here and for re-dating.
+     - The clock floor is at least the HLC of every change this device has applied, and a received message's `created_at` is clamped to its change's HLC + 10 minutes. So any parent here is at most `bound − 1`, and its reply is never capped below it. That holds even when the parent came from a clock up to 10 minutes ahead.
      - A slow clock can't put a message before the one it follows.
      - A parent dated far ahead can't push its replies past the bound.
      - If the cap ever applies anyway (a parent this device wrote before a clock correction), the child may not sort after its parent. The reader rule (point 2) then derives its parent instead, which is safe.
