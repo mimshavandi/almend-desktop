@@ -8,6 +8,7 @@
 //! version is read from the artifact store, which keeps an artifact that has a live app.
 
 use crate::name::{NameError, check_name};
+use dn_artifacts::{ArtifactError, ArtifactStore};
 use dn_core::Id;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,11 @@ pub enum RecordsError {
     AlreadyInstalled,
     #[error("that app isn't installed")]
     NotInstalled,
+    /// The artifact, or the version an app is pinned to, no longer exists.
+    #[error("the artifact or its version is gone")]
+    SourceMissing,
+    #[error("the artifact store couldn't be read: {0}")]
+    Store(String),
     #[error("the apps' records couldn't be read: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("a record is damaged: {0}")]
@@ -103,6 +109,18 @@ fn app_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<InstalledApp, Reco
     })())
 }
 
+/// A violation of the one-live-app-per-artifact index is "already installed".
+fn constraint_is_already_installed(e: rusqlite::Error) -> RecordsError {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            RecordsError::AlreadyInstalled
+        }
+        e => RecordsError::Db(e),
+    }
+}
+
 pub struct Records<'c> {
     conn: &'c Connection,
 }
@@ -110,6 +128,15 @@ pub struct Records<'c> {
 impl<'c> Records<'c> {
     pub fn new(conn: &'c Connection) -> Self {
         Self { conn }
+    }
+
+    /// That `artifact_id` still has `version_n`.
+    fn source_exists(&self, artifact_id: Id, version_n: u32) -> Result<(), RecordsError> {
+        match ArtifactStore::new(self.conn).version(artifact_id, version_n) {
+            Ok(_) => Ok(()),
+            Err(ArtifactError::VersionNotFound { .. }) => Err(RecordsError::SourceMissing),
+            Err(e) => Err(RecordsError::Store(e.to_string())),
+        }
     }
 
     /// Installs `artifact_id` at `version_n`. The name goes through [`check_name`]. One live
@@ -123,6 +150,7 @@ impl<'c> Records<'c> {
         now: i64,
     ) -> Result<InstalledApp, RecordsError> {
         let name = check_name(name)?;
+        self.source_exists(artifact_id, version_n)?;
         if self.for_artifact(artifact_id)?.is_some() {
             return Err(RecordsError::AlreadyInstalled);
         }
@@ -133,12 +161,7 @@ impl<'c> Records<'c> {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![id.to_string(), artifact_id.to_string(), version_n, name, tile.as_str(), now],
             )
-            .map_err(|e| match e {
-                rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
-                    RecordsError::AlreadyInstalled
-                }
-                e => RecordsError::Db(e),
-            })?;
+            .map_err(constraint_is_already_installed)?;
         Ok(InstalledApp {
             id,
             artifact_id,
@@ -192,6 +215,8 @@ impl<'c> Records<'c> {
 
     /// Moves the pin to another version, when the person chose to update.
     pub fn pin(&self, id: Id, version_n: u32) -> Result<(), RecordsError> {
+        let app = self.get(id)?.ok_or(RecordsError::NotInstalled)?;
+        self.source_exists(app.artifact_id, version_n)?;
         self.changed(self.conn.execute(
             "UPDATE artifact_app_installed SET version_n = ?2 WHERE id = ?1 AND removed_at IS NULL",
             params![id.to_string(), version_n],
@@ -208,12 +233,13 @@ impl<'c> Records<'c> {
 
     /// Undo a Remove. Refused when the artifact has another live app meanwhile.
     pub fn restore(&self, id: Id) -> Result<InstalledApp, RecordsError> {
-        let artifact: String = self
+        let (artifact, version_n): (String, u32) = self
             .conn
             .query_row(
-                "SELECT artifact_id FROM artifact_app_installed WHERE id = ?1 AND removed_at IS NOT NULL",
+                "SELECT artifact_id, version_n FROM artifact_app_installed
+                 WHERE id = ?1 AND removed_at IS NOT NULL",
                 [id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .ok_or(RecordsError::NotInstalled)?;
@@ -221,13 +247,17 @@ impl<'c> Records<'c> {
             .parse()
             .map(Id)
             .map_err(|_| RecordsError::Damaged(artifact))?;
+        // The artifact may have been purged during the Undo period.
+        self.source_exists(artifact, version_n)?;
         if self.for_artifact(artifact)?.is_some() {
             return Err(RecordsError::AlreadyInstalled);
         }
-        self.conn.execute(
-            "UPDATE artifact_app_installed SET removed_at = NULL WHERE id = ?1",
-            [id.to_string()],
-        )?;
+        self.conn
+            .execute(
+                "UPDATE artifact_app_installed SET removed_at = NULL WHERE id = ?1",
+                [id.to_string()],
+            )
+            .map_err(constraint_is_already_installed)?;
         self.get(id)?.ok_or(RecordsError::NotInstalled)
     }
 
@@ -260,6 +290,8 @@ impl<'c> Records<'c> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dn_artifacts::OpContext;
+    use dn_core::artifact::ArtifactType;
 
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -270,11 +302,41 @@ mod tests {
         c
     }
 
+    /// A real artifact with `versions` versions.
+    fn artifact(c: &Connection, versions: u32) -> Id {
+        let s = ArtifactStore::new(c);
+        let conv = Id::new();
+        let id = s
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "Snake",
+                "<p>a</p>",
+                &[],
+                &[],
+                &OpContext::user(),
+            )
+            .unwrap()
+            .artifact_id;
+        for n in 1..versions {
+            s.update(
+                conv,
+                id,
+                None,
+                &format!("<p>{}</p>", "a".repeat(n as usize)),
+                &format!("<p>{}</p>", "a".repeat(n as usize + 1)),
+                &OpContext::user(),
+            )
+            .unwrap();
+        }
+        id
+    }
+
     #[test]
     fn install_list_and_get() {
         let c = db();
         let r = Records::new(&c);
-        let art = Id::new();
+        let art = artifact(&c, 2);
         let app = r.install(art, 2, "  Snake ", Tile::Accent, 10).unwrap();
         assert_eq!(app.name, "Snake");
         assert_eq!(r.list().unwrap(), vec![app.clone()]);
@@ -287,7 +349,7 @@ mod tests {
     fn a_bad_name_and_a_second_install_are_refused() {
         let c = db();
         let r = Records::new(&c);
-        let art = Id::new();
+        let art = artifact(&c, 1);
         assert!(matches!(
             r.install(art, 1, "Almend Notes", Tile::Accent, 1),
             Err(RecordsError::Name(NameError::Reserved))
@@ -300,10 +362,30 @@ mod tests {
     }
 
     #[test]
+    fn install_and_pin_need_the_artifact_and_the_version_to_exist() {
+        let c = db();
+        let r = Records::new(&c);
+        assert!(matches!(
+            r.install(Id::new(), 1, "Ghost", Tile::Accent, 1),
+            Err(RecordsError::SourceMissing)
+        ));
+        let art = artifact(&c, 1);
+        assert!(matches!(
+            r.install(art, 2, "Snake", Tile::Accent, 1),
+            Err(RecordsError::SourceMissing)
+        ));
+        let app = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
+        assert!(matches!(r.pin(app.id, 2), Err(RecordsError::SourceMissing)));
+        assert_eq!(r.get(app.id).unwrap().unwrap().version_n, 1);
+    }
+
+    #[test]
     fn remove_hides_undo_restores_and_purge_deletes() {
         let c = db();
         let r = Records::new(&c);
-        let app = r.install(Id::new(), 1, "Snake", Tile::Local, 1).unwrap();
+        let app = r
+            .install(artifact(&c, 1), 1, "Snake", Tile::Local, 1)
+            .unwrap();
         r.set_shortcut(app.id, Some("/x/Snake.webloc")).unwrap();
         r.remove(app.id, 100).unwrap();
         assert!(r.list().unwrap().is_empty());
@@ -328,10 +410,28 @@ mod tests {
     }
 
     #[test]
+    fn restore_is_refused_when_the_artifact_was_purged_during_the_undo_period() {
+        let c = db();
+        let r = Records::new(&c);
+        let art = artifact(&c, 1);
+        let app = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
+        r.remove(app.id, 2).unwrap();
+        // The artifact is deleted and purged while the app sits in its Undo period.
+        let s = ArtifactStore::new(&c);
+        s.remove(s.get(art).unwrap().conversation_id, art).unwrap();
+        assert_eq!(s.purge_removed().unwrap(), 1);
+        assert!(matches!(
+            r.restore(app.id),
+            Err(RecordsError::SourceMissing)
+        ));
+        assert_eq!(r.get(app.id).unwrap(), None, "still removed");
+    }
+
+    #[test]
     fn restore_is_refused_when_the_artifact_was_installed_again() {
         let c = db();
         let r = Records::new(&c);
-        let art = Id::new();
+        let art = artifact(&c, 1);
         let first = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
         r.remove(first.id, 2).unwrap();
         r.install(art, 1, "Snake", Tile::Accent, 3).unwrap();
@@ -342,10 +442,38 @@ mod tests {
     }
 
     #[test]
+    fn a_unique_index_violation_on_restore_is_already_installed() {
+        let c = db();
+        let art = artifact(&c, 1);
+        let r = Records::new(&c);
+        let first = r.install(art, 1, "Snake", Tile::Accent, 1).unwrap();
+        r.remove(first.id, 2).unwrap();
+        // A second live app for the artifact made behind the guard's back (another connection).
+        c.execute(
+            "INSERT INTO artifact_app_installed (id, artifact_id, version_n, name, tile, installed_at)
+             VALUES ('other', ?1, 1, 'X', 'accent', 0)",
+            [art.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            constraint_is_already_installed(
+                c.execute(
+                    "UPDATE artifact_app_installed SET removed_at = NULL WHERE id = ?1",
+                    [first.id.to_string()]
+                )
+                .unwrap_err()
+            ),
+            RecordsError::AlreadyInstalled
+        ));
+    }
+
+    #[test]
     fn pin_moves_the_version() {
         let c = db();
         let r = Records::new(&c);
-        let app = r.install(Id::new(), 1, "Snake", Tile::Danger, 1).unwrap();
+        let app = r
+            .install(artifact(&c, 4), 1, "Snake", Tile::Danger, 1)
+            .unwrap();
         r.pin(app.id, 4).unwrap();
         assert_eq!(r.get(app.id).unwrap().unwrap().version_n, 4);
         assert!(matches!(

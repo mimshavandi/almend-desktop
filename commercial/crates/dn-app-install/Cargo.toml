@@ -9,13 +9,14 @@ rust-version.workspace = true
 description = "Install as app: the records of installed apps, the name rules, and the almend://app link (ADR-0024 §5, #1684)"
 
 [dependencies]
+dn-artifacts = { path = "../../../crates/dn-artifacts", version = "0.2.1" }
 dn-core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
-dn-artifacts = { path = "../../../crates/dn-artifacts", version = "0.2.1" }
+unicode-general-category.workspace = true
+unicode-normalization.workspace = true
+unicode-security.workspace = true
 
 [lints]
 workspace = true

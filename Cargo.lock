@@ -1742,6 +1742,9 @@ dependencies = [
  "rusqlite",
  "serde",
  "thiserror 2.0.21",
+ "unicode-general-category",
+ "unicode-normalization",
+ "unicode-security",
 ]
 
 [[package]]

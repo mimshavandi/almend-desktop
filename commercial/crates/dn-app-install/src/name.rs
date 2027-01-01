@@ -4,6 +4,8 @@
 //! refused. The person can edit the suggested name; these rules apply to what they typed.
 
 use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
+use unicode_security::confusable_detection::skeleton;
 
 /// Longest name, in characters.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -23,6 +25,46 @@ pub enum NameError {
     Reserved,
 }
 
+/// Most combining marks one letter may carry (accents need one or two; more is a stack).
+const MAX_MARKS: usize = 2;
+
+fn is_mark(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    matches!(
+        get_general_category(c),
+        G::NonspacingMark | G::EnclosingMark | G::SpacingMark
+    )
+}
+
+/// The name as it is compared with the reserved words, so look-alikes match them: NFKC
+/// (fullwidth and compatibility forms become plain ones), the UTS #39 confusables skeleton
+/// (Cyrillic "А" is "A"), combining marks dropped, lower case, and the look-alike digits and
+/// signs read as letters ("Sett1ngs", "Upd4te"). "l" and "i" are one letter, because the
+/// skeleton reads a capital "I" as "l". The skeleton reads capitals and lower case
+/// differently, so a name has two forms (lower-cased before the skeleton and after it).
+fn forms(name: &str) -> [String; 2] {
+    let normal: String = name.nfkc().collect();
+    let lower_first: String = normal.chars().flat_map(char::to_lowercase).collect();
+    let skeleton_first: String = skeleton(&normal).flat_map(char::to_lowercase).collect();
+    [fold(&lower_first), fold(&skeleton_first)]
+}
+
+fn fold(s: &str) -> String {
+    skeleton(s)
+        .flat_map(char::to_lowercase)
+        .filter(|c| !is_mark(*c))
+        .map(|c| match c {
+            'l' | '1' | '|' => 'i',
+            '0' => 'o',
+            '3' => 'e',
+            '4' | '@' => 'a',
+            '5' | '$' => 's',
+            '7' => 't',
+            c => c,
+        })
+        .collect()
+}
+
 /// The name as it will be stored (trimmed, inner white space kept as one space), or why not.
 pub fn check_name(raw: &str) -> Result<String, NameError> {
     let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -36,30 +78,37 @@ pub fn check_name(raw: &str) -> Result<String, NameError> {
     if name.chars().any(|c| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e000}'..='\u{f8ff}'
-                    | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}'
-                    | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e007f}' | '\u{2065}' | '\u{206a}'..='\u{206f}')
+                | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e007f}' | '\u{2065}' | '\u{206a}'..='\u{206f}')
     }) {
         return Err(NameError::Control);
     }
-    let squashed: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if squashed.contains("almend") {
-        return Err(NameError::Reserved);
+    // A stack of combining marks ("zalgo") hides the letters under it.
+    let mut run = 0;
+    for c in name.nfd() {
+        run = if is_mark(c) { run + 1 } else { 0 };
+        if run > MAX_MARKS {
+            return Err(NameError::Control);
+        }
     }
-    // A screen's word as a word of the name ("Sign in", "Settings 2"), not a longer word that
-    // merely contains it ("Updated notes" is fine).
-    let words: Vec<String> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    if words.iter().any(|w| SCREEN_WORDS.contains(&w.as_str()))
-        || words.windows(2).any(|p| p[0] == "sign" && p[1] == "in")
-    {
-        return Err(NameError::Reserved);
+    let reserved_words: Vec<String> = SCREEN_WORDS.iter().map(|w| fold(w)).collect();
+    let almend = fold("almend");
+    for form in forms(&name) {
+        let letters: String = form.chars().filter(|c| c.is_alphanumeric()).collect();
+        if letters.contains(&almend) {
+            return Err(NameError::Reserved);
+        }
+        // A screen's word as a word of the name ("Sign in", "Settings 2"), not a longer word
+        // that merely contains it ("Updated notes" is fine).
+        let words: Vec<&str> = form
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.iter().any(|w| reserved_words.iter().any(|r| r == w))
+            || words.windows(2).any(|p| p[0] == "sign" && p[1] == "in")
+        {
+            return Err(NameError::Reserved);
+        }
     }
     Ok(name)
 }
@@ -119,6 +168,37 @@ mod tests {
         ] {
             assert!(check_name(n).is_ok(), "{n}");
         }
+    }
+
+    #[test]
+    fn look_alikes_of_almend_and_the_screens_are_refused() {
+        for n in [
+            "\u{410}lmend",
+            "\u{ff21}lmend",
+            "Almend",
+            "\u{3b1}lmend",
+            "Alm\u{435}nd",
+            "Sett1ngs",
+            "Upd4te",
+            "Permissi0ns",
+            "\u{ff33}ign in",
+            "S1gn  in",
+            "Appr0ve",
+            "Alm3nd",
+            "A1mend",
+            "AImend",
+        ] {
+            assert_eq!(check_name(n), Err(NameError::Reserved), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_stack_of_combining_marks_is_refused_but_an_accent_is_not() {
+        let zalgo = format!("Sn{}ake", "\u{301}\u{302}\u{303}\u{304}");
+        assert_eq!(check_name(&zalgo), Err(NameError::Control));
+        assert!(check_name("Caf\u{e9}").is_ok());
+        assert!(check_name("Cafe\u{301}").is_ok());
+        assert!(check_name("Na\u{302}\u{301}me").is_ok());
     }
 
     #[test]
