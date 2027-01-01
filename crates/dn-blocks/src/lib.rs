@@ -100,14 +100,6 @@ pub const MEASURED_TOOL_SHA256: (&str, &str) = (
     "3751dd49afc5d10ff9369a2844b73e6609b62395c8fcd30047ebca8970524d66",
 );
 
-/// Whether a model is shown the `Choices` component (ADR-0034, amendment of 2027-01-01). The
-/// engine accepts and draws it either way, but a component added to what a model is offered
-/// changes the measured tool, so it stays out of [`tool_schema`] and [`TOOL_DESCRIPTION`] until
-/// `dn eval blocks` has been run again with it. The change that sets this to `true` also adds
-/// `Choices` to the description, adds its requests to the eval set and records the new counts in
-/// the desktop's `MEASURED` list.
-pub const OFFER_CHOICES: bool = false;
-
 /// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
 /// in text. The set grew from 14 and 12 when `Choices` was added (7 that want it, 6 that must
 /// not get it); the bar below is scaled with it, at the same rates.
@@ -168,12 +160,6 @@ pub fn tool_schema() -> &'static Value {
             if let Some(Value::Object(props)) = o.get_mut("properties") {
                 props.remove("version");
             }
-        }
-        if !OFFER_CHOICES
-            && let Some(Value::Array(one_of)) =
-                v.pointer_mut("/properties/createSurface/properties/components/items/oneOf")
-        {
-            one_of.retain(|c| c.pointer("/properties/component/const") != Some(&json!("Choices")));
         }
         v
     })
