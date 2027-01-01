@@ -2,17 +2,17 @@
 
 ## Install
 
-### Download the preview
+### Download Almend Desktop
 
-A preview build of Almend Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
+Almend Desktop 0.2.1 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.2.1). The release notes say which file is for your system.
 
-The preview isn't signed, so your system warns you the first time you open it. The current preview, 0.1.0-preview, was built under the app's earlier name: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
+The Windows installer isn't signed, so Windows warns you the first time you run it. The Linux packages aren't code-signed either. The release notes have the details for each system.
 
-- **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Almend Desktop was blocked" and select **Open Anyway**.
-- **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
+- **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications. If macOS says it can't check the app, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+- **Windows:** run the `-unsigned-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
 - **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`. If your computer is set to Japanese, the app needs a Japanese font: the `.deb` and `.rpm` recommend Noto Sans CJK (about 55 MB to download), so a normal install fetches it. If you skip recommended packages or use the AppImage and see empty boxes, install `fonts-noto-cjk` (Debian, Ubuntu) or `google-noto-sans-cjk-ttc-fonts` (Fedora).
 
-**Settings → About** shows "Preview build (unsigned)" and the commit it was built from. A preview doesn't update itself. To get a newer one, install it over the old one; your chats and settings are kept.
+**Settings → About** shows the version and the commit it was built from. To update by hand, install the newer version over the old one; your chats and settings are kept. The AppImage can update itself with **Check for updates**.
 
 ### Or build it from source
 
