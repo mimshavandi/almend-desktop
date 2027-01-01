@@ -758,6 +758,7 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let files = normalise_files(files);
+        let mut typed_notices: Vec<String> = Vec::new();
         // A Document is checked by the host, as written by whoever the write path says wrote it.
         let content = if is_typed(artifact_type) {
             if !files.is_empty() {
@@ -776,17 +777,14 @@ impl<'c> ArtifactStore<'c> {
                 )));
             }
             // No picture is stored yet for a new artifact, so none can be named.
-            std::borrow::Cow::Owned(checked_typed(
-                self.conn,
-                None,
-                artifact_type,
-                &content,
-                ctx.author,
-            )?)
+            let (json, notices) =
+                checked_typed(self.conn, None, artifact_type, &content, ctx.author)?;
+            typed_notices = notices;
+            std::borrow::Cow::Owned(json)
         } else {
             content
         };
-        let mut notes = Vec::new();
+        let mut notes = typed_notices;
         let content = unfence(artifact_type, content, &mut notes);
         if !files.is_empty() {
             if !content.is_empty() {
@@ -1110,6 +1108,7 @@ impl<'c> ArtifactStore<'c> {
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let ty = artifact_type_of(tx.conn, id)?;
         check_design(&ty, design, ctx.author)?;
+        let mut typed_notices: Vec<String> = Vec::new();
         let content = if is_typed(&ty) {
             if capabilities.is_some_and(|c| !c.is_empty()) {
                 return Err(ArtifactError::InvalidDoc(format!(
@@ -1117,7 +1116,9 @@ impl<'c> ArtifactStore<'c> {
                     typed_noun(&ty)
                 )));
             }
-            std::borrow::Cow::Owned(checked_typed(tx.conn, Some(id), &ty, &content, ctx.author)?)
+            let (json, notices) = checked_typed(tx.conn, Some(id), &ty, &content, ctx.author)?;
+            typed_notices = notices;
+            std::borrow::Cow::Owned(json)
         } else {
             content
         };
@@ -1129,6 +1130,7 @@ impl<'c> ArtifactStore<'c> {
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
         let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
+        notes.extend(typed_notices);
         let content = unfence(&ty, content, &mut notes);
         if ctx.author == Author::Model && is_entry(&ty, path) {
             crate::shape::check_page_shape(&ty, target.text(&latest)?, &content)?;
@@ -1796,19 +1798,22 @@ fn typed_arg(ty: &ArtifactType) -> &'static str {
 }
 
 /// Checks a typed artifact's JSON as written by `author`, and that every picture it names is
-/// stored for it; returns the canonical JSON to store.
+/// stored for it; returns the canonical JSON to store and what the host filled in or read another
+/// way, for the model.
 fn checked_typed(
     conn: &Connection,
     id: Option<Id>,
     ty: &ArtifactType,
     content: &str,
     author: Author,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
+    let mut notices = Vec::new();
     let (json, assets) = match ty {
         ArtifactType::Slides => {
             let c = crate::slides::check(content.as_bytes(), author)
                 .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
             let assets: Vec<String> = c.assets().into_iter().map(str::to_owned).collect();
+            notices = c.notices.clone();
             (c.to_json(), assets)
         }
         // A sheet names no pictures.
@@ -1847,7 +1852,7 @@ fn checked_typed(
             )));
         }
     }
-    Ok(json)
+    Ok((json, notices))
 }
 
 /// Whether a write to `path` (none: the page) is a write to the artifact's entry file.
@@ -3087,6 +3092,38 @@ pub(crate) mod tests {
             "<h1>Hello</h1><p>world</p>"
         );
         assert_eq!(store.latest(id).unwrap().n, 2);
+    }
+
+    #[test]
+    fn a_deck_with_an_id_and_layout_left_out_is_stored_whole_and_the_result_says_so() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let deck = r#"{"schema":"almend.slides/1","lang":"en","title":"Deck","theme":"ink","slides":[{"layout":"title","title":"Hello"},{"title":"Points","bullets":["a"]}]}"#;
+        let applied = store
+            .create(
+                Id::new(),
+                &ArtifactType::Slides,
+                "Deck",
+                deck,
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap();
+        let stored = store.latest(applied.artifact_id).unwrap().content;
+        assert!(
+            stored.contains(r#""id":"s1""#) && stored.contains(r#""layout":"content""#),
+            "{stored}"
+        );
+        let notes = applied.notes.join("\n");
+        assert!(
+            notes.contains("slides[1]: no `layout`, read as `content`"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("no `id`, given: slides[0] `s1`, slides[1] `s2`"),
+            "{notes}"
+        );
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub const SLIDES_GUIDE: &str = r#"A `slides` artifact is a slide deck (a pitch, 
 
 {"schema":"almend.slides/1","lang":"en","title":"…","theme":"paper","slides":[…]}
 
-`theme`: paper, ink, editorial, forest, signal, mist, ledger, bloom, midnight, terminal, clear (large type) or plum. Each slide has a `layout` (without one the first slide is read as `title`, the rest as `content`), an optional `id` (letters, digits, - or _), optional `notes` (what is said aloud) and only its layout's fields; there is no `body`:
+`theme`: paper, ink, editorial, forest, signal, mist, ledger, bloom, midnight, terminal, clear (large type) or plum. Each slide has a `layout` (left out, it is read from the fields), an optional `id` (letters, digits, - or _), optional `notes` (what is said aloud) and only its layout's fields; there is no `body`. The result lists what was read another way:
 - title, section, closing: title, subtitle?
 - content: title and bullets, or a table, or a chart, or bullets with a chart
 - two-columns: title, left and right {"heading"?, "bullets"}; comparison: the same with both headings
@@ -199,19 +199,58 @@ const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond show
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
 const DECK_DESCRIPTION: &str = "The slide deck, as JSON of schema `almend.slides/1`. Each slide is {\"layout\": \"title\"|\"section\"|\"content\"|\"two-columns\"|\"comparison\"|\"big-number\"|\"quote\"|\"agenda\"|\"closing\"|\"title-only\", \"title\", \"bullets\": [..]} with only that layout's fields (there is no `body`). Call artifact_guide(\"artifact-slides\") for the fields of each layout. The host checks it and refuses a deck that breaks a rule, naming the slide, the field and the rule.";
 
+/// The layouts a model may write: all but the two with a picture, which can't be attached from
+/// a chat yet (the guide says so).
+const WRITABLE_LAYOUTS: [&str; 10] = [
+    "title",
+    "section",
+    "content",
+    "two-columns",
+    "comparison",
+    "big-number",
+    "quote",
+    "agenda",
+    "closing",
+    "title-only",
+];
+
 /// The schema of a `deck` argument: the layouts as an enum and the fields each takes, so a
-/// model that follows the schema writes a deck the host accepts. The host still checks every
-/// rule (lengths, counts), which a schema can't carry.
-fn deck_schema(description: &str) -> Value {
+/// model that follows the schema writes a deck the host accepts. It lists every field a slide
+/// may have and refuses any other, as the host does; which of them go with which layout is in
+/// each slide's description. The host still checks every rule (lengths, counts), which a schema
+/// can't carry. A test checks that the decks the host accepts conform to it.
+pub(crate) fn deck_schema(description: &str) -> Value {
     let text = json!({ "type": "string" });
+    let number = json!({ "type": "number" });
     let bullets = json!({ "type": "array", "items": { "anyOf": [
         { "type": "string" },
-        { "type": "object", "properties": { "text": text, "sub": { "type": "array", "items": text } }, "required": ["text"] }
+        { "type": "object", "additionalProperties": false,
+          "properties": { "text": text, "sub": { "type": "array", "items": text } },
+          "required": ["text"] }
     ] } });
-    let column = json!({ "type": "object", "properties": { "heading": text, "bullets": bullets }, "required": ["bullets"] });
+    let column = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "heading": text, "bullets": bullets }, "required": ["bullets"] });
+    let table = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "header_rows": { "type": "integer" },
+            "rows": { "type": "array", "items": { "type": "array", "items": text } } },
+        "required": ["header_rows", "rows"] });
+    let series = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "name": text,
+            "values": { "type": "array", "items": number },
+            "points": { "type": "array", "items": { "type": "array", "items": number } } },
+        "required": ["name"] });
+    let chart = json!({ "type": "object", "additionalProperties": false,
+        "description": "bar, line and pie take categories and series with values; scatter takes series with points and no categories.",
+        "properties": {
+            "type": { "type": "string", "enum": ["bar", "line", "pie", "scatter"] },
+            "title": text, "alt": text,
+            "categories": { "type": "array", "items": text },
+            "series": { "type": "array", "items": series } },
+        "required": ["type", "alt", "series"] });
     json!({
         "type": "object",
         "description": description,
+        "additionalProperties": false,
         "properties": {
             "schema": { "const": "almend.slides/1" },
             "lang": text,
@@ -219,16 +258,16 @@ fn deck_schema(description: &str) -> Value {
             "theme": { "type": "string", "enum": crate::slides::THEMES },
             "slides": { "type": "array", "items": {
                 "type": "object",
-                "description": "One slide: `layout` and only that layout's fields. title, section, closing: title, subtitle. content: title and one of bullets, table, chart. two-columns, comparison: title, left, right. big-number: value, label, source. quote: quote, by. agenda: title, items. title-only: title. There is no `body`.",
+                "additionalProperties": false,
+                "description": "One slide: `layout` and only that layout's fields. title, section, closing: title, subtitle. content: title and one of bullets, table, chart. two-columns, comparison: title, left, right (comparison: both with a heading). big-number: value, label, source. quote: quote, by. agenda: title, items. title-only: title. Every layout may have notes. There is no `body`.",
                 "properties": {
-                    "layout": { "type": "string", "enum": crate::slides::LAYOUTS },
+                    "layout": { "type": "string", "enum": WRITABLE_LAYOUTS },
                     "id": text, "title": text, "subtitle": text, "notes": text,
                     "bullets": bullets, "left": column, "right": column,
                     "value": text, "label": text, "source": text,
                     "quote": text, "by": text,
                     "items": { "type": "array", "items": text },
-                    "table": { "type": "object", "properties": { "header_rows": { "type": "integer" }, "rows": { "type": "array", "items": { "type": "array", "items": text } } } },
-                    "chart": { "type": "object", "description": "{type: bar|line|pie|scatter, title?, alt, categories, series: [{name, values}]}" }
+                    "table": table, "chart": chart
                 },
                 "required": ["layout"]
             } }
