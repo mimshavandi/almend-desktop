@@ -46,7 +46,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0040](0040-artifact-design-spec.md) | A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings | Accepted |
 | [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |
 | [0042](0042-two-licences-one-repository.md) | Two licences in one repository: free code under PolyForm Shield, paid code under the Elastic License 2.0, unlocked by the licence key | Accepted |
-| [0043](0043-automations.md) | Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat | Accepted (Amendment A, reliability of runs, proposed) |
+| [0043](0043-automations.md) | Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat | Accepted (Amendment A, reliability of runs, accepted 2027-01-01) |
 | [0045](0045-shared-load.md) | Shared load: a person's own computers share model work | Accepted |
 | [0046](0046-source-linked-memory.md) | Source-linked memory: every memory points at the words it came from, and recall cites the message | Accepted |
 | [0047](0047-files-in-chat.md) | Files in the chat: a request for a file gives a file card with Download, made from typed data | Accepted |
