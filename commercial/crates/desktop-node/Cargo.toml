@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "The desktop app's Node features: this computer as the Node, pairing with a Node, syncing with it, its activity, add-ons and Connect (ADR-0014, ADR-0025)"
 
 [dependencies]
+dn-licence.workspace = true
 dn-addon-consent.workspace = true
 dn-addons.workspace = true
 dn-connect.workspace = true
