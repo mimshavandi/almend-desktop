@@ -1426,7 +1426,7 @@ pub(crate) mod tests {
         let (st, dir) = state();
         let conv = st.create_conversation().unwrap();
         let p = src(&dir, "plan.png", &tiny_png());
-        let pic = pictures_in(&st, conv.id, &[p.clone()], false)
+        let pic = pictures_in(&st, conv.id, std::slice::from_ref(&p), false)
             .added
             .remove(0);
         let root = st.chat_files_root().unwrap().to_path_buf();
