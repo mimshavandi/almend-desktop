@@ -46,9 +46,9 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
   const api = {
     planView: async () => view,
     nodeOverview: async () => noNode,
-    openLink: async (url: string) => {
+    openTrustedLink: async (url: string) => {
       calls.push(["open", url]);
-      return null;
+      return true;
     },
     planSendCode: async (email: string, restore: boolean) => {
       calls.push(["code", email, restore]);
@@ -70,7 +70,10 @@ function fakeApi(view: PlanView, over: Partial<Api> = {}) {
       view = { ...view, waiting_for_payment: false };
       return false;
     },
-    planSubscriptionPage: async () => "https://portal.example/s",
+    planOpenSubscriptionPage: async () => {
+      calls.push(["portal"]);
+      return null;
+    },
     planRefresh: async () => {
       calls.push(["refresh"]);
       return view;
@@ -225,7 +228,49 @@ describe("Settings › Plan (#1486)", () => {
     expect(await screen.findByText("Renews")).toBeTruthy();
     expect(screen.getByText("Almend Pro")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Manage subscription, opens your browser" }));
-    await waitFor(() => expect(calls).toContainEqual(["open", "https://portal.example/s"]));
+    await waitFor(() => expect(calls).toContainEqual(["portal"]));
+  });
+
+  it("Manage subscription opens the page from the backend, with no confirmation and no address on the page (#2033)", async () => {
+    const end = now() + 300 * DAY;
+    const opened: string[] = [];
+    const { api, calls } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+        { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
+      ),
+      {
+        openLink: async (url: string) => {
+          opened.push(url);
+          return true;
+        },
+        openTrustedLink: async (url: string) => {
+          opened.push(url);
+          return true;
+        },
+      },
+    );
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
+    expect(await screen.findByText("Opened in your browser")).toBeTruthy();
+    expect(calls).toContainEqual(["portal"]);
+    expect(opened).toEqual([]);
+  });
+
+  it("a subscription page that can't be opened says why, with no address", async () => {
+    const end = now() + 300 * DAY;
+    const { api } = fakeApi(
+      active(
+        { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: end },
+        { from_service: true, subscription: { state: "active", renews_at: end - 14 * DAY, checked_at: now() } },
+      ),
+      { planOpenSubscriptionPage: async () => Promise.reject({ code: "unavailable", message: "Couldn't open your browser." }) },
+    );
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage subscription, opens your browser" }));
+    expect(await screen.findByText(/Couldn't open your browser\./)).toBeTruthy();
+    expect(screen.queryByText("Opened in your browser")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/https?:/);
   });
 
   it("in the grace days a renewal not yet seen asks to Check now", async () => {
