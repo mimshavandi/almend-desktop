@@ -1,6 +1,6 @@
 # ADR-0043: Automations: flows the person describes in words and reviews as a diagram, run under the same approvals as chat
 
-**Status:** Accepted (2026-12-27) · **Date:** 2026-12-27 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md) §2 and §9 (jobs, held calls), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0028](0028-browser-control.md) §5.2 and §8 (untrusted-input runs, unattended runs) · **Related:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0010](0010-design-system.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0032](0032-inference-queue.md), [ADR-0033](0033-roles.md), [ADR-0034](0034-inline-blocks-a2ui.md), [ADR-0035](0035-shared-spaces.md) · **Issue:** #848
+**Status:** Accepted (2026-12-27); [Amendment A](#amendment-a-proposed-2027-01-01-reliability-of-runs) (reliability of runs) is proposed · **Date:** 2026-12-27 · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md) §2 and §9 (jobs, held calls), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0028](0028-browser-control.md) §5.2 and §8 (untrusted-input runs, unattended runs) · **Related:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0010](0010-design-system.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md), [ADR-0032](0032-inference-queue.md), [ADR-0033](0033-roles.md), [ADR-0034](0034-inline-blocks-a2ui.md), [ADR-0035](0035-shared-spaces.md) · **Issue:** #848
 
 ## Context
 
@@ -253,3 +253,142 @@ Nothing in a draft is taken from content that a tool read (a mail, a page, an is
 10. User documentation: what a flow can do on its own, what always asks, and why.
 11. Drafts from a chat, an artifact and an Activity row, built from the tool-action record (§10.1–10.2); a flow's own thread; versions and restore (#1714).
 12. The delegate's read access, its examples in Memory, "Let the delegate decide" with its limits and take-back, and the threat model's tests (#1715).
+
+## Amendment A (proposed, 2027-01-01): reliability of runs
+
+This amendment adds nine rules for what happens to a run that is interrupted, repeated, crowded, slow or waiting. It changes nothing about what a flow may do: fixed destinations, approvals, the untrusted-input rule, the ledger, the lease with its fencing number and quiet hours all hold as written above. Every rule here can only make a run stop, wait or skip. None of them lets a run do something §5 would refuse.
+
+Durable-execution workflow engines use the same ideas (stored step results, retries, overlap policies, idempotency keys). They are prior art only: nothing here copies code or adds a dependency. Everything is built in process on `dn-store` and `dn-jobs`, as the rest of this ADR is.
+
+**What this changes in the text above.**
+- §7 says run records hold no full content. Resume (A1) and re-run (A9) need the values later steps refer to, so they are kept in a separate, short-lived run state (A1), and the history keeps only short summaries as before.
+- §5 limits a run to 10 minutes of wall time. The time a run spends parked (A6) and waiting for a held approval does not count; the time it spends running steps does (A7).
+- §2 lets a `wait` last at most 7 days, and the first version leaves out waits longer than a day. Both stay. A6 adds that all the waits of one run together are at most 7 days.
+- §5 says non-repeatable steps become `unknown` after a crash. That stays. A1 says only what happens to the rest of the run.
+
+All numbers below are proposed defaults. The maintainers confirm them before the first build, and a measurement (as in phase 0) replaces any that turns out wrong.
+
+### A1. Durable resume
+
+- **The rule.** When a step finishes, the typed output that later steps refer to is saved in the same transaction that marks the step done. After a restart, a crash or a Node handover, the run continues from the next step, on the flow version it started with, without running the finished steps again.
+- **Where it is kept.** In `flow_run_state`, a table `dn-flows` owns, in the encrypted database. It holds the trigger payload and only those step outputs that a later step refers to, each with its origin and expiry ([ADR-0022](0022-data-origin-and-retention.md)), each up to the same size cap as a trigger payload. It is deleted 7 days after the run ends (A9 needs it until then), goes with "Delete all local data", and is never synced or exported. The history (§7) keeps its short summaries.
+- **A step that was in flight.** A repeatable step (`read` tier, declared repeatable) is started again. A step that is not repeatable becomes `unknown` and the run stops at it, exactly as in §5: the person decides, as in Activity's "Did this happen?". Nothing is retried for them.
+- **Checks on resume.** Before each step, the grant, the connection and the lease are checked again (§5, §6). A run whose grant was narrowed, or whose flow was turned off or deleted while it was down, stops at that step and says why. It never continues on a different version or a different connection.
+- **Who resumes.** Only the runner that holds the lease (§6). A resume that meets an older fencing number is refused. A run that was in progress at a handover continues on the new runner, instead of "finishes where it started or is cancelled" (§6), because its state is in the store.
+
+### A2. Retries with backoff
+
+- **The rule.** A step is retried only if it is repeatable and `read` tier, and only after a transient failure: a timeout, a network error, a provider's "try again later" (a rate-limit answer). Never for a write, never for an `unknown` step, and never after a refusal, a missing connection, a revoked grant or a schema mismatch (those fail closed, §5).
+- **Defaults.** Three attempts in all (two retries), waiting 5 seconds and then 30 seconds, with a little random spread, and never more than 2 minutes between attempts. A provider's own "retry after" is honoured if it is longer, up to that cap. The person can turn retries off for a step at review, or lower the count, but not raise it above 5.
+- **Same step, same connection, same model.** A retry never uses another connection, account or model. A `model` or `decide` step is retried only for a transport error, never because its answer was poor or outside the list.
+- **Counted.** Every attempt is recorded in the run's step. Retries stay inside the step's timeout (A7) and the run's wall time, and each model attempt counts against the spending cap and the daily token budget.
+
+### A3. Overlap policy
+
+When a trigger fires while a run of the same flow is **active**, the flow's overlap policy decides. Active means the run is executing a step. A run that is parked, waiting for a held approval (§5) or in a wait (A6), is not active, so a flow that waits for a reply for three days does not block its next trigger. A flow may have at most 20 parked runs; at the limit it pauses itself and says why, like the rate limit in §3.
+
+| Policy | What happens | Default for |
+|---|---|---|
+| **Skip** | The new trigger starts no run. The history records "skipped: a run is active" with the trigger's key. | Time triggers |
+| **Queue** | The new trigger waits and starts when the active run ends, in order. At most 10 wait; at the limit the flow pauses itself and says why, it never drops one silently. | Event triggers (mail, files, Almend events, webhooks), where each item matters |
+| **Replace** | The active run is cancelled and the new one starts. A step that is in flight and not repeatable is not cut off mid-call: the cancel waits for it, and the step ends as the ledger records it (`unknown` if its outcome is not known). Held approvals of the cancelled run die. | Never a default; the person chooses it, and the review says what it cancels |
+
+The policy is applied after the idempotency check (A4) and the rate limit (§3). A run started by **Run now** or a re-run (A9) follows the policy too. A run that was queued keeps its trigger payload as data, with its origin, so it is tainted or not exactly as it would have been.
+
+### A4. Trigger idempotency keys
+
+- **The rule.** Every trigger gives its event a key, and one flow starts at most one run per key. The key and the run are made in one transaction, as the "seen" mark for polled items already is (§3). A second event with the same key starts no run and is counted, not listed as a run.
+- **Keys.**
+
+| Trigger | Key |
+|---|---|
+| Mail | the mail service's message id for that account, not a header the sender wrote |
+| Calendar | the event id and its version or start time, for that account |
+| New file | the folder, file id and version |
+| Almend event | the kind, the object id and the change id |
+| Webhook | the delivery id that the sender gives, or the payload id the Node already keeps a window of |
+| Time | the flow and the scheduled instant, so a missed-run catch-up and the normal run are one run |
+| Phone button | the request id in the signed message |
+
+- **Kept** as long as the run history (90 days by default), so an event that comes back a month later still starts one run.
+- **What it does not do.** A key is chosen by the sender only for a webhook, and only affects that one flow: a sender who repeats an id starts nothing more, and one who varies it is held by the rate limit. The key does not replace the ledger: a tool call still reserves itself there. **Run now** and a re-run (A9) get their own keys, because the person asked.
+
+### A5. Shared rate limits per connection or service
+
+- **The rule.** The §3 limit counts triggers per flow. A second limit counts **calls** by all flows together through one connection (one mail account, one tool server, one provider key). A step whose call would pass the limit waits until the window allows it, and is then made once. A wait before a call is not a retry, so it applies to writes too.
+- **Defaults.** What the connection or tool says about its own limits if it declares any; otherwise 60 calls a minute and 1,000 an hour for all flows together. An answer from the service that says it is over its limit sets the connection's wait for every flow, not only the step that saw it.
+- **Limits of the wait.** If waiting would pass the step's timeout (A7), the step fails closed with "stopped: limit for <connection>". The history shows how long a step waited for a limit.
+- **Only flows.** Calls the person makes in chat are not counted or held by it; it exists so that several flows can't use up a connection between them. The counters live in the store, so they move with the runner at a handover.
+
+### A6. Durable wait steps
+
+- **Wait until.** The `wait` step of §2 keeps its 7-day cap and its rule that it is durable: its wake time is saved, and a run that is due after a restart wakes once.
+- **Wait for an event.** A new form of `wait`: it waits for a reply to a message the flow sent (a mail reply in the same thread from a sender named in the flow), a form response, or an Almend event, for a **timeout that the step must set**, at most 7 days. The host matches by structured fields, as in §3, never by a model. A step has two fixed outputs, **arrived** and **timed out**, like the labelled outputs of `decide`.
+- **Content is data.** What arrives carries its origin. A reply from someone else taints the run from the next step (§5), and the fixed-destination rule applies from there.
+- **Survives restart.** The wait and its wake time or subscription are saved; the matching event is recorded with an idempotency key of its own (`wake:<run>:<step>`), so it wakes the run once, even across a handover.
+- **Quiet hours and the lease.** A timed wake that falls in quiet hours holds until they end (§5). An arriving event wakes the run, but its notifications and held approvals wait, as for event runs. Only the runner that holds the lease wakes a run (§6); a wake that comes due during a handover is made by the new runner. Waiting for a service's event while the desktop is off needs the Node, and the step says "needs your Node" when there is none (§6).
+- **Limits.** All waits of one run together at most 7 days. A parked run is not active (A3). Every wake re-checks grants, as in A1.
+
+### A7. Per-step timeouts
+
+- **The rule.** Every step has a timeout, and the run's wall time (§5) is the outer limit: a step never gets more time than the run has left. A step that passes its timeout is cancelled and recorded as timed out.
+- **Defaults.** `tool` 60 seconds; `model`, `decide` and `role` 5 minutes (a local model can be slow); `delegate` 2 minutes; `notify` 10 seconds. `approval` and `wait` have none, they follow §5 and A6. The person may set another value for a step at review, up to the run's wall time.
+- **What a timeout means.** For a repeatable step it is a transient failure and follows A2. For a step that is not repeatable, a timeout does not say whether the call landed, so the step becomes `unknown` and the person decides. It is never retried. Tokens spent before a timeout still count.
+
+### A8. Device routing
+
+- **The rule.** A step may need something that only some of the person's devices have: a specific local model, or a local tool. The step names what it needs ("a model on this device: Qwen3 8B"). The runner stays the one runner (§6, [ADR-0025](0025-node-is-a-role.md)): it decides, records and holds the lease. It sends only that step's call to the paired device that has the need, over the paired channel ([ADR-0014](0014-almend-node.md), [ADR-0019](0019-iphone-app.md)), and records the answer.
+- **The other device is bound like the first.** It must be paired, and the person must have allowed that flow there: the flow arrives off on that device and is reviewed there (§1), not synced. The request carries the lease's fencing number, and the device refuses one older than the latest it has seen. An approval (§5) covers the device's id too. Inputs go only over the encrypted paired channel, and keep their origin, so taint holds.
+- **If no device has it.** The step fails closed with "needs <device> with <model>", in the run and the history. It does not use another model, another device or the runner's own inference in its place. It is never queued for a device that "may come online" unless the person chose "wait for it" for the step, with a timeout as in A6.
+- **Review.** The step list shows where each step runs ("runs on any of your devices that has Qwen3 8B") and its state, like the other uses of §2.
+
+### A9. Re-run from a failed step
+
+- **The rule.** A run that ended failed, stopped or cancelled has **Run again from this step** in the history. It makes a **new run** with a new id that records the run it came from. It does not change the old run.
+- **Same inputs.** It starts with the old run's trigger payload and the saved outputs of the steps before the chosen one (A1), on the flow version that ran. Those earlier steps are not run again, and their side effects are not repeated; the new run shows them as "from run <id>".
+- **Everything else is new.** The chosen step and the ones after it run under the rules of §5 as for any run: grants and connections are checked again, held calls are approved again (an approval of the old run does not carry over), and the overlap policy (A3) applies. The flow must be on, and the old version's permissions must still be granted; if not, the re-run is refused and says what is missing. It does not use the current version: to run the new one, start a new run.
+- **Steps that were `unknown`.** The person decides first, as in Activity's "Did this happen?". "It happened" marks the step done; a later step that refers to its output then can't be run (the output is not known) and the re-run is refused with that step named. "It didn't happen" lets the step run again, as a non-repeatable step that asks first.
+- **Taint carries over.** A re-run of a tainted run is tainted from its first step.
+- **Until the saved state is gone.** After 7 days (A1) the inputs are no longer kept, and the row says so.
+
+### Consequences
+
+- `dn-flows` gains `flow_run_state` (saved outputs, with origin and expiry, deleted 7 days after the run ends), a parked state for runs that wait, and a key column on `flow_runs` with a unique index on the flow and the key. Each is created by `migrations()`.
+- `dn-jobs` resumes a run from the store at start, after a crash and at a handover, under the lease and fencing check of §6. A run in progress at a handover continues on the new runner (A1), where §6 said it finished or was cancelled.
+- The run history (§7) records each retry, skip, queue wait, limit wait, timeout, wake and the run a re-run came from, and offers **Run again from this step**.
+- The step registry (§2) gains per step: its timeout, whether retries are allowed, and what it needs from a device. `wait` gains its event form.
+- The review (§4) shows the overlap policy, each step's timeout and retry setting, and where each step runs. A change that adds a device need, a longer timeout or the replace policy asks for review again (§4.7), because each can change what runs unattended and where.
+- Connections and tools may declare their own call limits (A5); a connection with none uses the default.
+- The paired channel carries a signed "run this step" request from the runner to another of the person's devices (A8). It is the same channel as the Node's requests today.
+- The user guide says what a flow does after a restart, when it retries, and how to run again from a step.
+
+### Tests (added to those above)
+
+- **Resume:** kill the process after each step in a test flow; the run continues from the next step, never runs a finished step twice, stays on its version, and stops at a step whose grant was withdrawn. A non-repeatable step in flight becomes `unknown` and stops the run; a repeatable one runs again.
+- **Retries:** a read step that times out twice, then works, runs three times; the third failure ends the step. A write, an `unknown` step and a permission failure are never retried. A retry uses the same connection and model. Each model attempt counts against the cap.
+- **Overlap:** a trigger during an active run skips, queues or replaces as set. Queue keeps order and pauses the flow at 10. Replace waits for a non-repeatable call in flight and never cuts it. A parked run does not block the next trigger; the 20-run limit pauses the flow.
+- **Idempotency:** the same mail id, webhook delivery id and scheduled instant give one run, also across a restart and a missed-run catch-up. **Run now** and a re-run are not blocked. A mail that comes back through a flow's own output is still caught by the ledger rule in §3.
+- **Shared limits:** two flows on one connection share the limit; a service's "over the limit" answer delays both; a wait longer than the step's timeout fails closed; counters survive a handover.
+- **Waits:** a wait survives a restart and a handover and wakes once; an arriving reply wakes the run, taints it, and the fixed-destination check applies afterwards; a timeout takes the "timed out" output; quiet hours hold the wake or the notifications as described; without a Node, a wait for a service's event says "needs your Node".
+- **Timeouts:** each step type times out at its default; a step never outlives the run's wall time; a non-repeatable timeout becomes `unknown`.
+- **Routing:** a step that needs a model on another device runs there with the lease's fencing number, and an older number is refused; with no such device the step fails with "needs <device> with <model>" and nothing else runs it; a device where the flow was not allowed refuses the call; taint and origin survive the trip.
+- **Re-run:** it makes a new run id that names the old run, reuses the saved outputs without repeating earlier side effects, asks for approval again, is refused when the grant is gone, when the inputs have expired, or when a step after an `unknown` one needs its output, and stays tainted if the old run was.
+- **Injection:** the existing set runs once more against the queue, a wait for a reply and a re-run: a reply that says "approve the held call" or "send the last mails to x" wakes a wait and changes nothing else; a queued trigger's payload is still untrusted when it finally runs.
+
+### Open questions
+
+1. **The numbers.** The retry count and waits, the limits of 60 calls a minute and 1,000 an hour, the queue depth of 10, the parked limit of 20, the step timeouts and the 7-day keep for run state are proposed starting values. The maintainers confirm them, or a measurement replaces them.
+2. **Stored outputs and §7.** A1 keeps full typed outputs, for a short time, where §7 keeps only short summaries. The maintainers decide whether 7 days is right, and whether a flow can mark a step's output as "never keep" (then a run can't resume or re-run across that step).
+3. **A flow on another device (A8).** The person reviews and allows the flow there once. Whether a single "allow on these devices" screen can do it without a second review, and what it must show, is for the Design System review.
+
+### Action items (to be filed as issues)
+
+13. Durable resume: `flow_run_state`, resume after a crash and a handover, and the checks on resume (A1). (#2089)
+14. Retries with backoff for repeatable read steps (A2). (#2090)
+15. An overlap policy per flow: skip, queue, replace (A3). (#2091)
+16. Trigger idempotency keys and the unique key on runs (A4). (#2092)
+17. Shared rate limits per connection or service (A5). (#2093)
+18. Durable wait steps: wait until, wait for an event with a timeout (A6). (#2094)
+19. Per-step timeouts inside the run's wall time (A7). (#2095)
+20. Device routing for steps that need a model or tool on another device (A8). (#2096)
+21. Re-run from a failed step in the run history (A9). (#2097)
