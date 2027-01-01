@@ -84,15 +84,21 @@ fn apply(own: &Own, progress: &mut PairProgress, event: PairEvent) {
             attempt: own.attempts.fetch_add(1, Ordering::SeqCst).to_string(),
         },
         PairEvent::Paired { name } => PairProgress::Paired { name },
-        PairEvent::Ended { reason } if reason.starts_with("Pairing stopped") => {
-            PairProgress::Declined
-        }
+        PairEvent::Declined => PairProgress::Declined,
+        PairEvent::Busy => PairProgress::Failed {
+            message: dn_node::control::PAIRING_OPEN.into(),
+        },
         PairEvent::Ended { reason } => PairProgress::Failed { message: reason },
     };
 }
 
 /// Opens a pairing on this computer's Node, starting the Node first if it isn't on. Returns
 /// the code. A pairing already open is closed and replaced.
+///
+/// The Node listens only while a pairing is open, unless a device is paired: once this has
+/// started it, every way out that doesn't leave a pairing open ends it, which stops a Node
+/// nobody is paired with. The one exception is a pairing that something else holds open (a
+/// terminal's `dn node pair`): the Node is that pairing's, and stopping it would cut it off.
 pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     // One pairing step at a time: the lock is held from starting the Node until the code is
     // out, and by every end path while it stops the Node, so an old close can't stop the
@@ -100,6 +106,38 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     let own = &state.node().own_pair;
     let mut slot = own.open.lock().await;
     crate::node_run::start(state).await?;
+    match open(state, &mut slot).await {
+        Ok(offer) => Ok(offer),
+        Err(Refused {
+            error,
+            held_elsewhere,
+        }) => {
+            if !held_elsewhere {
+                end(state, &mut slot).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Why opening a pairing failed, and whether something else holds the Node's one pairing.
+struct Refused {
+    error: IpcError,
+    held_elsewhere: bool,
+}
+
+impl From<IpcError> for Refused {
+    fn from(error: IpcError) -> Self {
+        Refused {
+            error,
+            held_elsewhere: false,
+        }
+    }
+}
+
+/// The part of [`start`] after the Node is on. The caller holds the lock and ends the
+/// pairing when this fails.
+async fn open(state: &Arc<AppState>, slot: &mut Option<Open>) -> Result<PairOffer, Refused> {
     let dir = state
         .data_dir()
         .map(|d| d.join("node"))
@@ -108,42 +146,36 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
         .map_err(unavailable)?
         .listen
         .port();
-    // Closing the old one first frees the Node's one pairing; the Node may take a moment to
-    // notice, so a refusal for an open pairing is tried again a few times.
+    // Closing the old one first frees the Node's one pairing.
     *slot = None;
-    let address = match address(port) {
-        Ok(a) => a,
-        Err(e) => {
-            end(state, &mut slot).await;
-            return Err(e);
-        }
-    };
+    let address = address(port)?;
+    open_with(slot, &dir, address).await
+}
+
+/// Asks the Node in `dir` for a code. The Node may take a moment to notice that the old
+/// pairing is closed, so a refusal for an open pairing is tried again a few times.
+async fn open_with(
+    slot: &mut Option<Open>,
+    dir: &std::path::Path,
+    address: String,
+) -> Result<PairOffer, Refused> {
     let mut tries = 0;
     let (session, first) = loop {
-        let mut session = dn_node::control::pair_session(&dir, address.clone());
+        let mut session = dn_node::control::pair_session(dir, address.clone());
         let first = tokio::time::timeout(STEP, session.events.recv())
             .await
             .map_err(|_| unavailable("The Node didn't answer. Try again."))?;
         tries += 1;
-        let busy = matches!(&first, Some(PairEvent::Ended { reason }) if reason == dn_node::control::PAIRING_OPEN);
-        if !busy || tries >= 10 {
+        if !matches!(first, Some(PairEvent::Busy)) || tries >= 10 {
             break (session, first);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     match first {
         Some(PairEvent::Offer { link, expires_at }) => {
-            let qr = match qr_rows(&link) {
-                Ok(qr) => qr,
-                Err(e) => {
-                    drop(session);
-                    end(state, &mut slot).await;
-                    return Err(IpcError::new(
-                        "node_pair_qr",
-                        format!("Couldn't draw the code. {e}"),
-                    ));
-                }
-            };
+            let qr = qr_rows(&link).map_err(|e| {
+                IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}"))
+            })?;
             *slot = Some(Open {
                 session,
                 progress: PairProgress::Waiting { expires_at },
@@ -155,10 +187,19 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
                 qr,
             })
         }
-        // The Node refused or couldn't be reached: a terminal `dn node pair` may hold it, so
-        // the Node is left as it is.
-        Some(PairEvent::Ended { reason }) => Err(unavailable(reason)),
-        _ => Err(unavailable("The Node couldn't open a pairing. Try again.")),
+        // Still open after the tries: something else (a terminal's `dn node pair`) holds the
+        // Node's pairing, so the Node is left as it is.
+        Some(PairEvent::Busy) => Err(Refused {
+            error: unavailable(dn_node::control::PAIRING_OPEN),
+            held_elsewhere: true,
+        }),
+        Some(PairEvent::Ended { reason }) => Err(unavailable(reason).into()),
+        Some(PairEvent::Declined) => {
+            Err(unavailable("The Node stopped the pairing. Try again.").into())
+        }
+        Some(PairEvent::Joining { .. } | PairEvent::Paired { .. }) | None => {
+            Err(unavailable("The Node couldn't open a pairing. Try again.").into())
+        }
     }
 }
 
@@ -180,10 +221,7 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
     let now = open.progress.clone();
     let over = matches!(
         now,
-        PairProgress::Expired
-            | PairProgress::Declined
-            | PairProgress::Locked
-            | PairProgress::Failed { .. }
+        PairProgress::Expired | PairProgress::Declined | PairProgress::Failed { .. }
     );
     if over {
         end(state, &mut slot).await;
@@ -282,7 +320,7 @@ mod tests {
     }
 
     /// Joining shows the numbers; a yes or no for another attempt or other numbers is
-    /// ignored; ending with "Pairing stopped" reads as declined, any other as failed.
+    /// ignored; a declined pairing reads as declined, any other end as failed.
     #[test]
     fn events_become_the_progress_the_dialog_reads() {
         let own = Own::default();
@@ -296,13 +334,7 @@ mod tests {
             },
         );
         assert_eq!(progress, PairProgress::Waiting { expires_at: 9 });
-        apply(
-            &own,
-            &mut progress,
-            PairEvent::Ended {
-                reason: "Pairing stopped. Nothing was added.".into(),
-            },
-        );
+        apply(&own, &mut progress, PairEvent::Declined);
         assert_eq!(progress, PairProgress::Declined);
         apply(
             &own,
@@ -317,6 +349,67 @@ mod tests {
                 message: "boom".into()
             }
         );
+    }
+
+    /// A fake Node: answers every connection to its control socket with `reply`, a line of
+    /// the control protocol (or closes it at once when none).
+    #[cfg(unix)]
+    async fn fake_node(dir: &std::path::Path, reply: Option<&'static str>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        std::fs::create_dir_all(dir).unwrap();
+        let listener =
+            tokio::net::UnixListener::bind(dir.join(dn_node::control::SOCKET_FILE)).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut line = String::new();
+                    let _ = BufReader::new(read).read_line(&mut line).await;
+                    if let Some(reply) = reply {
+                        let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+                        // Keep it open so the session ends on the reply, not on a close.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                });
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    fn short_folder(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("op-{tag}-{}", std::process::id()))
+    }
+
+    /// After the Node is on, a pairing that can't be opened ends it (which stops a Node nobody
+    /// is paired with), whatever the reason: the Node's own refusal (the licence), a pairing
+    /// it declined, or a Node that closes on the session. Only a pairing something else holds
+    /// open is left alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pairing_that_cant_open_ends_unless_something_else_holds_it() {
+        for (tag, reply, held_elsewhere) in [
+            (
+                "lic",
+                Some(
+                    r#"{"type":"error","message":"This Node can't pair devices: the Node's licence ended."}"#,
+                ),
+                false,
+            ),
+            ("dec", Some(r#"{"type":"declined"}"#), false),
+            ("close", None, false),
+            ("busy", Some(r#"{"type":"pairing_open"}"#), true),
+        ] {
+            let base = short_folder(tag);
+            let dir = base.join("node");
+            fake_node(&dir, reply).await;
+            let mut slot = None;
+            let Err(refused) = open_with(&mut slot, &dir, "192.168.1.2:7443".into()).await else {
+                panic!("{tag}: no pairing should open");
+            };
+            assert_eq!(refused.held_elsewhere, held_elsewhere, "{tag}");
+            assert!(slot.is_none(), "{tag}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     /// Only a private (RFC 1918) address goes in a link: not a tunnel's carrier-grade or a

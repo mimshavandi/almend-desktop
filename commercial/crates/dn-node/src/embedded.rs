@@ -102,9 +102,32 @@ impl Embedded {
     }
 
     /// Stops the Node unless a device is paired with it: a Node nobody is paired with listens
-    /// only while a pairing is open. When the device list can't be read it stops too.
+    /// only while a pairing is open. When the device list can't be read it stops too, and
+    /// says why.
     pub async fn stop_unless_paired(&self, data_dir: &Path) {
-        if !has_paired_devices(data_dir).unwrap_or(false) {
+        let dir = data_dir.to_path_buf();
+        self.stop_unless(move || has_paired_devices(&dir)).await;
+    }
+
+    /// [`Embedded::stop_unless_paired`] with the way to read it: the read blocks (SQLite), so it
+    /// runs off the async threads; a read that fails counts as nobody.
+    async fn stop_unless(&self, paired: impl FnOnce() -> Result<bool, String> + Send + 'static) {
+        let paired = match tokio::task::spawn_blocking(paired).await {
+            Ok(Ok(paired)) => paired,
+            Ok(Err(e)) => {
+                eprintln!(
+                    "dn node: stopping the Node, whether a device is paired can't be read: {e}"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "dn node: stopping the Node, whether a device is paired wasn't read: {e}"
+                );
+                false
+            }
+        };
+        if !paired {
             self.stop().await;
         }
     }
@@ -278,6 +301,24 @@ mod tests {
         assert!(e.is_on().await);
         e.stop_unless_paired(&dir).await;
         assert!(!e.is_on().await);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A Node is stopped when whether a device is paired can't be read: failing closed, and
+    /// a paired one is left running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_error_stops_the_node_and_a_paired_device_keeps_it() {
+        let base = folder();
+        let dir = make_node(&base);
+        let e = Embedded::default();
+        start(&e, &dir).await.unwrap();
+        e.stop_unless(|| Ok(true)).await;
+        assert!(e.is_on().await, "a paired device keeps the Node on");
+        e.stop_unless(|| Err("the database is locked".into())).await;
+        assert!(!e.is_on().await, "a read error stops it");
+        start(&e, &dir).await.unwrap();
+        e.stop_unless(|| panic!("the read itself failed")).await;
+        assert!(!e.is_on().await, "a read that panics stops it too");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

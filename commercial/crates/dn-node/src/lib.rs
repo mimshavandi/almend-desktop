@@ -4340,6 +4340,31 @@ mod tests {
             serving.await.unwrap().unwrap();
         }
 
+        /// The app's pairing (a session) is refused with the licence's reason when the Node's
+        /// licence has ended, as `dn node pair` is, and no code is made.
+        #[tokio::test]
+        async fn a_session_is_refused_when_the_licence_has_ended() {
+            let dir = TempDir::new("sessionended");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            add_licence(&dir.0, &SecretsConfig::InsecurePlaintext, &ended_licence());
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            let mut session = control::pair_session(&dir.0, addr.to_string());
+            let Some(control::PairEvent::Ended { reason }) = session.events.recv().await else {
+                panic!("expected the refusal");
+            };
+            assert!(
+                reason.contains("can't pair devices: the Node's licence ended"),
+                "{reason}"
+            );
+            // Nothing else follows: no code was made.
+            assert!(session.events.recv().await.is_none());
+            stop.notify_one();
+            serving.await.unwrap().unwrap();
+        }
+
         /// Dropping the session closes the pairing, so the code stops working and a new one
         /// can be opened.
         #[tokio::test]
@@ -4359,7 +4384,7 @@ mod tests {
             let mut second = control::pair_session(&dir.0, addr.to_string());
             assert!(matches!(
                 second.events.recv().await,
-                Some(control::PairEvent::Ended { .. })
+                Some(control::PairEvent::Busy)
             ));
             drop(first);
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;

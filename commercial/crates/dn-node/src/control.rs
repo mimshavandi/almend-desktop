@@ -821,7 +821,12 @@ mod unix {
         },
         /// The device was added.
         Paired { name: String },
-        /// It ended without adding a device: the person or the numbers said no, or it failed.
+        /// The pairing was declined, by the person or on the numbers, and nothing was added.
+        Declined,
+        /// A pairing is already open on the Node (another app window or `dn node pair`), so
+        /// none was started.
+        Busy,
+        /// It ended without adding a device, for another reason.
         Ended { reason: String },
     }
 
@@ -840,6 +845,8 @@ mod unix {
                     .field("kind", kind)
                     .finish(),
                 Self::Paired { name } => f.debug_struct("Paired").field("name", name).finish(),
+                Self::Declined => f.write_str("Declined"),
+                Self::Busy => f.write_str("Busy"),
                 Self::Ended { reason } => f.debug_struct("Ended").field("reason", reason).finish(),
             }
         }
@@ -915,16 +922,20 @@ mod unix {
                         numbers,
                     },
                     Ok(Some(Reply::Paired { name })) => PairEvent::Paired { name },
-                    Ok(Some(Reply::Declined)) => {
-                        ended("Pairing stopped. Nothing was added.".into())
-                    }
+                    Ok(Some(Reply::Declined)) => PairEvent::Declined,
                     Ok(Some(Reply::Error { message })) => ended(message),
-                    Ok(Some(Reply::PairingOpen)) => ended(PAIRING_OPEN.into()),
+                    Ok(Some(Reply::PairingOpen)) => PairEvent::Busy,
                     Ok(Some(_)) => ended("the Node sent an unexpected reply".into()),
                     Ok(None) => ended("the Node closed the pairing".into()),
                     Err(e) => ended(e),
                 };
-                let last = matches!(event, PairEvent::Paired { .. } | PairEvent::Ended { .. });
+                let last = matches!(
+                    event,
+                    PairEvent::Paired { .. }
+                        | PairEvent::Declined
+                        | PairEvent::Busy
+                        | PairEvent::Ended { .. }
+                );
                 if events_tx.send(event).await.is_err() || last {
                     return;
                 }
