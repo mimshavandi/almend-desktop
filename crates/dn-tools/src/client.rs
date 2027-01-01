@@ -385,7 +385,10 @@ impl McpClient {
     /// set (1 GB unless changed). Starts as soon as the program does. When it stops the
     /// program, or can't measure it, it is said in the diagnostics and the server stays
     /// stopped until the person changes it: it isn't started again in a loop.
-    fn watch_memory(&self, pid: u32) -> AbortOnDrop {
+    ///
+    /// `single_process`: the program is the only process of its run and makes its own group a
+    /// moment after it starts (a sandboxed server), so its group is not listed.
+    fn watch_memory(&self, pid: u32, single_process: bool) -> AbortOnDrop {
         let limit = self.config.memory_limit_mb.saturating_mul(1024 * 1024);
         let (tail, stopped, mb) = (
             self.stderr_tail.clone(),
@@ -393,7 +396,11 @@ impl McpClient {
             self.config.memory_limit_mb,
         );
         let task = tokio::spawn(async move {
-            let mut watch = dn_sandbox::MemoryWatch::new(pid);
+            let mut watch = if single_process {
+                dn_sandbox::MemoryWatch::single_process(pid)
+            } else {
+                dn_sandbox::MemoryWatch::new(pid)
+            };
             loop {
                 let (back, checked) = tokio::task::spawn_blocking(move || {
                     let c = watch.check(limit);
@@ -803,7 +810,8 @@ impl McpClient {
                         "the program has no process id, so its memory limit can't be kept",
                     ));
                 };
-                let memory_watch = self.watch_memory(watched);
+                let memory_watch =
+                    self.watch_memory(watched, matches!(sandbox, StdioSandbox::Sandboxed(_)));
                 let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
                     guard.terminate().await;
                     return Err(self.err(ToolErrorKind::Connection, "child stdio not piped"));

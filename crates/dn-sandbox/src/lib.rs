@@ -695,6 +695,24 @@ impl MemoryWatch {
         }
     }
 
+    /// A watch for a program that is the only process of its run, and is not its group's leader
+    /// (a sandboxed server: its launcher makes the group itself, a moment after it starts, and
+    /// the sandbox refuses new processes). There is no group to list, so none is asked for: a
+    /// listing that came before the launcher's `setsid` would find nobody and stop a healthy
+    /// program. What it starts itself is still found by its parent ids.
+    pub fn single_process(pid: u32) -> Self {
+        #[cfg(unix)]
+        {
+            let mut watch = Self::new(pid);
+            watch.lister = Box::new(|pid| Ok(vec![pid]));
+            watch
+        }
+        #[cfg(windows)]
+        {
+            Self::new(pid)
+        }
+    }
+
     /// Windows: the ids in the program's job, which is made (limited to `limit` bytes of
     /// committed memory, the OS's own cap) the first time this is asked.
     #[cfg(windows)]
@@ -1412,6 +1430,29 @@ mod memory_watch_tests {
         // The unrelated program, which has no relation to the shell (nor the user's gid), lives.
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
+    }
+
+    #[test]
+    fn a_program_that_makes_its_group_a_moment_after_it_starts_is_measured_not_stopped() {
+        // What a sandboxed server's launcher does: it starts in the caller's group and calls
+        // `setsid` first thing. The real `ps` listing, asked for its group before that, finds
+        // nobody (`MemoryWatch::new` would call that unmeasurable and stop it).
+        let mut child = std::process::Command::new("perl")
+            .args([
+                "-e",
+                "use POSIX; select(undef, undef, undef, 1.0); POSIX::setsid(); sleep 30",
+            ])
+            .spawn()
+            .unwrap();
+        assert!(
+            super::group_members(child.id()).is_err(),
+            "the window is there"
+        );
+        let mut watch = MemoryWatch::single_process(child.id());
+        assert_eq!(watch.check(u64::MAX), MemoryCheck::Within);
+        // Still watched: past the limit it is stopped.
+        assert!(matches!(watch.check(1), MemoryCheck::Stopped(_)));
+        child.wait().unwrap();
     }
 
     #[test]
