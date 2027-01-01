@@ -25,6 +25,7 @@ export function markArtifact(type: ArtifactType, content: string, model: string 
     case "code":
     case "doc": // drawn by the app itself; its AI-generated mark is part of the Docs view
     case "slides": // the same, for a deck
+    case "sheet": // and for a workbook
       return content;
   }
 }

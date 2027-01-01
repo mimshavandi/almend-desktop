@@ -91,7 +91,7 @@ describe("Artifacts page", () => {
     expect(screen.getByText("Chat b")).toBeTruthy();
     const cards = within(screen.getByRole("list", { name: "Artifacts" }));
     expect(cards.getByText("HTML")).toBeTruthy();
-    expect(cards.getByText("Document")).toBeTruthy();
+    expect(cards.getByText("Markdown")).toBeTruthy();
     expect(screen.getByText(/# Outline/)).toBeTruthy();
     expect(screen.getByText("2 artifacts")).toBeTruthy();
     expect(screen.getAllByText(/^Updated .* · v2$/)).toHaveLength(2);

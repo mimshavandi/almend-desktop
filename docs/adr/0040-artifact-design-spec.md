@@ -1,6 +1,6 @@
 # ADR-0040: A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings
 
-**Status:** Accepted (owner, 2026-12-24: all ten questions in §16 as recommended, except question 4, changed as written there). No code changes with this document; it is built in the order of §15. · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Relates to:** [ADR-0010](0010-design-system.md) Amendment A (starter tokens), [ADR-0024](0024-artifacts-target-architecture.md) §2 (multi-file artifacts), §3 (libraries; the `@almend/ui` kit), Amendment A.6 (the quality loop), Amendment D (the base layer), [ADR-0009](0009-security-baseline.md), [ADR-0033](0033-roles.md) (the second AI judge)
+**Status:** Accepted (2026-12-24: all ten questions in §16 as recommended, except question 4, changed as written there). No code changes with this document; it is built in the order of §15. · **Date:** 2026-12-24 · **Relates to:** [ADR-0010](0010-design-system.md) Amendment A (starter tokens), [ADR-0024](0024-artifacts-target-architecture.md) §2 (multi-file artifacts), §3 (libraries; the `@almend/ui` kit), Amendment A.6 (the quality loop), Amendment D (the base layer), [ADR-0009](0009-security-baseline.md), [ADR-0033](0033-roles.md) (the second AI judge)
 
 The owner asked for artifacts that "look like real apps". The base layer (Amendment D) fixed the floor: a page with no styling no longer looks like a 1998 form. It did not give a model a way to **decide how an app should look** and then keep to it. This ADR adds that: the model writes a short design spec first, builds only from it and from a small kit, the host checks the result before showing it, and the person can change the look afterwards without another model run.
 
@@ -84,7 +84,7 @@ This is a change to the artifact format and needs approval.
 | The person's choices from the Design panel | one new table `artifact_design_overrides (artifact_id TEXT PRIMARY KEY REFERENCES artifact_artifacts (id) ON DELETE CASCADE, overrides TEXT, updated_at)`, **mutable**. `overrides` is a typed JSON object of the same closed tokens, at most 2 KB, validated on write **and again on read**, with the same value rules as §3, so an imported or synced blob goes through the same checks | A model rewrite must not wipe what the person chose, and a slider drag must not create a version |
 | The effective design | computed: the version's `DESIGN.md` with the overrides applied | "View DESIGN.md" shows it, an export writes it into the exported artifact as `DESIGN.md` |
 
-**Where the lead's wording and this differ.** The flow says the menu "saves back into the artifact's DESIGN.md". Writing a new version per slider move would flood the version list, and a later model edit would carry the person's overrides only if it re-read them. So this ADR saves the person's choices beside the file and merges them when read. The person sees one `DESIGN.md`. Question 1.
+**Where the original wording and this differ.** The flow says the menu "saves back into the artifact's DESIGN.md". Writing a new version per slider move would flood the version list, and a later model edit would carry the person's overrides only if it re-read them. So this ADR saves the person's choices beside the file and merges them when read. The person sees one `DESIGN.md`. Question 1.
 
 **Tools.** `artifact_create` and `artifact_rewrite` gain an optional `design` string (the whole file). It is checked on write (§3 rules, parse errors named). An artifact with no `design` is valid and renders as today.
 
@@ -121,7 +121,7 @@ It runs on **every write** of a React or HTML artifact that has a `design`, and 
 
 Drawn in the Design System first (`ArtifactKit`). Built after approval, as ADR-0024 §3 already approves: Button, Card, Badge, Tabs, Table, Field (Input, Select, Textarea, hint, error), Slider, Switch, Segmented buttons, Stat tile, Toolbar, Dialog and a full-window App layout. Structure follows shadcn/ui (MIT); behaviour comes from Radix primitives (MIT); styled by the compiled variables above. It is added to `ARTIFACT_LIBRARIES` and `libs.mjs` within the size budget.
 
-**Licences read from the repositories (2026-12-24), to be re-read from each package when the kit is built:** shadcn/ui MIT; Radix Primitives MIT; class-variance-authority Apache-2.0; clsx MIT; tailwind-merge MIT; lucide-react ISC (already approved). The kit's new dependencies (the Radix packages it uses, `class-variance-authority`, `clsx`, `tailwind-merge`) need the lead's approval and a row each in `docs/dependencies.md`; **this ADR adds none**. Question 3.
+**Licences read from the repositories (2026-12-24), to be re-read from each package when the kit is built:** shadcn/ui MIT; Radix Primitives MIT; class-variance-authority Apache-2.0; clsx MIT; tailwind-merge MIT; lucide-react ISC (already approved). The kit's new dependencies (the Radix packages it uses, `class-variance-authority`, `clsx`, `tailwind-merge`) need the maintainers' approval and a row each in `docs/dependencies.md`; **this ADR adds none**. Question 3.
 
 ## 7. Live design settings
 
@@ -153,7 +153,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 
 | Decision | Rule (draft) |
 |---|---|
-| Density by artifact type (owner, 2026-12-24) | dashboard, table, game and tool: **compact** (32px controls, `spacing.unit` 4px); form, document and reader (plan, report, recipe): **roomy** (40px controls, `spacing.unit` 5px); anything else: default (36px, `spacing.unit` 4.5px). A control is eight units high, so the unit is 4, 4.5 or 5px. A preset's own density is a starting value; the type's rule applies when the model writes the spec, and the person can still change it in the panel |
+| Density by artifact type (2026-12-24) | dashboard, table, game and tool: **compact** (32px controls, `spacing.unit` 4px); form, document and reader (plan, report, recipe): **roomy** (40px controls, `spacing.unit` 5px); anything else: default (36px, `spacing.unit` 4.5px). A control is eight units high, so the unit is 4, 4.5 or 5px. A preset's own density is a starting value; the type's rule applies when the model writes the spec, and the person can still change it in the panel |
 | Control choice | binary: switch; 2 to 5 short options: segmented buttons; 6 or more: select; a number in a range: slider; a free number: input |
 | Stat tile or plain number | three or more headline numbers, or a number with a change: tiles; one number in a sentence: plain text |
 | Layout by pane width | under 480px: one column; 480 to 720px: two columns of tiles; over 720px: sidebar or toolbar plus content |
@@ -188,7 +188,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 ## 12. What this needs approved
 
 1. **Artifact format and schema:** a `design` column on `artifact_versions`, a mutable `artifact_design_overrides` table, an optional `design` argument on two tools (§4).
-2. **Dependencies:** **none added by this ADR** (`serde_yaml_ng` is reused). The kit later needs the Radix packages, `class-variance-authority`, `clsx` and `tailwind-merge`; each is MIT or Apache-2.0 and goes to the lead with its row. The DESIGN.md lint CLI (`@google/design.md`, which pulls in remark, unified, zod and citty) is **not** adopted: it is a Node program on an alpha spec, and our subset needs 200 lines of Rust and one contrast function.
+2. **Dependencies:** **none added by this ADR** (`serde_yaml_ng` is reused). The kit later needs the Radix packages, `class-variance-authority`, `clsx` and `tailwind-merge`; each is MIT or Apache-2.0 and goes to the maintainers with its row. The DESIGN.md lint CLI (`@google/design.md`, which pulls in remark, unified, zod and citty) is **not** adopted: it is a Node program on an alpha spec, and our subset needs 200 lines of Rust and one contrast function.
 3. **Sandbox and CSP:** no CSP change; one new host-to-frame message; one narrow exception to C7 (§11).
 4. **Migration:** none for existing artifacts; they render as today (§9).
 
@@ -226,7 +226,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 | 1 | Save the person's design choices beside the file and merge them when read, instead of writing a new version per change? | Yes (§4) |
 | 2 | Four presets named Calm, Warm, Forest and Graphite, system fonts only? | Yes |
 | 3 | Approve the kit's dependencies when it is built (Radix packages, class-variance-authority, clsx, tailwind-merge)? | Yes, each with its row |
-| 4 | Control size: compact 32px like the app, or roomier? (from the kit card) | **Decided by the owner (2026-12-24): compact (32px) for dashboards and tables, roomier (40px) for forms and documents** |
+| 4 | Control size: compact 32px like the app, or roomier? (from the kit card) | **Decided (2026-12-24): compact (32px) for dashboards and tables, roomier (40px) for forms and documents** |
 | 5 | Segmented buttons for modes and difficulty, and stat tiles as the default for headline numbers? (from the kit card) | Yes |
 | 6 | One visual round on every artifact, off by default for models paid per use? | Yes; the capture method is settled in the PR |
 | 7 | The icon mapping to the nearest real icon, shown in the pane's report? | Yes |
