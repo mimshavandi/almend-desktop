@@ -81,6 +81,7 @@ Merged into `main`:
 
 - Models from your Hugging Face cache can be stopped from use in Almend, or deleted with the file, after a choice that says what happens.
 - The search model has its own row, and removing it says what stops working.
+- Nomic Embed Text v1.5 and v2 (8-bit) are no longer offered for download. A copy you already downloaded stays listed and can be removed.
 - In Settings → Models, each of a provider's models has its own switch. A model you turn off isn't offered in the chat's model menu.
 
 In review:
@@ -96,7 +97,8 @@ In review:
 - A Language setting, with the app translated one language at a time and only complete languages offered ([ADR-0036](docs/adr/0036-app-language.md), [ADR-0048](docs/adr/0048-localization-without-native-speakers.md)).
 - Automations: tasks that start on their own and ask first. Not built; see [the design](docs/user/automations.md).
 - A signed Windows installer. The 0.2.1 installer is unsigned.
-- Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
+
+Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
 
 ## Screenshots
 
@@ -121,7 +123,7 @@ Almend Desktop 0.2.1 is available for macOS, Windows and Linux. Download it from
 | Debian, Ubuntu (amd64) | `…-linux-amd64.deb` |
 | Fedora, openSUSE (x86_64) | `…-linux-x86_64.rpm` |
 
-**The Windows installer isn't signed**, so Windows shows "Windows protected your PC" the first time you run it, and **Check for updates** doesn't offer it updates yet. The Linux packages aren't code-signed either. The release notes have the details for each system.
+**The Windows installer isn't signed**, so Windows shows "Windows protected your PC" the first time you run it. **Check for updates** in that build, and in the `.deb` and `.rpm`, says it couldn't get the update information; download newer versions from the releases page. The AppImage updates itself. The Linux packages aren't code-signed. The release notes have the details for each system.
 
 - **macOS:** open the `.dmg` and drag the app to Applications.
 - **Windows:** run the `-unsigned-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
