@@ -22,3 +22,9 @@ d6d2fcbad172dde13381ee9df22b71e44dd0cc66:.gitleaksignore:generic-api-key:3
 67ccf011c4d039fdde3cbecfcedca3c3bde2ba45:apps/desktop/ui/src/ipc/mock.ts:generic-api-key:1790
 67ccf011c4d039fdde3cbecfcedca3c3bde2ba45:apps/desktop/ui/src/components/App.test.tsx:generic-api-key:297
 0f11b03c7763d83a266669854646e659939b98b6:apps/desktop/ui/src/components/RecoveryKeyDialog.test.tsx:generic-api-key:14
+#
+# Invented 40-character AWS-style secret in a redaction test (#1244): a made-up string in the
+# shape of the documentation's example, not a key to anything. The test now builds it from two
+# parts; the commit that first wrote it whole stays on the PR branch because it isn't
+# force-pushed.
+dd517f5163612ef6bc1afc98ea20a4dbb709a8a8:crates/dn-tools/src/redact.rs:generic-api-key:978

@@ -11,18 +11,22 @@ const textOf = (el) => browser.execute((e) => e.textContent ?? "", el);
 
 /**
  * Waits until `n` complete assistant answers contain `expected`, and returns the text of
- * the `n`th. Fails after `timeout` ms with what the last complete answer said.
+ * the `n`th. Fails after `timeout` ms with what the last complete answer said, and what a failed answer
+ * said (a request that does not fit the model's context ends as a failed answer, not an empty one).
  */
 export async function finalAnswer(n, expected, timeout = 60_000) {
   let found = [];
   let last = "";
+  let failed = "";
   await browser
     .waitUntil(
       async () => {
         found = [];
         const list = await $$('[data-testid="message-assistant"]');
         for (const m of list) {
-          if ((await m.getAttribute("data-status")) !== "complete") continue;
+          const status = await m.getAttribute("data-status");
+          if (status === "error") failed = await textOf(m);
+          if (status !== "complete") continue;
           const text = await textOf(m);
           last = text;
           if (text.includes(expected)) found.push(text);
@@ -33,7 +37,8 @@ export async function finalAnswer(n, expected, timeout = 60_000) {
     )
     .catch(() => {
       throw new Error(
-        `answer ${n} with "${expected}" never completed; the last complete answer said: ${JSON.stringify(last.slice(0, 300))}`,
+        `answer ${n} with "${expected}" never completed; the last complete answer said: ${JSON.stringify(last.slice(0, 300))}` +
+          (failed ? `; an answer failed with: ${JSON.stringify(failed.slice(0, 300))}` : ""),
       );
     });
   return found[n - 1];

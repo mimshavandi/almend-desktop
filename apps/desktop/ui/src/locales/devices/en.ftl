@@ -174,6 +174,9 @@ retry = Retry
 # Notice when a web page could not be opened. { $reason } is the cause, written by the system; it follows after a space.
 open-page-failed = Couldn't open the page. { $reason }
 
+# Notice after a button opened the website in the web browser at once, without asking. It names no page.
+link-opened = Opened in your browser
+
 # Notice after this computer paired with a Node. { $name } is the Node's name.
 joined-toast = Paired with { $name }.
 

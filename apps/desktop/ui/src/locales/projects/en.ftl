@@ -386,6 +386,15 @@ projects-files-skipped = { $count ->
    *[other] { $shown } files weren't added:
   }
 
+# Shown when the app could not check which of a project's files are left out of search. { $reason } is the cause, written by the system.
+projects-files-unsearchable-error = Couldn't check which files can't be searched. { $reason }
+
+# Said above the list of files left out of search because they look like they hold a key, token or password. { $count } is how many, { $shown } the same as text.
+projects-files-unsearchable = { $count ->
+    [one] { $shown } file isn't searchable: it looks like it holds a key, token or password.
+   *[other] { $shown } files aren't searchable: they look like they hold a key, token or password.
+  }
+
 # One file that was not added, with the reason. { $name } is the file's name, { $reason } why it was skipped.
 projects-files-skipped-item = { $name }: { $reason }
 
