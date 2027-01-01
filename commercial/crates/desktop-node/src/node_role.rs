@@ -156,17 +156,15 @@ pub fn is_active(state: &AppState) -> bool {
 
 /// "Delete all local data" for the role: the Node's keys, licence, database and folder. Blocking
 /// (the keychain). Nothing happens when this computer holds no role. The Node is stopped and
-/// kept from starting before this (`node_run::block_for_delete`); this lifts that when done.
+/// kept from starting before this (`node_run::block_for_delete`, lifted by its guard).
 pub fn delete_all(state: &AppState) -> Result<(), String> {
-    let done = match state.data_dir() {
+    match state.data_dir() {
         Some(d) => {
             forget_pending(state);
             dn_node::role::delete_all(&d.join("node"), &|k| std::env::var_os(k))
         }
         None => Ok(()),
-    };
-    crate::node_run::deletion_over(state);
-    done
+    }
 }
 
 /// Where the role stands. Reads the keychain, so it runs off the async threads.
@@ -175,11 +173,16 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
     let view = tokio::task::spawn_blocking(move || read(&dir))
         .await
         .map_err(|e| IpcError::new("node_role", e.to_string()))??;
-    let mut view = with_kept(state, view)?;
+    let view = with_kept(state, view)?;
+    Ok(with_network(view, state.node().run.is_on().await))
+}
+
+/// `view` with whether the Node listens now: only a computer that holds the role has one.
+fn with_network(mut view: RoleView, on: bool) -> RoleView {
     if let RoleView::Active { network, .. } = &mut view {
-        *network = state.node().run.is_on().await;
+        *network = on;
     }
-    Ok(view)
+    view
 }
 
 /// `view` as the page shows it: a Node on this computer clears a stale kept licence (its read
@@ -539,6 +542,22 @@ mod tests {
         // Best effort, after the state lets go of its database: Windows won't delete an open file.
         drop(state);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Whether the Node listens shows on a computer that holds the role, and nowhere else.
+    #[test]
+    fn the_role_says_whether_the_node_listens() {
+        let off = RoleView::Active {
+            licence: Status::Missing,
+            network: false,
+        };
+        let on = RoleView::Active {
+            licence: Status::Missing,
+            network: true,
+        };
+        assert_eq!(with_network(off.clone(), true), on);
+        assert_eq!(with_network(on.clone(), false), off);
+        assert_eq!(with_network(RoleView::NotActive, true), RoleView::NotActive);
     }
 
     fn paired(name: &str) -> rusqlite::Connection {

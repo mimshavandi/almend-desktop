@@ -72,6 +72,9 @@ fn problem(e: SyncError, link: &dn_sync::link::NodeLink) -> IpcError {
 /// Asks the Node for a code. `node_pair_busy`, `node_pair_licence`, … carry the sentence to
 /// show; `node_pair_unavailable` is a Node that couldn't (its log says why).
 pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
+    if crate::node_role::is_active(state) {
+        return crate::node_own_pair::start(state).await;
+    }
     let (_, link, mut ch) = member_channel(state).await?;
     let address = link.address.clone();
     let out = node_wire::send_pair_start(&mut ch, address, None)
@@ -106,6 +109,9 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
 
 /// Where the pairing stands.
 pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
+    if crate::node_role::is_active(state) {
+        return crate::node_own_pair::progress(state).await;
+    }
     let (_, link, mut ch) = member_channel(state).await?;
     let p = node_wire::request_pair_progress(&mut ch)
         .await
@@ -122,6 +128,9 @@ pub async fn answer(
     attempt: &str,
     numbers: &str,
 ) -> IpcResult<PairProgress> {
+    if crate::node_role::is_active(state) {
+        return crate::node_own_pair::answer(state, accepted, attempt, numbers).await;
+    }
     let (_, link, mut ch) = member_channel(state).await?;
     let p = node_wire::send_pair_answer(&mut ch, accepted, attempt, numbers)
         .await
@@ -132,6 +141,9 @@ pub async fn answer(
 
 /// Closing the dialog: the code stops working.
 pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
+    if crate::node_role::is_active(state) {
+        return crate::node_own_pair::cancel(state).await;
+    }
     let (_, link, mut ch) = member_channel(state).await?;
     node_wire::send_pair_cancel(&mut ch)
         .await

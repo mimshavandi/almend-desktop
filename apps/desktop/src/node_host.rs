@@ -79,15 +79,21 @@ pub fn stop_at_exit(state: &Arc<AppState>) {
     tauri::async_runtime::block_on(almend_desktop_node::node_run::stop(&*host(state)));
 }
 
-/// First step of Delete all: a join waiting on a Node records nothing afterwards, and a sync
-/// round or activity copy still running ends before its keys and tables are deleted.
-pub async fn stop_for_delete_all(state: &Arc<AppState>) {
+/// First step of Delete all: a join waiting on a Node records nothing afterwards, this
+/// computer's own Node stops and can't start again, and a sync round or activity copy still
+/// running ends before its keys and tables are deleted.
+pub async fn stop_for_delete_all(state: &Arc<AppState>) -> DeleteGuard {
     let h = host(state);
     almend_desktop_node::node::join_cancel(&state.node).await;
-    almend_desktop_node::node_run::block_for_delete(&*h).await;
+    let guard = almend_desktop_node::node_run::block_for_delete(&h).await;
     almend_desktop_node::node_sync::stop_and_wait(&h).await;
     almend_desktop_node::node_activity_run::stop_and_wait(&h).await;
+    guard
 }
+
+/// Held while Delete all runs: this computer's own Node can't start until it is dropped, however
+/// the deletion ends.
+pub use almend_desktop_node::node_run::DeleteGuard;
 
 /// Ends sync with the Node for Delete all. `Ok(false)`: some group keys may remain.
 pub fn leave_sync(state: &AppState) -> Result<bool, String> {
