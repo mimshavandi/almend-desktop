@@ -20,10 +20,10 @@ use std::time::Duration;
 /// How long to wait for the Node to answer one step.
 const STEP: Duration = Duration::from_secs(10);
 
-/// How long a closed pairing waits for a device being added to finish. The Node puts no limit
-/// on that step once the person has said yes (it is a few messages to a device on the local
-/// network), so this only bounds a device that has gone silent: past it the Node is left
-/// running, never stopped in the middle of the add, and the next pairing to end stops it.
+/// How long a closed pairing waits for a device being added to finish. The Node bounds that
+/// step itself once the person has said yes (30 seconds, then the pairing ends as failed), so
+/// this only covers a Node that says nothing at all: past it the Node is left running, never
+/// stopped in the middle of the add.
 const ADD_CAP: Duration = Duration::from_secs(5 * 60);
 
 /// The pairing this computer's Node has open, if one.
@@ -435,7 +435,7 @@ fn adding(open: &Open) -> bool {
 /// Waits for the Node to finish adding the device, then ends the pairing (which stops a Node
 /// nobody is paired with), unless a new one was opened in the meantime: that one is the
 /// Node's now. Never cuts the Node off mid-add: if the add hasn't finished after `wait`
-/// (the device went silent), the Node is left running for the next pairing's end to stop.
+/// (the Node said nothing), the Node is left running for the next pairing's end to stop.
 async fn finish(
     state: Arc<AppState>,
     mut open: Open,
