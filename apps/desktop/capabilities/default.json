@@ -74,6 +74,7 @@
     "allow-skills-overview",
     "allow-reload-skills",
     "allow-open-skills-folder",
+    "allow-open-log-folder",
     "allow-pick-skill-folder",
     "allow-pick-skill-zip",
     "allow-import-picked-skill",

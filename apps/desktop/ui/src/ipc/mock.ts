@@ -1656,6 +1656,7 @@ export function createMockApi(): Api {
     }),
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
+    openLogFolder: async () => null,
     cancelSkillImport: async () => null,
     pickSkillFolder: async () => ({
       status: "review" as const,

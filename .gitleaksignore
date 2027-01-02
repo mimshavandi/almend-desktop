@@ -28,3 +28,9 @@ d6d2fcbad172dde13381ee9df22b71e44dd0cc66:.gitleaksignore:generic-api-key:3
 # parts; the commit that first wrote it whole stays on the PR branch because it isn't
 # force-pushed.
 dd517f5163612ef6bc1afc98ea20a4dbb709a8a8:crates/dn-tools/src/redact.rs:generic-api-key:978
+#
+# PR 2114: the generic rule matched the log scrubber in two commits: the code line that lists
+# the prefixes it removes, and its test line of invented values. Neither is a secret. The
+# commits stay on the PR branch because it isn't force-pushed.
+295fd4b24480c04406d44329aad9564a0c04cb8c:apps/desktop/src/log_file.rs:generic-api-key:201
+4a35189e9615273417799071897a822af0edb254:apps/desktop/src/log_file.rs:generic-api-key:283

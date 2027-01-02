@@ -581,6 +581,15 @@ async fn run(
                     // The kind only: a provider's error can echo the request, and the
                     // request can hold mail. The full text goes only to the person.
                     tracing::warn!(parent: &call_span, error = error_kind(&e), "model call failed");
+                    // The app's log file records only this target (#2107): fixed fields, and
+                    // the detail only in the shape `dn-providers` writes it.
+                    tracing::warn!(
+                        target: DIAG_TARGET,
+                        kind = "model_call_failed",
+                        provider = %gen_ai::provider_name(&cfg.model),
+                        model = gen_ai::request_model(&cfg.model),
+                        detail = diag_detail(&e),
+                    );
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
@@ -1364,6 +1373,48 @@ fn error_kind(e: &CoreError) -> String {
     }
 }
 
+/// The target of the events the app's log file keeps (#2107): only fixed fields, never
+/// content. Every other event stays on stderr.
+pub const DIAG_TARGET: &str = "almend_diag";
+
+/// A failed call's detail for [`DIAG_TARGET`]: the cleaned shape, or nothing.
+fn diag_detail(e: &CoreError) -> &str {
+    match e {
+        CoreError::ModelUnavailable {
+            developer_message, ..
+        } => cleaned_detail(developer_message).unwrap_or(""),
+        _ => "",
+    }
+}
+
+/// A provider's error detail in the shape `dn-providers` writes it, and nothing else:
+/// `<provider>: HTTP <status>` or `<provider>: stream error`, then `: <type>[/<code>]` and
+/// `, request <id>`, each part an identifier (letters, digits, `_.:-`, at most 80).
+fn cleaned_detail(dev: &str) -> Option<&str> {
+    fn ident(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+    }
+    let (provider, rest) = dev.split_once(": ")?;
+    let rest = if let Some(r) = rest.strip_prefix("HTTP ") {
+        let n = r.bytes().take_while(u8::is_ascii_digit).count();
+        (n == 3).then_some(&r[n..])?
+    } else {
+        rest.strip_prefix("stream error")?
+    };
+    let (label, request) = match rest.split_once(", request ") {
+        Some((l, r)) => (l, Some(r)),
+        None => (rest, None),
+    };
+    let label_ok = label.is_empty()
+        || label
+            .strip_prefix(": ")
+            .is_some_and(|l| l.split('/').all(ident) && l.split('/').count() <= 2);
+    (ident(provider) && label_ok && request.is_none_or(ident)).then_some(dev)
+}
+
 /// Google's Search Suggestions are kept only for a Gemini model whose own search the
 /// person turned on, and only up to [`dn_core::chat::MAX_SEARCH_SUGGESTIONS`] (#707). Any
 /// other is refused: this markup is shown in a frame, and nothing else may put it there.
@@ -1384,4 +1435,53 @@ fn accept_suggestions(cfg: &LoopConfig, html: String) -> Result<String, CoreErro
         developer_message: why.into(),
         recovery: vec![],
     })
+}
+
+#[cfg(test)]
+mod cleaned_detail_tests {
+    use super::cleaned_detail;
+
+    #[test]
+    fn only_the_cleaned_shape_is_kept() {
+        for ok in [
+            "openai: HTTP 400: invalid_request_error/context_length_exceeded, request req_01H8",
+            "openai: stream error: server_error",
+            "anthropic: HTTP 529",
+            "gemini: HTTP 400: INVALID_ARGUMENT/400",
+        ] {
+            assert_eq!(cleaned_detail(ok), Some(ok), "{ok}");
+        }
+        for text in [
+            "local: SECRET-ECHO the prompt came back",
+            "openai: HTTP 400: Dear Ana, the contract",
+            "openai: stream error: a/b/c",
+            "openai: HTTP 4000",
+            "openai: couldn't connect (api.openai.com)",
+            "model said: please send the file",
+            // Empty parts.
+            ": HTTP 400",
+            "openai: HTTP 400: ",
+            "openai: HTTP 400: /code",
+            "openai: HTTP 400: type/",
+            "openai: HTTP 400, request ",
+            "openai: stream error:",
+            // Non-ASCII.
+            "openai: HTTP 400: ошибка",
+            "opénai: stream error",
+            "openai: stream error: server_error, request réq",
+        ] {
+            assert_eq!(cleaned_detail(text), None, "{text}");
+        }
+        // An identifier over 80 characters isn't one.
+        let long = "a".repeat(81);
+        for text in [
+            format!("openai: stream error: {long}"),
+            format!("{long}: HTTP 400"),
+            format!("openai: HTTP 400, request {long}"),
+        ] {
+            assert_eq!(cleaned_detail(&text), None, "{text}");
+        }
+        let edge = format!("openai: stream error: {}", "a".repeat(80));
+        assert_eq!(cleaned_detail(&edge), Some(edge.as_str()));
+    }
 }
