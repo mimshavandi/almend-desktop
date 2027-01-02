@@ -4,7 +4,7 @@
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, ServerFamily, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::pictures::{self, Format, Pictures, has_picture, user_parts};
-use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
+use crate::policy::{OPENAI_LOWEST_EFFORT, reasons};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
@@ -54,7 +54,7 @@ pub(crate) fn body(
     req: &ChatRequest,
     pics: &Pictures,
 ) -> Result<Value, CoreError> {
-    let reasoning = is_reasoning_model(model);
+    let reasoning = reasons(inner.cfg.kind, model);
     let mut b = json!({
         "model": model,
         "messages": req.messages.iter().map(|m| message(inner, model, m, pics)).collect::<Result<Vec<_>, _>>()?,

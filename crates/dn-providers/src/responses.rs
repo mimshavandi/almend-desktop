@@ -8,7 +8,7 @@ use crate::adapter::ProviderKind;
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::pictures::{self, Format, Pictures, has_picture, user_parts};
-use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
+use crate::policy::{OPENAI_LOWEST_EFFORT, reasons};
 use crate::thinking::{self, level_name};
 use crate::util::Emit;
 use crate::{emit, finish_tool_args, new_call_id, send_done};
@@ -35,7 +35,7 @@ pub(crate) fn body(
     for m in &req.messages {
         input.extend(items(m, pics)?);
     }
-    let reasoning = is_reasoning_model(model);
+    let reasoning = reasons(inner.cfg.kind, model);
     let mut b = json!({
         "model": model,
         "input": input,

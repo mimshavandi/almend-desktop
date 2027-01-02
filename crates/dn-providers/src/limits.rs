@@ -3,7 +3,8 @@
 //! - **Anthropic:** `GET models/{id}`, `max_input_tokens`; the table below where the API
 //!   doesn't give it.
 //! - **OpenAI:** its models API doesn't report it, so each chat model's `max_input_tokens`
-//!   from LiteLLM's table at a pinned commit ([`openai_context`]), regenerated at release by
+//!   from LiteLLM's table at a pinned commit ([`openai_context`]), which also says whether
+//!   it reasons and reads pictures, regenerated at release by
 //!   `scripts/models/openai_context.py`. Nothing is downloaded at build or run time.
 //! - **Gemini:** `GET models/{id}`, input plus output limit.
 //! - **Moonshot:** `GET models`, the model's `context_length`.
@@ -165,10 +166,7 @@ pub fn published(kind: ProviderKind, model_id: &str) -> Option<u32> {
 /// (`scripts/models/openai_context.py`): exact ids only, as it lists dated versions itself.
 /// A model that isn't there is unknown.
 pub fn openai_context(model_id: &str) -> Option<u32> {
-    let t = crate::openai_context::OPENAI_CONTEXT;
-    t.binary_search_by(|(id, _)| (*id).cmp(model_id))
-        .ok()
-        .map(|i| t[i].1)
+    crate::policy::openai_listed(model_id).map(|m| m.1)
 }
 
 /// What `inner` knows about `model`'s context, cached once known.
@@ -435,7 +433,7 @@ mod tests {
             assert_eq!(openai_context(id), None, "{id}");
         }
         // Sorted, so the lookup finds every entry.
-        let t = crate::openai_context::OPENAI_CONTEXT;
+        let t = crate::openai_context::OPENAI_MODELS;
         assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
     }
 

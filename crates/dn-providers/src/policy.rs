@@ -139,21 +139,64 @@ fn matches_caller(list: &[String], caller: &str) -> bool {
 /// `low`, so that is sent.
 pub const OPENAI_LOWEST_EFFORT: &str = "low";
 
-/// OpenAI's page for it (developers.openai.com/api/docs/models/gpt-6.3-astra): a
-/// reasoning model with image input and efforts low to max (#2102).
+/// OpenAI's page for it (developers.openai.com/api/docs/models/gpt-6.3-astra): efforts low
+/// to max (#2102). Whether it reasons and reads pictures comes from the model data.
 pub(crate) const GPT_6_3_ASTRA: &str = "gpt-6.3-astra";
 
+/// An OpenAI model's row in the generated model data
+/// (`scripts/models/openai_context.py`): (id, input tokens, reasons, reads pictures). Exact
+/// ids only; the table lists dated versions itself.
+pub(crate) fn openai_listed(model_id: &str) -> Option<&'static (&'static str, u32, bool, bool)> {
+    let t = crate::openai_context::OPENAI_MODELS;
+    t.binary_search_by(|(id, ..)| (*id).cmp(model_id))
+        .ok()
+        .map(|i| &t[i])
+}
+
+/// A model the data doesn't list falls back to name prefixes. That is logged, once per model,
+/// so a new model that needs the data regenerated shows up.
+pub(crate) fn warn_unlisted(model_id: &str) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if seen.insert(model_id.to_owned()) {
+        tracing::warn!(
+            "OpenAI model {model_id} isn't in the generated model data; its reasoning and picture \
+             support are guessed from its name. Regenerate with scripts/models/openai_context.py"
+        );
+    }
+}
+
+/// Whether an OpenAI model reasons: the generated model data, and the name only for a model
+/// it doesn't list.
+pub fn openai_reasoning(model_id: &str) -> bool {
+    let m = model_id.to_ascii_lowercase();
+    match openai_listed(&m) {
+        Some(row) => row.2,
+        None => {
+            warn_unlisted(&m);
+            is_reasoning_model(&m)
+        }
+    }
+}
+
+/// Whether a model of this provider reasons.
+pub fn reasons(kind: crate::ProviderKind, model_id: &str) -> bool {
+    match kind {
+        crate::ProviderKind::OpenAi => openai_reasoning(model_id),
+        _ => is_reasoning_model(model_id),
+    }
+}
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
-    // OpenAI o-series and gpt-5 family.
-    if m.starts_with("o1")
-        || m.starts_with("o3")
-        || m.starts_with("o4")
-        || m.starts_with("gpt-5")
-        || m == GPT_6_3_ASTRA
-    {
+    // OpenAI o-series and gpt-5 family (for a model the generated data doesn't list, and for
+    // servers that use these names).
+    if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") || m.starts_with("gpt-5") {
         return true;
     }
     // Anthropic: 3.7 Sonnet and every 4+ generation model.

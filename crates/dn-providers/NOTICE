@@ -1,6 +1,6 @@
 The OpenAI context sizes in `src/openai_context.rs` are taken from LiteLLM
 (https://github.com/BerriAI/litellm), `model_prices_and_context_window.json` at commit
-fac1892cb64f46b3bc16551d11d03093336fedb2: only the `max_input_tokens` of its OpenAI chat models, written
+4f527c94530630c301148a5cbb38d1668572bde0: only the `max_input_tokens`, `supports_reasoning` and `supports_vision` of its OpenAI chat models, written
 out by `scripts/models/openai_context.py`. That file is outside LiteLLM's `enterprise/` directory and is
 under the MIT License:
 
