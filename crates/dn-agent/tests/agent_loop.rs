@@ -131,6 +131,11 @@ impl ToolExecutor for NotesTools {
                     Ok(ToolOutput::text("eggs, milk"))
                 }
                 "read" => Ok(ToolOutput::error("no such file")),
+                "flaky" => {
+                    let mut o = ToolOutput::error("server did not answer");
+                    o.failure = Some(dn_agent::ToolFailure::Unreachable);
+                    Ok(o)
+                }
                 other => Ok(ToolOutput::error(format!("unknown tool `{other}`"))),
             }
         })
@@ -942,6 +947,78 @@ async fn the_second_identical_call_gets_a_steer_and_the_third_stops_the_run() {
     assert!(
         note.contains("“search”") && note.contains("3 times"),
         "{note}"
+    );
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_call_that_failed_is_told_to_change_what_the_error_names() {
+    let step = || {
+        vec![
+            call("c", "read", json!({"path": "/notes/missing.md"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step(), step()]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let results: Vec<String> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(last_text)
+        .collect();
+    assert!(results[0].contains("no such file"), "{}", results[0]);
+    assert!(
+        results[1].contains("already failed") && results[1].contains("error above says why"),
+        "{}",
+        results[1]
+    );
+    assert!(
+        !results[1].contains("its result is unchanged"),
+        "{}",
+        results[1]
+    );
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_call_that_could_not_be_reached_is_not_told_to_change_it() {
+    let step = || {
+        vec![
+            call("c", "flaky", json!({"q": "x"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step(), step()]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let steer = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(last_text)
+        .nth(1)
+        .unwrap();
+    assert!(
+        !steer.contains("already failed") && steer.contains("identical call was already made"),
+        "{steer}"
     );
 }
 
