@@ -228,7 +228,7 @@ pub fn generate_schema(catalog: &Value) -> Value {
 /// and the few assigned characters that draw as blank or join graphemes invisibly. A code point
 /// assigned in a Unicode version newer than the table is refused until the crate is updated,
 /// which is the safe direction.
-fn invisible(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     use GeneralCategory::*;
     matches!(
         get_general_category(c),
