@@ -6,7 +6,7 @@ resolver = "3"
 members = ["crates/*", "commercial/crates/*", "apps/cli", "apps/desktop"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2-rc.1"
 edition = "2024"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
 # Never published to crates.io; licence tools treat these as our own code (ADR-0017).
@@ -58,31 +58,31 @@ zbus-secret-service-keyring-store = "1.0.1"
 secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
-dn-core = { path = "crates/dn-core", version = "0.2.1" }
-dn-store = { path = "crates/dn-store", version = "0.2.1" }
-dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.2.1" }
-dn-sync = { path = "crates/dn-sync", version = "0.2.1" }
-dn-node-cli = { path = "commercial/crates/dn-node-cli", version = "0.2.1" }
-dn-addon-consent = { path = "commercial/crates/dn-addon-consent", version = "0.2.1" }
-dn-sync-engine = { path = "commercial/crates/dn-sync-engine", version = "0.2.1" }
-dn-jobs = { path = "crates/dn-jobs", version = "0.2.1" }
-dn-node = { path = "commercial/crates/dn-node", version = "0.2.1" }
-dn-addons = { path = "crates/dn-addons", version = "0.2.1" }
-dn-connect = { path = "commercial/crates/dn-connect", version = "0.2.1" }
-dn-runtime = { path = "crates/dn-runtime", version = "0.2.1" }
-dn-agent = { path = "crates/dn-agent", version = "0.2.1" }
-dn-blocks = { path = "crates/dn-blocks", version = "0.2.1" }
-dn-modelcheck = { path = "crates/dn-modelcheck", version = "0.2.1" }
-dn-data = { path = "crates/dn-data", version = "0.2.1" }
-dn-docs = { path = "crates/dn-docs", version = "0.2.1" }
-dn-secrets = { path = "crates/dn-secrets", version = "0.2.1" }
-dn-licence = { path = "crates/dn-licence", version = "0.2.1" }
-dn-ipc = { path = "crates/dn-ipc", version = "0.2.1" }
-almend-desktop-node = { path = "commercial/crates/desktop-node", version = "0.2.1" }
+dn-core = { path = "crates/dn-core", version = "0.2.2-rc.1" }
+dn-store = { path = "crates/dn-store", version = "0.2.2-rc.1" }
+dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.2.2-rc.1" }
+dn-sync = { path = "crates/dn-sync", version = "0.2.2-rc.1" }
+dn-node-cli = { path = "commercial/crates/dn-node-cli", version = "0.2.2-rc.1" }
+dn-addon-consent = { path = "commercial/crates/dn-addon-consent", version = "0.2.2-rc.1" }
+dn-sync-engine = { path = "commercial/crates/dn-sync-engine", version = "0.2.2-rc.1" }
+dn-jobs = { path = "crates/dn-jobs", version = "0.2.2-rc.1" }
+dn-node = { path = "commercial/crates/dn-node", version = "0.2.2-rc.1" }
+dn-addons = { path = "crates/dn-addons", version = "0.2.2-rc.1" }
+dn-connect = { path = "commercial/crates/dn-connect", version = "0.2.2-rc.1" }
+dn-runtime = { path = "crates/dn-runtime", version = "0.2.2-rc.1" }
+dn-agent = { path = "crates/dn-agent", version = "0.2.2-rc.1" }
+dn-blocks = { path = "crates/dn-blocks", version = "0.2.2-rc.1" }
+dn-modelcheck = { path = "crates/dn-modelcheck", version = "0.2.2-rc.1" }
+dn-data = { path = "crates/dn-data", version = "0.2.2-rc.1" }
+dn-docs = { path = "crates/dn-docs", version = "0.2.2-rc.1" }
+dn-secrets = { path = "crates/dn-secrets", version = "0.2.2-rc.1" }
+dn-licence = { path = "crates/dn-licence", version = "0.2.2-rc.1" }
+dn-ipc = { path = "crates/dn-ipc", version = "0.2.2-rc.1" }
+almend-desktop-node = { path = "commercial/crates/desktop-node", version = "0.2.2-rc.1" }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "job-object"] }
-dn-providers = { path = "crates/dn-providers", version = "0.2.1" }
-dn-inference = { path = "crates/dn-inference", version = "0.2.1", default-features = false }
-dn-models = { path = "crates/dn-models", version = "0.2.1" }
+dn-providers = { path = "crates/dn-providers", version = "0.2.2-rc.1" }
+dn-inference = { path = "crates/dn-inference", version = "0.2.2-rc.1", default-features = false }
+dn-models = { path = "crates/dn-models", version = "0.2.2-rc.1" }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "serde", "json", "fuel", "macros"] }
 minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }

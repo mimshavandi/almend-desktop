@@ -6,6 +6,8 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ## [Unreleased]
 
+## [0.2.2-rc.1] - 2027-01-02
+
 ### Changed
 
 - **A log you can read afterwards:** Almend now also keeps its log in a file on this computer, in the `logs` folder of its data folder (at most 2 MB, with the three files before it). **Settings → About → Help and legal → Open log folder** opens it. For a failed answer it records the provider, the model, the HTTP status, the provider's error type and code and its request id, never your chats, files, a provider's error text or keys. Nothing is sent. **Delete all local data** deletes the log files too ([#2107](https://github.com/mimshavandi/almend-desktop/issues/2107)).
@@ -296,7 +298,8 @@ Preview build, not signed: installers for macOS, Windows and Linux on the [GitHu
 - The app's commands are available only to the app's own page, not to any other view in its window ([#85](https://github.com/mimshavandi/almend-desktop/pull/85)).
 - Problem and answer reports carry only the app version, your operating system and, for an answer, the model's name. No chat content is sent; you add what you choose in the form ([#42](https://github.com/mimshavandi/almend-desktop/pull/42)).
 
-[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.1...main
+[Unreleased]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.2-rc.1...main
+[0.2.2-rc.1]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.1...v0.2.2-rc.1
 [0.2.1]: https://github.com/mimshavandi/almend-desktop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.8cd482c...v0.2.0
 [0.1.0-preview.8cd482c]: https://github.com/mimshavandi/almend-desktop/compare/v0.1.0-preview.454e01b...v0.1.0-preview.8cd482c

@@ -96,6 +96,22 @@
 
   <!-- One entry per release, newest first, from CHANGELOG.md (docs/releasing.md). -->
   <releases>
+    <release version="0.2.2-rc.1" type="development" date="2027-01-02">
+      <description>
+        <p>Among the changes in this version:</p>
+        <ul>
+          <li>A log you can read afterwards</li>
+          <li>Devices</li>
+          <li>Devices, the Node on this computer</li>
+          <li>Models from your Hugging Face cache</li>
+          <li>The search model</li>
+          <li>The search model in your Hugging Face cache</li>
+          <li>Models list</li>
+          <li>Provider models can be turned off</li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
+    </release>
     <release version="0.2.1" type="stable" date="2026-12-30">
       <description>
         <p>Changes in this version:</p>
