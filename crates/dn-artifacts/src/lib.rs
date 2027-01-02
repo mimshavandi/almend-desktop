@@ -24,6 +24,7 @@ pub mod sites;
 pub mod slides;
 pub mod storage;
 pub mod store;
+pub mod test_report;
 
 pub use error::{ArtifactError, Result};
 pub use protocol::{
