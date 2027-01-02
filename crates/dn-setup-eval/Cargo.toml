@@ -10,8 +10,8 @@ description = "The setup helper's golden set (evals/setup-helper): loads it, bui
 
 [dependencies]
 dn-models.workspace = true
-dn-setup-cards = { path = "../dn-setup-cards", version = "0.2.1" }
-dn-setup-helper = { path = "../dn-setup-helper", version = "0.2.1" }
+dn-setup-cards = { path = "../dn-setup-cards", version = "0.2.2-rc.1" }
+dn-setup-helper = { path = "../dn-setup-helper", version = "0.2.2-rc.1" }
 serde.workspace = true
 serde_yaml_ng.workspace = true
 thiserror.workspace = true

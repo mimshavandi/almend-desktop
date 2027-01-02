@@ -12,7 +12,7 @@ description = "Connect on the Node: the signed messages a paired desktop sends, 
 dn-sync-engine.workspace = true
 dn-sync.workspace = true
 rusqlite.workspace = true
-dn-tools = { path = "../../../crates/dn-tools", version = "0.2.1" }
+dn-tools = { path = "../../../crates/dn-tools", version = "0.2.2-rc.1" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

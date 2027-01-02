@@ -10,7 +10,7 @@ description = "The setup helper's answer cards, their keywords in seven language
 
 [dependencies]
 dn-models.workspace = true
-dn-setup-helper = { path = "../dn-setup-helper", version = "0.2.1" }
+dn-setup-helper = { path = "../dn-setup-helper", version = "0.2.2-rc.1" }
 thiserror.workspace = true
 
 [lints]
