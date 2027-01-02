@@ -349,7 +349,7 @@ fn check_pictures(state: &AppState, conversation_id: Id, model: &ModelRef) -> Ip
             .any(|p| matches!(p, ContentPart::Image { .. }))
     }) {
         return Err(IpcError::new(
-            "no_vision",
+            "no_vision_chat",
             "This chat has pictures, and this model can't read them. Choose a model that can, \
              or start a new chat.",
         ));
@@ -3855,7 +3855,6 @@ mod tests {
         );
     }
 
-    /// A chat whose model reads pictures, with one message sent with a picture.
     /// A state whose chat slot is a model that reads pictures, with `local:dev-plain` that doesn't.
     fn pictures_state(versions: bool) -> Arc<AppState> {
         let mut models = crate::models::ModelRegistry::default();
@@ -3897,6 +3896,7 @@ mod tests {
         picture
     }
 
+    /// A chat whose model reads pictures, with one message sent with a picture.
     async fn chat_with_a_sent_picture(versions: bool) -> (Arc<AppState>, Id, Id, Id) {
         let st = pictures_state(versions);
         let conv = st.create_conversation().unwrap();
@@ -3986,19 +3986,19 @@ mod tests {
         };
         let was = model_of(&st);
         let err = set_model(&st, conv, "local:dev-plain").unwrap_err();
-        assert_eq!(err.code, "no_vision");
+        assert_eq!(err.code, "no_vision_chat");
         assert!(err.message.starts_with("This chat has pictures"));
         assert_eq!(model_of(&st), was, "the chat keeps its model");
         let (_e, s2) = sink();
         let err = regenerate(&st, conv, Some("local:dev-plain"), s2).unwrap_err();
-        assert_eq!(err.code, "no_vision");
+        assert_eq!(err.code, "no_vision_chat");
         // A send to a model that can't read them: the chat's model is changed behind the check's
         // back, as another window could.
         store::set_conversation_model(&st.db().unwrap(), conv, "local:dev-plain").unwrap();
         let (_e, s3) = sink();
         assert_eq!(
             send(&st, conv, "And now?".into(), s3).unwrap_err().code,
-            "no_vision"
+            "no_vision_chat"
         );
         assert_eq!(count(&st, conv), before, "nothing written");
         // A model that reads pictures is fine; so is any model in a chat without pictures.
@@ -4033,12 +4033,12 @@ mod tests {
         let (_e, s4) = sink();
         assert_eq!(
             send(&st, conv, "And now?".into(), s4).unwrap_err().code,
-            "no_vision"
+            "no_vision_chat"
         );
         let (_e, s5) = sink();
         assert_eq!(
             regenerate(&st, conv, None, s5).unwrap_err().code,
-            "no_vision"
+            "no_vision_chat"
         );
         let after = store::list_all_messages(&st.db().unwrap(), conv)
             .unwrap()

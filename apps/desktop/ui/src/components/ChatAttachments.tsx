@@ -50,17 +50,23 @@ export function attachHelp(provider: string | null, files: ChatFile[], t: T): st
 /** The most "name: reason" lines a notice lists before "and N more". */
 const MAX_LINES = 5;
 
+/** The reason a file wasn't attached: the window's own words for a refusal it knows (#2079), else the engine's
+ * until its messages are localised (#2075). */
+function reasonOf(s: { reason: string; code?: string }, t: T): string {
+  return s.code === "picture_too_large" ? t("attach-reason-picture-too-large") : s.reason;
+}
+
 /** The notice for one attach that turned files away: one sentence, or a lead-in and a line per file (#2053). */
 export function notAttached(
-  skipped: { name: string; reason: string }[],
+  skipped: { name: string; reason: string; code?: string }[],
   total: number,
   t: T,
 ): { title: string; lines?: string[] } {
   const [only] = skipped;
   if (skipped.length === 1 && total === 1 && only !== undefined) {
-    return { title: t("attach-skipped-one", { name: only.name, reason: only.reason }) };
+    return { title: t("attach-skipped-one", { name: only.name, reason: reasonOf(only, t) }) };
   }
-  const shown = skipped.slice(0, MAX_LINES).map((s) => t("attach-file-line", { name: s.name, text: s.reason }));
+  const shown = skipped.slice(0, MAX_LINES).map((s) => t("attach-file-line", { name: s.name, text: reasonOf(s, t) }));
   const more = skipped.length - shown.length;
   return {
     title:
@@ -76,7 +82,8 @@ export function useAttachNotices() {
   const t = useT("chat");
   return useMemo(
     () => ({
-      notAttached: (skipped: { name: string; reason: string }[], total: number) => notAttached(skipped, total, t),
+      notAttached: (skipped: { name: string; reason: string; code?: string }[], total: number) =>
+        notAttached(skipped, total, t),
       help: (provider: string | null, files: ChatFile[]) => attachHelp(provider, files, t),
     }),
     [t],

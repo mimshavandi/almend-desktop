@@ -286,7 +286,15 @@ function Shell({
   // The error is a saved thinking level this version can't read: the message offers a reset to Auto.
   const [thinkingStuck, setThinkingStuck] = useState(false);
   const failed = (e: unknown) => {
-    setError(errorMessage(e));
+    // Refusals the window words itself (#2079); every other error shows the engine's message until #2075.
+    const code = isIpcError(e) ? e.code : undefined;
+    setError(
+      code === "no_vision"
+        ? t("shell-error-no-vision")
+        : code === "no_vision_chat"
+          ? t("shell-error-no-vision-chat")
+          : errorMessage(e),
+    );
     setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
     setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
     const c = isIpcError(e) ? e.consent : undefined;

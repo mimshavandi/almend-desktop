@@ -770,6 +770,9 @@ attach-dismiss = Dismiss
 # One line of a notice about attached files: the file's name, then what the app says about it. { $name } is the file name; { $text } is the app's own note or reason, which is in English for now.
 attach-file-line = { $name }: { $text }
 
+# Why a picture was not attached: even after the app made it smaller, it is over the most a model can be sent. Follows "{ $name } wasn't attached:", so it starts in lower case.
+attach-reason-picture-too-large = even made smaller, it's over 3.75 MB, the most a model can be sent.
+
 # Notice when one file was not attached. { $name } is the file name, { $reason } the app's reason, in English for now.
 attach-skipped-one = { $name } wasn't attached: { $reason }
 

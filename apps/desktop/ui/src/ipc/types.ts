@@ -224,8 +224,8 @@ export interface AddedChatFiles {
   /** The file picker was closed without a choice: nothing was created or added. */
   cancelled: boolean;
   added: ChatFile[];
-  /** Each with the engine's reason, shown as is. */
-  skipped: { name: string; reason: string }[];
+  /** Each with the engine's reason, shown as is unless `code` names a refusal the window words itself (#2079). */
+  skipped: { name: string; reason: string; code?: string }[];
   /** What was left out of an attached document's text (pictures, pages), shown as is. */
   notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
