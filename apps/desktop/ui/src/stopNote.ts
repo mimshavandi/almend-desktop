@@ -7,7 +7,7 @@
 // shows the stored sentence, so dn-agent stays the one place that writes it.
 
 /** Every code a note can have, as `dn_agent::stop_note::CODES` lists them (a test of the app keeps the two equal). */
-export const STOP_CODES = ["time_limit", "token_limit", "length", "repeated_call", "repeated_create", "model_failed", "tool_errors"] as const;
+export const STOP_CODES = ["time_limit", "token_limit", "length", "repeated_call", "repeated_create", "model_failed", "tool_errors", "tool_refused"] as const;
 
 /** Which messages a note can be on: a stop that keeps the answer is complete, one that ends it is an error. */
 const ON_STATUS: Record<(typeof STOP_CODES)[number], "complete" | "error"> = {
@@ -18,6 +18,7 @@ const ON_STATUS: Record<(typeof STOP_CODES)[number], "complete" | "error"> = {
   repeated_create: "error",
   model_failed: "error",
   tool_errors: "error",
+  tool_refused: "error",
 };
 
 export type StopNote =
@@ -27,7 +28,8 @@ export type StopNote =
   | { code: "repeated_call"; tool: string; times: number }
   | { code: "repeated_create"; tool: string; times: number }
   | { code: "model_failed"; tries: number }
-  | { code: "tool_errors"; tries: number; tool: string };
+  | { code: "tool_errors"; tries: number; tool: string }
+  | { code: "tool_refused"; tries: number; tool: string; why: string };
 
 export interface ParsedStop {
   /** The note, when the text is a stored one whose code and values are known and well formed. */
@@ -64,6 +66,26 @@ function name(v: string | undefined): string | null {
   }
 }
 
+/** The longest reason a note shows (characters), as `dn_agent::StopNote` cuts it. */
+const WHY_CHARS = 200;
+
+/** A tool's reason as it is shown: its first line, held to the same rules as a name. */
+function why(v: string | undefined): string | null {
+  if (v === undefined) return null;
+  try {
+    const line = decodeURIComponent(v)
+      .split("\n")
+      .map((l) => l.replace(UNSEEN, "").trim())
+      .find((l) => l !== "");
+    if (line === undefined) return null;
+    // Without its final full stop: the sentence adds its own, in every language.
+    const reason = [...line].slice(0, WHY_CHARS).join("").trim().replace(/\.+$/, "").trimEnd();
+    return reason === "" ? null : reason;
+  } catch {
+    return null;
+  }
+}
+
 function noteOf(code: string, p: Map<string, string>): StopNote | null {
   switch (code) {
     case "length":
@@ -90,6 +112,12 @@ function noteOf(code: string, p: Map<string, string>): StopNote | null {
       const tries = whole(p.get("tries"));
       const tool = name(p.get("tool"));
       return tries === null || tool === null ? null : { code, tries, tool };
+    }
+    case "tool_refused": {
+      const tries = whole(p.get("tries"));
+      const tool = name(p.get("tool"));
+      const reason = why(p.get("why"));
+      return tries === null || tool === null || reason === null ? null : { code, tries, tool, why: reason };
     }
     default:
       return null;

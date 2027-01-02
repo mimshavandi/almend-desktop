@@ -110,6 +110,10 @@ pub struct ToolOutput {
     /// The call asked first because the chat had read outside content, and wasn't allowed:
     /// the chat row says so (ADR-0033 §3.5).
     pub after_read: bool,
+    /// Set when the tool refused the call's input (a deck that doesn't fit its schema, an id that
+    /// isn't there): the reason in the tool's own words, which a stop note may repeat. Only the
+    /// app's own tools set it, and only from errors whose text is the host's own.
+    pub invalid_input: Option<String>,
 }
 
 impl ToolOutput {
@@ -120,6 +124,7 @@ impl ToolOutput {
             failure: None,
             origins: dn_core::origin::Origins::new(),
             after_read: false,
+            invalid_input: None,
         }
     }
 
@@ -134,6 +139,14 @@ impl ToolOutput {
         Self::failure(text, ToolFailure::Failed)
     }
 
+    /// A failure of a call whose input the tool refused; `reason` is what a stop note may say.
+    pub fn invalid_input(text: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            invalid_input: Some(reason.into()),
+            ..Self::error(text)
+        }
+    }
+
     /// A failure with its reason, e.g. [`ToolFailure::Declined`].
     pub fn failure(text: impl Into<String>, why: ToolFailure) -> Self {
         Self {
@@ -142,6 +155,7 @@ impl ToolOutput {
             failure: Some(why),
             origins: dn_core::origin::Origins::new(),
             after_read: false,
+            invalid_input: None,
         }
     }
 }

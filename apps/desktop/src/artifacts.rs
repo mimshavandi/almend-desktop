@@ -1317,6 +1317,8 @@ impl RunTools {
                     update_output(text, origins)
                 }
                 Ok(_) => ToolOutput::text(text),
+                // The tool refused what was asked: a stop note can say so, with its reason.
+                Err(e) if e.is_invalid_input() => ToolOutput::invalid_input(text, e.to_string()),
                 Err(_) => ToolOutput::error(text),
             };
             // An artifact is made in this chat, from this chat: its kept copy goes with the

@@ -131,6 +131,14 @@ impl ToolExecutor for NotesTools {
                     Ok(ToolOutput::text("eggs, milk"))
                 }
                 "read" => Ok(ToolOutput::error("no such file")),
+                "refuse" | "refuse2" => Ok(ToolOutput::invalid_input(
+                    "Error: not valid",
+                    "deck doesn't fit.",
+                )),
+                "blank" => Ok(ToolOutput::invalid_input(
+                    "Error: not valid",
+                    "\u{202e}\u{7}",
+                )),
                 "flaky" => {
                     let mut o = ToolOutput::error("server did not answer");
                     o.failure = Some(dn_agent::ToolFailure::Unreachable);
@@ -1961,6 +1969,38 @@ async fn three_failed_calls_to_the_apps_own_tools_say_the_model_failed() {
         note,
         "stop:model_failed?tries=3|This model couldn't finish after 3 tries in a row. A larger \
          model may do better: choose another model and try again."
+    );
+}
+
+#[tokio::test]
+async fn three_refusals_of_the_input_by_one_own_tool_say_so_with_the_reason() {
+    let note = stop_note_after_three_failures(&["refuse"], ["refuse", "refuse", "refuse"]).await;
+    assert_eq!(
+        note,
+        "stop:tool_refused?tries=3&tool=refuse&why=deck%20doesn%27t%20fit|Stopped: “refuse” refused 3 calls in a row. \
+         Its reason: deck doesn't fit. The request didn't fit what the tool expects. Try asking in another way."
+    );
+    assert!(!note.contains("larger model"));
+}
+
+#[tokio::test]
+async fn a_streak_of_different_own_tools_or_a_reason_with_nothing_left_keeps_the_general_note() {
+    // A refusal, then another tool's failure: no reason is claimed for the streak.
+    let note =
+        stop_note_after_three_failures(&["refuse", "read"], ["refuse", "refuse", "read"]).await;
+    assert!(note.starts_with("stop:model_failed?tries=3|"), "{note}");
+    let note =
+        stop_note_after_three_failures(&["refuse", "refuse2"], ["refuse", "refuse2", "refuse"])
+            .await;
+    assert!(note.starts_with("stop:model_failed?tries=3|"), "{note}");
+    // A reason made only of control and direction characters is empty once cleaned.
+    let note = stop_note_after_three_failures(&["blank"], ["blank", "blank", "blank"]).await;
+    assert!(note.starts_with("stop:model_failed?tries=3|"), "{note}");
+    // A connected tool named like a refusing one never gets the refusal note.
+    let note = stop_note_after_three_failures(&[], ["refuse", "refuse", "refuse"]).await;
+    assert!(
+        note.starts_with("stop:tool_errors?tries=3&tool=refuse|"),
+        "{note}"
     );
 }
 

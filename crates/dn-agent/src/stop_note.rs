@@ -20,7 +20,7 @@ pub const STOP_PREFIX: &str = "stop:";
 
 /// Every code a note can have, in the order of the variants. The UI lists the same codes
 /// (`apps/desktop/ui/src/stopNote.ts`); a test of the app keeps the two equal.
-pub const CODES: [&str; 7] = [
+pub const CODES: [&str; 8] = [
     "time_limit",
     "token_limit",
     "length",
@@ -28,6 +28,7 @@ pub const CODES: [&str; 7] = [
     "repeated_create",
     "model_failed",
     "tool_errors",
+    "tool_refused",
 ];
 
 /// Text from a provider or an endpoint, as it is stored in a message's `error`. A note is the only
@@ -60,7 +61,16 @@ pub enum StopNote {
     ModelFailed { tries: u32 },
     /// Calls to a connected tool kept failing.
     ToolErrors { tries: u32, tool: String },
+    /// Calls to one of the app's own tools kept being refused; `why` is what the tool said.
+    ToolRefused {
+        tries: u32,
+        tool: String,
+        why: String,
+    },
 }
+
+/// The longest reason a note repeats (characters).
+const WHY_CHARS: usize = 200;
 
 /// Characters that change the direction text reads in: a name from a connected server must not
 /// reorder the sentence around it.
@@ -103,6 +113,28 @@ impl StopNote {
         }
     }
 
+    /// `why` is the tool's own words: its first line, without control or direction characters,
+    /// cut short, and without its final full stop (the sentence adds its own, in every
+    /// language). `None` when nothing is left of it.
+    pub fn tool_refused(tries: u32, tool: &str, why: &str) -> Option<Self> {
+        let line = why
+            .lines()
+            .map(|l| {
+                l.chars()
+                    .filter(|c| !c.is_control() && !is_bidi_control(*c))
+                    .collect::<String>()
+            })
+            .map(|l| l.trim().to_owned())
+            .find(|l| !l.is_empty())?;
+        let cut: String = line.chars().take(WHY_CHARS).collect();
+        let why = cut.trim().trim_end_matches('.').trim_end().to_owned();
+        (!why.is_empty()).then(|| Self::ToolRefused {
+            tries,
+            tool: clean(tool),
+            why,
+        })
+    }
+
     /// The code the UI looks sentences up by.
     pub fn code(&self) -> &'static str {
         match self {
@@ -113,6 +145,7 @@ impl StopNote {
             Self::RepeatedCreate { .. } => "repeated_create",
             Self::ModelFailed { .. } => "model_failed",
             Self::ToolErrors { .. } => "tool_errors",
+            Self::ToolRefused { .. } => "tool_refused",
         }
     }
 
@@ -128,6 +161,11 @@ impl StopNote {
             Self::ToolErrors { tries, tool } => {
                 vec![("tries", tries.to_string()), ("tool", tool.clone())]
             }
+            Self::ToolRefused { tries, tool, why } => vec![
+                ("tries", tries.to_string()),
+                ("tool", tool.clone()),
+                ("why", why.clone()),
+            ],
         }
     }
 
@@ -167,6 +205,10 @@ impl StopNote {
             Self::ToolErrors { tries, tool } => format!(
                 "Stopped: {tries} tool calls in a row failed, the last one “{tool}”. \
                  Check the tool, then try again."
+            ),
+            Self::ToolRefused { tries, tool, why } => format!(
+                "Stopped: “{tool}” refused {tries} calls in a row. Its reason: {why}. The request \
+                 didn't fit what the tool expects. Try asking in another way."
             ),
         }
     }
@@ -273,6 +315,7 @@ mod tests {
             StopNote::repeated_create("t", 4),
             StopNote::ModelFailed { tries: 3 },
             StopNote::tool_errors(3, "t"),
+            StopNote::tool_refused(3, "t", "why").unwrap(),
         ];
         let codes: Vec<&str> = notes.iter().map(StopNote::code).collect();
         assert_eq!(codes, CODES);
@@ -288,6 +331,53 @@ mod tests {
         assert_eq!(plain(String::new()), "");
         // Not at the start: it is not read as a note, so it is left alone.
         assert_eq!(plain("x stop:length|y".into()), "x stop:length|y");
+    }
+
+    #[test]
+    fn a_refusal_note_keeps_the_tools_reason_as_one_clean_line() {
+        let n = StopNote::tool_refused(
+            3,
+            "artifact_create",
+            "\n  missing field `layout`.\nsecond line\u{202e}",
+        )
+        .unwrap();
+        let StopNote::ToolRefused { why, .. } = &n else {
+            unreachable!()
+        };
+        assert_eq!(why, "missing field `layout`");
+        assert_eq!(
+            n.stored(),
+            "stop:tool_refused?tries=3&tool=artifact_create&why=missing%20field%20%60layout%60|Stopped: “artifact_create” refused 3 calls in a row. Its reason: missing field `layout`. The request didn't fit what the tool expects. Try asking in another way."
+        );
+        assert!(!n.english().contains("larger model"));
+        let long = StopNote::tool_refused(3, "t", &"x".repeat(500)).unwrap();
+        let StopNote::ToolRefused { why, .. } = long else {
+            unreachable!()
+        };
+        assert_eq!(why.chars().count(), 200);
+    }
+
+    #[test]
+    fn a_reason_with_nothing_left_after_cleaning_makes_no_note() {
+        for why in [
+            "",
+            "   ",
+            "\n\n",
+            "\u{202e}\u{7}\u{2066}",
+            " . ",
+            "...",
+            "\u{202e}.\u{202c}",
+        ] {
+            assert_eq!(StopNote::tool_refused(3, "t", why), None, "{why:?}");
+        }
+        // Several full stops at the end go; one inside stays.
+        let n = StopNote::tool_refused(3, "t", "Use v1.2 of it...").unwrap();
+        assert!(
+            n.english()
+                .contains("Its reason: Use v1.2 of it. The request"),
+            "{}",
+            n.english()
+        );
     }
 
     #[test]
@@ -325,6 +415,7 @@ mod tests {
             StopNote::repeated_create("t", 4),
             StopNote::ModelFailed { tries: 3 },
             StopNote::tool_errors(3, "t"),
+            StopNote::tool_refused(3, "t", "why").unwrap(),
         ] {
             let s = n.stored();
             assert!(s.starts_with(&format!("{STOP_PREFIX}{}", n.code())), "{s}");

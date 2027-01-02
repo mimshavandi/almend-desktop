@@ -84,8 +84,8 @@ describe("reading a stored stop note (#1163)", () => {
     const limit = "stop:token_limit?limit=5|This answer stopped.";
     expect(parseStop(limit, "complete").note).toEqual({ code: "token_limit", limit: 5 });
     expect(parseStop(limit, "error")).toEqual({ note: null, text: limit });
-    for (const code of ["time_limit", "repeated_call", "repeated_create", "tool_errors"]) {
-      expect(parseStop(`stop:${code}?minutes=1&tool=t&times=3&tries=3|x`, "complete").note, code).toBeNull();
+    for (const code of ["time_limit", "repeated_call", "repeated_create", "tool_errors", "tool_refused"]) {
+      expect(parseStop(`stop:${code}?minutes=1&tool=t&times=3&tries=3&why=w|x`, "complete").note, code).toBeNull();
     }
   });
 
@@ -98,6 +98,18 @@ describe("reading a stored stop note (#1163)", () => {
     expect(note("\u202E\u2069")).toBeNull();
   });
 
+  it("reads a refusal with the tool's reason as one clean line, cut short, and needs a reason", () => {
+    const n = (why: string) => read(`stop:tool_refused?tries=3&tool=artifact_create&why=${encodeURIComponent(why)}|x`).note;
+    expect(n("\n missing field `layout`.\u202E\nsecond")).toEqual({ code: "tool_refused", tries: 3, tool: "artifact_create", why: "missing field `layout`" });
+    expect([...(n("x".repeat(500)) as { why: string }).why]).toHaveLength(200);
+    expect(n("\u202E")).toBeNull();
+    // The final full stop is the sentence's, in every language: none is kept, a reason of only full stops is no reason.
+    expect(n("missing field `layout`...")).toEqual({ code: "tool_refused", tries: 3, tool: "artifact_create", why: "missing field `layout`" });
+    expect(n("Use v1.2.")).toEqual({ code: "tool_refused", tries: 3, tool: "artifact_create", why: "Use v1.2" });
+    expect(n(" . ")).toBeNull();
+    expect(read("stop:tool_refused?tries=3&tool=artifact_create|x").note).toBeNull();
+  });
+
   it("lists a code for every note the parser can read", () => {
     expect([...STOP_CODES]).toEqual([
       "time_limit",
@@ -107,8 +119,9 @@ describe("reading a stored stop note (#1163)", () => {
       "repeated_create",
       "model_failed",
       "tool_errors",
+      "tool_refused",
     ]);
-    const values = "?minutes=1&limit=1&tool=t&times=3&tries=3";
+    const values = "?minutes=1&limit=1&tool=t&times=3&tries=3&why=w";
     for (const code of STOP_CODES) {
       const status = code === "token_limit" || code === "length" ? "complete" : "error";
       expect(parseStop(`stop:${code}${values}|x`, status).note?.code, code).toBe(code);
