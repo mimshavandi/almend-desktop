@@ -1,7 +1,7 @@
 //! Provider configuration and the adapter trait every BYOK provider implements.
 
 use crate::http::unavailable;
-use crate::policy::{ReasoningPolicy, is_reasoning_model};
+use crate::policy::ReasoningPolicy;
 use crate::util::BoxFuture;
 use crate::{anthropic, gemini, openai};
 use dn_core::chat::ThinkingLevel;
@@ -382,16 +382,19 @@ pub fn reads_pictures(kind: ProviderKind, model_id: &str, reported: Option<bool>
 fn vision(kind: ProviderKind, m: &str, reported: Option<bool>) -> bool {
     match kind {
         ProviderKind::Anthropic | ProviderKind::Gemini => true,
-        ProviderKind::OpenAi => {
-            m.starts_with("gpt-4o")
-                || m.starts_with("gpt-4.1")
-                || m.starts_with("gpt-5")
-                || m == crate::policy::GPT_6_3_ASTRA
-                || (m.starts_with('o')
-                    && !["o1-mini", "o1-preview", "o3-mini"]
-                        .iter()
-                        .any(|t| m.starts_with(t)))
-        }
+        ProviderKind::OpenAi => match crate::policy::openai_listed(m) {
+            Some(row) => row.3,
+            None => {
+                crate::policy::warn_unlisted(m);
+                m.starts_with("gpt-4o")
+                    || m.starts_with("gpt-4.1")
+                    || m.starts_with("gpt-5")
+                    || (m.starts_with('o')
+                        && !["o1-mini", "o1-preview", "o3-mini"]
+                            .iter()
+                            .any(|t| m.starts_with(t)))
+            }
+        },
         ProviderKind::OpenAiCompatible => match reported {
             // The server says (Ollama's `/api/show`).
             Some(v) => v,
@@ -440,7 +443,7 @@ pub(crate) fn guess_caps(
         chat,
         tools,
         vision,
-        reasoning: chat && is_reasoning_model(model_id),
+        reasoning: chat && crate::policy::reasons(kind, model_id),
         embedding,
         context_window: info.and_then(|i| i.context_window),
         thinking_levels: if chat {

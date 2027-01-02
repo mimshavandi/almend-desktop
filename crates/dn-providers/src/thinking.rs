@@ -117,7 +117,7 @@ pub(crate) fn gemini_sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
 pub(crate) fn openai_efforts(model_id: &str) -> &'static [ThinkingLevel] {
     let m = model_id.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
-    if !is_reasoning_model(m)
+    if !crate::policy::openai_reasoning(m)
         || m.starts_with("o1-mini")
         || m.starts_with("o1-preview")
         || m.starts_with("gpt-5-chat")
@@ -220,10 +220,30 @@ mod tests {
     #[test]
     fn gpt_6_3_astra_follows_its_page() {
         assert_eq!(openai_efforts("gpt-6.3-astra"), [Low, Medium, High, Max]);
-        assert!(crate::policy::is_reasoning_model("gpt-6.3-astra"));
-        assert!(!crate::policy::is_reasoning_model("gpt-6.3-other"));
+        assert!(crate::policy::openai_reasoning("gpt-6.3-astra"));
         let caps = crate::adapter::guess_caps(ProviderKind::OpenAi, "gpt-6.3-astra", None);
         assert!(caps.vision && caps.reasoning && caps.tools);
+    }
+
+    /// #2103: what the generated model data says wins over the name; the name is used only for
+    /// a model the data doesn't list.
+    #[test]
+    fn openai_reasoning_and_pictures_come_from_the_model_data() {
+        use crate::adapter::guess_caps;
+        // Listed, with no name prefix that says so.
+        let sol = guess_caps(ProviderKind::OpenAi, "gpt-6.2-sol", None);
+        assert!(sol.reasoning && sol.vision);
+        assert_eq!(openai_efforts("gpt-6.2-sol"), [Low, Medium, High]);
+        // Listed as not reading pictures, though the name would say it does.
+        assert!(!guess_caps(ProviderKind::OpenAi, "gpt-6.2-cyber", None).vision);
+        assert!(!guess_caps(ProviderKind::OpenAi, "o3-mini", None).vision);
+        // Listed as not reasoning.
+        assert!(!guess_caps(ProviderKind::OpenAi, "gpt-4o", None).reasoning);
+        // Not listed: the name decides.
+        assert!(guess_caps(ProviderKind::OpenAi, "gpt-5-unlisted", None).reasoning);
+        assert!(!guess_caps(ProviderKind::OpenAi, "gpt-9-unlisted", None).reasoning);
+        // Another provider's models aren't looked up in OpenAI's data.
+        assert!(!guess_caps(ProviderKind::OpenAiCompatible, "gpt-6.2-sol", None).reasoning);
     }
 
     #[test]

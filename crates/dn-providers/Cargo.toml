@@ -15,12 +15,12 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 # A provider error driven through the agent loop, with its log lines captured (#484).
 dn-agent.workspace = true
-tracing.workspace = true
 
 [lints]
 workspace = true
