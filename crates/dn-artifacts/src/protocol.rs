@@ -68,9 +68,34 @@ A bullet is text or {"text","sub":[1 to 3 texts]}. A table: {"header_rows":1,"ro
 
 Write well: one idea per slide; a title that makes the point ("Revenue grows 3× a year", not "Revenue"); at most 6 bullets (4 beside a chart) and about 40 words; a chart rather than a table of numbers; details in notes. Text is plain, never HTML or Markdown. The host refuses a deck that breaks a rule and names the slide, field and rule, never your text; fix it and send the whole deck again."#;
 
+/// The guide for a `sheet` artifact, served from this crate like [`GUIDE_DOC`] (ADR-0024
+/// Amendment A, A.2); this name is reserved too.
+pub const GUIDE_SHEET: &str = "artifact-sheet";
+const GUIDE_SHEET_LINE: &str = "a spreadsheet: tables, budgets and trackers with formulas";
+
+/// What `artifact_guide("artifact-sheet")` returns.
+pub const SHEET_GUIDE: &str = r#"A `sheet` artifact is a spreadsheet (a budget, tracker or table with formulas), given as JSON in the `sheet` argument of artifact_create or artifact_rewrite. Give the whole sheet each time; artifact_update does not work on a sheet. Never write a spreadsheet as a react or html page.
+
+{"lang":"en","title":"…","currency":"EUR","sheets":[{"name":"Budget","rows":[…]}]}
+
+`currency` is optional (EUR, USD…). A tab has a `name` (up to 31 characters) and `rows`: a list of rows, column A first, each a list of values. A value is a number, text, true, false, null (an empty cell) or an object:
+- {"f":"SUM(B2:B5)"}: a formula, without the leading `=`. It may use cells (B2), ranges (B2:B5), other tabs (Budget!B2 or 'My tab'!B2) and ordinary functions (SUM, AVERAGE, MIN, MAX, IF, SUMIF, COUNTIF, VLOOKUP, ROUND…). References must stay inside the filled rows and columns of their tab; a formula never depends on itself.
+- {"date":"2027-01-31"}: a date.
+- {"v":12.5,"format":"currency"}: a number with a format; `format` also goes with `f` and `date`: number, integer, currency, percent, date, text, or an Excel code such as "0.00".
+Text is always text, even with a leading =.
+
+Optional per tab: `columns` ([{"width":20,"format":…}], column A first), `freeze` ({"rows":1}) and `styles` (row number to title, note, header, section or total: {"1":"header","5":"total"}).
+
+Example: {"lang":"en","title":"Expenses","currency":"EUR","sheets":[{"name":"Expenses","styles":{"1":"header","4":"total"},"freeze":{"rows":1},"rows":[["Item","Jan","Feb","Total"],["Rent",{"v":900,"format":"currency"},{"v":900,"format":"currency"},{"f":"SUM(B2:C2)","format":"currency"}],["Food",{"v":310,"format":"currency"},{"v":295,"format":"currency"},{"f":"SUM(B3:C3)","format":"currency"}],["Total",{"f":"SUM(B2:B3)","format":"currency"},{"f":"SUM(C2:C3)","format":"currency"},{"f":"SUM(D2:D3)","format":"currency"}]]}]}
+
+Put example data in cells and make totals formulas, never typed numbers. The host refuses a sheet that breaks a rule and names the tab, cell and rule, never your text; fix it and send the whole sheet again."#;
+
 /// The guides this crate serves (name, text), whose names no skill may take.
-pub const BUILTIN_GUIDES: [(&str, &str); 2] =
-    [(GUIDE_DOC, DOC_GUIDE), (GUIDE_SLIDES, SLIDES_GUIDE)];
+pub const BUILTIN_GUIDES: [(&str, &str); 3] = [
+    (GUIDE_DOC, DOC_GUIDE),
+    (GUIDE_SLIDES, SLIDES_GUIDE),
+    (GUIDE_SHEET, SHEET_GUIDE),
+];
 
 /// The text of a guide this crate serves, or `None` when `name` isn't one of them.
 pub fn builtin_guide(name: &str) -> Option<&'static str> {
@@ -82,8 +107,9 @@ pub fn builtin_guide(name: &str) -> Option<&'static str> {
 
 /// The `artifact_guide` tool, listing `extra` guides (name, one line) after the built-in ones.
 pub fn guide_spec(extra: &[(String, String)]) -> ToolSpec {
-    let mut list =
-        format!("- {GUIDE_DOC}: {GUIDE_DOC_LINE}\n- {GUIDE_SLIDES}: {GUIDE_SLIDES_LINE}");
+    let mut list = format!(
+        "- {GUIDE_DOC}: {GUIDE_DOC_LINE}\n- {GUIDE_SLIDES}: {GUIDE_SLIDES_LINE}\n- {GUIDE_SHEET}: {GUIDE_SHEET_LINE}"
+    );
     for (name, line) in extra {
         list.push_str(&format!("\n- {name}: {line}"));
     }
@@ -105,8 +131,8 @@ pub fn guide_spec(extra: &[(String, String)]) -> ToolSpec {
 }
 
 /// Type names the tools accept (`type` field).
-pub const TYPE_NAMES: [&str; 8] = [
-    "html", "react", "svg", "mermaid", "markdown", "code", "doc", "slides",
+pub const TYPE_NAMES: [&str; 9] = [
+    "html", "react", "svg", "mermaid", "markdown", "code", "doc", "slides", "sheet",
 ];
 
 /// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
@@ -176,6 +202,8 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     new name: call artifact_update with its id (artifact_view only for lines you have not \
     been shown). A slide deck, pitch, presentation or slides is never a react or html page: \
     make type `slides` with a `deck` (artifact_guide(\"artifact-slides\") gives its shape). \
+    A spreadsheet, budget or table with formulas is never a react or html page: make type \
+    `sheet` with a `sheet` (artifact_guide(\"artifact-sheet\") gives its shape). \
     Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
@@ -197,6 +225,7 @@ const ARTIFACT_ID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
+const SHEET_DESCRIPTION: &str = "The spreadsheet: {\"lang\", \"title\", \"currency\"?, \"sheets\": [{\"name\", \"rows\": [[value, ...], ...]}]}. A row is a list, column A first; a value is a number, text, true, false, null, or {\"f\": \"SUM(B2:B5)\"} (a formula, without the leading =), {\"date\": \"2027-01-31\"} or {\"v\": 12.5, \"format\": \"currency\"}. Call artifact_guide(\"artifact-sheet\") for the details. The host checks it and refuses a sheet that breaks a rule, naming the tab, the cell and the rule.";
 const DECK_DESCRIPTION: &str = "The slide deck, as JSON of schema `almend.slides/1`. Each slide is {\"layout\": \"title\"|\"section\"|\"content\"|\"two-columns\"|\"comparison\"|\"big-number\"|\"quote\"|\"agenda\"|\"closing\"|\"title-only\", \"title\", \"bullets\": [..]} with only that layout's fields (there is no `body`). Call artifact_guide(\"artifact-slides\") for the fields of each layout. The host checks it and refuses a deck that breaks a rule, naming the slide, the field and the rule.";
 
 /// The layouts a model may write: all but the two with a picture, which can't be attached from
@@ -276,6 +305,54 @@ pub(crate) fn deck_schema(description: &str) -> Value {
     })
 }
 
+/// The schema of a `sheet` argument (the rows form a model writes, `sheet::from_rows`). The host
+/// still checks every rule (formulas, references, counts), which a schema can't carry.
+pub(crate) fn sheet_schema(description: &str) -> Value {
+    let text = json!({ "type": "string" });
+    let format = json!({ "type": "string", "description": "number, integer, currency, percent, date, text or an Excel format code." });
+    let value = json!({ "anyOf": [
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "boolean" },
+        { "type": "null" },
+        { "type": "object", "additionalProperties": false,
+          "description": "Exactly one of `f` (a formula without the leading =), `date` or `v`; `format` goes with a number, a date or a formula.",
+          "properties": {
+              "f": text, "date": text,
+              "v": { "anyOf": [{ "type": "number" }, { "type": "string" }, { "type": "boolean" }] },
+              "format": format } }
+    ] });
+    let style =
+        json!({ "type": "string", "enum": ["title", "note", "header", "section", "total"] });
+    json!({
+        "type": "object",
+        "description": description,
+        "additionalProperties": false,
+        "properties": {
+            "lang": text,
+            "title": text,
+            "currency": { "type": "string", "description": "A three-letter ISO 4217 code such as EUR." },
+            "sheets": { "type": "array", "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "name": text,
+                    "rows": { "type": "array", "description": "Rows, the first is row 1; each row lists its values, column A first.",
+                        "items": { "type": "array", "items": value } },
+                    "columns": { "type": "array", "items": { "type": "object", "additionalProperties": false,
+                        "properties": { "width": { "type": "number" }, "format": format } } },
+                    "freeze": { "type": "object", "additionalProperties": false,
+                        "properties": { "rows": { "type": "integer" }, "columns": { "type": "integer" } } },
+                    "styles": { "type": "object", "description": "A row number to a style, e.g. {\"1\": \"header\"}.",
+                        "additionalProperties": style }
+                },
+                "required": ["name", "rows"]
+            } }
+        },
+        "required": ["lang", "title", "sheets"]
+    })
+}
+
 fn capabilities_schema(description: &str) -> Value {
     json!({
         "type": "array",
@@ -330,7 +407,7 @@ fn create_schema() -> Value {
     let single: Vec<&str> = TYPE_NAMES
         .iter()
         .copied()
-        .filter(|t| !matches!(*t, "doc" | "slides" | "code"))
+        .filter(|t| !matches!(*t, "doc" | "slides" | "sheet" | "code"))
         .collect();
     let all_types =
         json!({ "type": "string", "enum": TYPE_NAMES, "description": "Kind of artifact." });
@@ -342,6 +419,7 @@ fn create_schema() -> Value {
             "content": content,
             "doc": { "type": "object", "description": format!("For type `doc` instead of `content`: {DOC_DESCRIPTION}") },
             "deck": deck_schema(&format!("For type `slides` instead of `content`: {DECK_DESCRIPTION}")),
+            "sheet": sheet_schema(&format!("For type `sheet` instead of `content`: {SHEET_DESCRIPTION}")),
             "files": files_schema(),
             "language": language,
             "capabilities": caps()
@@ -383,6 +461,13 @@ fn create_schema() -> Value {
                 "properties": { "type": { "const": "slides" }, "title": title, "deck": deck_schema(DECK_DESCRIPTION), "capabilities": caps() },
                 "required": ["type", "title", "deck"],
                 "additionalProperties": false
+            },
+            {
+                "description": "A spreadsheet.",
+                "type": "object",
+                "properties": { "type": { "const": "sheet" }, "title": title, "sheet": sheet_schema(SHEET_DESCRIPTION), "capabilities": caps() },
+                "required": ["type", "title", "sheet"],
+                "additionalProperties": false
             }
         ]))
     })
@@ -403,6 +488,7 @@ fn rewrite_schema() -> Value {
             "content": content,
             "doc": { "type": "object", "description": format!("For a `doc` artifact instead of `content`: {DOC_DESCRIPTION}") },
             "deck": deck_schema(&format!("For a `slides` artifact instead of `content`: {DECK_DESCRIPTION}")),
+            "sheet": sheet_schema(&format!("For a `sheet` artifact instead of `content`: {SHEET_DESCRIPTION}")),
             "path": path,
             "capabilities": caps()
         },
@@ -425,6 +511,12 @@ fn rewrite_schema() -> Value {
                 "type": "object",
                 "properties": { "id": id, "deck": deck_schema(DECK_DESCRIPTION), "capabilities": caps() },
                 "required": ["id", "deck"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": { "id": id, "sheet": sheet_schema(SHEET_DESCRIPTION), "capabilities": caps() },
+                "required": ["id", "sheet"],
                 "additionalProperties": false
             }
         ]))
@@ -697,6 +789,7 @@ pub fn parse_artifact_type(ty: &str, language: Option<&str>) -> Option<ArtifactT
         "markdown" | "md" | "text/markdown" => ArtifactType::Markdown,
         "doc" => ArtifactType::Doc,
         "slides" => ArtifactType::Slides,
+        "sheet" => ArtifactType::Sheet,
         "code" | "application/vnd.ant.code" => ArtifactType::Code {
             language: language
                 .map(str::trim)
@@ -820,6 +913,9 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 _ if artifact_type == ArtifactType::Slides => {
                     (typed_arg(args, tool, "deck")?, Vec::new())
                 }
+                _ if artifact_type == ArtifactType::Sheet => {
+                    (typed_arg(args, tool, "sheet")?, Vec::new())
+                }
                 (Some(_), Some(_)) => {
                     return Err(bad("give either `content` or `files`, not both".into()));
                 }
@@ -854,6 +950,8 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 typed_arg(args, tool, "doc")?
             } else if args.get("deck").is_some() {
                 typed_arg(args, tool, "deck")?
+            } else if args.get("sheet").is_some() {
+                typed_arg(args, tool, "sheet")?
             } else {
                 field("content")?
             },
@@ -931,11 +1029,17 @@ fn missing_fields(tool: &str, args: &Value) -> Vec<String> {
     }
     let body = |k: &[&str]| k.iter().any(|f| has(f));
     match tool {
-        TOOL_CREATE if !body(&["content", "files", "doc", "deck"]) => {
-            out.push("`content` (or `files`, `doc` for a document, `deck` for slides)".into());
+        TOOL_CREATE if !body(&["content", "files", "doc", "deck", "sheet"]) => {
+            out.push(
+                "`content` (or `files`, `doc` for a document, `deck` for slides, `sheet` for a spreadsheet)"
+                    .into(),
+            );
         }
-        TOOL_REWRITE if !body(&["content", "doc", "deck"]) => {
-            out.push("`content` (or `doc` for a document, `deck` for slides)".into());
+        TOOL_REWRITE if !body(&["content", "doc", "deck", "sheet"]) => {
+            out.push(
+                "`content` (or `doc` for a document, `deck` for slides, `sheet` for a spreadsheet)"
+                    .into(),
+            );
         }
         _ => {}
     }
@@ -957,19 +1061,23 @@ fn expected_shape(tool: &str) -> &'static str {
     }
 }
 
-/// The `doc` argument of a `doc` artifact, or the `deck` argument of a `slides` one (`name`): a
-/// JSON object, kept as the text the host checks.
+/// The `doc` argument of a `doc` artifact, the `deck` of a `slides` one or the `sheet` of a `sheet`
+/// one (`name`): a JSON object, kept as the text the host checks (a sheet's rows are turned into
+/// cells first).
 fn typed_arg(args: &Value, tool: &str, name: &'static str) -> Result<String> {
     let bad = |reason: String| ArtifactError::InvalidToolInput {
         tool: tool.to_owned(),
         reason,
     };
-    let other = if name == "doc" { "deck" } else { "doc" };
-    if args.get("content").is_some() || args.get("files").is_some() || args.get(other).is_some() {
-        let what = if name == "doc" {
-            "a document"
-        } else {
-            "a deck"
+    let typed = ["doc", "deck", "sheet"];
+    if args.get("content").is_some()
+        || args.get("files").is_some()
+        || typed.iter().any(|t| *t != name && args.get(*t).is_some())
+    {
+        let what = match name {
+            "doc" => "a document",
+            "deck" => "a deck",
+            _ => "a sheet",
         };
         return Err(bad(format!("{what} is given as `{name}` only")));
     }
@@ -977,6 +1085,12 @@ fn typed_arg(args: &Value, tool: &str, name: &'static str) -> Result<String> {
         Some(d @ Value::Object(_)) => {
             let text = d.to_string();
             check_content(name, &text)?;
+            if name == "sheet" {
+                // A model writes rows; the host keeps cells (ADR-0024 Amendment A, A.2).
+                return crate::sheet::from_rows(text.as_bytes(), dn_core::artifact::Author::Model)
+                    .map(|c| c.to_json())
+                    .map_err(|r| ArtifactError::InvalidDoc(r.to_string()));
+            }
             Ok(text)
         }
         Some(_) => Err(bad(format!("`{name}` must be an object"))),
@@ -1877,6 +1991,122 @@ mod capability_protocol_tests {
         assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
     }
 
+    /// The guide's own example, as the argument a model would send.
+    fn good_sheet() -> Value {
+        let line = SHEET_GUIDE
+            .lines()
+            .find_map(|l| l.strip_prefix("Example: "))
+            .expect("the guide has an example");
+        serde_json::from_str(line).expect("the example is JSON")
+    }
+
+    #[test]
+    fn a_sheet_is_made_from_rows_checked_and_stored_as_cells() {
+        assert!(TYPE_NAMES.contains(&"sheet"));
+        assert_eq!(
+            parse_artifact_type("sheet", None),
+            Some(ArtifactType::Sheet)
+        );
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let make = |args: Value, ctx: &OpContext| {
+            execute_tool_call(&store, conv, &call(TOOL_CREATE, args), ctx)
+        };
+        // The guide's example is accepted and stored as typed cells, with its formulas.
+        let ok = make(
+            json!({"type":"sheet","title":"Expenses","sheet":good_sheet()}),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        let stored: Value = serde_json::from_str(&ok.version.content).unwrap();
+        assert_eq!(stored["schema"], "almend.sheet/1");
+        assert_eq!(
+            stored["sheets"][0]["cells"]["D2"],
+            json!({"t":"formula","f":"SUM(B2:C2)","fmt":"currency"})
+        );
+        assert_eq!(
+            stored["sheets"][0]["cells"]["A2"],
+            json!({"t":"text","v":"Rent"})
+        );
+        // A sheet is given as `sheet`: not `content`, nor `deck`; and it is an object.
+        for args in [
+            json!({"type":"sheet","title":"P","content":"{}"}),
+            json!({"type":"sheet","title":"P","deck":good_sheet()}),
+            json!({"type":"sheet","title":"P","sheet":"{}"}),
+            json!({"type":"doc","title":"P","sheet":good_sheet()}),
+        ] {
+            assert!(
+                make(args.clone(), &OpContext::model(None)).is_err(),
+                "{args}"
+            );
+        }
+        // A formula that reaches past the data is refused, naming the cell and not the text.
+        let mut bad = good_sheet();
+        bad["sheets"][0]["rows"][1][3] = json!({"f":"SUM(B2:Z99)"});
+        let e = make(
+            json!({"type":"sheet","title":"P","sheet":bad}),
+            &OpContext::model(None),
+        )
+        .unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDoc(_)), "{e:?}");
+        assert!(e.to_string().contains("D2"), "{e}");
+        assert!(!e.to_string().contains("Rent"), "no sheet text: {e}");
+        // No capabilities; a rewrite is checked the same way; a text patch is refused.
+        let r = make(
+            json!({"type":"sheet","title":"P","sheet":good_sheet(),"capabilities":["storage"]}),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))), "{r:?}");
+        let id = ok.artifact_id.to_string();
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id":id,"sheet":good_sheet()})),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(r.version.n, 2);
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_UPDATE, json!({"id":id,"old_str":"Rent","new_str":"X"})),
+            &OpContext::model(None),
+        );
+        assert!(
+            matches!(&r, Err(ArtifactError::InvalidDoc(m)) if m.contains("`sheet`")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn the_sheet_guide_is_served_and_the_tool_offers_the_type() {
+        assert_eq!(builtin_guide(GUIDE_SHEET), Some(SHEET_GUIDE));
+        assert!(guide_spec(&[]).description.contains("- artifact-sheet: "));
+        for t in crate::sheet::FORMATS {
+            assert!(SHEET_GUIDE.contains(t), "the guide names {t}");
+        }
+        let create = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_CREATE)
+            .unwrap();
+        assert!(create.description.contains("type `sheet`"));
+        assert!(create.input_schema["properties"]["sheet"].is_object());
+        assert!(
+            create.input_schema["properties"]["type"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sheet"))
+        );
+        assert!(
+            create.input_schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["properties"]["type"]["const"] == "sheet")
+        );
+    }
+
     #[test]
     fn the_slides_guide_is_served_and_its_example_is_accepted() {
         assert_eq!(builtin_guide(GUIDE_SLIDES), Some(SLIDES_GUIDE));
@@ -2029,7 +2259,7 @@ mod missing_field_tests {
         assert_eq!(
             reason(&e),
             format!(
-                "missing `id`, `content` (or `doc` for a document, `deck` for slides). {REWRITE_SHAPE} You sent: no fields."
+                "missing `id`, `content` (or `doc` for a document, `deck` for slides, `sheet` for a spreadsheet). {REWRITE_SHAPE} You sent: no fields."
             )
         );
         let e = err(TOOL_UPDATE, json!({"id": Id::new().to_string()}));
@@ -2041,7 +2271,7 @@ mod missing_field_tests {
         let e = err(TOOL_CREATE, json!({}));
         assert!(
             reason(&e).starts_with(
-                "missing `type`, `title`, `content` (or `files`, `doc` for a document, `deck` for slides). Expected:"
+                "missing `type`, `title`, `content` (or `files`, `doc` for a document, `deck` for slides, `sheet` for a spreadsheet). Expected:"
             ),
             "{e}"
         );
@@ -2051,7 +2281,7 @@ mod missing_field_tests {
         );
         assert!(
             reason(&e)
-                .starts_with("missing `content` (or `doc` for a document, `deck` for slides)."),
+                .starts_with("missing `content` (or `doc` for a document, `deck` for slides, `sheet` for a spreadsheet)."),
             "{e}"
         );
         assert!(reason(&e).ends_with("You sent: `id`, `path`."), "{e}");

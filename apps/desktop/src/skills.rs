@@ -998,7 +998,9 @@ mod tests {
         for name in ["notes", "../notes", "artifact-doc", ""] {
             let e = lib.guide(name, false).unwrap_err();
             assert!(
-                e.contains("Guides: artifact-doc, artifact-slides, artifact-recipe."),
+                e.contains(
+                    "Guides: artifact-doc, artifact-slides, artifact-sheet, artifact-recipe."
+                ),
                 "{e}"
             );
         }
