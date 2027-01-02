@@ -100,7 +100,7 @@ describe("reading a stored stop note (#1163)", () => {
 
   it("reads a refusal with the tool's reason as one clean line, cut short, and needs a reason", () => {
     const n = (why: string) => read(`stop:tool_refused?tries=3&tool=artifact_create&why=${encodeURIComponent(why)}|x`).note;
-    expect(n("\n missing field `layout`.\u202E\nsecond")).toEqual({ code: "tool_refused", tries: 3, tool: "artifact_create", why: "missing field `layout`." });
+    expect(n("\n missing field `layout`.\u202E\nsecond")).toEqual({ code: "tool_refused", tries: 3, tool: "artifact_create", why: "missing field `layout`" });
     expect([...(n("x".repeat(500)) as { why: string }).why]).toHaveLength(200);
     expect(n("\u202E")).toBeNull();
     // The final full stop is the sentence's, in every language: none is kept, a reason of only full stops is no reason.
