@@ -691,6 +691,56 @@ fn the_third_reviews_findings() {
     assert!(!dep("evil = { version = \"1\", registry = \"other\" }").is_empty());
     assert!(dep("serde = \"1\"").is_empty());
     assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
+    // The one approved git dependency: only that name, URL and commit, only in the workspace table.
+    let ws = |d: &str| {
+        workspace_problems(&format!(
+            "[workspace.package]\nedition = \"2024\"\n[workspace.dependencies]\n{d}\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n"
+        ))
+    };
+    let (url, rev) = (
+        "https://github.com/dialai-ca/llama-cpp-rs",
+        "81b2356b2c1b60bb38ec0259caa3c6c215f54454",
+    );
+    let r = ws(&format!(
+        "llama-cpp-2 = {{ version = \"0.1.162\", git = \"{url}\", rev = \"{rev}\" }}"
+    ));
+    assert!(r.is_empty(), "{r:?}");
+    assert!(
+        !ws(&format!(
+            "llama-cpp-2 = {{ git = \"{url}\", rev = \"{}\" }}",
+            "0".repeat(40)
+        ))
+        .is_empty()
+    );
+    assert!(
+        !ws(&format!(
+            "llama-cpp-2 = {{ git = \"{url}\", branch = \"main\", rev = \"{rev}\" }}"
+        ))
+        .is_empty()
+    );
+    assert!(!ws(&format!("llama-cpp-2 = {{ git = \"https://github.com/utilityai/llama-cpp-rs\", rev = \"{rev}\" }}")).is_empty());
+    assert!(!ws(&format!("other = {{ git = \"{url}\", rev = \"{rev}\" }}")).is_empty());
+    assert!(
+        !dep(&format!(
+            "llama-cpp-2 = {{ git = \"{url}\", rev = \"{rev}\" }}"
+        ))
+        .is_empty()
+    );
+    // No other key on the approved entry.
+    for extra in [
+        "package = \"other\"",
+        "path = \"crates/x\"",
+        "registry = \"other\"",
+        "tag = \"v1\"",
+    ] {
+        assert!(
+            !ws(&format!(
+                "llama-cpp-2 = {{ git = \"{url}\", rev = \"{rev}\", {extra} }}"
+            ))
+            .is_empty(),
+            "{extra}"
+        );
+    }
 }
 
 #[test]

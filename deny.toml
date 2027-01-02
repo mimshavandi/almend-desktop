@@ -45,3 +45,6 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Temporary (#1917): llama-cpp-2 at one commit, for the `inkling2` tokenizer (Muse Glimmer 1.5). Back to
+# crates.io when a release has it, and this line goes.
+allow-git = ["https://github.com/dialai-ca/llama-cpp-rs"]
