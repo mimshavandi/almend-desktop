@@ -388,7 +388,11 @@ pub(crate) fn network_error(provider_id: &str, e: &reqwest::Error) -> CoreError 
 /// is named, so a report can say which error it was.
 pub(crate) fn stream_error(provider_id: &str, detail: &str) -> CoreError {
     let label = error_label(detail);
-    let code = label.rsplit(['/', ' ']).next().unwrap_or("");
+    // A bare `error` (the type of OpenAI's `error` event) names nothing.
+    let code = match label.rsplit(['/', ' ']).next().unwrap_or("") {
+        "error" => "",
+        c => c,
+    };
     let retry = vec![RecoveryAction::Retry {
         after_seconds: None,
     }];
@@ -415,6 +419,24 @@ pub(crate) fn stream_error(provider_id: &str, detail: &str) -> CoreError {
                 "{provider_id} refused this request under its usage policies. Try asking in \
                  another way."
             ),
+            vec![],
+        ),
+        "image_content_policy_violation" => (
+            format!(
+                "{provider_id} refused a picture in this chat under its usage policies. Remove \
+                 it, or use another picture."
+            ),
+            vec![],
+        ),
+        "invalid_image" => (
+            format!(
+                "{provider_id} couldn't read a picture in this chat. Use another picture, or \
+                 save it again as PNG or JPEG."
+            ),
+            vec![],
+        ),
+        "image_too_large" => (
+            format!("A picture in this chat is too large for {provider_id}. Use a smaller one."),
             vec![],
         ),
         "server_error" => (
@@ -623,15 +645,56 @@ mod tests {
                 false
             )
         );
-        assert!(
-            msg(&event("context_length_exceeded"))
-                .0
-                .contains("too long")
+        let cases: [(&str, &str, bool); 7] = [
+            (
+                "context_length_exceeded",
+                "This chat is now too long for the model. Start a new chat, or choose a model \
+                 that takes more text.",
+                true,
+            ),
+            (
+                "rate_limit_exceeded",
+                "openai is limiting requests. Wait a moment, then try again.",
+                false,
+            ),
+            (
+                "insufficient_quota",
+                "Your openai account has no credit left. Check your plan and billing with openai.",
+                true,
+            ),
+            (
+                "invalid_prompt",
+                "openai refused this request under its usage policies. Try asking in another way.",
+                true,
+            ),
+            (
+                "image_content_policy_violation",
+                "openai refused a picture in this chat under its usage policies. Remove it, or \
+                 use another picture.",
+                true,
+            ),
+            (
+                "invalid_image",
+                "openai couldn't read a picture in this chat. Use another picture, or save it \
+                 again as PNG or JPEG.",
+                true,
+            ),
+            (
+                "image_too_large",
+                "A picture in this chat is too large for openai. Use a smaller one.",
+                true,
+            ),
+        ];
+        // Each code reads the same in both shapes; "true" means no Retry is offered.
+        for (code, words, no_retry) in cases {
+            assert_eq!(msg(&failed(code)), (words.to_string(), no_retry), "{code}");
+            assert_eq!(msg(&event(code)), (words.to_string(), no_retry), "{code}");
+        }
+        // An `error` event without a code names nothing, not "(error)".
+        assert_eq!(
+            msg(r#"{"type":"error","message":"text"}"#).0,
+            "openai stopped the response with an error."
         );
-        assert!(msg(&event("context_length_exceeded")).1);
-        assert!(msg(&failed("rate_limit_exceeded")).0.contains("limiting"));
-        assert!(msg(&event("insufficient_quota")).0.contains("no credit"));
-        assert!(msg(&failed("invalid_prompt")).0.contains("usage policies"));
         assert_eq!(
             msg(&failed("vector_store_timeout")).0,
             "openai stopped the response with an error (vector_store_timeout)."
