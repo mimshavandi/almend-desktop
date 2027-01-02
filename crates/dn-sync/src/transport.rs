@@ -568,6 +568,19 @@ pub enum PairProgress {
     Locked,
     /// It failed after the numbers were answered, or the Node couldn't go on.
     Failed { message: String },
+    /// The licence has no room for the device: nothing was added. `kind` is what was refused
+    /// (`computer` or `phone`); the Node counts as one of the computers.
+    Full {
+        kind: String,
+        computers: u32,
+        max_computers: u32,
+        phones: u32,
+        max_phones: u32,
+    },
+    /// A state this version doesn't know (a newer Node sent it). Whoever reads it says the
+    /// device needs an update; it is never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One add-on of a Node's build, as a paired device lists it (ADR-0014 §6a). Never its
@@ -1036,6 +1049,17 @@ pub fn call_sha256(approval: &str, tool: &str, arguments: &str, origins: &[Strin
 
 #[cfg(test)]
 mod tests {
+    /// A state a newer Node adds reads as `Unknown`, not as a parse failure, so an older app
+    /// can say it needs an update.
+    #[test]
+    fn a_pairing_state_from_a_newer_node_reads_as_unknown() {
+        let now: super::PairProgress =
+            serde_json::from_str(r#"{"state":"from_the_future","extra":1}"#).unwrap();
+        assert_eq!(now, super::PairProgress::Unknown);
+        let known: super::PairProgress = serde_json::from_str(r#"{"state":"declined"}"#).unwrap();
+        assert_eq!(known, super::PairProgress::Declined);
+    }
+
     use super::*;
 
     #[test]

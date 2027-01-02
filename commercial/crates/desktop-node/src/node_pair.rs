@@ -98,6 +98,7 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
             node_wire::PAIR_LICENCE => {
                 IpcError::new("node_pair_licence", detail.unwrap_or_default())
             }
+            node_wire::PAIR_FULL => IpcError::new("node_pair_full", detail.unwrap_or_default()),
             node_wire::PAIR_KIND => IpcError::new("node_pair_kind", detail.unwrap_or_default()),
             _ => IpcError::new(
                 "node_pair_unavailable",

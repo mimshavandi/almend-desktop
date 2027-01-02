@@ -268,6 +268,9 @@ mod unix {
         let (link, expires_at) = match first {
             Ok(Ok(Some(Reply::Offer { link, expires_at }))) => (link, expires_at),
             Ok(Ok(Some(Reply::PairingOpen))) => return busy(),
+            Ok(Ok(Some(Reply::LimitReached(full)))) => {
+                return refused(node_wire::PAIR_FULL, &full.message());
+            }
             Ok(Ok(Some(Reply::Error { message }))) => {
                 eprintln!("dn node: couldn't open a pairing for a desktop: {message}");
                 return refused("failed", &message);
@@ -406,6 +409,7 @@ mod unix {
                 }
                 Ok(Some(Reply::Paired { name })) => break Some(PairProgress::Paired { name }),
                 Ok(Some(Reply::Declined)) => break Some(PairProgress::Declined),
+                Ok(Some(Reply::LimitReached(full))) => break Some(full.progress()),
                 Ok(Some(Reply::Error { message })) => {
                     break Some(if message == control::CODE_EXPIRED {
                         if (now_secs() as u64) + 1 >= expires_at {

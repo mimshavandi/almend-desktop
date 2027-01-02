@@ -145,6 +145,33 @@ pub fn check(
     }
 }
 
+/// How many computers and phones the licence in the secret store lets the Node pair: the
+/// limits of its binding (a format 3 licence), or `None` for a licence that names none
+/// (formats 1 and 2), which caps nothing. A licence that is missing or can't be checked is an
+/// error: there is nothing to pair under. A licence bound to another Node is an error too:
+/// its limits are not this Node's. The limits say nothing about whether the licence is still
+/// valid; [`check`] does that, and the caller asks it first. `node` is this Node's public
+/// key, 64 lowercase hex digits.
+pub fn limits(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    node: &str,
+) -> Result<Option<crate::device_limits::Limits>, String> {
+    let text = match store.get(&licence_id()) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Err("this Node has no licence".into()),
+        Err(e) => return Err(format!("the secret store couldn't be read ({e})")),
+    };
+    let withdrawals = read_withdrawals(store, keys)?;
+    let licence = dn_licence::verify_with(text.expose().as_bytes(), keys, &withdrawals)
+        .map_err(|e| e.to_string())?;
+    licence.check_node(node).map_err(|e| e.to_string())?;
+    Ok(licence.binding.map(|b| crate::device_limits::Limits {
+        computers: b.max_computers,
+        phones: b.max_phones,
+    }))
+}
+
 /// The latest time seen, as the secret store keeps it. Absent is fine (a first start); a
 /// value that isn't a time is not: it would reset the clock guard, so it makes the licence
 /// unusable until it is put right.
@@ -823,6 +850,33 @@ pub mod test_key {
         dn_licence::write_certified_file(&payload, cert, sig.as_ref()).unwrap()
     }
 
+    /// A paid licence bound to the Node `node` (64 hex digits), with room for `computers` and
+    /// `phones`, as the licence service issues it.
+    pub fn bound(
+        node: &str,
+        computers: u32,
+        phones: u32,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> String {
+        let payload = Payload {
+            issue_id: "B-1".into(),
+            licensee: "jo@example.com".into(),
+            kind: Kind::Pro,
+            entitlements: vec![dn_licence::NODE.into()],
+            issued_at,
+            expires_at: Some(expires_at),
+        };
+        let binding = dn_licence::Binding {
+            node: node.into(),
+            max_computers: computers,
+            max_phones: phones,
+        };
+        let (pair, cert) = issuing();
+        let sig = pair.sign(&dn_licence::bound_signing_bytes(&payload, &binding).unwrap());
+        dn_licence::write_bound_file(&payload, &binding, cert, sig.as_ref()).unwrap()
+    }
+
     /// The licence service's withdrawal list, withdrawing these issue ids.
     pub fn withdrawals(issue_ids: &[&str], issued_at: i64) -> serde_json::Value {
         let (pair, cert) = issuing();
@@ -846,6 +900,36 @@ mod tests {
 
     const T0: i64 = 1_795_000_000;
     const DAY: i64 = 86_400;
+
+    /// The limits come from the licence's binding: a bound licence names them, an unbound one
+    /// (or a root-signed one) names none, and no licence at all is an error.
+    #[test]
+    fn the_limits_are_the_licences_bindings() {
+        let keys = test_key::keys();
+        let node = "ab".repeat(32);
+        let bound = test_key::bound(&node, 2, 1, T0 - DAY, T0 + 30 * DAY);
+        assert_eq!(
+            limits(&store_with(&bound), keys, &node).unwrap(),
+            Some(crate::device_limits::Limits {
+                computers: 2,
+                phones: 1
+            })
+        );
+        let unbound = test_key::certified("U-1", T0 - DAY, T0 + 30 * DAY);
+        assert_eq!(limits(&store_with(&unbound), keys, &node).unwrap(), None);
+        assert_eq!(
+            limits(&store_with(&test_key::pro()), keys, &node).unwrap(),
+            None
+        );
+        assert!(limits(&MemoryStore::new(), keys, &node).is_err());
+        assert!(limits(&store_with("not a licence"), keys, &node).is_err());
+        // A licence bound to another Node says so, and gives none of its limits.
+        let other = "cd".repeat(32);
+        let why = limits(&store_with(&bound), keys, &other).unwrap_err();
+        assert!(why.contains("another Node"), "{why}");
+        // The Node's key is matched in either case.
+        assert!(limits(&store_with(&bound), keys, &node.to_uppercase()).is_ok());
+    }
 
     /// A store with the licence and, as adding one leaves it, the latest time seen: `T0`.
     fn store_with(text: &str) -> MemoryStore {

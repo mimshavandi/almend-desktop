@@ -101,6 +101,29 @@ pair-locked = Too many wrong attempts. This code stopped working.
 # Shown when the Node ended the code for another reason.
 pair-stopped = This code stopped working.
 
+# The licence has no room for another computer. { $count } is how many computers it allows, and { $shown } is that number written for this language.
+pair-full-computer =
+    There's no room for another computer. { $count ->
+        [one] The licence allows { $shown }, and it is in use.
+       *[other] The licence allows { $shown }, and all are in use.
+    } Remove a device, then try again.
+
+# The licence includes no computers, so none can be paired.
+pair-full-computer-none = This licence doesn't include computers.
+
+# The licence includes no phones, so none can be paired. Removing a device wouldn't help.
+pair-full-phone-none = This licence doesn't include phones.
+
+# The licence has no room for another phone. { $count } is how many phones it allows, and { $shown } is that number written for this language.
+pair-full-phone =
+    There's no room for another phone. { $count ->
+        [one] The licence allows { $shown }, and it is in use.
+       *[other] The licence allows { $shown }, and all are in use.
+    } Remove a device, then try again.
+
+# Shown when the Node answered with something this version of the app doesn't know.
+pair-update-needed = This device needs an update to finish pairing. Update Almend, then try again.
+
 # Shown when pairing was stopped: the other device said the numbers didn't match, or left.
 pair-declined = Pairing stopped. Nothing was shared. Start again with a new code.
 

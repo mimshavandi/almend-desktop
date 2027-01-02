@@ -88,6 +88,8 @@ pub trait NodeOps: Send + Sync {
     fn add_licence(&self, text: &str) -> Result<String, String>;
     /// Why pairing is refused right now (the licence), if it is.
     fn pairing_refused(&self) -> Option<String>;
+    /// The devices paired and the licence's limits, for whether one more fits.
+    fn pairing_room(&self) -> Result<crate::device_limits::Room, String>;
     /// Asks the licence loop to refresh the licence now.
     fn refresh_licence(&self);
     /// Takes a device whose pairing failed after it was listed off the list again, and drops
@@ -119,6 +121,8 @@ pub enum Reply {
         name: String,
     },
     Declined,
+    /// The licence has no room for the device, so none was added.
+    LimitReached(crate::device_limits::Full),
     Devices {
         devices: Vec<DeviceRow>,
     },
@@ -156,15 +160,37 @@ pub struct Records {
 /// Records and conflicts re-sealed per transaction, so devices aren't kept waiting long.
 pub const RESEAL_BATCH: usize = 500;
 
+/// Why a device wasn't added, when it is the licence's room or the licence itself: the
+/// person is told which, as a typed answer rather than a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The licence has no room for the device.
+    Full(crate::device_limits::Full),
+    /// Anything else, as a sentence (including a licence whose limits can't be read).
+    Other(String),
+}
+
+impl Failure {
+    /// What the person's screen gets.
+    pub fn reply(self) -> Reply {
+        match self {
+            Self::Full(full) => Reply::LimitReached(full),
+            Self::Other(message) => Reply::Error { message },
+        }
+    }
+}
+
 /// A device that proved it has the code, waiting for the person's answer.
 pub struct Joining {
     pub name: String,
     pub kind: DeviceKind,
     pub numbers: CheckNumbers,
+    /// Set when the licence has no room for this device: the person is told, not asked.
+    pub refused: Option<Failure>,
     /// The person's answer.
     pub answer: oneshot::Sender<bool>,
     /// How it ended: the device's name, or why it failed.
-    pub result: oneshot::Receiver<Result<String, String>>,
+    pub result: oneshot::Receiver<Result<String, Failure>>,
 }
 
 /// The pairing that is open, shared between the control session and device connections.
@@ -315,6 +341,16 @@ mod unix {
         }
     }
 
+    /// The reply for a code nobody could use: nothing the licence allows fits (each kind of
+    /// device is at its limit), or the limits can't be read, which refuses too. `None` when a
+    /// device could still be added.
+    fn no_room(ops: &dyn NodeOps) -> Option<Reply> {
+        match ops.pairing_room() {
+            Ok(room) => room.nothing_fits().map(Reply::LimitReached),
+            Err(message) => Some(Reply::Error { message }),
+        }
+    }
+
     fn licence_refusal(why: &str) -> Reply {
         Reply::Error {
             message: format!(
@@ -352,11 +388,17 @@ mod unix {
                 if let Some(why) = ops.pairing_refused() {
                     return write_line(&mut write, &licence_refusal(&why)).await;
                 }
+                if let Some(reply) = no_room(ops) {
+                    return write_line(&mut write, &reply).await;
+                }
                 address
             }
             Some(Request::PairRelay { relay, address }) => {
                 if let Some(why) = ops.pairing_refused() {
                     return write_line(&mut write, &licence_refusal(&why)).await;
+                }
+                if let Some(reply) = no_room(ops) {
+                    return write_line(&mut write, &reply).await;
                 }
                 return relay_session(&mut reader, &mut write, pairing, ops, relay, address).await;
             }
@@ -556,6 +598,26 @@ mod unix {
                 }
             }
         };
+        let class = crate::device_limits::Class::of(join.request.kind);
+        let room = |ops: &dyn NodeOps| match ops.pairing_room() {
+            Ok(room) => room.check(class).map_err(Failure::Full),
+            Err(message) => Err(Failure::Other(message)),
+        };
+        if let Err(failure) = room(ops) {
+            let reply = failure.reply();
+            // Nothing to compare: the device is told no, and the person why.
+            let _ = offer
+                .finish_join(
+                    relay,
+                    &db,
+                    &keys,
+                    &join,
+                    PersonAnswer::Declined,
+                    dn_store::now_ms(),
+                )
+                .await;
+            return write_line(write, &reply).await;
+        }
         write_line(
             write,
             &Reply::Joining {
@@ -570,6 +632,10 @@ mod unix {
             read_line::<Request>(reader).await,
             Ok(Some(Request::Confirm { accepted: true }))
         );
+        // Checked again where the device is added: another pairing may have filled the room
+        // while the person compared the numbers.
+        let recheck = if accepted { room(ops).err() } else { None };
+        let accepted = accepted && recheck.is_none();
         let answer = if accepted {
             PersonAnswer::Confirmed { by: None }
         } else {
@@ -583,7 +649,7 @@ mod unix {
                 Ok(()) => Reply::Paired { name: device.name },
                 Err(message) => Reply::Error { message },
             },
-            Ok(None) => Reply::Declined,
+            Ok(None) => recheck.map_or(Reply::Declined, Failure::reply),
             Err(e) => {
                 // The device is added to the list before the answer is delivered. If the
                 // Relay failed meanwhile, the person was told the pairing failed, so the
@@ -660,6 +726,11 @@ mod unix {
                 return Ok(());
             }
         };
+        if let Some(failure) = joining.refused {
+            // Nothing to compare: the device is told no, and the person why.
+            let _ = joining.answer.send(false);
+            return write_line(write, &failure.reply()).await;
+        }
         write_line(
             write,
             &Reply::Joining {
@@ -677,7 +748,7 @@ mod unix {
         let _ = joining.answer.send(accepted);
         let reply = match joining.result.await {
             Ok(Ok(name)) => Reply::Paired { name },
-            Ok(Err(e)) if accepted => Reply::Error { message: e },
+            Ok(Err(failure)) if accepted => failure.reply(),
             _ => Reply::Declined,
         };
         write_line(write, &reply).await
@@ -796,6 +867,7 @@ mod unix {
                 }
                 Reply::Error { message } => return Err(message),
                 Reply::PairingOpen => return Err(PAIRING_OPEN.into()),
+                Reply::LimitReached(full) => return Err(full.message()),
                 Reply::Devices { .. }
                 | Reply::Removed { .. }
                 | Reply::Resealing { .. }
@@ -826,6 +898,8 @@ mod unix {
         /// A pairing is already open on the Node (another app window or `dn node pair`), so
         /// none was started.
         Busy,
+        /// The licence has no room for the device, so none was added.
+        Full(crate::device_limits::Full),
         /// It ended without adding a device, for another reason.
         Ended { reason: String },
     }
@@ -847,6 +921,7 @@ mod unix {
                 Self::Paired { name } => f.debug_struct("Paired").field("name", name).finish(),
                 Self::Declined => f.write_str("Declined"),
                 Self::Busy => f.write_str("Busy"),
+                Self::Full(full) => f.debug_tuple("Full").field(full).finish(),
                 Self::Ended { reason } => f.debug_struct("Ended").field("reason", reason).finish(),
             }
         }
@@ -925,6 +1000,7 @@ mod unix {
                     Ok(Some(Reply::Declined)) => PairEvent::Declined,
                     Ok(Some(Reply::Error { message })) => ended(message),
                     Ok(Some(Reply::PairingOpen)) => PairEvent::Busy,
+                    Ok(Some(Reply::LimitReached(full))) => PairEvent::Full(full),
                     Ok(Some(_)) => ended("the Node sent an unexpected reply".into()),
                     Ok(None) => ended("the Node closed the pairing".into()),
                     Err(e) => ended(e),
@@ -934,6 +1010,7 @@ mod unix {
                     PairEvent::Paired { .. }
                         | PairEvent::Declined
                         | PairEvent::Busy
+                        | PairEvent::Full(_)
                         | PairEvent::Ended { .. }
                 );
                 if events_tx.send(event).await.is_err() || last {
@@ -984,6 +1061,8 @@ mod unix {
             /// Devices the pairing flow took off the list again, through `undo_pairing` (the
             /// Node's own drops the consents they signed too).
             undone: StdMutex<Vec<dn_sync::DeviceId>>,
+            /// What the licence allows, as (computers, phones); none names no limit.
+            limits: Option<(u32, u32)>,
         }
 
         impl NodeOps for Fake {
@@ -1009,6 +1088,18 @@ mod unix {
             }
             fn pairing_refused(&self) -> Option<String> {
                 None
+            }
+            fn pairing_room(&self) -> Result<crate::device_limits::Room, String> {
+                let members = DeviceList::members(&self.db.lock().unwrap()).unwrap();
+                Ok(crate::device_limits::Room {
+                    counts: crate::device_limits::Counts::of(members.iter().map(|d| d.kind)),
+                    limits: self
+                        .limits
+                        .map(|(computers, phones)| crate::device_limits::Limits {
+                            computers,
+                            phones,
+                        }),
+                })
             }
             fn undo_pairing(&self, id: dn_sync::DeviceId) {
                 self.undone.lock().unwrap().push(id);
@@ -1037,6 +1128,19 @@ mod unix {
             Vec<String>,
             usize,
         ) {
+            run_with(answer, None).await
+        }
+
+        /// [`run`] under a licence that allows `limits` (computers, phones).
+        async fn run_with(
+            answer: bool,
+            limits: Option<(u32, u32)>,
+        ) -> (
+            Reply,
+            Option<Result<Option<()>, String>>,
+            Vec<String>,
+            usize,
+        ) {
             let relay = relay().await;
             let node = Arc::new(DeviceKeys::generate().unwrap());
             let phone = DeviceKeys::generate().unwrap();
@@ -1049,6 +1153,7 @@ mod unix {
                 db: db.clone(),
                 added: StdMutex::new(vec![]),
                 undone: StdMutex::new(vec![]),
+                limits,
             };
             let (cli, server) = UnixStream::pair().unwrap();
             let (sr, mut sw) = server.into_split();
@@ -1081,11 +1186,20 @@ mod unix {
                 )
                 .await
                 .unwrap();
+                let first = read_line(&mut creader).await.unwrap();
+                if let Some(refused @ Reply::LimitReached(_)) = first {
+                    // Refused before the numbers: the device is told no.
+                    let device_saw = pending
+                        .answer(&relay, &phone)
+                        .await
+                        .map_err(|e| e.to_string());
+                    return (refused, device_saw);
+                }
                 let Some(Reply::Joining {
                     name,
                     kind,
                     numbers,
-                }) = read_line(&mut creader).await.unwrap()
+                }) = first
                 else {
                     panic!("the check numbers");
                 };
@@ -1161,6 +1275,7 @@ mod unix {
                 db: db.clone(),
                 added: StdMutex::new(vec![]),
                 undone: StdMutex::new(vec![]),
+                limits: None,
             };
             let (cli, server) = UnixStream::pair().unwrap();
             let (sr, mut sw) = server.into_split();
@@ -1206,6 +1321,26 @@ mod unix {
             assert_eq!(DeviceList::members(&db.lock().unwrap()).unwrap().len(), 0);
             // Through the Node's cleanup, so a consent the device signed goes with it.
             assert_eq!(*ops.undone.lock().unwrap(), vec![phone.id()]);
+        }
+
+        /// A pairing through a Relay the licence has no room for is refused before the numbers
+        /// are shown: the device is told no, nothing is added, and the person is told why.
+        #[tokio::test]
+        async fn dn_node_pair_relay_refuses_a_kind_the_licence_has_no_room_for() {
+            // Room for one computer (the Node) and no phones: a phone has no room.
+            let (last, device, added, members) = run_with(true, Some((2, 0))).await;
+            let Reply::LimitReached(full) = last else {
+                panic!("{last:?}");
+            };
+            assert_eq!(full.class, crate::device_limits::Class::Phone);
+            assert_eq!((full.limits.computers, full.limits.phones), (2, 0));
+            assert!(!matches!(device, Some(Ok(Some(())))), "{device:?}");
+            assert!(added.is_empty());
+            assert_eq!(members, 0);
+            // Room for a phone: it pairs.
+            let (last, _, added, members) = run_with(true, Some((1, 1))).await;
+            assert!(matches!(last, Reply::Paired { .. }), "{last:?}");
+            assert_eq!((added.len(), members), (1, 1));
         }
 
         #[tokio::test]

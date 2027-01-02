@@ -52,6 +52,10 @@ pub const PAIR_BUSY: &str = "busy";
 /// The refusal code for a pairing the licence doesn't allow.
 pub const PAIR_LICENCE: &str = "licence";
 
+/// The refusal code for a pairing the licence has no room for: every kind of device it allows
+/// is already paired.
+pub const PAIR_FULL: &str = "full";
+
 /// The refusal code for a pairing a device of this kind may not open.
 pub const PAIR_KIND: &str = "kind";
 
