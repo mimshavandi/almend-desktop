@@ -74,6 +74,9 @@ const IDLE_SECS: u64 = 15 * 60;
 /// No person waits on this step (the check numbers come after it).
 #[cfg(unix)]
 const JOIN_SECS: u64 = 30;
+/// After the person has said yes, adding the device and telling it must end within this time.
+#[cfg(unix)]
+const ADD_SECS: u64 = 30;
 /// Connections handled at once; more wait for a slot.
 const MAX_CONNECTIONS: usize = 64;
 
@@ -1534,35 +1537,83 @@ async fn pair_device(
         accepted = false;
         not_added = Some(why);
     }
-    let finished = dn_sync_engine::node_pairing::finish_join(
+    let outcome = finish_add(
+        shared,
         db,
         &mut channel,
         &request,
-        Some(keys.id()),
+        keys.id(),
         accepted,
-        dn_store::now_ms(),
+        not_added,
+        Duration::from_secs(ADD_SECS),
     )
     .await;
-    let outcome = match finished {
-        Ok(Some(device)) => {
-            // The device joins the group: the chain gives it every epoch's key.
-            match control::NodeOps::add_to_group(shared, &device) {
-                Ok(()) => {
-                    eprintln!("dn node: paired {} ({})", device.name, device.id);
-                    Ok(device.name)
-                }
-                Err(e) => Err(control::Failure::Other(e)),
-            }
-        }
-        Ok(None) => {
-            Err(not_added.unwrap_or_else(|| control::Failure::Other("declined".to_owned())))
-        }
-        Err(e) => Err(control::Failure::Other(format!(
-            "couldn't add the device: {e}"
-        ))),
-    };
+    if let Ok(name) = &outcome {
+        eprintln!("dn node: paired {name}");
+    }
     let _ = result_tx.send(outcome);
     let _ = channel.close().await;
+}
+
+/// Adds the device the person said yes to and tells it, within `limit`. A device that has gone
+/// silent (it stopped reading, or the add can't finish) ends the pairing as failed instead of
+/// leaving it open: a device listed by then is taken off the list again, as for any failed add.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn finish_add<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    ops: &dyn control::NodeOps,
+    db: &Mutex<Connection>,
+    channel: &mut transport::Channel<S>,
+    request: &dn_sync_engine::node_pairing::JoinRequest,
+    node: dn_sync::DeviceId,
+    accepted: bool,
+    not_added: Option<control::Failure>,
+    limit: Duration,
+) -> Result<String, control::Failure> {
+    let add = async {
+        let finished = dn_sync_engine::node_pairing::finish_join(
+            db,
+            channel,
+            request,
+            Some(node),
+            accepted,
+            dn_store::now_ms(),
+        )
+        .await;
+        match finished {
+            Ok(Some(device)) => {
+                // The device joins the group: the chain gives it every epoch's key.
+                ops.add_to_group(&device)
+                    .map(|()| device.name)
+                    .map_err(control::Failure::Other)
+            }
+            Ok(None) => {
+                Err(not_added.unwrap_or_else(|| control::Failure::Other("declined".to_owned())))
+            }
+            Err(e) => Err(control::Failure::Other(format!(
+                "couldn't add the device: {e}"
+            ))),
+        }
+    };
+    match tokio::time::timeout(limit, add).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            let listed = DeviceList::by_signing_key(
+                &db.lock().unwrap_or_else(|p| p.into_inner()),
+                &request.identity.ed25519,
+            );
+            if let Ok(Some(d)) = listed
+                && d.is_member()
+            {
+                ops.undo_pairing(d.id);
+            }
+            Err(control::Failure::Other(format!(
+                "{} didn't answer in {} seconds, so it wasn't added. Pair it again",
+                request.name,
+                limit.as_secs()
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1853,6 +1904,151 @@ mod tests {
         let mut ch = transport::connect(stream, keys, node).await?;
         ch.send(&Message::StatusRequest).await?;
         ch.recv().await
+    }
+
+    /// A device the person accepted that then stops answering (its side no longer takes what
+    /// the Node writes): the add ends with a failure inside its limit, and the device isn't
+    /// left on the list.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_that_accepts_and_goes_silent_ends_the_add_as_failed() {
+        use dn_sync::pairing::PairingLink;
+        use dn_sync_engine::node_pairing::PairingOffer;
+        use std::pin::Pin;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex};
+
+        /// A stream that stops taking writes once `silent` is set.
+        struct Stall(DuplexStream, Arc<AtomicBool>);
+        impl AsyncRead for Stall {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+        impl AsyncWrite for Stall {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                if self.1.load(Ordering::SeqCst) {
+                    return Poll::Pending;
+                }
+                Pin::new(&mut self.0).poll_write(cx, buf)
+            }
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                if self.1.load(Ordering::SeqCst) {
+                    return Poll::Pending;
+                }
+                Pin::new(&mut self.0).poll_flush(cx)
+            }
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.0).poll_shutdown(cx)
+            }
+        }
+
+        struct Ops {
+            db: Arc<Mutex<Connection>>,
+            undone: Mutex<Vec<dn_sync::DeviceId>>,
+        }
+        impl control::NodeOps for Ops {
+            fn devices(&self) -> Result<Vec<control::DeviceRow>, String> {
+                unimplemented!()
+            }
+            fn remove(&self, _: &str) -> Result<String, String> {
+                unimplemented!()
+            }
+            fn node_keys(&self) -> Arc<DeviceKeys> {
+                unimplemented!()
+            }
+            fn node_db(&self) -> Arc<Mutex<Connection>> {
+                unimplemented!()
+            }
+            fn add_to_group(&self, _: &dn_sync::devices::Device) -> Result<(), String> {
+                Ok(())
+            }
+            fn add_licence(&self, _: &str) -> Result<String, String> {
+                unimplemented!()
+            }
+            fn pairing_refused(&self) -> Option<String> {
+                None
+            }
+            fn pairing_room(&self) -> Result<device_limits::Room, String> {
+                unimplemented!()
+            }
+            fn refresh_licence(&self) {}
+            fn undo_pairing(&self, id: dn_sync::DeviceId) {
+                self.undone.lock().unwrap().push(id);
+                let _ = DeviceList::remove(&self.db.lock().unwrap(), id, dn_store::now_ms());
+            }
+        }
+
+        let now = now_secs() as u64;
+        let db = Arc::new(Mutex::new(
+            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap(),
+        ));
+        let node = DeviceKeys::generate().unwrap();
+        let phone = DeviceKeys::generate().unwrap();
+        let mut offer = PairingOffer::new("127.0.0.1:7443", node.public(), now).unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), now).unwrap();
+        let silent = Arc::new(AtomicBool::new(false));
+        let (a, b) = duplex(256 * 1024);
+        let node_side = async {
+            let mut ch = dn_sync_engine::node_pairing::accept(Stall(b, silent.clone()), &node)
+                .await
+                .unwrap();
+            let request =
+                dn_sync_engine::node_pairing::read_join(&db, &mut ch, &mut offer, || now + 1)
+                    .await
+                    .unwrap();
+            // The person said yes; from here the device takes nothing more.
+            silent.store(true, Ordering::SeqCst);
+            (ch, request)
+        };
+        let device_side = async {
+            dn_sync::transport::join(a, &phone, &link, "Phone", DeviceKind::Phone)
+                .await
+                .unwrap()
+        };
+        let ((mut ch, request), _pending) = tokio::join!(node_side, device_side);
+        let ops = Ops {
+            db: db.clone(),
+            undone: Mutex::new(vec![]),
+        };
+        let started = std::time::Instant::now();
+        let outcome = finish_add(
+            &ops,
+            &db,
+            &mut ch,
+            &request,
+            node.id(),
+            true,
+            None,
+            Duration::from_millis(300),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let Err(control::Failure::Other(why)) = outcome else {
+            panic!("the add must fail: {outcome:?}");
+        };
+        assert!(why.contains("Phone"), "{why}");
+        assert_eq!(
+            ops.undone.lock().unwrap().len(),
+            1,
+            "the listed device is taken off again"
+        );
+        assert!(DeviceList::members(&db.lock().unwrap()).unwrap().is_empty());
     }
 
     #[tokio::test]
