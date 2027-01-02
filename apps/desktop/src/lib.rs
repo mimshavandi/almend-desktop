@@ -15,6 +15,7 @@ pub mod artifact_files;
 pub mod artifact_library;
 pub mod artifact_model;
 pub mod artifact_net;
+pub mod artifact_test_gate;
 pub mod artifacts;
 pub mod blocks;
 pub mod chat;
