@@ -387,7 +387,8 @@ impl Rule {
             Rule::MissingHeading => "each column of a `comparison` has a `heading`",
             Rule::EmptySlide => "a `title-only` slide has a `title` or `notes`",
             Rule::PicturesFromChat => {
-                "pictures can't be added from a chat yet: use a layout without a picture"
+                "pictures can't be added from a chat yet: keep only the pictures the deck already \
+                 has, or use a layout without a picture"
             }
             Rule::BadAsset => {
                 "an image's asset is the 64-character SHA-256 hash, in lower case, of a picture \
@@ -485,6 +486,13 @@ impl fmt::Display for Refused {
 /// model's write and warnings for a person's, so a person can always save (A.2, G.2); every other
 /// rule is an error for anyone.
 pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
+    check_keeping(bytes, author, &[])
+}
+
+/// [`check`], where a model may write a picture layout whose asset is one of `kept`: the
+/// pictures the stored deck already has, so a rewrite keeps them (or moves them to another
+/// slide). Any other picture from a model is refused.
+pub fn check_keeping(bytes: &[u8], author: Author, kept: &[String]) -> Result<Checked, Refused> {
     let refuse = |rule| Refused {
         errors: vec![Finding {
             path: String::new(),
@@ -506,6 +514,7 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
     };
     let mut cx = Cx {
         author,
+        kept,
         errors: Vec::new(),
         warnings: Vec::new(),
     };
@@ -723,13 +732,14 @@ fn layout_list() -> String {
         .join(", ")
 }
 
-struct Cx {
+struct Cx<'a> {
     author: Author,
+    kept: &'a [String],
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
 }
 
-impl Cx {
+impl Cx<'_> {
     fn err(&mut self, path: &str, rule: Rule) {
         if self.errors.len() < MAX_FINDINGS {
             self.errors.push(Finding {
@@ -924,8 +934,9 @@ impl Cx {
                 ..
             } => {
                 self.text(title, &f("title"), MAX_TITLE_CHARS);
-                // A model has no way to store a picture for a deck yet; a person's edit can.
-                if self.author == Author::Model {
+                // A model has no way to store a new picture for a deck yet; a person's edit can,
+                // and a rewrite keeps the pictures the deck already has.
+                if self.author == Author::Model && !self.kept.contains(&image.asset) {
                     self.err(&f("layout"), Rule::PicturesFromChat);
                 }
                 if !valid_asset(&image.asset) {
@@ -1644,6 +1655,31 @@ mod tests {
             let v = with(json!({"id": "s1", "layout": name, "title": "T"}));
             let msg = run(&v, Author::Model).unwrap_err().to_string();
             assert!(msg.contains(&format!("is `{name}`; use one of")), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_model_keeps_or_moves_a_picture_the_deck_has_but_adds_no_other() {
+        let asset = "a".repeat(64);
+        let kept = vec![asset.clone()];
+        let pic = |layout: &str, a: &str| json!({"id": "s1", "layout": layout, "title": "T", "image": {"asset": a, "alt": "A warehouse"}});
+        let text = json!({"id": "s2", "layout": "section", "title": "Next"});
+        let go = |slides: Vec<Value>, kept: &[String]| {
+            let mut d = deck();
+            d["slides"] = Value::Array(slides);
+            check_keeping(d.to_string().as_bytes(), Author::Model, kept)
+        };
+        // A rewrite that keeps the picture slide (a typo fixed elsewhere).
+        assert!(go(vec![pic("image-left", &asset), text.clone()], &kept).is_ok());
+        // The same picture moved to another slide, with the other layout.
+        assert!(go(vec![text.clone(), pic("image-right", &asset)], &kept).is_ok());
+        // A new asset, or any picture when the deck has none, is refused.
+        for (slides, kept) in [
+            (vec![pic("image-left", &"b".repeat(64))], kept.clone()),
+            (vec![pic("image-left", &asset)], Vec::new()),
+        ] {
+            let e = go(slides, &kept).map(|_| ()).unwrap_err().to_string();
+            assert!(e.contains("pictures can't be added from a chat yet"), "{e}");
         }
     }
 

@@ -1810,7 +1810,16 @@ fn checked_typed(
     let mut notices = Vec::new();
     let (json, assets) = match ty {
         ArtifactType::Slides => {
-            let c = crate::slides::check(content.as_bytes(), author)
+            // The pictures the stored deck has: a model's rewrite may keep them.
+            let kept: Vec<String> = match id {
+                Some(id) => {
+                    crate::slides::check(latest_version(conn, id)?.content.as_bytes(), Author::User)
+                        .map(|c| c.assets().into_iter().map(str::to_owned).collect())
+                        .unwrap_or_default()
+                }
+                None => Vec::new(),
+            };
+            let c = crate::slides::check_keeping(content.as_bytes(), author, &kept)
                 .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
             let assets: Vec<String> = c.assets().into_iter().map(str::to_owned).collect();
             notices = c.notices.clone();
