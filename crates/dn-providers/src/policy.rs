@@ -139,12 +139,21 @@ fn matches_caller(list: &[String], caller: &str) -> bool {
 /// `low`, so that is sent.
 pub const OPENAI_LOWEST_EFFORT: &str = "low";
 
+/// OpenAI's page for it (developers.openai.com/api/docs/models/gpt-6.3-astra): a
+/// reasoning model with image input and efforts low to max (#2102).
+pub(crate) const GPT_6_3_ASTRA: &str = "gpt-6.3-astra";
+
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
     // OpenAI o-series and gpt-5 family.
-    if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") || m.starts_with("gpt-5") {
+    if m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.starts_with("gpt-5")
+        || m == GPT_6_3_ASTRA
+    {
         return true;
     }
     // Anthropic: 3.7 Sonnet and every 4+ generation model.
