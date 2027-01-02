@@ -1367,6 +1367,45 @@ async fn mid_stream_errors_surface_after_partial_text() {
     }
 }
 
+/// #2102: a failed Responses stream says what went wrong, not only "stopped with an error";
+/// a mid-stream `error` event does too.
+#[tokio::test]
+async fn a_failed_openai_stream_says_what_went_wrong() {
+    let srv = serve(vec![
+        Reply::sse("openai/response_failed.sse"),
+        Reply::sse("openai/midstream_error.sse"),
+    ])
+    .await;
+    let oa = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    for _ in 0..2 {
+        let mut s = oa.chat(request("byok:openai:gpt-4o-mini", "chat.reply"));
+        let err = loop {
+            match next_event(&mut s).await.expect("an error before the end") {
+                Ok(_) => continue,
+                Err(e) => break e,
+            }
+        };
+        let dn_core::CoreError::ModelUnavailable {
+            user_message,
+            developer_message,
+            ..
+        } = &err
+        else {
+            panic!("{err:?}");
+        };
+        assert_eq!(
+            user_message,
+            "openai had a problem on its side. Try again shortly."
+        );
+        assert!(
+            developer_message.contains("server_error"),
+            "{developer_message}"
+        );
+        assert!(!format!("{err:?}").contains("invalid content"));
+        assert!(!format!("{err:?}").contains("Sorry"));
+    }
+}
+
 #[tokio::test]
 async fn clean_eof_without_end_marker_is_an_error_for_every_provider() {
     let srv = serve(vec![

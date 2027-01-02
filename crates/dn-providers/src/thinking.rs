@@ -125,6 +125,9 @@ pub(crate) fn openai_efforts(model_id: &str) -> &'static [ThinkingLevel] {
         &[]
     } else if m.starts_with("gpt-5-pro") {
         &[High]
+    } else if m == crate::policy::GPT_6_3_ASTRA {
+        // Its page also lists `xhigh`, which has no level here.
+        &[Low, Medium, High, Max]
     } else {
         &[Low, Medium, High]
     }
@@ -211,6 +214,17 @@ pub(crate) fn gemini_major(rest: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2102: OpenAI's page for gpt-6.3-astra lists low to max (and xhigh, which has no
+    /// level here); it is a reasoning model that takes pictures.
+    #[test]
+    fn gpt_6_3_astra_follows_its_page() {
+        assert_eq!(openai_efforts("gpt-6.3-astra"), [Low, Medium, High, Max]);
+        assert!(crate::policy::is_reasoning_model("gpt-6.3-astra"));
+        assert!(!crate::policy::is_reasoning_model("gpt-6.3-other"));
+        let caps = crate::adapter::guess_caps(ProviderKind::OpenAi, "gpt-6.3-astra", None);
+        assert!(caps.vision && caps.reasoning && caps.tools);
+    }
 
     #[test]
     fn the_level_sent_is_read_back_from_the_body() {

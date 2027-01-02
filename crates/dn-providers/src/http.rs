@@ -383,14 +383,57 @@ pub(crate) fn network_error(provider_id: &str, e: &reqwest::Error) -> CoreError 
     )
 }
 
-/// `detail` is the stream's error object (JSON); only its type and code are kept.
+/// `detail` is the stream's error object (JSON); only its type and code are kept. A code
+/// the provider documents gets a plain message that says what to do (#2102); any other
+/// is named, so a report can say which error it was.
 pub(crate) fn stream_error(provider_id: &str, detail: &str) -> CoreError {
+    let label = error_label(detail);
+    let code = label.rsplit(['/', ' ']).next().unwrap_or("");
+    let retry = vec![RecoveryAction::Retry {
+        after_seconds: None,
+    }];
+    let (user, recovery) = match code {
+        "context_length_exceeded" => (
+            "This chat is now too long for the model. Start a new chat, or choose a model that \
+             takes more text."
+                .to_string(),
+            vec![],
+        ),
+        "rate_limit_exceeded" => (
+            format!("{provider_id} is limiting requests. Wait a moment, then try again."),
+            retry,
+        ),
+        "insufficient_quota" => (
+            format!(
+                "Your {provider_id} account has no credit left. Check your plan and billing \
+                 with {provider_id}."
+            ),
+            vec![],
+        ),
+        "invalid_prompt" => (
+            format!(
+                "{provider_id} refused this request under its usage policies. Try asking in \
+                 another way."
+            ),
+            vec![],
+        ),
+        "server_error" => (
+            format!("{provider_id} had a problem on its side. Try again shortly."),
+            retry,
+        ),
+        "" => (
+            format!("{provider_id} stopped the response with an error."),
+            retry,
+        ),
+        other => (
+            format!("{provider_id} stopped the response with an error ({other})."),
+            retry,
+        ),
+    };
     unavailable(
-        format!("{provider_id} stopped the response with an error."),
-        format!("{provider_id}: stream error{}", error_label(detail)),
-        vec![RecoveryAction::Retry {
-            after_seconds: None,
-        }],
+        user,
+        format!("{provider_id}: stream error{label}"),
+        recovery,
     )
 }
 
@@ -555,6 +598,48 @@ mod tests {
         let shown = format!("{err} {err:?}");
         assert!(!shown.contains("SENTINEL"), "{shown}");
         assert!(shown.contains("127.0.0.1"), "{shown}");
+    }
+
+    /// #2102: a stream error names what went wrong and what to do for the codes OpenAI
+    /// documents, and names any other code instead of a bare "error".
+    #[test]
+    fn a_stream_error_says_what_went_wrong() {
+        let msg = |detail: &str| match stream_error("openai", detail) {
+            CoreError::ModelUnavailable {
+                user_message,
+                recovery,
+                ..
+            } => (user_message, recovery.is_empty()),
+            e => panic!("{e:?}"),
+        };
+        let failed = |code: &str| format!(r#"{{"code":"{code}","message":"text"}}"#);
+        let event = |code: &str| {
+            format!(r#"{{"type":"error","code":"{code}","message":"text","param":null}}"#)
+        };
+        assert_eq!(
+            msg(&failed("server_error")),
+            (
+                "openai had a problem on its side. Try again shortly.".into(),
+                false
+            )
+        );
+        assert!(
+            msg(&event("context_length_exceeded"))
+                .0
+                .contains("too long")
+        );
+        assert!(msg(&event("context_length_exceeded")).1);
+        assert!(msg(&failed("rate_limit_exceeded")).0.contains("limiting"));
+        assert!(msg(&event("insufficient_quota")).0.contains("no credit"));
+        assert!(msg(&failed("invalid_prompt")).0.contains("usage policies"));
+        assert_eq!(
+            msg(&failed("vector_store_timeout")).0,
+            "openai stopped the response with an error (vector_store_timeout)."
+        );
+        assert_eq!(
+            msg("not json").0,
+            "openai stopped the response with an error."
+        );
     }
 
     /// ADR-0022 §5 (#484): an error carries the status, the provider's error type and code
