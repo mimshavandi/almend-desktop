@@ -309,6 +309,10 @@ pub struct ModelInfo {
     /// Whether the server says the model is an embedding model (`None`: it doesn't say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<bool>,
+    /// Whether the server says the model reads pictures; `None` when it doesn't say. Only
+    /// Ollama fills it, from `/api/show`'s `capabilities` (#2079).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
     /// Ollama only: whether it runs the model on another host (its cloud), from
     /// `/api/show`'s `remote_host` / `remote_model`. `None` when that couldn't be read
     /// (ADR-0022 §4a: such a model counts as cloud).
@@ -365,11 +369,40 @@ pub trait ProviderAdapter: ChatModel {
     }
 }
 
-/// Whether a provider's model reads pictures, from its name: the same rule as
-/// [`ModelCaps::vision`] from [`ProviderAdapter::probe_capabilities`], for callers without a
-/// model list (#2053).
-pub fn reads_pictures(kind: ProviderKind, model_id: &str) -> bool {
-    guess_caps(kind, model_id, None).vision
+/// Whether a provider's model reads pictures: the same rule as [`ModelCaps::vision`] from
+/// [`ProviderAdapter::probe_capabilities`], for callers without a model list (#2053).
+/// `reported` is what an OpenAI-compatible server said when its models were listed
+/// ([`ModelInfo::vision`]).
+pub fn reads_pictures(kind: ProviderKind, model_id: &str, reported: Option<bool>) -> bool {
+    guess_caps(kind, model_id, None).chat && vision(kind, &model_id.to_ascii_lowercase(), reported)
+}
+
+/// Whether a chat model reads pictures. `m` is its id in lower case; `reported` is what an
+/// OpenAI-compatible server says (other providers don't).
+fn vision(kind: ProviderKind, m: &str, reported: Option<bool>) -> bool {
+    match kind {
+        ProviderKind::Anthropic | ProviderKind::Gemini => true,
+        ProviderKind::OpenAi => {
+            m.starts_with("gpt-4o")
+                || m.starts_with("gpt-4.1")
+                || m.starts_with("gpt-5")
+                || m == crate::policy::GPT_6_3_ASTRA
+                || (m.starts_with('o')
+                    && !["o1-mini", "o1-preview", "o3-mini"]
+                        .iter()
+                        .any(|t| m.starts_with(t)))
+        }
+        ProviderKind::OpenAiCompatible => match reported {
+            // The server says (Ollama's `/api/show`).
+            Some(v) => v,
+            // It doesn't: the name is all there is to go by.
+            None => ["vision", "llava", "-vl", "gemma3"]
+                .iter()
+                .any(|k| m.contains(k)),
+        },
+        // Pictures aren't sent to Kimi yet (`pictures::load` refuses them).
+        ProviderKind::Moonshot => false,
+    }
 }
 
 pub(crate) fn guess_caps(
@@ -396,25 +429,7 @@ pub(crate) fn guess_caps(
         ]
         .iter()
         .any(|k| m.contains(k));
-    let vision = chat
-        && match kind {
-            ProviderKind::Anthropic | ProviderKind::Gemini => true,
-            ProviderKind::OpenAi => {
-                m.starts_with("gpt-4o")
-                    || m.starts_with("gpt-4.1")
-                    || m.starts_with("gpt-5")
-                    || m == crate::policy::GPT_6_3_ASTRA
-                    || (m.starts_with('o')
-                        && !["o1-mini", "o1-preview", "o3-mini"]
-                            .iter()
-                            .any(|t| m.starts_with(t)))
-            }
-            ProviderKind::OpenAiCompatible => ["vision", "llava", "-vl", "gemma3"]
-                .iter()
-                .any(|k| m.contains(k)),
-            // Pictures aren't sent to Kimi yet (`pictures::load` refuses them).
-            ProviderKind::Moonshot => false,
-        };
+    let vision = chat && vision(kind, &m, info.and_then(|i| i.vision));
     // Hosted providers support tool calls on every chat model. An OpenAI-compatible server
     // supports them only when it says so: a model it says nothing about isn't assumed to.
     let tools = match kind {

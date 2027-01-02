@@ -362,6 +362,7 @@ impl ProviderAdapter for Gemini {
                             .collect(),
                         tool_calls: None,
                         embedding: None,
+                        vision: None,
                         runs_remotely: None,
                         thinking_levels: thinking::thinking_levels(ProviderKind::Gemini, name),
                     })

@@ -716,6 +716,7 @@ impl ProviderAdapter for Anthropic {
                         methods: vec![],
                         tool_calls: None,
                         embedding: None,
+                        vision: None,
                         runs_remotely: None,
                         thinking_levels: thinking::thinking_levels(
                             ProviderKind::Anthropic,

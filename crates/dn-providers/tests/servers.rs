@@ -4,7 +4,9 @@
 mod common;
 
 use common::{Reply, serve};
-use dn_providers::{CoreError, ProviderConfig, ProviderKind, build, check_server_url};
+use dn_providers::{
+    CoreError, ProviderConfig, ProviderKind, build, check_server_url, reads_pictures,
+};
 
 fn compat(base: &str) -> ProviderConfig {
     ProviderConfig::new("srv", ProviderKind::OpenAiCompatible).with_base_url(base)
@@ -49,6 +51,31 @@ async fn ollama_reports_tools_and_embeddings_per_model() {
     assert_eq!(reqs[1].path, "/api/show");
     assert_eq!(reqs[1].body["model"], "qwen3:8b");
     assert_eq!(reqs[2].body["model"], "nomic-embed-text:latest");
+}
+
+/// Ollama's `/api/show` says which models read pictures (`vision`), whatever their names
+/// (#2079). Only when it doesn't say is the name the guide.
+#[tokio::test]
+async fn ollama_reports_which_models_read_pictures() {
+    let srv = serve(vec![
+        models(
+            "library",
+            &["minicpm-v:8b", "llava:13b", "llava-phi3:latest"],
+        ),
+        json(serde_json::json!({"capabilities": ["completion", "vision"]})),
+        json(serde_json::json!({"capabilities": ["completion"]})),
+        not_found(),
+    ])
+    .await;
+    let a = build(compat(&srv.base)).unwrap();
+    let list = a.list_models().await.unwrap();
+    let said: Vec<_> = list.iter().map(|m| m.vision).collect();
+    assert_eq!(said, [Some(true), Some(false), None]);
+    let reads =
+        |i: usize| reads_pictures(ProviderKind::OpenAiCompatible, &list[i].id, list[i].vision);
+    assert!(reads(0), "the server says so, though the name doesn't");
+    assert!(!reads(1), "the server says not, though the name does");
+    assert!(reads(2), "the server doesn't say: the name decides");
 }
 
 #[tokio::test]

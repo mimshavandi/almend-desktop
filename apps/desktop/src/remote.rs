@@ -409,6 +409,7 @@ async fn probe(
                 tool_calls: if embedding { Some(false) } else { m.tool_calls },
                 tool_calls_user: None,
                 embedding,
+                vision: m.vision,
                 runs_remotely: m.runs_remotely,
                 hosts: None,
             }
