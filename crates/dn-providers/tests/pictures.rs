@@ -329,7 +329,16 @@ async fn a_picture_alone_sends_no_empty_text() {
 /// o3-mini (#2079); those are refused before a send instead of by OpenAI.
 #[test]
 fn openai_text_only_reasoning_models_do_not_read_pictures() {
-    for m in ["o1", "o1-pro", "o3", "o3-pro", "o4-mini", "gpt-4o", "gpt-5"] {
+    for m in [
+        "o1",
+        "o1-pro",
+        "o3",
+        "o3-pro",
+        "o4-mini",
+        "gpt-4o",
+        "gpt-5",
+        "gpt-6.3-astra",
+    ] {
         assert!(
             reads_pictures(ProviderKind::OpenAi, m, None),
             "{m} reads pictures"
