@@ -115,3 +115,28 @@ The decision and its threat model are in the ADR (Amendment H). In short: `artif
 Small PRs in milestone 0.2.2, each with tests and the Snake v1 and v2 fixtures: the validator refusals and the result line first (they do not depend on the webview), then the `artifact_test` tool with its permission-denial test, then the in-turn loop, then removing the pane's repair, then the spec step and the clean last round behind settings, with their eval run.
 
 **Ship gate for the test webview:** on macOS, and the same on Linux, it ships only once an automatic CI or e2e check shows that microphone, camera, location and clipboard requests are all denied. If that check cannot pass, the tool stays off on that platform until #827 lands.
+
+## How the ship gate runs, per check and per platform
+
+ADR-0024 Amendment H lists the gate as checks (a)–(h). This section says where each one runs, so a check that does not run cannot pass by being absent. CI today has the unit-test job on macOS, Linux and Windows, and real-app e2e (WebDriver) jobs on Linux (WebKitGTK) and Windows (WebView2); there is no WebDriver for macOS's WKWebView, so no macOS e2e job exists.
+
+| Check | What it proves | Linux CI | Windows CI | macOS |
+|---|---|---|---|---|
+| (a) an error in a top-level page keeps message and line | the report has something to fix | e2e spec | e2e spec | runtime probe |
+| (b) a hidden or zero-size webview runs the page and its timers | the test sees a running page | e2e spec | e2e spec | runtime probe |
+| (c) no Tauri command is reachable; no capability names the label | the page cannot reach the app | unit test (every OS) + e2e spec | unit test + e2e spec | unit test + runtime probe |
+| (d) every route but the document and `/lib/` answers 404 | the page cannot reach the host routes | unit test (every OS) | unit test | unit test |
+| (e) no outbound connection, new window or download | the page cannot send data out | e2e spec with a local listener | e2e spec | runtime probe |
+| (f) the store is empty at the start; `serviceWorker.register` fails | tests do not share state | e2e spec | e2e spec | runtime probe |
+| (g) a busy-loop page and a memory-hungry page are killed in the time limit | the test always ends | e2e spec | e2e spec | runtime probe |
+| (h) microphone, camera, location and clipboard requests are denied | the page cannot use the person's devices | e2e spec | not needed (the webview denies them by default; the spec checks it) | runtime probe |
+
+**The runtime probe.** Where CI cannot drive the webview (macOS), and as the last word on every platform, the app runs the same checks itself before the tool is offered: on first use in a session it loads a fixed probe page in the test webview, and the page asks for each device, opens a window, makes each kind of connection, registers a worker, and loops. The host counts what was granted or reached. The tool is offered to the model only if **every** request was denied or refused, the store was empty and the probe was killed in time.
+
+**Fail closed.**
+- The tool is not offered to a model unless the probe ran in this session and passed. No result (the probe did not run, a platform without a webview, an error while running it, a time-out) is the same as a failure: the tool is absent, the model is told nothing about it, and the line under the reply reads "Not tested."
+- A platform is listed in code as "gate proved" only by a value the probe sets at run time; nothing is read from a constant that a skipped job could leave in place. A unit test on every OS fails if the tool is offered with no probe result, with a failed one, or with a partial one (each check missing in turn).
+- Linux and Windows CI run the e2e spec for every check it lists; a spec that is skipped or errors fails the job, and a check with no assertion fails the spec run (the spec counts the checks it made and compares them with the list).
+- macOS e2e in CI is not possible without a new job and workflow change, which needs the repository owner's approval and is not part of this PR. Until such a job exists, macOS relies on the runtime probe on the person's own computer, and the tool stays off there whenever the probe does not pass. The PR says this again in its description so it is not read as a CI pass on macOS.
+
+**What stays manual.** Repeating the spike inside Tauri's child webview on macOS is a hand run on a developer Mac, recorded in the PR with what was observed; it is a check on the design, not the gate.
